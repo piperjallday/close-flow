@@ -430,10 +430,16 @@ export default function SettingsClient({
   return (
     <AppShell userEmail={userEmail} searchPlaceholder="Settings...">
       <div className="max-w-5xl space-y-6 pb-12">
+        <TourAndAlertSettings themeMode={themeMode} brandColor={brandColor} />
+<LeadDistributionTools
+  tenantId={tenantId}
+  themeMode={themeMode}
+  brandColor={brandColor}
+/>
         <div>
           <h1 className="text-2xl font-semibold">Workspace, White-Label & Billing Settings</h1>
           <p className="text-sm text-gray-400">
-            Manage your CloseFlow subscription, ClearClose AI bundle discount, white-label brand colors, connected social media profiles, partner lenders, and AI Concierge scripts
+            Manage your OperReach subscription, OperDeal bundle discount, white-label brand colors, connected social media profiles, partner lenders, and AI Concierge scripts
           </p>
         </div>
 
@@ -1235,10 +1241,11 @@ export default function SettingsClient({
                           <span>{copiedId === inv.id ? "Copied!" : "Copy Link"}</span>
                         </button>
                       )}
-                      {isAdmin && inv.status === "Pending" && (
+                      {isAdmin && (
                         <button
                           type="button"
                           onClick={() => handleRevokeInvite(inv.id)}
+                          title="Delete invitation"
                           className="text-gray-500 hover:text-red-400 p-1 cursor-pointer"
                         >
                           <Trash2 size={14} />
@@ -1252,13 +1259,6 @@ export default function SettingsClient({
           )}
         </div>
       </div>
-    <div className="mt-6">
-     <TourAndAlertSettings />
-   </div>
-   <div className="mt-6 space-y-6">
-  <TourAndAlertSettings />
-  <LeadDistributionTools tenantId={tenantId} />
-</div>
  </AppShell>
   );
 }

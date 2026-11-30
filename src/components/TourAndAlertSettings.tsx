@@ -3,7 +3,14 @@
 import { useEffect, useState } from "react";
 import { Calendar, FileSignature, Bell, Check, Loader2 } from "lucide-react";
 
-export default function TourAndAlertSettings() {
+export default function TourAndAlertSettings({
+  themeMode = "dark",
+  brandColor = "#22c55e",
+}: {
+  themeMode?: string;
+  brandColor?: string;
+}) {
+  const isLight = themeMode === "light";
   const [tenantId, setTenantId] = useState<string>("");
   const [bookingUrl, setBookingUrl] = useState("");
   const [agreementUrl, setAgreementUrl] = useState("");
@@ -56,24 +63,31 @@ export default function TourAndAlertSettings() {
     }
   };
 
+  const cardClass = isLight
+    ? "bg-white border border-gray-200 shadow-xs"
+    : "bg-[#24282B] border border-gray-800";
+  const titleClass = isLight ? "text-gray-900" : "text-white";
+  const subClass = isLight ? "text-gray-500" : "text-gray-400";
+  const labelClass = isLight ? "text-gray-700" : "text-gray-300";
+  const inputClass = isLight
+    ? "w-full bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 text-gray-900 outline-none focus:border-gray-400"
+    : "w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-gray-500";
+
   return (
-    <form
-      onSubmit={handleSave}
-      className="bg-[#181B20] border border-gray-800 rounded-xl p-6 space-y-5"
-    >
+    <form onSubmit={handleSave} className={`${cardClass} rounded-xl p-6 space-y-5`}>
       <div>
-        <h2 className="text-base font-bold text-white">
+        <h2 className={`text-base font-bold ${titleClass}`}>
           Booking, Tour Prep &amp; HOT Lead Alerts
         </h2>
-        <p className="text-xs text-gray-400 mt-1">
+        <p className={`text-xs mt-1 ${subClass}`}>
           Plug in your Google Calendar / Calendly link, brokerage Touring Agreement link, and where to alert you when a HOT lead (80+) arrives.
         </p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
         <label className="space-y-1.5 block">
-          <span className="text-gray-300 font-medium flex items-center gap-1.5">
-            <Calendar size={14} className="text-rose-400" />
+          <span className={`${labelClass} font-medium flex items-center gap-1.5`}>
+            <Calendar size={14} style={{ color: brandColor }} />
             Google Calendar / Booking Link
           </span>
           <input
@@ -81,13 +95,13 @@ export default function TourAndAlertSettings() {
             placeholder="https://calendar.app.google/..."
             value={bookingUrl}
             onChange={(e) => setBookingUrl(e.target.value)}
-            className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-rose-500"
+            className={inputClass}
           />
         </label>
 
         <label className="space-y-1.5 block">
-          <span className="text-gray-300 font-medium flex items-center gap-1.5">
-            <FileSignature size={14} className="text-emerald-400" />
+          <span className={`${labelClass} font-medium flex items-center gap-1.5`}>
+            <FileSignature size={14} style={{ color: brandColor }} />
             Buyer Touring Agreement Link
           </span>
           <input
@@ -95,13 +109,13 @@ export default function TourAndAlertSettings() {
             placeholder="https://na4.docusign.net/... or Dotloop link"
             value={agreementUrl}
             onChange={(e) => setAgreementUrl(e.target.value)}
-            className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-rose-500"
+            className={inputClass}
           />
         </label>
 
         <label className="space-y-1.5 block">
-          <span className="text-gray-300 font-medium flex items-center gap-1.5">
-            <Bell size={14} className="text-amber-400" />
+          <span className={`${labelClass} font-medium flex items-center gap-1.5`}>
+            <Bell size={14} style={{ color: brandColor }} />
             Agent Cell Phone (HOT Lead SMS Alerts)
           </span>
           <input
@@ -109,13 +123,13 @@ export default function TourAndAlertSettings() {
             placeholder="+19045551234"
             value={alertPhone}
             onChange={(e) => setAlertPhone(e.target.value)}
-            className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-rose-500"
+            className={inputClass}
           />
         </label>
 
         <label className="space-y-1.5 block">
-          <span className="text-gray-300 font-medium flex items-center gap-1.5">
-            <Bell size={14} className="text-amber-400" />
+          <span className={`${labelClass} font-medium flex items-center gap-1.5`}>
+            <Bell size={14} style={{ color: brandColor }} />
             Agent Email (HOT Lead Email Alerts)
           </span>
           <input
@@ -123,23 +137,24 @@ export default function TourAndAlertSettings() {
             placeholder="agent@yourbrokerage.com"
             value={alertEmail}
             onChange={(e) => setAlertEmail(e.target.value)}
-            className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-rose-500"
+            className={inputClass}
           />
         </label>
       </div>
 
-      {error && <p className="text-xs text-rose-400">{error}</p>}
+      {error && <p className="text-xs text-rose-500">{error}</p>}
 
       <div className="flex items-center gap-3">
         <button
           type="submit"
           disabled={saving}
-          className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+          style={{ backgroundColor: brandColor }}
+          className="px-4 py-2 rounded-lg hover:opacity-90 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
         >
           {saving ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
           <span>{saving ? "Saving..." : "Save Automation Links"}</span>
         </button>
-        {saved && <span className="text-xs text-emerald-400 font-medium">Saved!</span>}
+        {saved && <span className="text-xs text-emerald-500 font-medium">Saved!</span>}
       </div>
     </form>
   );
