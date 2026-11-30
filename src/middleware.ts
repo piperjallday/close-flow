@@ -46,6 +46,9 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/valuation") ||
     pathname.startsWith("/capture") ||
     pathname.startsWith("/embed") ||
+    pathname.startsWith("/privacy") ||
+    pathname.startsWith("/terms") ||
+    pathname.startsWith("/support") ||
     pathname.startsWith("/api");
 
   // Protect authenticated routes (/dashboard, /settings, /leads, etc.)

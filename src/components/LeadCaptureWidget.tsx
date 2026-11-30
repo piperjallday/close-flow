@@ -315,8 +315,15 @@ export default function LeadCaptureWidget({ source = 'operreach-web' }: { source
               className="mt-0.5 rounded bg-slate-950 border-slate-700"
             />
             <span>
-              I agree to receive calls/SMS from OperReach regarding my inquiry. Reply STOP to opt out anytime.
-            </span>
+  By checking this box, I consent to receive real estate property updates, showing coordination, and follow-up SMS messages from OperReach. Message frequency varies. Msg &amp; data rates may apply. Reply HELP for help or STOP to opt out. View our{' '}
+  <a href="/privacy" target="_blank" rel="noopener noreferrer" className="underline text-slate-300">
+    Privacy Policy
+  </a>{' '}
+  and{' '}
+  <a href="/terms" target="_blank" rel="noopener noreferrer" className="underline text-slate-300">
+    Terms of Service
+  </a>.
+</span>
           </label>
 
           {error && <p className="text-rose-400 font-semibold">{error}</p>}

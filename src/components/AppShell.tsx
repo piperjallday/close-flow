@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import OperReachLogo from "./OperReachLogo";
 import {
   LayoutDashboard, Users, Building2, DollarSign, Contact2, CheckSquare,
   Workflow, BarChart3, Settings, LogOut, Search, Bell, Sparkles, X
@@ -160,10 +161,10 @@ export default function AppShell({
     };
   }, [supabase]);
 
-  const unreadCount = Math.max(
-    notifications.filter((n) => n.unread).length,
-    notificationCount || 0
-  );
+  const unreadCount =
+    typeof notificationCount === "number"
+      ? notificationCount
+      : notifications.filter((n) => n.unread).length;
 
   const handleOpenBell = () => {
     setBellOpen((prev) => !prev);
@@ -187,13 +188,10 @@ export default function AppShell({
       {/* Left Sidebar */}
       <aside className="w-60 shrink-0 bg-[#14171A] border-r border-gray-800 flex flex-col justify-between">
         <div>
-          <div className="h-16 px-5 flex items-center gap-2.5 border-b border-gray-800">
-            <div className="w-7 h-7 rounded-full bg-green-600 flex items-center justify-center font-bold text-white text-xs">
-              {workspaceName.charAt(0)}
-            </div>
-            <span className="font-semibold tracking-tight text-white truncate">
-              {workspaceName}
-            </span>
+          <div className="h-16 px-4 flex items-center border-b border-gray-800">
+            <Link href="/dashboard" className="truncate">
+              <OperReachLogo size="sm" showSubtext={false} />
+            </Link>
           </div>
 
           <nav className="p-3 space-y-1">
@@ -218,7 +216,17 @@ export default function AppShell({
             })}
           </nav>
         </div>
-
+<Link
+            href="/support"
+            className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+              pathname === "/support"
+                ? "bg-green-600/20 text-green-400 border border-green-500/30"
+                : "text-gray-400 hover:text-white hover:bg-white/5"
+            }`}
+          >
+            <Sparkles size={17} />
+            <span>Support</span>
+          </Link>
         <div className="p-3 border-t border-gray-800 space-y-1">
           <Link
             href="/settings"

@@ -478,7 +478,6 @@ export default function LeadsClient({
   return (
     <AppShell
       userEmail={userEmail}
-      notificationCount={leads.length}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
       searchPlaceholder="Search leads by name, email, area, notes, or tag..."
