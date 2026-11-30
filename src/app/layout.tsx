@@ -3,8 +3,8 @@ import "./globals.css";
 import ThemeSyncProvider from "../components/ThemeSyncProvider";
 
 export const metadata: Metadata = {
-  title: "CloseFlow",
-  description: "Multi-tenant Real Estate CRM",
+  title: "OperReach — Real Estate Lead Engine",
+  description: "Automated lead capture, qualification, and speed-to-lead by Guerrido Labs.",
 };
 
 export default function RootLayout({

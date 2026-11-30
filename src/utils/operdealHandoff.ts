@@ -1,3 +1,5 @@
+declare const process: { env: Record<string, string | undefined> };
+
 const OPERDEAL_URL = process.env.NEXT_PUBLIC_OPERDEAL_URL || 'https://operdeal.com';
 
 interface OperReachLead {
