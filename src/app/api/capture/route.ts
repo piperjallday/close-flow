@@ -74,12 +74,12 @@ export async function POST(request: Request) {
     }
 
     const { data: tenant } = await supabase
-      .from("tenants")
-      .select(
-        "id, name, twilio_phone_number, ai_opening_script, booking_url, touring_agreement_url, agent_alert_phone, agent_alert_email"
-      )
-      .eq("id", resolvedTenantId)
-      .single();
+  .from("tenants")
+  .select(
+    "id, name, twilio_phone_number, ai_opening_script, booking_url, touring_agreement_url, agent_alert_phone, agent_alert_email, round_robin_enabled, last_assigned_user_id"
+  )
+  .eq("id", resolvedTenantId)
+  .single();
 
     const workspaceName = tenant?.name || "OperReach Real Estate";
     const targetTenantId = tenant?.id || resolvedTenantId || null;

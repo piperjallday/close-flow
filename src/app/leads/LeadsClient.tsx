@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
+import TeamRoutingLeaderboardCard from "@/components/TeamRoutingLeaderboardCard";
 import {
   Plus,
   Trash2,
@@ -22,6 +23,8 @@ import {
   Loader2,
   Wand2,
   Upload,
+  Brain,
+  UserCheck,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -70,11 +73,12 @@ export default function LeadsClient({
   const [draftingAiSms, setDraftingAiSms] = useState(false);
   const [smsError, setSmsError] = useState("");
 
-  // Voice-to-Text Call Notes Modal state
+  // Voice-to-Text Call Notes + AI Client Memory Modal state
   const [noteLead, setNoteLead] = useState<any | null>(null);
   const [noteText, setNoteText] = useState("");
   const [isRecording, setIsRecording] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
+  const [refreshingMemory, setRefreshingMemory] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const recognitionRef = useRef<any>(null);
 
@@ -232,6 +236,32 @@ export default function LeadsClient({
     setIsRecording(true);
   };
 
+  const refreshClientMemory = async (leadId: string) => {
+    setRefreshingMemory(true);
+    try {
+      const res = await fetch("/api/leads/memory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadId }),
+      });
+      const data = await res.json();
+      if (res.ok && data.client_memory) {
+        setLeads((prev) =>
+          prev.map((l) =>
+            l.id === leadId ? { ...l, client_memory: data.client_memory } : l
+          )
+        );
+        setNoteLead((prev: any) =>
+          prev && prev.id === leadId
+            ? { ...prev, client_memory: data.client_memory }
+            : prev
+        );
+      }
+    } finally {
+      setRefreshingMemory(false);
+    }
+  };
+
   const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!noteLead || !noteText.trim()) return;
@@ -240,28 +270,55 @@ export default function LeadsClient({
     setVoiceError("");
 
     try {
+      const targetId = noteLead.id;
       const res = await fetch("/api/leads/notes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ leadId: noteLead.id, note: noteText.trim() }),
+        body: JSON.stringify({ leadId: targetId, note: noteText.trim() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save note.");
 
       setLeads((prev) =>
         prev.map((l) =>
-          l.id === noteLead.id
+          l.id === targetId
             ? { ...l, notes: data.notes, last_contacted_at: data.last_contacted_at }
             : l
         )
       );
       setNoteLead((prev: any) => (prev ? { ...prev, notes: data.notes } : null));
       setNoteText("");
+      await refreshClientMemory(targetId);
     } catch (err: any) {
       setVoiceError(err.message || "Could not save note.");
     } finally {
       setSavingNote(false);
     }
+  };
+
+  const handleClaimLead = async (lead: any) => {
+    const nowIso = new Date().toISOString();
+    setLeads((prev) =>
+      prev.map((l) =>
+        l.id === lead.id
+          ? {
+              ...l,
+              claimed_at: nowIso,
+              assigned_agent_email: userEmail,
+              last_contacted_at: nowIso,
+            }
+          : l
+      )
+    );
+    await fetch("/api/leads/assign", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        leadId: lead.id,
+        assignedEmail: userEmail,
+        claimNow: true,
+      }),
+    });
   };
 
   const handleSendTourPrep = async (lead: any) => {
@@ -468,6 +525,17 @@ export default function LeadsClient({
       {/* Lead Source ROI & Projected GCI Banner */}
       <LeadSourceRoiCard leads={leads} />
 
+      {/* Team Round-Robin & Speed-to-Lead Leaderboard */}
+      <TeamRoutingLeaderboardCard
+        leads={leads}
+        onLeadsReassigned={(updates) => {
+          const map = new Map(updates.map((u) => [u.id, u]));
+          setLeads((prev) =>
+            prev.map((l) => (map.has(l.id) ? { ...l, ...map.get(l.id) } : l))
+          );
+        }}
+      />
+
       {/* Stage Filter Pills */}
       <div className="flex gap-2 mb-6 overflow-x-auto pb-1">
         {STAGES.map((stage) => (
@@ -524,6 +592,23 @@ export default function LeadsClient({
                           {lead.notes.split("\n")[0]}
                         </div>
                       )}
+                      <div className="flex items-center gap-2 mt-1.5">
+                        {lead.assigned_agent_email && (
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-[#111315] border border-gray-700 text-gray-300">
+                            Owner: {lead.assigned_agent_email.split("@")[0]}
+                          </span>
+                        )}
+                        {!lead.claimed_at && lead.status !== "Closed Deals" && (
+                          <button
+                            type="button"
+                            onClick={() => handleClaimLead(lead)}
+                            className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <UserCheck size={10} />
+                            <span>Claim Lead</span>
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="py-4 px-6 text-xs text-gray-400 space-y-1">
                       {lead.email && (
@@ -566,7 +651,7 @@ export default function LeadsClient({
                         <button
                           onClick={() => handleOpenVoiceNote(lead)}
                           className="text-purple-400 hover:text-purple-300 bg-purple-500/15 hover:bg-purple-500/25 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
-                          title="Dictate Voice Call Note"
+                          title="Client Memory & Voice Call Notes"
                         >
                           <Mic size={13} />
                           <span>Note</span>
@@ -878,7 +963,7 @@ export default function LeadsClient({
         </div>
       )}
 
-      {/* Voice-to-Text Call Notes Modal */}
+      {/* Voice-to-Text Call Notes + AI Client Memory Modal */}
       {noteLead && (
         <div
           className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-50 p-4"
@@ -908,6 +993,48 @@ export default function LeadsClient({
               >
                 <X size={18} />
               </button>
+            </div>
+
+            {/* AI Client Memory Card */}
+            <div className="bg-[#111315] border border-purple-500/30 rounded-lg p-3.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-purple-400 flex items-center gap-1.5">
+                  <Brain size={13} />
+                  <span>AI Client Memory — What Matters Most</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => refreshClientMemory(noteLead.id)}
+                  disabled={refreshingMemory}
+                  className="text-[11px] text-purple-300 hover:text-white underline cursor-pointer disabled:opacity-50"
+                >
+                  {refreshingMemory
+                    ? "Updating..."
+                    : noteLead.client_memory
+                    ? "Refresh Brief"
+                    : "Generate Brief"}
+                </button>
+              </div>
+              {noteLead.client_memory ? (
+                <ul className="text-xs text-gray-300 space-y-1.5 list-disc pl-4">
+                  <li>
+                    <strong>Story &amp; Criteria:</strong>{" "}
+                    {noteLead.client_memory.motivation_and_criteria}
+                  </li>
+                  <li>
+                    <strong>Budget &amp; Financing:</strong>{" "}
+                    {noteLead.client_memory.budget_and_financing}
+                  </li>
+                  <li>
+                    <strong>Next Move:</strong>{" "}
+                    {noteLead.client_memory.next_best_move}
+                  </li>
+                </ul>
+              ) : (
+                <p className="text-xs text-gray-500">
+                  Click &ldquo;Generate Brief&rdquo; (or save a voice note) to build a 3-bullet pre-call summary.
+                </p>
+              )}
             </div>
 
             {noteLead.notes && (
