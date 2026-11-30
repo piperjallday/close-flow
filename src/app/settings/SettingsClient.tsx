@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import TourAndAlertSettings from "@/components/TourAndAlertSettings";
+import LeadDistributionTools from "@/components/LeadDistributionTools";
 import {
   Building2, Users, UserPlus, Sparkles, Check, Trash2, Shield,
   CreditCard, Copy, MailCheck, Landmark, MessageSquareText, Clock,
@@ -1250,6 +1252,13 @@ export default function SettingsClient({
           )}
         </div>
       </div>
-    </AppShell>
+    <div className="mt-6">
+     <TourAndAlertSettings />
+   </div>
+   <div className="mt-6 space-y-6">
+  <TourAndAlertSettings />
+  <LeadDistributionTools tenantId={tenantId} />
+</div>
+ </AppShell>
   );
 }
