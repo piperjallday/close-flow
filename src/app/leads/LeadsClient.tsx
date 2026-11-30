@@ -562,10 +562,7 @@ const handleSendSms = async (e: React.FormEvent) => {
                 })}
               </div>
             )}
-          </div>
-        </div>
-      )}
-      {/* Manual SMS Reply Box */}
+            {/* Manual SMS Reply Box */}
          <form
            onSubmit={handleSendSms}
            className="border-t border-gray-800 pt-3 space-y-2"
@@ -596,6 +593,9 @@ const handleSendSms = async (e: React.FormEvent) => {
              </button>
            </div>
          </form>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }
