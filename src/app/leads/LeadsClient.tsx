@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
+import LeadSourceRoiCard from "@/components/LeadSourceRoiCard";
 import {
   Plus,
   Trash2,
@@ -354,9 +355,16 @@ export default function LeadsClient({
   };
 
   const handleStageChange = async (id: string, status: string) => {
-    setLeads((prev) => prev.map((l) => (l.id === id ? { ...l, status } : l)));
-    await supabase.from("leads").update({ status }).eq("id", id);
-  };
+  const closedPatch =
+    status === "Closed Deals" ? { closed_at: new Date().toISOString() } : {};
+  setLeads((prev) =>
+    prev.map((l) => (l.id === id ? { ...l, status, ...closedPatch } : l))
+  );
+  await supabase
+    .from("leads")
+    .update({ status, ...closedPatch })
+    .eq("id", id);
+};
 
   const handleDelete = async (id: string) => {
     setLeads((prev) => prev.filter((l) => l.id !== id));
@@ -447,6 +455,15 @@ export default function LeadsClient({
         onOpenSms={handleOpenSms}
         onOpenVoiceNote={handleOpenVoiceNote}
       />
+      {/* Who to Call Today Priority Card */}
+   <WhoToCallCard
+     leads={leads}
+     onOpenSms={handleOpenSms}
+     onOpenVoiceNote={handleOpenVoiceNote}
+   />
+
+   {/* Lead Source ROI & Projected GCI Banner */}
+   <LeadSourceRoiCard leads={leads} />
 
       {/* Stage Filter Pills */}
       <div className="flex gap-2 mb-6 overflow-x-auto pb-1">
