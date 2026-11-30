@@ -145,18 +145,26 @@ export default function WorkflowsClient({
         }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        setTestToast(`Error: ${data.error || "Could not trigger workflow"}`);
+        return;
+      }
       if (data.logs?.length > 0) {
         setLogs((prev) => [...data.logs, ...prev]);
       }
-      setWorkflows((prev) =>
-        prev.map((item) =>
-          item.id === wf.id
-            ? { ...item, triggers_count: Number(item.triggers_count || 0) + 1 }
-            : item
-        )
-      );
-      setTestToast(`Triggered Step 1 of "${wf.title}"!`);
-      setTimeout(() => setTestToast(""), 3000);
+      if (data.triggered > 0) {
+        setWorkflows((prev) =>
+          prev.map((item) =>
+            item.id === wf.id
+              ? { ...item, triggers_count: Number(item.triggers_count || 0) + 1 }
+              : item
+          )
+        );
+        setTestToast(`Triggered Step 1 of "${wf.title}"!`);
+      } else {
+        setTestToast(`No active steps fired for "${wf.title}".`);
+      }
+      setTimeout(() => setTestToast(""), 3500);
     } finally {
       setTestingId(null);
     }

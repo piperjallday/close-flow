@@ -5,8 +5,20 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import OperReachLogo from "./OperReachLogo";
 import {
-  LayoutDashboard, Users, Building2, DollarSign, Contact2, CheckSquare,
-  Workflow, BarChart3, Settings, LogOut, Search, Bell, Sparkles, X
+  LayoutDashboard,
+  Users,
+  Building2,
+  DollarSign,
+  Contact2,
+  CheckSquare,
+  Workflow,
+  BarChart3,
+  Settings,
+  LogOut,
+  Search,
+  Bell,
+  Sparkles,
+  X,
 } from "lucide-react";
 import { createClient } from "../lib/supabase/client";
 
@@ -44,7 +56,6 @@ export default function AppShell({
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
 
-  const [workspaceName, setWorkspaceName] = useState("CloseFlow");
   const [activeTenantId, setActiveTenantId] = useState<string>("");
   const [notifications, setNotifications] = useState<
     Array<{ id: string; title: string; detail: string; time: string; unread: boolean }>
@@ -75,17 +86,11 @@ export default function AppShell({
       if (!tenantId) return;
       setActiveTenantId(tenantId);
 
-      const { data: tenant } = await supabase
-        .from("tenants")
-        .select("name")
-        .eq("id", tenantId)
-        .single();
-      if (tenant?.name) setWorkspaceName(tenant.name);
-
       const clearedAt =
-        localStorage.getItem(`closeflow_alerts_cleared_${tenantId}`) || "";
+        localStorage.getItem(`operreach_alerts_cleared_${tenantId}`) ||
+        localStorage.getItem(`closeflow_alerts_cleared_${tenantId}`) ||
+        "";
 
-      // Load recent leads using the same timestamp logic as DashboardClient
       const { data: recentLeads } = await supabase
         .from("leads")
         .select("id, full_name, source, created_at, last_contacted_at")
@@ -116,7 +121,6 @@ export default function AppShell({
         );
       }
 
-      // Subscribe globally to instant form submissions / new leads on ANY page
       const channelName = `global-alerts-${tenantId}`;
       const existing = supabase
         .getChannels()
@@ -173,6 +177,7 @@ export default function AppShell({
   const handleClearAllAlerts = () => {
     const nowIso = new Date().toISOString();
     if (activeTenantId) {
+      localStorage.setItem(`operreach_alerts_cleared_${activeTenantId}`, nowIso);
       localStorage.setItem(`closeflow_alerts_cleared_${activeTenantId}`, nowIso);
     }
     setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
@@ -188,13 +193,13 @@ export default function AppShell({
       {/* Left Sidebar */}
       <aside className="w-60 shrink-0 bg-[#14171A] border-r border-gray-800 flex flex-col justify-between">
         <div>
-          <div className="h-16 px-4 flex items-center border-b border-gray-800">
+          <div className="h-14 px-4 flex items-center border-b border-gray-800">
             <Link href="/dashboard" className="truncate">
               <OperReachLogo size="sm" showSubtext={false} />
             </Link>
           </div>
 
-          <nav className="p-3 space-y-1">
+          <nav className="p-2.5 space-y-0.5">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const isActive =
@@ -203,48 +208,49 @@ export default function AppShell({
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
                     isActive
                       ? "bg-green-600/20 text-green-400 border border-green-500/30"
                       : "text-gray-400 hover:text-white hover:bg-white/5"
                   }`}
                 >
-                  <Icon size={17} />
+                  <Icon size={16} />
                   <span>{item.label}</span>
                 </Link>
               );
             })}
           </nav>
         </div>
-<Link
+
+        <div className="p-2.5 border-t border-gray-800 space-y-0.5">
+          <Link
             href="/support"
-            className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
               pathname === "/support"
                 ? "bg-green-600/20 text-green-400 border border-green-500/30"
                 : "text-gray-400 hover:text-white hover:bg-white/5"
             }`}
           >
-            <Sparkles size={17} />
+            <Sparkles size={16} />
             <span>Support</span>
           </Link>
-        <div className="p-3 border-t border-gray-800 space-y-1">
           <Link
             href="/settings"
-            className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
               pathname === "/settings"
                 ? "bg-green-600/20 text-green-400 border border-green-500/30"
                 : "text-gray-400 hover:text-white hover:bg-white/5"
             }`}
           >
-            <Settings size={17} />
+            <Settings size={16} />
             <span>Settings</span>
           </Link>
           <button
             type="button"
             onClick={handleSignOut}
-            className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-gray-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-gray-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
           >
-            <LogOut size={17} />
+            <LogOut size={16} />
             <span>Sign Out</span>
           </button>
         </div>
@@ -253,7 +259,7 @@ export default function AppShell({
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Global Top Header */}
-        <header className="h-16 bg-[#14171A] border-b border-gray-800 px-6 flex items-center justify-between gap-4 relative z-30">
+        <header className="h-14 bg-[#14171A] border-b border-gray-800 px-6 flex items-center justify-between gap-4 relative z-30">
           <div className="relative w-full max-w-sm">
             <Search
               size={15}
@@ -264,7 +270,7 @@ export default function AppShell({
               value={searchValue ?? searchQuery ?? ""}
               onChange={(e) => onSearchChange?.(e.target.value)}
               placeholder={searchPlaceholder}
-              className="w-full bg-[#111315] border border-gray-800 rounded-xl pl-9 pr-3.5 py-2 text-xs text-white outline-none focus:border-green-500"
+              className="w-full bg-[#111315] border border-gray-800 rounded-xl pl-9 pr-3.5 py-1.5 text-xs text-white outline-none focus:border-green-500"
             />
           </div>
 
@@ -291,7 +297,7 @@ export default function AppShell({
                 <div className="absolute right-0 mt-2 w-80 bg-[#24282B] border border-gray-700 rounded-2xl shadow-2xl overflow-hidden z-50">
                   <div className="px-4 py-3 border-b border-gray-800 flex items-center justify-between">
                     <span className="text-xs font-semibold text-white">
-                      Live Lead & Form Alerts
+                      Live Lead &amp; Form Alerts
                     </span>
                     <div className="flex items-center gap-3">
                       {unreadCount > 0 && (
@@ -369,7 +375,7 @@ export default function AppShell({
                   onClick={() => setInstantAlert(null)}
                   className="bg-green-600 text-white text-[11px] font-semibold px-3 py-1 rounded-lg"
                 >
-                  Open Lead & AI Concierge
+                  Open Lead &amp; AI Concierge
                 </Link>
                 <button
                   type="button"

@@ -1,17 +1,27 @@
 "use client";
 
-import Link from "next/link";
 import AiConciergeDrawer, { LeadRecord } from "../components/AiConciergeDrawer";
 import SocialAutoposterModal from "../components/SocialAutoposterModal";
+import AppShell from "../components/AppShell";
 import { useState, useEffect, useMemo } from "react";
 import {
-  LayoutDashboard, Users, Building, DollarSign, Contact, CheckSquare,
-  Workflow, BarChart as BarChartIcon, Settings, Search, Bell,
-  MoreHorizontal, Mail, Home, Star, LogOut, Plus, X, Trash2, Share2, Sparkles
+  Users,
+  MoreHorizontal,
+  Mail,
+  Home,
+  Star,
+  Plus,
+  X,
+  Trash2,
+  Share2,
+  Sparkles,
+  Play,
 } from "lucide-react";
 import { AreaChart } from "@tremor/react";
 import { createClient } from "../lib/supabase/client";
 import ListingsMap from "../components/ListingsMap";
+
+const OPERDEAL_URL = process.env.NEXT_PUBLIC_OPERDEAL_URL || "https://operdeal.com";
 
 const barChartData = [
   { name: "Jan", "Active Leads": 100 }, { name: "Feb", "Active Leads": 150 },
@@ -60,7 +70,6 @@ interface DashboardProps {
 
 export default function DashboardClient({
   userEmail,
-  userRole = "agent",
   tenantId,
   leads: initialLeads,
   listings: initialListings,
@@ -73,18 +82,23 @@ export default function DashboardClient({
   const [workflows, setWorkflows] = useState<any[]>(initialWorkflows);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Interactive Persistent Alert Bell & Instant Form Lead Toast State
-  const [isAlertsOpen, setIsAlertsOpen] = useState(false);
-  const [lastSeenAlertTime, setLastSeenAlertTime] = useState<string>("");
+  // Editable Monthly Revenue Quota Target (persisted per workspace)
+  const [monthlyQuota, setMonthlyQuota] = useState<number>(500000);
+  const [isEditingQuota, setIsEditingQuota] = useState(false);
+  const [quotaInput, setQuotaInput] = useState("500000");
+
+  // Toasts
   const [instantLeadToast, setInstantLeadToast] = useState<any | null>(null);
   const [mlsDripToast, setMlsDripToast] = useState<string>("");
+  const [workflowToast, setWorkflowToast] = useState<string>("");
+  const [runningWorkflowId, setRunningWorkflowId] = useState<string | null>(null);
 
   // AI Concierge Drawer State
   const [activeConciergeLead, setActiveConciergeLead] = useState<LeadRecord | null>(null);
   const [isConciergeOpen, setIsConciergeOpen] = useState(false);
 
-  // ClearClose AI Offer Handoff Modal State
-  const [clearCloseOfferLead, setClearCloseOfferLead] = useState<any | null>(null);
+  // OperDeal Offer Handoff Modal State
+  const [operDealOfferLead, setOperDealOfferLead] = useState<any | null>(null);
 
   // Social Autoposter Studio State
   const [socialListing, setSocialListing] = useState<any | null>(null);
@@ -98,19 +112,25 @@ export default function DashboardClient({
   const [dragOverStage, setDragOverStage] = useState<string | null>(null);
   const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
 
-  // Load persisted alert clear timestamp
+  // Load saved monthly quota target
   useEffect(() => {
     if (!tenantId) return;
-    const saved = localStorage.getItem(`closeflow_alerts_cleared_${tenantId}`);
-    if (saved) setLastSeenAlertTime(saved);
+    const savedQuota = localStorage.getItem(`operreach_quota_${tenantId}`);
+    if (savedQuota && Number(savedQuota) > 0) {
+      setMonthlyQuota(Number(savedQuota));
+      setQuotaInput(savedQuota);
+    }
   }, [tenantId]);
 
-  const handleClearAlerts = () => {
-    const nowIso = new Date().toISOString();
-    setLastSeenAlertTime(nowIso);
+  const handleSaveQuota = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Math.max(1000, Number(quotaInput) || 500000);
+    setMonthlyQuota(parsed);
+    setQuotaInput(String(parsed));
     if (tenantId) {
-      localStorage.setItem(`closeflow_alerts_cleared_${tenantId}`, nowIso);
+      localStorage.setItem(`operreach_quota_${tenantId}`, String(parsed));
     }
+    setIsEditingQuota(false);
   };
 
   // Real-time Team Sync across Leads, Listings, and Workflows
@@ -118,8 +138,6 @@ export default function DashboardClient({
     if (!tenantId) return;
 
     const channelName = `dashboard-live-${tenantId}`;
-
-    // Clean up any stale channel instance before registering .on() listeners
     const existingChannel = supabase
       .getChannels()
       .find((ch) => ch.topic === `realtime:${channelName}`);
@@ -273,11 +291,6 @@ export default function DashboardClient({
     );
   }, []);
 
-  const handleSignOut = async () => {
-    await supabase.auth.signOut();
-    window.location.href = "/login";
-  };
-
   const copyPublicLink = (key: string, path: string) => {
     const fullUrl = `${window.location.origin}${path}`;
     navigator.clipboard.writeText(fullUrl);
@@ -287,7 +300,7 @@ export default function DashboardClient({
 
   const handleCopyMlsDripEmail = (lead: any) => {
     const inboundDomain =
-      process.env.NEXT_PUBLIC_INBOUND_DRIP_DOMAIN || "inbound.closeflow.app";
+      process.env.NEXT_PUBLIC_INBOUND_DRIP_DOMAIN || "inbound.operreach.com";
     const uniqueMlsEmail = `drip+${lead.id}@${inboundDomain}`;
 
     navigator.clipboard.writeText(uniqueMlsEmail);
@@ -317,7 +330,6 @@ export default function DashboardClient({
     setIsConciergeOpen(true);
   };
 
-  // Create new lead in Supabase
   const handleAddLead = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newLead.full_name.trim()) return;
@@ -362,7 +374,6 @@ export default function DashboardClient({
     }
   };
 
-  // Move lead between Kanban stages + trigger ClearClose AI Offer modal on "Fav Offers" + fire drip workflows
   const handleStageChange = async (leadId: string, newStatus: string) => {
     const previousLeads = [...leads];
     const targetLead = leads.find((l) => l.id === leadId);
@@ -372,7 +383,7 @@ export default function DashboardClient({
     );
 
     if (newStatus === "Fav Offers" && targetLead) {
-      setClearCloseOfferLead({ ...targetLead, status: newStatus });
+      setOperDealOfferLead({ ...targetLead, status: newStatus });
     }
 
     const { error } = await supabase
@@ -397,15 +408,11 @@ export default function DashboardClient({
     }).catch((err) => console.error("Workflow trigger error:", err));
   };
 
-  // Delete lead from Kanban & Supabase
   const handleDeleteLead = async (leadId: string) => {
     const previousLeads = [...leads];
     setLeads((prev) => prev.filter((l) => l.id !== leadId));
 
-    const { error } = await supabase
-      .from("leads")
-      .delete()
-      .eq("id", leadId);
+    const { error } = await supabase.from("leads").delete().eq("id", leadId);
 
     if (error) {
       console.error("Failed to delete lead:", error.message);
@@ -413,7 +420,6 @@ export default function DashboardClient({
     }
   };
 
-  // Toggle Workflow Active / Paused status
   const handleToggleWorkflow = async (workflowId: string, currentStatus: string) => {
     const nextStatus = currentStatus === "Active" ? "Paused" : "Active";
     const previousWorkflows = [...workflows];
@@ -433,7 +439,41 @@ export default function DashboardClient({
     }
   };
 
-  // Create new Workflow
+  const handleRunWorkflow = async (wf: any) => {
+    setRunningWorkflowId(wf.id);
+    setWorkflowToast("");
+    try {
+      const res = await fetch("/api/workflows/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          workflowId: wf.id,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setWorkflowToast(`Error: ${data.error || "Could not run workflow"}`);
+        return;
+      }
+      if (data.triggered > 0) {
+        setWorkflows((prev) =>
+          prev.map((item) =>
+            item.id === wf.id
+              ? { ...item, triggers_count: Number(item.triggers_count || 0) + 1 }
+              : item
+          )
+        );
+        setWorkflowToast(`Triggered "${wf.title}"!`);
+      } else {
+        setWorkflowToast(`No steps fired for "${wf.title}".`);
+      }
+      setTimeout(() => setWorkflowToast(""), 3500);
+    } finally {
+      setRunningWorkflowId(null);
+    }
+  };
+
   const handleAddWorkflow = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newWorkflow.title.trim()) return;
@@ -452,6 +492,15 @@ export default function DashboardClient({
           trigger_stage: newWorkflow.trigger_stage,
           triggers_count: 0,
           subtext: newWorkflow.subtext.trim() || `On "${newWorkflow.trigger_stage}"`,
+          steps: [
+            {
+              day: 0,
+              channel: "SMS",
+              delay_label: "Instant (0m)",
+              message:
+                "Hi {{first_name}}, thanks for connecting with {{workspace_name}}! How can we help with your property search?",
+            },
+          ],
         },
       ])
       .select()
@@ -477,7 +526,6 @@ export default function DashboardClient({
     }
   };
 
-  // Create new Listing
   const handleAddListing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newListing.address.trim()) return;
@@ -529,7 +577,6 @@ export default function DashboardClient({
     }
   };
 
-  // Update Listing Status
   const handleListingStatusChange = async (listingId: string, nextStatus: string) => {
     const previousListings = [...listings];
     const nextTag =
@@ -556,7 +603,6 @@ export default function DashboardClient({
     }
   };
 
-  // Delete Listing from Supabase
   const handleDeleteListing = async (listingId: string) => {
     const previousListings = [...listings];
     const updatedListings = listings.filter((item) => item.id !== listingId);
@@ -566,10 +612,7 @@ export default function DashboardClient({
       setSelectedListingId(updatedListings[0]?.id || null);
     }
 
-    const { error } = await supabase
-      .from("listings")
-      .delete()
-      .eq("id", listingId);
+    const { error } = await supabase.from("listings").delete().eq("id", listingId);
 
     if (error) {
       console.error("Failed to delete listing:", error.message);
@@ -584,20 +627,6 @@ export default function DashboardClient({
       l.tag?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  // Unread Alerts filtered by persisted clear timestamp (synced to 20 items to match AppShell)
-  const unreadAlerts = [...leads]
-    .filter((l) => {
-      if (!lastSeenAlertTime) return true;
-      const itemTime = new Date(l.last_contacted_at || l.created_at || 0).getTime();
-      return itemTime > new Date(lastSeenAlertTime).getTime();
-    })
-    .sort(
-      (a, b) =>
-        new Date(b.last_contacted_at || b.created_at || 0).getTime() -
-        new Date(a.last_contacted_at || a.created_at || 0).getTime()
-    )
-    .slice(0, 20);
-
   // Live Metric Calculations
   const activeLeadsCount = leads.filter((l) => l.status !== "Closed Deals").length;
   const newListingsCount = listings.filter((item) => item.status !== "Sold").length;
@@ -607,6 +636,16 @@ export default function DashboardClient({
     (sum, deal) => sum + Number(deal.estimated_value || 0),
     0
   );
+
+  // Live Pipeline & Quota Percentages
+  const progressedLeadsCount = leads.filter(
+    (l) => l.status && l.status !== "New Leads"
+  ).length;
+  const pipelinePct =
+    leads.length > 0 ? Math.min(100, Math.round((progressedLeadsCount / leads.length) * 100)) : 0;
+
+  const quotaPct =
+    monthlyQuota > 0 ? Math.min(100, Math.round((totalRevenue / monthlyQuota) * 100)) : 0;
 
   const formattedRevenue =
     totalRevenue >= 1_000_000
@@ -631,412 +670,344 @@ export default function DashboardClient({
   };
 
   return (
-    <div className="flex h-screen bg-[#111315] text-white font-sans overflow-hidden">
-      {/* Sidebar */}
-      <aside className="w-64 bg-[#111315] border-r border-gray-800 flex flex-col shrink-0">
-        <div className="p-6 flex items-center gap-3">
-          <div className="w-8 h-8 bg-green-600 rounded-full flex items-center justify-center text-white font-bold">
-            C
-          </div>
-          <span className="text-xl font-semibold tracking-wide">CloseFlow</span>
+    <AppShell
+      userEmail={userEmail}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      searchPlaceholder="Search leads by name or tag..."
+      headerActions={
+        <button
+          type="button"
+          onClick={() => {
+            setActiveConciergeLead(null);
+            setIsConciergeOpen(true);
+          }}
+          className="bg-green-600/15 hover:bg-green-600/25 text-green-400 border border-green-500/30 px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+        >
+          <span className="w-2 h-2 rounded-full bg-green-600 animate-pulse" />
+          AI Concierge
+        </button>
+      }
+    >
+      <div className="pb-8">
+        <h1 className="text-2xl font-semibold mb-1 capitalize">
+          Dashboard: Welcome back, {displayName}!
+        </h1>
+        <div className="flex items-center gap-3 mb-8">
+          <p className="text-gray-400 text-sm">
+            {today ? `${today} | ` : ""}👋 Live Workspace Overview
+          </p>
+          <span className="bg-green-500/15 border border-green-500/30 text-green-400 text-[11px] px-2.5 py-0.5 rounded-full">
+            Live Team Sync
+          </span>
         </div>
 
-        <nav className="flex-1 px-4 space-y-2 mt-4 overflow-y-auto">
-          <NavItem href="/dashboard" icon={<LayoutDashboard size={20} />} label="Dashboard" active />
-          <NavItem href="/leads" icon={<Users size={20} />} label="Leads" />
-          <NavItem href="/listings" icon={<Building size={20} />} label="Listings" />
-          <NavItem href="/deals" icon={<DollarSign size={20} />} label="Deals" />
-          <NavItem href="/contacts" icon={<Contact size={20} />} label="Contacts" />
-          <NavItem href="/tasks" icon={<CheckSquare size={20} />} label="Tasks" />
-          <NavItem href="/workflows" icon={<Workflow size={20} />} label="Workflows" />
-          <NavItem href="/reports" icon={<BarChartIcon size={20} />} label="Reports" />
-          <NavItem href="/settings" icon={<Settings size={20} />} label="Settings" />
-        </nav>
+        {/* Top Row: Metrics & Kanban */}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-6 items-start">
+          {/* Key Metrics Overview Card */}
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col">
+            <div className="flex justify-between items-center mb-6">
+              <h2 className="text-lg font-medium text-gray-200">Key Metrics Overview</h2>
+              <MoreHorizontal size={20} className="text-gray-500 cursor-pointer hover:text-white" />
+            </div>
 
-        <div className="p-4 border-t border-gray-800">
-          <button
-            onClick={handleSignOut}
-            className="flex items-center gap-3 px-4 py-2.5 w-full rounded-lg text-gray-400 hover:text-white hover:bg-gray-800/50 transition-colors text-sm cursor-pointer"
-          >
-            <LogOut size={18} />
-            <span>Sign Out</span>
-          </button>
-        </div>
-      </aside>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+              <Metric label="Active Leads" value={activeLeadsCount.toString()} trend="Live DB" />
+              <Metric label="Active Listings" value={newListingsCount.toString()} trend="Live DB" />
+              <Metric label="Deals Closed" value={dealsClosedCount.toString()} trend="Live DB" />
+              <Metric label="Total Revenue" value={formattedRevenue} trend="Live DB" />
+            </div>
 
-      {/* Main Content Area */}
-      <main className="flex-1 flex flex-col bg-[#1A1D1F] overflow-hidden">
-        {/* Top Header */}
-        <header className="h-20 border-b border-gray-800 flex items-center justify-between px-8 shrink-0">
-          <div className="flex items-center bg-[#111315] rounded-md px-4 py-2 border border-gray-800 w-96">
-            <Search size={18} className="text-gray-400 mr-3" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search leads by name or tag..."
-              className="bg-transparent border-none outline-none text-sm w-full text-white placeholder-gray-500"
-            />
-          </div>
-          <div className="flex items-center gap-5">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveConciergeLead(null);
-                setIsConciergeOpen(true);
-              }}
-              className="bg-green-600/15 hover:bg-green-600/25 text-green-400 border border-green-500/30 px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
-            >
-              <span className="w-2 h-2 rounded-full bg-green-600 animate-pulse" />
-              AI Concierge
-            </button>
-
-            {/* Interactive Persistent Alert Bell */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setIsAlertsOpen((prev) => !prev)}
-                className="relative p-1.5 rounded-lg hover:bg-gray-800 transition-colors cursor-pointer"
-                aria-label="Workspace Alerts"
-              >
-                <Bell size={20} className="text-gray-300 hover:text-white" />
-                {unreadAlerts.length > 0 && (
-                  <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] font-bold min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center">
-                    {unreadAlerts.length}
-                  </span>
-                )}
-              </button>
-
-              {isAlertsOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-[#14171A] border border-gray-800 rounded-xl shadow-2xl z-50 overflow-hidden">
-                  <div className="px-4 py-3 border-b border-gray-800 flex items-center justify-between bg-[#1A1D1F]">
-                    <span className="text-xs font-semibold text-white">
-                      Live Lead & Concierge Alerts
-                    </span>
-                    {unreadAlerts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleClearAlerts}
-                        className="text-[11px] text-green-400 hover:underline cursor-pointer"
-                      >
-                        Clear all
-                      </button>
-                    )}
-                  </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-gray-800/80">
-                    {unreadAlerts.length === 0 ? (
-                      <div className="p-6 text-xs text-gray-500 text-center">
-                        All caught up! No new alerts.
+            <div className="grid grid-cols-3 gap-4 items-end pt-2">
+              {/* Bar Chart */}
+              <div className="col-span-1 flex flex-col justify-end h-32">
+                <div className="flex items-end justify-between gap-1.5 h-24 px-1">
+                  {barChartData.map((d) => {
+                    const heightPct = Math.round((d["Active Leads"] / 300) * 100);
+                    return (
+                      <div key={d.name} className="flex-1 flex flex-col items-center gap-1 h-full justify-end">
+                        <div
+                          style={{ height: `${heightPct}%` }}
+                          className="w-full bg-green-600 rounded-t transition-all"
+                          title={`${d.name}: ${d["Active Leads"]} leads`}
+                        />
                       </div>
-                    ) : (
-                      unreadAlerts.map((item) => {
-                        const score = Number(
-                          item.qualification_score ?? item.intent_score ?? 0
-                        );
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => {
-                              setIsAlertsOpen(false);
-                              openConciergeForLead(item);
-                            }}
-                            className="w-full text-left px-4 py-3 hover:bg-[#1F2327] transition-colors flex flex-col gap-1 cursor-pointer"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-medium text-gray-100 truncate">
-                                {item.full_name || item.name}
-                              </span>
-                              <span
-                                className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
-                                  score >= 75
-                                    ? "bg-green-500/20 text-green-400"
-                                    : "bg-gray-800 text-gray-400"
-                                }`}
-                              >
-                                {score >= 75
-                                  ? `Qualified (${score}%)`
-                                  : item.status || "New"}
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-gray-400 truncate">
-                              {item.notes ||
-                                `Source: ${item.lead_source || item.source || "Direct"}`}
-                            </p>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
+                    );
+                  })}
                 </div>
-              )}
-            </div>
-
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 bg-green-600/20 border border-green-500/40 rounded-full flex items-center justify-center text-green-400 font-semibold uppercase">
-                {displayName.charAt(0)}
-              </div>
-              <div className="flex flex-col">
-                <span className="text-sm font-medium capitalize">{displayName}</span>
-                <span className="text-xs text-gray-400 capitalize">{userRole}</span>
-              </div>
-            </div>
-          </div>
-        </header>
-
-        {/* Dashboard Content */}
-        <div className="p-8 overflow-y-auto flex-1">
-          <h1 className="text-2xl font-semibold mb-1 capitalize">
-            Dashboard: Welcome back, {displayName}!
-          </h1>
-          <div className="flex items-center gap-3 mb-8">
-            <p className="text-gray-400 text-sm">
-              {today ? `${today} | ` : ""}👋 Live Workspace Overview
-            </p>
-            <span className="bg-green-500/15 border border-green-500/30 text-green-400 text-[11px] px-2.5 py-0.5 rounded-full">
-              Live Team Sync
-            </span>
-          </div>
-
-          {/* Top Row: Metrics & Kanban */}
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-6 items-start">
-            {/* Key Metrics Overview Card */}
-            <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col">
-              <div className="flex justify-between items-center mb-6">
-                <h2 className="text-lg font-medium text-gray-200">Key Metrics Overview</h2>
-                <MoreHorizontal size={20} className="text-gray-500 cursor-pointer hover:text-white" />
-              </div>
-
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-                <Metric label="Active Leads" value={activeLeadsCount.toString()} trend="Live DB" />
-                <Metric label="Active Listings" value={newListingsCount.toString()} trend="Live DB" />
-                <Metric label="Deals Closed" value={dealsClosedCount.toString()} trend="Live DB" />
-                <Metric label="Total Revenue" value={formattedRevenue} trend="Live DB" />
-              </div>
-
-              <div className="grid grid-cols-3 gap-4 items-end pt-2">
-                {/* Bar Chart */}
-                <div className="col-span-1 flex flex-col justify-end h-32">
-                  <div className="flex items-end justify-between gap-1.5 h-24 px-1">
-                    {barChartData.map((d) => {
-                      const heightPct = Math.round((d["Active Leads"] / 300) * 100);
-                      return (
-                        <div key={d.name} className="flex-1 flex flex-col items-center gap-1 h-full justify-end">
-                          <div
-                            style={{ height: `${heightPct}%` }}
-                            className="w-full bg-green-600 rounded-t transition-all"
-                            title={`${d.name}: ${d["Active Leads"]} leads`}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="flex justify-between text-[10px] text-gray-400 mt-1.5 px-1">
-                    {barChartData.map((d) => (
-                      <span key={d.name}>{d.name}</span>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Trend Area Chart */}
-                <div className="col-span-1 flex flex-col justify-end h-32">
-                  <svg viewBox="0 0 180 80" className="w-full h-24 overflow-visible">
-                    <defs>
-                      <linearGradient id="emeraldArea" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="var(--brand-color)" stopOpacity="0.45" />
-                        <stop offset="100%" stopColor="var(--brand-color)" stopOpacity="0.02" />
-                      </linearGradient>
-                    </defs>
-                    <polygon
-                      fill="url(#emeraldArea)"
-                      points="0,80 0,53 36,37 72,48 108,32 144,16 180,4 180,80"
-                    />
-                    <polyline
-                      fill="none"
-                      stroke="var(--brand-color)"
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      points="0,53 36,37 72,48 108,32 144,16 180,4"
-                    />
-                  </svg>
-                  <div className="flex justify-between text-[10px] text-gray-400 mt-1.5 px-1">
-                    {areaChartData.map((d) => (
-                      <span key={d.name}>{d.name}</span>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="col-span-1 flex justify-around items-center h-32">
-                  <MetricRing value={75} label="Pipeline" />
-                  <MetricRing value={45} label="Quota" />
-                </div>
-              </div>
-            </div>
-
-            {/* Lead Pipeline (Kanban) */}
-            <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col">
-              <div className="flex flex-wrap justify-between items-center gap-2 mb-6">
-                <h2 className="text-lg font-medium text-gray-200">Lead Pipeline (Kanban)</h2>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => copyPublicLink("valuation", `/valuation/${tenantId}`)}
-                    className="text-xs bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-100 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
-                  >
-                    {copiedLinkKey === "valuation"
-                      ? "✓ Valuation Link Copied!"
-                      : "Copy Property Valuation Link"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSocialListing({
-                        address: "Free Home & Property Valuation Report",
-                        tag: "Seller Valuation Funnel",
-                        description:
-                          "Curious what your home or investment property is worth in today's market? Get a custom market report and comparable sales breakdown.",
-                      })
-                    }
-                    className="inline-flex items-center gap-1 bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 text-xs font-medium px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <Share2 size={12} />
-                    <span>Autopost Valuation</span>
-                  </button>
-                  <button
-                    onClick={() => setIsAddModalOpen(true)}
-                    className="flex items-center gap-1.5 bg-green-600 hover:bg-green-500 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <Plus size={14} />
-                    <span>Add Lead</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex gap-4 overflow-x-auto overflow-y-auto max-h-[420px] pb-2 pr-1">
-                {PIPELINE_STAGES.map((stage) => {
-                  const stageLeads = filteredLeads.filter((l) => l.status === stage);
-                  return (
-                    <KanbanColumn
-                      key={stage}
-                      title={stage}
-                      leads={stageLeads}
-                      isDragOver={dragOverStage === stage}
-                      copiedLinkKey={copiedLinkKey}
-                      onDragStartLead={(leadId) => setDraggedLeadId(leadId)}
-                      onDragOverStage={() => setDragOverStage(stage)}
-                      onDragLeaveStage={() =>
-                        setDragOverStage((curr) => (curr === stage ? null : curr))
-                      }
-                      onDropLead={() => {
-                        if (draggedLeadId) {
-                          handleStageChange(draggedLeadId, stage);
-                        }
-                        setDraggedLeadId(null);
-                        setDragOverStage(null);
-                      }}
-                      onStageChange={handleStageChange}
-                      onDeleteLead={handleDeleteLead}
-                      onOpenConcierge={openConciergeForLead}
-                      onOpenClearCloseOffer={(lead) => setClearCloseOfferLead(lead)}
-                      onCopyMlsDrip={handleCopyMlsDripEmail}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Bottom Row: Workflows & Listings */}
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-            {/* Automated Workflows */}
-            <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800">
-              <div className="flex justify-between items-center mb-6">
-                <div>
-                  <h2 className="text-lg font-medium text-gray-200">Automated Workflows</h2>
-                  <p className="text-[11px] text-gray-500">
-                    Click status badge to toggle Active / Paused
-                  </p>
-                </div>
-                <button
-                  onClick={() => setIsWorkflowModalOpen(true)}
-                  className="flex items-center gap-1.5 bg-[#1A1D1F] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
-                >
-                  <Plus size={14} />
-                  <span>Workflow</span>
-                </button>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {workflows.map((wf) => (
-                  <WorkflowCard
-                    key={wf.id}
-                    title={wf.title}
-                    icon={getWorkflowIcon(wf.icon_name)}
-                    status={wf.status}
-                    triggers={wf.triggers_count.toString()}
-                    subtext={wf.subtext}
-                    data={wf.status === "Paused" ? sparkDataPaused : sparkDataActive}
-                    color={wf.status === "Paused" ? "slate" : "green"}
-                    onToggle={() => handleToggleWorkflow(wf.id, wf.status)}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {/* Recent Listings */}
-            <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col">
-              <div className="flex justify-between items-center mb-6">
-                <h2 className="text-lg font-medium text-gray-200">
-                  Recent Listings (Map & List)
-                </h2>
-                <button
-                  onClick={() => setIsListingModalOpen(true)}
-                  className="flex items-center gap-1.5 bg-green-600 hover:bg-green-500 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
-                >
-                  <Plus size={14} />
-                  <span>Add Listing</span>
-                </button>
-              </div>
-              <div className="flex gap-4 flex-1">
-                <div className="w-1/2 h-80 bg-[#1A1D1F] rounded-lg border border-gray-700 overflow-hidden relative">
-                  <ListingsMap
-                    listings={listings}
-                    selectedListingId={selectedListing?.id || null}
-                    onSelectListing={(id) => setSelectedListingId(id)}
-                  />
-                </div>
-                <div className="w-1/2 flex flex-col gap-3 justify-start max-h-80 overflow-y-auto pr-1">
-                  {listings.map((item, idx) => (
-                    <div key={item.id}>
-                      <ListingItem
-                        address={item.address}
-                        price={`$${Number(item.price).toLocaleString()}`}
-                        specs={`${item.beds}bd/${item.baths}ba`}
-                        status={item.status}
-                        tag={item.tag}
-                        isSelected={selectedListing?.id === item.id}
-                        isLinkCopied={copiedLinkKey === `listing_${item.id}`}
-                        onCopyLink={() =>
-                          copyPublicLink(`listing_${item.id}`, `/p/${item.id}`)
-                        }
-                        onAutopost={() => setSocialListing(item)}
-                        onSelect={() => setSelectedListingId(item.id)}
-                        onStatusChange={(nextStatus) =>
-                          handleListingStatusChange(item.id, nextStatus)
-                        }
-                        onDelete={() => handleDeleteListing(item.id)}
-                      />
-                      {idx < listings.length - 1 && (
-                        <div className="h-px bg-gray-800 my-2"></div>
-                      )}
-                    </div>
+                <div className="flex justify-between text-[10px] text-gray-400 mt-1.5 px-1">
+                  {barChartData.map((d) => (
+                    <span key={d.name}>{d.name}</span>
                   ))}
                 </div>
               </div>
+
+              {/* Trend Area Chart */}
+              <div className="col-span-1 flex flex-col justify-end h-32">
+                <svg viewBox="0 0 180 80" className="w-full h-24 overflow-visible">
+                  <defs>
+                    <linearGradient id="emeraldArea" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="var(--brand-color)" stopOpacity="0.45" />
+                      <stop offset="100%" stopColor="var(--brand-color)" stopOpacity="0.02" />
+                    </linearGradient>
+                  </defs>
+                  <polygon
+                    fill="url(#emeraldArea)"
+                    points="0,80 0,53 36,37 72,48 108,32 144,16 180,4 180,80"
+                  />
+                  <polyline
+                    fill="none"
+                    stroke="var(--brand-color)"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    points="0,53 36,37 72,48 108,32 144,16 180,4"
+                  />
+                </svg>
+                <div className="flex justify-between text-[10px] text-gray-400 mt-1.5 px-1">
+                  {areaChartData.map((d) => (
+                    <span key={d.name}>{d.name}</span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Live Pipeline & Editable Quota Rings */}
+              <div className="col-span-1 flex justify-around items-center h-32">
+                <MetricRing
+                  value={pipelinePct}
+                  label="Pipeline"
+                  title={`${progressedLeadsCount} of ${leads.length} leads progressed`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setIsEditingQuota(true)}
+                  className="cursor-pointer hover:opacity-85 transition"
+                  title={`Click to edit monthly quota ($${monthlyQuota.toLocaleString()})`}
+                >
+                  <MetricRing value={quotaPct} label="Quota ✎" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Lead Pipeline (Kanban) */}
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col">
+            <div className="flex flex-wrap justify-between items-center gap-2 mb-6">
+              <h2 className="text-lg font-medium text-gray-200">Lead Pipeline (Kanban)</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => copyPublicLink("valuation", `/valuation/${tenantId}`)}
+                  className="text-xs bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-100 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                >
+                  {copiedLinkKey === "valuation"
+                    ? "✓ Valuation Link Copied!"
+                    : "Copy Property Valuation Link"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSocialListing({
+                      address: "Free Home & Property Valuation Report",
+                      tag: "Seller Valuation Funnel",
+                      description:
+                        "Curious what your home or investment property is worth in today's market? Get a custom market report and comparable sales breakdown.",
+                    })
+                  }
+                  className="inline-flex items-center gap-1 bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 text-xs font-medium px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Share2 size={12} />
+                  <span>Autopost Valuation</span>
+                </button>
+                <button
+                  onClick={() => setIsAddModalOpen(true)}
+                  className="flex items-center gap-1.5 bg-green-600 hover:bg-green-500 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>Add Lead</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex gap-4 overflow-x-auto overflow-y-auto max-h-[420px] pb-2 pr-1">
+              {PIPELINE_STAGES.map((stage) => {
+                const stageLeads = filteredLeads.filter((l) => l.status === stage);
+                return (
+                  <KanbanColumn
+                    key={stage}
+                    title={stage}
+                    leads={stageLeads}
+                    isDragOver={dragOverStage === stage}
+                    copiedLinkKey={copiedLinkKey}
+                    onDragStartLead={(leadId) => setDraggedLeadId(leadId)}
+                    onDragOverStage={() => setDragOverStage(stage)}
+                    onDragLeaveStage={() =>
+                      setDragOverStage((curr) => (curr === stage ? null : curr))
+                    }
+                    onDropLead={() => {
+                      if (draggedLeadId) {
+                        handleStageChange(draggedLeadId, stage);
+                      }
+                      setDraggedLeadId(null);
+                      setDragOverStage(null);
+                    }}
+                    onStageChange={handleStageChange}
+                    onDeleteLead={handleDeleteLead}
+                    onOpenConcierge={openConciergeForLead}
+                    onOpenOperDealOffer={(lead) => setOperDealOfferLead(lead)}
+                    onCopyMlsDrip={handleCopyMlsDripEmail}
+                  />
+                );
+              })}
             </div>
           </div>
         </div>
-      </main>
+
+        {/* Bottom Row: Workflows & Listings */}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          {/* Automated Workflows */}
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800">
+            <div className="flex justify-between items-center mb-4">
+              <div>
+                <h2 className="text-lg font-medium text-gray-200">Automated Workflows</h2>
+                <p className="text-[11px] text-gray-500">
+                  Toggle Active / Paused or click Run to trigger immediately
+                </p>
+              </div>
+              <button
+                onClick={() => setIsWorkflowModalOpen(true)}
+                className="flex items-center gap-1.5 bg-[#1A1D1F] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+              >
+                <Plus size={14} />
+                <span>Workflow</span>
+              </button>
+            </div>
+
+            {workflowToast && (
+              <div className="mb-4 text-xs bg-green-500/15 border border-green-500/30 text-green-400 px-3 py-2 rounded-lg">
+                {workflowToast}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {workflows.map((wf) => (
+                <WorkflowCard
+                  key={wf.id}
+                  title={wf.title}
+                  icon={getWorkflowIcon(wf.icon_name)}
+                  status={wf.status}
+                  triggers={String(wf.triggers_count || 0)}
+                  subtext={wf.subtext || `On "${wf.trigger_stage || "New Leads"}"`}
+                  data={wf.status === "Paused" ? sparkDataPaused : sparkDataActive}
+                  color={wf.status === "Paused" ? "slate" : "green"}
+                  isRunning={runningWorkflowId === wf.id}
+                  onToggle={() => handleToggleWorkflow(wf.id, wf.status)}
+                  onRun={() => handleRunWorkflow(wf)}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Recent Listings */}
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col">
+            <div className="flex justify-between items-center mb-6">
+              <h2 className="text-lg font-medium text-gray-200">
+                Recent Listings (Map &amp; List)
+              </h2>
+              <button
+                onClick={() => setIsListingModalOpen(true)}
+                className="flex items-center gap-1.5 bg-green-600 hover:bg-green-500 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+              >
+                <Plus size={14} />
+                <span>Add Listing</span>
+              </button>
+            </div>
+            <div className="flex gap-4 flex-1">
+              <div className="w-1/2 h-80 bg-[#1A1D1F] rounded-lg border border-gray-700 overflow-hidden relative">
+                <ListingsMap
+                  listings={listings}
+                  selectedListingId={selectedListing?.id || null}
+                  onSelectListing={(id) => setSelectedListingId(id)}
+                />
+              </div>
+              <div className="w-1/2 flex flex-col gap-3 justify-start max-h-80 overflow-y-auto pr-1">
+                {listings.map((item, idx) => (
+                  <div key={item.id}>
+                    <ListingItem
+                      address={item.address}
+                      price={`$${Number(item.price).toLocaleString()}`}
+                      specs={`${item.beds}bd/${item.baths}ba`}
+                      status={item.status}
+                      tag={item.tag}
+                      isSelected={selectedListing?.id === item.id}
+                      isLinkCopied={copiedLinkKey === `listing_${item.id}`}
+                      onCopyLink={() =>
+                        copyPublicLink(`listing_${item.id}`, `/p/${item.id}`)
+                      }
+                      onAutopost={() => setSocialListing(item)}
+                      onSelect={() => setSelectedListingId(item.id)}
+                      onStatusChange={(nextStatus) =>
+                        handleListingStatusChange(item.id, nextStatus)
+                      }
+                      onDelete={() => handleDeleteListing(item.id)}
+                    />
+                    {idx < listings.length - 1 && (
+                      <div className="h-px bg-gray-800 my-2"></div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Edit Monthly Quota Modal */}
+      {isEditingQuota && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-sm p-6 shadow-2xl">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-base font-semibold text-white">Set Monthly Revenue Quota</h3>
+              <button
+                onClick={() => setIsEditingQuota(false)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveQuota} className="space-y-4">
+              <div>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Target Closed Volume ($)
+                </label>
+                <input
+                  type="number"
+                  min={1000}
+                  step={5000}
+                  value={quotaInput}
+                  onChange={(e) => setQuotaInput(e.target.value)}
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingQuota(false)}
+                  className="px-3 py-1.5 text-xs text-gray-400 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="bg-green-600 hover:bg-green-500 text-white text-xs font-semibold px-4 py-1.5 rounded-lg cursor-pointer"
+                >
+                  Save Quota
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* MLS Drip CC Email Copied Toast */}
       {mlsDripToast && (
@@ -1087,17 +1058,17 @@ export default function DashboardClient({
         </div>
       )}
 
-      {/* ClearClose AI Offer Handoff Modal */}
-      {clearCloseOfferLead && (
+      {/* OperDeal Offer Handoff Modal */}
+      {operDealOfferLead && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-[#24282B] border border-gray-700 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-green-600/20 border border-green-500/40 text-green-400">
-                ClearClose AI • Contract & Offer Engine
+                OperDeal • Contract &amp; Offer Engine
               </span>
               <button
                 type="button"
-                onClick={() => setClearCloseOfferLead(null)}
+                onClick={() => setOperDealOfferLead(null)}
                 className="text-gray-400 hover:text-white cursor-pointer"
               >
                 <X size={18} />
@@ -1107,10 +1078,10 @@ export default function DashboardClient({
             <div>
               <h3 className="text-lg font-semibold text-white">
                 Ready to Write an Offer for{" "}
-                {clearCloseOfferLead.full_name || clearCloseOfferLead.name}?
+                {operDealOfferLead.full_name || operDealOfferLead.name}?
               </h3>
               <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
-                Send this qualified lead directly into <strong>ClearClose AI</strong> to
+                Send this qualified lead directly into <strong>OperDeal</strong> to
                 auto-draft state-specific purchase contracts, contingencies, and e-signature
                 packets in seconds.
               </p>
@@ -1120,20 +1091,20 @@ export default function DashboardClient({
               <div className="flex justify-between">
                 <span className="text-gray-400">Buyer / Client:</span>
                 <span className="font-semibold text-white">
-                  {clearCloseOfferLead.full_name || clearCloseOfferLead.name}
+                  {operDealOfferLead.full_name || operDealOfferLead.name}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-gray-400">Target Offer Value:</span>
                 <span className="font-semibold text-white">
-                  ${Number(clearCloseOfferLead.estimated_value || 0).toLocaleString()}
+                  ${Number(operDealOfferLead.estimated_value || 0).toLocaleString()}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-gray-400">AI Qualification Score:</span>
                 <span className="font-semibold text-white">
-                  {clearCloseOfferLead.qualification_score ??
-                    clearCloseOfferLead.intent_score ??
+                  {operDealOfferLead.qualification_score ??
+                    operDealOfferLead.intent_score ??
                     25}
                   %
                 </span>
@@ -1142,25 +1113,25 @@ export default function DashboardClient({
 
             <div className="flex flex-col gap-2 pt-1">
               <a
-                href={`https://clearclose.ai/write-offer?lead_name=${encodeURIComponent(
-                  clearCloseOfferLead.full_name || clearCloseOfferLead.name || ""
+                href={`${OPERDEAL_URL}/write-offer?lead_name=${encodeURIComponent(
+                  operDealOfferLead.full_name || operDealOfferLead.name || ""
                 )}&email=${encodeURIComponent(
-                  clearCloseOfferLead.email || ""
+                  operDealOfferLead.email || ""
                 )}&price=${encodeURIComponent(
-                  String(clearCloseOfferLead.estimated_value || 0)
-                )}&source=closeflow`}
+                  String(operDealOfferLead.estimated_value || 0)
+                )}&source=operreach`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full bg-green-600 hover:bg-green-500 text-white text-xs font-semibold py-2.5 px-4 rounded-xl text-center transition-colors"
               >
-                Launch Write Offer Tool in ClearClose AI →
+                Launch Write Offer Tool in OperDeal →
               </a>
               <button
                 type="button"
-                onClick={() => setClearCloseOfferLead(null)}
+                onClick={() => setOperDealOfferLead(null)}
                 className="w-full text-xs text-gray-400 hover:text-white py-1.5 cursor-pointer"
               >
-                Keep in CloseFlow Pipeline
+                Keep in OperReach Pipeline
               </button>
             </div>
           </div>
@@ -1578,37 +1549,11 @@ export default function DashboardClient({
           </div>
         </div>
       )}
-    </div>
+    </AppShell>
   );
 }
 
 // Reusable Components
-function NavItem({
-  href = "#",
-  icon,
-  label,
-  active = false,
-}: {
-  href?: string;
-  icon: React.ReactNode;
-  label: string;
-  active?: boolean;
-}) {
-  return (
-    <Link
-      href={href}
-      className={`flex items-center gap-4 px-4 py-3 rounded-lg transition-colors ${
-        active
-          ? "bg-green-500/15 text-green-400 border border-green-500/30"
-          : "text-gray-400 hover:text-white hover:bg-gray-800/50"
-      }`}
-    >
-      {icon}
-      <span className="text-sm font-medium">{label}</span>
-    </Link>
-  );
-}
-
 function Metric({ label, value, trend }: { label: string; value: string; trend: string }) {
   return (
     <div className="flex flex-col">
@@ -1631,7 +1576,7 @@ function KanbanColumn({
   onStageChange,
   onDeleteLead,
   onOpenConcierge,
-  onOpenClearCloseOffer,
+  onOpenOperDealOffer,
   onCopyMlsDrip,
 }: {
   title: string;
@@ -1645,7 +1590,7 @@ function KanbanColumn({
   onStageChange: (leadId: string, newStatus: string) => void;
   onDeleteLead: (leadId: string) => void;
   onOpenConcierge: (lead: any) => void;
-  onOpenClearCloseOffer: (lead: any) => void;
+  onOpenOperDealOffer: (lead: any) => void;
   onCopyMlsDrip: (lead: any) => void;
 }) {
   return (
@@ -1739,10 +1684,10 @@ function KanbanColumn({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onOpenClearCloseOffer(lead)}
+                  onClick={() => onOpenOperDealOffer(lead)}
                   className="w-full bg-[#111315] hover:bg-gray-800 text-gray-100 border border-gray-700 text-[11px] py-1 px-2.5 rounded transition-colors cursor-pointer font-medium text-center"
                 >
-                  Write Offer • ClearClose AI →
+                  Write Offer • OperDeal →
                 </button>
                 <select
                   value={lead.status}
@@ -1765,13 +1710,21 @@ function KanbanColumn({
   );
 }
 
-function MetricRing({ value, label }: { value: number; label: string }) {
+function MetricRing({
+  value,
+  label,
+  title,
+}: {
+  value: number;
+  label: string;
+  title?: string;
+}) {
   const radius = 26;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (value / 100) * circumference;
 
   return (
-    <div className="flex flex-col items-center gap-1">
+    <div className="flex flex-col items-center gap-1" title={title}>
       <div className="relative w-16 h-16 flex items-center justify-center">
         <svg className="w-16 h-16 -rotate-90" viewBox="0 0 64 64">
           <circle
@@ -1811,7 +1764,9 @@ function WorkflowCard({
   subtext,
   data,
   color = "green",
+  isRunning = false,
   onToggle,
+  onRun,
 }: {
   title: string;
   icon: React.ReactNode;
@@ -1820,26 +1775,42 @@ function WorkflowCard({
   subtext: string;
   data: any[];
   color?: string;
+  isRunning?: boolean;
   onToggle: () => void;
+  onRun: () => void;
 }) {
   const isPaused = status === "Paused";
   return (
     <div className="bg-[#1A1D1F] p-4 rounded-lg border border-gray-800 flex flex-col">
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex items-center gap-2 text-sm font-medium text-gray-300">
-          <span className="text-gray-500">{icon}</span> {title}
+      <div className="flex items-center justify-between gap-2 mb-4">
+        <div className="flex items-center gap-2 text-sm font-medium text-gray-300 truncate">
+          <span className="text-gray-500 shrink-0">{icon}</span>
+          <span className="truncate">{title}</span>
         </div>
-        <button
-          onClick={onToggle}
-          title="Click to toggle Active / Paused"
-          className={`text-[10px] px-2.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
-            isPaused
-              ? "bg-gray-800 hover:bg-gray-700 text-gray-400"
-              : "bg-green-500/20 hover:bg-green-500/30 text-gray-100 border border-green-500/30"
-          }`}
-        >
-          {status}
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onRun}
+            disabled={isRunning}
+            title="Run Step 1 now"
+            className="text-[10px] px-2 py-0.5 rounded bg-[#111315] hover:bg-gray-800 border border-gray-700 text-green-400 font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            <Play size={9} />
+            <span>{isRunning ? "..." : "Run"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggle}
+            title="Click to toggle Active / Paused"
+            className={`text-[10px] px-2.5 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+              isPaused
+                ? "bg-gray-800 hover:bg-gray-700 text-gray-400"
+                : "bg-green-500/20 hover:bg-green-500/30 text-gray-100 border border-green-500/30"
+            }`}
+          >
+            {status}
+          </button>
+        </div>
       </div>
       <div className="flex items-end justify-between">
         <div>

@@ -28,7 +28,7 @@ export async function POST(request: Request) {
       .eq("id", tenantId)
       .single();
 
-    const workspaceName = tenant?.name || "CloseFlow Real Estate";
+    const workspaceName = tenant?.name || "OperReach Real Estate";
 
     let lead: any = null;
     if (leadId) {
@@ -41,16 +41,18 @@ export async function POST(request: Request) {
     }
 
     let wfQuery = supabase
-      .from("workflows")
-      .select("*")
-      .eq("tenant_id", tenantId)
-      .eq("status", "Active");
+  .from("workflows")
+  .select("*")
+  .eq("tenant_id", tenantId);
 
-    if (workflowId) {
-      wfQuery = wfQuery.eq("id", workflowId);
-    } else if (stage) {
-      wfQuery = wfQuery.eq("trigger_stage", stage);
-    }
+if (workflowId) {
+  wfQuery = wfQuery.eq("id", workflowId);
+} else {
+  wfQuery = wfQuery.eq("status", "Active");
+  if (stage) {
+    wfQuery = wfQuery.eq("trigger_stage", stage);
+  }
+}
 
     const { data: matchingWorkflows } = await wfQuery;
 
@@ -124,6 +126,8 @@ export async function POST(request: Request) {
           }
         );
         deliveryStatus = twilioRes.ok ? "sent_sms" : "sms_failed";
+        const fromPhone =
+  tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
       } else if (stepOne.channel === "Email" && cleanEmail && process.env.RESEND_API_KEY) {
         const resendRes = await fetch("https://api.resend.com/emails", {
           method: "POST",
