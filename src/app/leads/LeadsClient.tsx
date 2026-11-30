@@ -15,6 +15,8 @@ import {
   Lock,
   Sparkles,
   Send,
+  CalendarCheck,
+  FileCheck2,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
