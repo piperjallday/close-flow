@@ -24,11 +24,13 @@ export async function POST(request: Request) {
 
     const { data: tenant } = await supabase
       .from("tenants")
-      .select("id, name, twilio_phone_number")
+      .select("id, name, twilio_phone_number, booking_url")
       .eq("id", tenantId)
       .single();
 
     const workspaceName = tenant?.name || "OperReach Real Estate";
+    const fromPhone =
+      tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
 
     let lead: any = null;
     if (leadId) {
@@ -41,33 +43,34 @@ export async function POST(request: Request) {
     }
 
     let wfQuery = supabase
-  .from("workflows")
-  .select("*")
-  .eq("tenant_id", tenantId);
+      .from("workflows")
+      .select("*")
+      .eq("tenant_id", tenantId);
 
-if (workflowId) {
-  wfQuery = wfQuery.eq("id", workflowId);
-} else {
-  wfQuery = wfQuery.eq("status", "Active");
-  if (stage) {
-    wfQuery = wfQuery.eq("trigger_stage", stage);
-  }
-}
+    if (workflowId) {
+      wfQuery = wfQuery.eq("id", workflowId);
+    } else {
+      wfQuery = wfQuery.eq("status", "Active");
+      if (stage) {
+        wfQuery = wfQuery.eq("trigger_stage", stage);
+      }
+    }
 
     const { data: matchingWorkflows } = await wfQuery;
 
     if (!matchingWorkflows || matchingWorkflows.length === 0) {
-      return NextResponse.json({ triggered: 0, logs: [] });
+      return NextResponse.json({ triggered: 0, enrolled: 0, logs: [] });
     }
 
     const firstName = (lead?.full_name || lead?.name || "there").split(" ")[0];
     const cleanPhone = String(lead?.phone || "").trim();
     const cleanEmail = String(lead?.email || "").trim();
     const createdLogs: any[] = [];
+    let enrolledCount = 0;
 
     for (const wf of matchingWorkflows) {
       // Idempotency guard: prevent duplicate fire on same lead+workflow within 10 minutes
-      if (lead?.id) {
+      if (lead?.id && !workflowId) {
         const tenMinsAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
         const { data: recentDup } = await supabase
           .from("workflow_logs")
@@ -97,14 +100,15 @@ if (workflowId) {
       const stepOne = steps[0];
       const renderedMessage = stepOne.message
         .replace(/\{\{first_name\}\}/gi, firstName)
-        .replace(/\{\{workspace_name\}\}/gi, workspaceName);
+        .replace(/\{\{workspace_name\}\}/gi, workspaceName)
+        .replace(/\{\{booking_url\}\}/gi, tenant?.booking_url || "");
 
       let deliveryStatus = "simulated_sent";
 
       if (
         stepOne.channel === "SMS" &&
         cleanPhone &&
-        tenant?.twilio_phone_number &&
+        fromPhone &&
         process.env.TWILIO_ACCOUNT_SID &&
         process.env.TWILIO_AUTH_TOKEN
       ) {
@@ -120,14 +124,22 @@ if (workflowId) {
             },
             body: new URLSearchParams({
               To: cleanPhone,
-              From: tenant.twilio_phone_number,
+              From: fromPhone,
               Body: renderedMessage,
             }),
           }
         );
         deliveryStatus = twilioRes.ok ? "sent_sms" : "sms_failed";
-        const fromPhone =
-  tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
+
+        if (twilioRes.ok && lead?.id) {
+          await supabase.from("lead_messages").insert([
+            {
+              lead_id: lead.id,
+              direction: "OUTBOUND",
+              body: `[Workflow: ${wf.title}] ${renderedMessage}`,
+            },
+          ]);
+        }
       } else if (stepOne.channel === "Email" && cleanEmail && process.env.RESEND_API_KEY) {
         const resendRes = await fetch("https://api.resend.com/emails", {
           method: "POST",
@@ -138,7 +150,7 @@ if (workflowId) {
           body: JSON.stringify({
             from:
               process.env.RESEND_FROM_EMAIL ||
-              `${workspaceName} <onboarding@resend.dev>`,
+              `${workspaceName} <concierge@operreach.com>`,
             to: [cleanEmail],
             subject: `${wf.title} — ${workspaceName}`,
             html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.6;">
@@ -175,10 +187,44 @@ if (workflowId) {
         .from("workflows")
         .update({ triggers_count: Number(wf.triggers_count || 0) + 1 })
         .eq("id", wf.id);
+
+      // Enroll lead for Step 2+ if this is a multi-step sequence
+      if (lead?.id && steps.length > 1) {
+        const stepTwo = steps[1];
+        const delayDays = Math.max(1, Number(stepTwo.day || 1) - Number(stepOne.day || 0));
+        const nextRunAt = new Date(Date.now() + delayDays * 24 * 60 * 60 * 1000).toISOString();
+
+        try {
+          await supabase
+            .from("workflow_enrollments")
+            .update({ status: "superseded" })
+            .eq("workflow_id", wf.id)
+            .eq("lead_id", lead.id)
+            .eq("status", "active");
+
+          const { error: enrollErr } = await supabase
+            .from("workflow_enrollments")
+            .insert([
+              {
+                tenant_id: tenantId,
+                workflow_id: wf.id,
+                lead_id: lead.id,
+                current_step_index: 1,
+                status: "active",
+                next_run_at: nextRunAt,
+              },
+            ]);
+
+          if (!enrollErr) enrolledCount++;
+        } catch {
+          // Safe fallback if workflow_enrollments table isn't created yet
+        }
+      }
     }
 
     return NextResponse.json({
       triggered: createdLogs.length,
+      enrolled: enrolledCount,
       logs: createdLogs,
     });
   } catch (err: unknown) {

@@ -255,7 +255,152 @@ export async function GET(request: Request) {
           .eq("id", lead.id);
       }
     }
+// ==========================================================
+    // C) MULTI-STEP WORKFLOW ENROLLMENTS (Step 2, Step 3, ...)
+    // ==========================================================
+    let workflowStepsSent = 0;
+    try {
+      const { data: dueEnrollments } = await supabase
+        .from("workflow_enrollments")
+        .select("*")
+        .eq("status", "active")
+        .lte("next_run_at", nowIso)
+        .limit(100);
 
+      for (const enrollment of dueEnrollments || []) {
+        const [{ data: wf }, { data: lead }] = await Promise.all([
+          supabase.from("workflows").select("*").eq("id", enrollment.workflow_id).single(),
+          supabase.from("leads").select("*").eq("id", enrollment.lead_id).single(),
+        ]);
+
+        if (!wf || wf.status !== "Active" || !lead || lead.sms_opted_out) {
+          await supabase
+            .from("workflow_enrollments")
+            .update({ status: "stopped", updated_at: nowIso })
+            .eq("id", enrollment.id);
+          continue;
+        }
+
+        // Auto-stop if lead replied since enrollment
+        const { count: repliesSinceEnroll } = await supabase
+          .from("lead_messages")
+          .select("id", { count: "exact", head: true })
+          .eq("lead_id", lead.id)
+          .eq("direction", "INBOUND")
+          .gte("created_at", enrollment.enrolled_at);
+
+        if ((repliesSinceEnroll || 0) > 0) {
+          await supabase
+            .from("workflow_enrollments")
+            .update({ status: "replied_stopped", updated_at: nowIso })
+            .eq("id", enrollment.id);
+          continue;
+        }
+
+        const steps = Array.isArray(wf.steps) ? wf.steps : [];
+        const stepIdx = Number(enrollment.current_step_index || 1);
+        const step = steps[stepIdx];
+
+        if (!step) {
+          await supabase
+            .from("workflow_enrollments")
+            .update({ status: "completed", updated_at: nowIso })
+            .eq("id", enrollment.id);
+          continue;
+        }
+
+        const tenant = tenantMap.get(enrollment.tenant_id) || fallbackTenant;
+        const workspaceName = tenant?.name || "OperReach Real Estate";
+        const fromPhone =
+          tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
+        const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
+        const rendered = String(step.message || "")
+          .replace(/\{\{first_name\}\}/gi, firstName)
+          .replace(/\{\{workspace_name\}\}/gi, workspaceName)
+          .replace(/\{\{booking_url\}\}/gi, tenant?.booking_url || "");
+
+        let statusLabel = "simulated_sent";
+        if (
+          step.channel === "SMS" &&
+          canSendSmsNow &&
+          lead.phone &&
+          fromPhone &&
+          process.env.TWILIO_ACCOUNT_SID &&
+          process.env.TWILIO_AUTH_TOKEN
+        ) {
+          const sid = process.env.TWILIO_ACCOUNT_SID;
+          const token = process.env.TWILIO_AUTH_TOKEN;
+          const smsRes = await fetch(
+            `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
+                "Content-Type": "application/x-www-form-urlencoded",
+              },
+              body: new URLSearchParams({
+                To: String(lead.phone).trim(),
+                From: fromPhone,
+                Body: `${rendered} (Reply STOP to opt out)`,
+              }),
+            }
+          ).catch(() => null);
+          statusLabel = smsRes?.ok ? "sent_sms" : "sms_failed";
+        } else if (step.channel === "Email" && lead.email && process.env.RESEND_API_KEY) {
+          const emailRes = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              from:
+                process.env.RESEND_FROM_EMAIL ||
+                `${workspaceName} <concierge@operreach.com>`,
+              to: [String(lead.email).trim()],
+              subject: `${wf.title} — ${workspaceName}`,
+              html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.6;"><p>${rendered}</p><p style="font-size:12px;color:#6b7280;margin-top:20px;">— ${workspaceName}</p></div>`,
+            }),
+          }).catch(() => null);
+          statusLabel = emailRes?.ok ? "sent_email" : "email_failed";
+        }
+
+        await supabase.from("workflow_logs").insert([
+          {
+            tenant_id: enrollment.tenant_id,
+            workflow_id: wf.id,
+            lead_id: lead.id,
+            lead_name: lead.full_name || lead.name || "Prospect",
+            step_index: stepIdx + 1,
+            channel: step.channel,
+            message_sent: rendered,
+            status: statusLabel,
+          },
+        ]);
+
+        workflowStepsSent++;
+
+        const nextStep = steps[stepIdx + 1];
+        if (nextStep) {
+          const deltaDays = Math.max(1, Number(nextStep.day || stepIdx + 2) - Number(step.day || 0));
+          await supabase
+            .from("workflow_enrollments")
+            .update({
+              current_step_index: stepIdx + 1,
+              next_run_at: new Date(nowMs + deltaDays * 24 * 60 * 60 * 1000).toISOString(),
+              updated_at: nowIso,
+            })
+            .eq("id", enrollment.id);
+        } else {
+          await supabase
+            .from("workflow_enrollments")
+            .update({ status: "completed", updated_at: nowIso })
+            .eq("id", enrollment.id);
+        }
+      }
+    } catch {
+      // Safe fallback if workflow_enrollments table isn't created yet
+    }
     return NextResponse.json({
       success: true,
       ghostDripsSent,
