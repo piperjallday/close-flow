@@ -15,6 +15,8 @@ export async function POST(request: Request) {
       propertyAddress = "",
       estimatedValue = 0,
       inquiryNotes = "",
+      tcpaConsent = false,
+      consentUrl = "",
     } = body;
 
     if (!fullName?.trim()) {
@@ -73,11 +75,13 @@ export async function POST(request: Request) {
 
     const { data: tenant } = await supabase
       .from("tenants")
-      .select("id, name, twilio_phone_number, ai_opening_script")
+      .select(
+        "id, name, twilio_phone_number, ai_opening_script, booking_url, touring_agreement_url, agent_alert_phone, agent_alert_email"
+      )
       .eq("id", resolvedTenantId)
       .single();
 
-    const workspaceName = tenant?.name || "CloseFlow Real Estate";
+    const workspaceName = tenant?.name || "OperReach Real Estate";
     const targetTenantId = tenant?.id || resolvedTenantId || null;
     const firstName = fullName.trim().split(" ")[0];
 
@@ -112,16 +116,22 @@ export async function POST(request: Request) {
       listingsContext: propertyAddress,
     });
 
+    const isHotLead = concierge.score >= 80;
+    const finalReply =
+      isHotLead && tenant?.booking_url
+        ? `${concierge.reply}\n\nWant to lock in a quick call or tour? Pick a time here: ${tenant.booking_url}`
+        : concierge.reply;
+
     const fullHistory: ConciergeMessage[] = [
       ...initialHistory,
       {
         role: "assistant",
-        content: concierge.reply,
+        content: finalReply,
         timestamp: new Date().toISOString(),
       },
     ];
 
-    const initialStage = concierge.score >= 80 ? "Property Tours" : "New Leads";
+    const initialStage = isHotLead ? "Property Tours" : "New Leads";
 
     const { data: createdLead, error: leadError } = await supabase
       .from("leads")
@@ -141,6 +151,9 @@ export async function POST(request: Request) {
           conversation_history: fullHistory,
           notes: concierge.qualificationData.summary || initialContext,
           last_contacted_at: new Date().toISOString(),
+          tcpa_consent: Boolean(tcpaConsent),
+          tcpa_consent_at: tcpaConsent ? now : null,
+          tcpa_consent_url: consentUrl || null,
         },
       ])
       .select()
@@ -153,8 +166,9 @@ export async function POST(request: Request) {
     const cleanPhone = String(phone || "").trim();
     const cleanEmail = String(email || "").trim();
 
-    // 1. Instant SMS Speed-to-Lead via Twilio
+    // 1. Instant SMS Speed-to-Lead via Twilio (only if lead opted in)
     if (
+      Boolean(tcpaConsent) &&
       cleanPhone &&
       tenant?.twilio_phone_number &&
       process.env.TWILIO_ACCOUNT_SID &&
@@ -171,7 +185,7 @@ export async function POST(request: Request) {
         body: new URLSearchParams({
           To: cleanPhone,
           From: tenant.twilio_phone_number,
-          Body: concierge.reply,
+          Body: finalReply,
         }),
       }).catch((err) => console.error("Twilio outbound welcome failed:", err));
     }
@@ -194,14 +208,66 @@ export async function POST(request: Request) {
           to: [cleanEmail],
           subject,
           html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.6;">
-            <p>${concierge.reply}</p>
+            <p style="white-space:pre-line;">${finalReply}</p>
             <p style="font-size:12px;color:#6b7280;margin-top:20px;">— ${workspaceName} Concierge</p>
           </div>`,
         }),
       }).catch((err) => console.error("Resend welcome email failed:", err));
     }
 
-    // 3. Fire matching "New Leads" workflows & record real execution logs
+    // 3. Instant Agent Escalation Alert for HOT leads (score 80+)
+    if (isHotLead) {
+      const alertText = `🔥 HOT LEAD (${concierge.score}/100): ${fullName.trim()} | ${cleanPhone || cleanEmail} | ${propertyAddress || "Area TBD"} | ${inquiryNotes.slice(0, 120)}`;
+
+      if (
+        tenant?.agent_alert_phone &&
+        tenant?.twilio_phone_number &&
+        process.env.TWILIO_ACCOUNT_SID &&
+        process.env.TWILIO_AUTH_TOKEN
+      ) {
+        const sid = process.env.TWILIO_ACCOUNT_SID;
+        const token = process.env.TWILIO_AUTH_TOKEN;
+        await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+          method: "POST",
+          headers: {
+            Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({
+            To: tenant.agent_alert_phone,
+            From: tenant.twilio_phone_number,
+            Body: alertText,
+          }),
+        }).catch((err) => console.error("Agent HOT SMS alert failed:", err));
+      }
+
+      if (tenant?.agent_alert_email && process.env.RESEND_API_KEY) {
+        await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from:
+              process.env.RESEND_FROM_EMAIL ||
+              `${workspaceName} <onboarding@resend.dev>`,
+            to: [tenant.agent_alert_email],
+            subject: `🔥 HOT Lead Alert: ${fullName.trim()} (${concierge.score}/100)`,
+            html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;">
+              <h2 style="margin:0 0 12px;color:#e11d48;">🔥 HOT Lead Captured (${concierge.score}/100)</h2>
+              <p><strong>Name:</strong> ${fullName.trim()}</p>
+              <p><strong>Phone:</strong> ${cleanPhone ? `<a href="tel:${cleanPhone}">${cleanPhone}</a>` : "Not provided"}</p>
+              <p><strong>Email:</strong> ${cleanEmail || "Not provided"}</p>
+              <p><strong>Location:</strong> ${propertyAddress || "Not specified"}</p>
+              <p><strong>Details:</strong> ${inquiryNotes}</p>
+            </div>`,
+          }),
+        }).catch((err) => console.error("Agent HOT email alert failed:", err));
+      }
+    }
+
+    // 4. Fire matching "New Leads" workflows & record real execution logs
     if (targetTenantId && createdLead?.id) {
       const { data: stageWorkflows } = await supabase
         .from("workflows")
@@ -248,10 +314,11 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       leadId: createdLead?.id,
-      conciergeReply: concierge.reply,
+      conciergeReply: finalReply,
       qualificationScore: concierge.score,
       stage: initialStage,
       listingId: listingId || null,
+      bookingUrl: isHotLead ? tenant?.booking_url || null : null,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Failed to submit capture form";

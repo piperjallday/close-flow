@@ -27,6 +27,7 @@ export default function LeadCaptureWidget({ source = 'operreach-web' }: { source
   const [submitting, setSubmitting] = useState(false);
   const [submittedTier, setSubmittedTier] = useState<string | null>(null);
   const [conciergeReply, setConciergeReply] = useState<string>('');
+  const [bookingUrl, setBookingUrl] = useState<string>('');
   const [error, setError] = useState('');
 
   const [lpmama, setLpmama] = useState<LpmamaProfile>({
@@ -43,7 +44,7 @@ export default function LeadCaptureWidget({ source = 'operreach-web' }: { source
     name: '',
     phone: '',
     email: '',
-    tcpaConsent: true,
+    tcpaConsent: false,
   });
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -81,6 +82,8 @@ export default function LeadCaptureWidget({ source = 'operreach-web' }: { source
           propertyAddress: lpmama.location.trim(),
           estimatedValue: parseEstimatedValue(lpmama.priceRange),
           inquiryNotes,
+          tcpaConsent: contact.tcpaConsent,
+          consentUrl: typeof window !== 'undefined' ? window.location.href : '',
         }),
       });
 
@@ -90,6 +93,7 @@ export default function LeadCaptureWidget({ source = 'operreach-web' }: { source
       const score = Number(data.qualificationScore ?? 50);
       setSubmittedTier(score >= 80 ? 'HOT' : score >= 50 ? 'WARM' : 'COLD');
       setConciergeReply(data.conciergeReply || '');
+      if (data.bookingUrl) setBookingUrl(data.bookingUrl);
     } catch (err: any) {
       setError(err.message || 'Something went wrong.');
     } finally {
@@ -102,13 +106,23 @@ export default function LeadCaptureWidget({ source = 'operreach-web' }: { source
       <div className="max-w-lg mx-auto bg-slate-900 border border-emerald-500/40 rounded-2xl p-6 text-center space-y-3 shadow-2xl">
         <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
         <h3 className="text-lg font-bold text-white">You&apos;re All Set, {contact.name.split(' ')[0]}!</h3>
-        <p className="text-xs text-slate-300 leading-relaxed">
+        <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">
           {conciergeReply || (
             <>
               We&apos;ve matched your criteria for <strong>{lpmama.location || 'your area'}</strong>. Check your phone—we just sent a quick text with next steps.
             </>
           )}
         </p>
+        {bookingUrl && (
+          <a
+            href={bookingUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-block mt-2 px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition"
+          >
+            Book a Quick Call or Tour Now
+          </a>
+        )}
       </div>
     );
   }

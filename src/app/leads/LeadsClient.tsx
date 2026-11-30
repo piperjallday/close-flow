@@ -89,6 +89,44 @@ const handleSendSms = async (e: React.FormEvent) => {
     setSendingSms(false);
   }
 };
+const [sendingTourPrepId, setSendingTourPrepId] = useState<string | null>(null);
+
+const handleSendTourPrep = async (lead: any) => {
+  setSendingTourPrepId(lead.id);
+  try {
+    const res = await fetch("/api/leads/tour-prep", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ leadId: lead.id }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to send Tour Prep");
+    setLeads((prev: any[]) =>
+      prev.map((l) =>
+        l.id === lead.id
+          ? { ...l, status: "Property Tours", tour_prep_sent_at: data.tour_prep_sent_at }
+          : l
+      )
+    );
+    alert(`Tour Prep sent via ${data.sentChannels?.join(" & ") || "log"}!`);
+  } catch (err: any) {
+    alert(err.message || "Could not send Tour Prep.");
+  } finally {
+    setSendingTourPrepId(null);
+  }
+};
+
+const handleToggleAgreement = async (lead: any) => {
+  const nextVal = !Boolean(lead.agreement_signed);
+  setLeads((prev: any[]) =>
+    prev.map((l) => (l.id === lead.id ? { ...l, agreement_signed: nextVal } : l))
+  );
+  await fetch("/api/leads/tour-prep", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ leadId: lead.id, agreementSigned: nextVal }),
+  });
+};
   const [newLead, setNewLead] = useState({
     full_name: "",
     email: "",
@@ -371,7 +409,28 @@ const handleSendSms = async (e: React.FormEvent) => {
                             </>
                           )}
                         </button>
+<button
+  onClick={() => handleSendTourPrep(lead)}
+  disabled={sendingTourPrepId === lead.id}
+  title="Send Google Calendar Booking Link + Touring Agreement"
+  className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+>
+  <CalendarCheck size={13} />
+  <span>{sendingTourPrepId === lead.id ? "Sending..." : lead.tour_prep_sent_at ? "Resend Tour" : "Tour Prep"}</span>
+</button>
 
+<button
+  onClick={() => handleToggleAgreement(lead)}
+  title="Toggle Buyer Touring Agreement Signed"
+  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+    lead.agreement_signed
+      ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-300"
+      : "bg-gray-800/60 border-gray-700 text-gray-400 hover:text-white"
+  }`}
+>
+  <FileCheck2 size={13} />
+  <span>{lead.agreement_signed ? "Signed" : "Unsigned"}</span>
+</button>
                         <button
                           onClick={() => handleDelete(lead.id)}
                           className="text-gray-500 hover:text-red-400 p-1.5 rounded transition-colors cursor-pointer"
