@@ -16,7 +16,6 @@ function getPriorityScore(lead: any): number {
     ? (Date.now() - new Date(lastTouch).getTime()) / (1000 * 60 * 60)
     : 48;
 
-  // Boost HOT leads and leads waiting > 18 hours for follow-up
   const stalenessBoost = Math.min(25, Math.floor(hoursSinceTouch / 6) * 4);
   const unsignedBoost =
     lead.status === "Property Tours" && !lead.agreement_signed ? 12 : 0;
@@ -27,7 +26,7 @@ function getPriorityScore(lead: any): number {
 function getSuggestedAction(lead: any): string {
   const score = Number(lead.qualification_score ?? lead.intent_score ?? lead.score ?? 50);
   if (lead.status === "Property Tours" && !lead.agreement_signed) {
-    return "Confirm tour time & get Touring Agreement signed";
+    return "Confirm tour time & get Showing Agreement signed";
   }
   if (score >= 80) {
     return "HOT intent — call now to lock in a consultation or showing";
@@ -51,10 +50,10 @@ export default function WhoToCallCard({
   if (topLeads.length === 0) return null;
 
   return (
-    <div className="bg-gradient-to-r from-[#1E2226] to-[#24282B] border border-emerald-500/30 rounded-xl p-5 mb-6 space-y-4">
+    <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 mb-6 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="p-1.5 rounded-lg bg-emerald-500/15 text-emerald-400">
+        <div className="flex items-center gap-2.5">
+          <span className="p-1.5 rounded-lg bg-green-500/15 text-green-400">
             <Sparkles size={16} />
           </span>
           <div>
@@ -62,11 +61,11 @@ export default function WhoToCallCard({
               Who to Call Today — Priority Action Digest
             </h2>
             <p className="text-xs text-gray-400">
-              Ranked automatically by AI intent score, tour readiness, and time since last touch
+              Ranked automatically by AI intent score, showing readiness, and time since last touch
             </p>
           </div>
         </div>
-        <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+        <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-green-500/15 text-green-400 border border-green-500/30">
           Top {topLeads.length} Money-Making Follow-Ups
         </span>
       </div>
@@ -90,7 +89,7 @@ export default function WhoToCallCard({
           return (
             <div
               key={lead.id}
-              className="bg-[#14171A] border border-gray-800 hover:border-gray-700 rounded-xl p-3.5 flex flex-col justify-between gap-3 transition"
+              className="bg-[#111315] border border-gray-800 rounded-xl p-3.5 flex flex-col justify-between gap-3"
             >
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
@@ -100,8 +99,8 @@ export default function WhoToCallCard({
                   <span
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
                       score >= 80
-                        ? "bg-rose-500/20 text-rose-300 border border-rose-500/40"
-                        : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                        ? "bg-rose-500/20 text-rose-400 border border-rose-500/40"
+                        : "bg-amber-500/20 text-amber-400 border border-amber-500/40"
                     }`}
                   >
                     {score >= 80 && <Flame size={10} />}
@@ -109,7 +108,7 @@ export default function WhoToCallCard({
                   </span>
                 </div>
 
-                <p className="text-[11px] text-emerald-300/90 leading-snug">
+                <p className="text-[11px] text-gray-400 leading-snug">
                   {getSuggestedAction(lead)}
                 </p>
 
@@ -125,17 +124,17 @@ export default function WhoToCallCard({
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5 pt-1 border-t border-gray-800/80">
+              <div className="flex items-center gap-1.5 pt-2 border-t border-gray-800">
                 {lead.phone ? (
                   <a
                     href={`tel:${lead.phone}`}
-                    className="flex-1 py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition"
+                    className="flex-1 py-1.5 px-2 rounded-lg bg-green-600 hover:bg-green-500 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition"
                   >
                     <Phone size={11} />
                     <span>Call</span>
                   </a>
                 ) : (
-                  <span className="flex-1 py-1.5 px-2 rounded-lg bg-gray-800 text-gray-500 text-[11px] text-center">
+                  <span className="flex-1 py-1.5 px-2 rounded-lg bg-[#24282B] text-gray-500 text-[11px] text-center">
                     No Phone
                   </span>
                 )}
@@ -143,7 +142,7 @@ export default function WhoToCallCard({
                 <button
                   type="button"
                   onClick={() => onOpenSms(lead)}
-                  className="py-1.5 px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer"
+                  className="py-1.5 px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer"
                   title="Open SMS & AI Draft"
                 >
                   <MessageSquare size={11} />
@@ -153,7 +152,7 @@ export default function WhoToCallCard({
                 <button
                   type="button"
                   onClick={() => onOpenVoiceNote(lead)}
-                  className="py-1.5 px-2 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer"
+                  className="py-1.5 px-2 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-400 text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer"
                   title="Dictate Call Note"
                 >
                   <Mic size={11} />

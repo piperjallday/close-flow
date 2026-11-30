@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useRef } from "react";
-import LeadSourceRoiCard from "@/components/LeadSourceRoiCard";
 import {
   Plus,
   Trash2,
@@ -22,11 +21,14 @@ import {
   MicOff,
   Loader2,
   Wand2,
+  Upload,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
 import LeadCaptureWidget from "@/components/LeadCaptureWidget";
 import WhoToCallCard from "@/components/WhoToCallCard";
+import LeadSourceRoiCard from "@/components/LeadSourceRoiCard";
+import CsvImportModal from "@/components/CsvImportModal";
 import { sendLeadToOperDeal } from "@/utils/operdealHandoff";
 
 const STAGES = ["All", "New Leads", "Contacted", "Property Tours", "Fav Offers", "Closed Deals"];
@@ -56,6 +58,7 @@ export default function LeadsClient({
   const [stageFilter, setStageFilter] = useState("All");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [showCaptureModal, setShowCaptureModal] = useState(false);
+  const [showCsvModal, setShowCsvModal] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
   // SMS History + AI Draft Modal state
@@ -165,7 +168,6 @@ export default function LeadsClient({
     }
   };
 
-  // Voice-to-Text Handlers
   const handleOpenVoiceNote = (lead: any) => {
     setNoteLead(lead);
     setNoteText("");
@@ -271,7 +273,7 @@ export default function LeadsClient({
         body: JSON.stringify({ leadId: lead.id }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to send Tour Prep");
+      if (!res.ok) throw new Error(data.error || "Failed to send Showing Prep");
       setLeads((prev: any[]) =>
         prev.map((l) =>
           l.id === lead.id
@@ -279,9 +281,9 @@ export default function LeadsClient({
             : l
         )
       );
-      alert(`Tour Prep sent via ${data.sentChannels?.join(" & ") || "log"}!`);
+      alert(`Showing Prep & Agreement sent via ${data.sentChannels?.join(" & ") || "log"}!`);
     } catch (err: any) {
-      alert(err.message || "Could not send Tour Prep.");
+      alert(err.message || "Could not send Showing Prep.");
     } finally {
       setSendingTourPrepId(null);
     }
@@ -355,16 +357,16 @@ export default function LeadsClient({
   };
 
   const handleStageChange = async (id: string, status: string) => {
-  const closedPatch =
-    status === "Closed Deals" ? { closed_at: new Date().toISOString() } : {};
-  setLeads((prev) =>
-    prev.map((l) => (l.id === id ? { ...l, status, ...closedPatch } : l))
-  );
-  await supabase
-    .from("leads")
-    .update({ status, ...closedPatch })
-    .eq("id", id);
-};
+    const closedPatch =
+      status === "Closed Deals" ? { closed_at: new Date().toISOString() } : {};
+    setLeads((prev) =>
+      prev.map((l) => (l.id === id ? { ...l, status, ...closedPatch } : l))
+    );
+    await supabase
+      .from("leads")
+      .update({ status, ...closedPatch })
+      .eq("id", id);
+  };
 
   const handleDelete = async (id: string) => {
     setLeads((prev) => prev.filter((l) => l.id !== id));
@@ -384,20 +386,20 @@ export default function LeadsClient({
     const label = score != null ? `${tier} (${score})` : tier;
     if (tier === "HOT") {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/40">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-400 border border-rose-500/40">
           <Flame size={12} /> {label}
         </span>
       );
     }
     if (tier === "WARM") {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/40">
           <ThermometerSun size={12} /> {label}
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/40">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/20 text-sky-400 border border-sky-500/40">
         <Snowflake size={12} /> {label}
       </span>
     );
@@ -428,10 +430,17 @@ export default function LeadsClient({
         <div>
           <h1 className="text-2xl font-semibold">Leads Directory</h1>
           <p className="text-sm text-gray-400">
-            Instant intent scoring, AI-drafted SMS, voice call notes, and one-click OperDeal handoff
+            Instant intent scoring, cold CSV revival, AI-drafted SMS, and Showing Agreement compliance
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setShowCsvModal(true)}
+            className="flex items-center gap-2 bg-[#24282B] hover:bg-gray-800 border border-gray-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
+          >
+            <Upload size={16} />
+            <span>Import &amp; Revive CSV</span>
+          </button>
           <button
             onClick={() => setShowCaptureModal(true)}
             className="flex items-center gap-2 bg-rose-600 hover:bg-rose-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
@@ -449,21 +458,15 @@ export default function LeadsClient({
         </div>
       </div>
 
-      {/* Who to Call Today Priority Card */}
+      {/* Single Who to Call Today Priority Card */}
       <WhoToCallCard
         leads={leads}
         onOpenSms={handleOpenSms}
         onOpenVoiceNote={handleOpenVoiceNote}
       />
-      {/* Who to Call Today Priority Card */}
-   <WhoToCallCard
-     leads={leads}
-     onOpenSms={handleOpenSms}
-     onOpenVoiceNote={handleOpenVoiceNote}
-   />
 
-   {/* Lead Source ROI & Projected GCI Banner */}
-   <LeadSourceRoiCard leads={leads} />
+      {/* Lead Source ROI & Projected GCI Banner */}
+      <LeadSourceRoiCard leads={leads} />
 
       {/* Stage Filter Pills */}
       <div className="flex gap-2 mb-6 overflow-x-auto pb-1">
@@ -562,7 +565,7 @@ export default function LeadsClient({
 
                         <button
                           onClick={() => handleOpenVoiceNote(lead)}
-                          className="text-purple-300 hover:text-purple-200 bg-purple-500/15 hover:bg-purple-500/25 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
+                          className="text-purple-400 hover:text-purple-300 bg-purple-500/15 hover:bg-purple-500/25 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
                           title="Dictate Voice Call Note"
                         >
                           <Mic size={13} />
@@ -574,7 +577,7 @@ export default function LeadsClient({
                           className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
                             hasOperDealSubscription
                               ? "bg-emerald-600 hover:bg-emerald-500 text-white"
-                              : "bg-[#111315] hover:bg-gray-800 text-amber-300 border border-amber-500/40"
+                              : "bg-[#111315] hover:bg-gray-800 text-amber-400 border border-amber-500/40"
                           }`}
                           title={
                             hasOperDealSubscription
@@ -598,30 +601,30 @@ export default function LeadsClient({
                         <button
                           onClick={() => handleSendTourPrep(lead)}
                           disabled={sendingTourPrepId === lead.id}
-                          title="Send Google Calendar Booking Link + Touring Agreement"
-                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                          title="Send Google Calendar Booking Link + Showing Agreement"
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-400 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
                         >
                           <CalendarCheck size={13} />
                           <span>
                             {sendingTourPrepId === lead.id
                               ? "Sending..."
                               : lead.tour_prep_sent_at
-                              ? "Resend Tour"
-                              : "Tour Prep"}
+                              ? "Resend Prep"
+                              : "Showing Prep"}
                           </span>
                         </button>
 
                         <button
                           onClick={() => handleToggleAgreement(lead)}
-                          title="Toggle Buyer Touring Agreement Signed"
+                          title="Toggle Buyer Showing Agreement Signed"
                           className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
                             lead.agreement_signed
-                              ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-300"
-                              : "bg-gray-800/60 border-gray-700 text-gray-400 hover:text-white"
+                              ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-400"
+                              : "bg-[#111315] border-gray-700 text-gray-400 hover:text-white"
                           }`}
                         >
                           <FileCheck2 size={13} />
-                          <span>{lead.agreement_signed ? "Signed" : "Unsigned"}</span>
+                          <span>{lead.agreement_signed ? "Signed" : "Showing Agr."}</span>
                         </button>
 
                         <button
@@ -640,6 +643,14 @@ export default function LeadsClient({
           </tbody>
         </table>
       </div>
+
+      {/* CSV Cold Lead Upload & Revival Modal */}
+      {showCsvModal && (
+        <CsvImportModal
+          onClose={() => setShowCsvModal(false)}
+          onImported={(newRows) => setLeads((prev) => [...newRows, ...prev])}
+        />
+      )}
 
       {/* Add Lead Modal */}
       {isModalOpen && (
@@ -782,7 +793,7 @@ export default function LeadsClient({
               <p className="text-xs text-gray-400 text-center py-6">Loading messages...</p>
             ) : smsMessages.length === 0 ? (
               <p className="text-xs text-gray-500 text-center py-6">
-                No SMS messages logged yet for this lead. Click &ldquo;AI Draft&rdquo; below to write a tailored opener.
+                No SMS messages logged yet for this lead. Click &ldquo;AI Draft Reply&rdquo; below to write a tailored opener.
               </p>
             ) : (
               <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
@@ -815,7 +826,6 @@ export default function LeadsClient({
               </div>
             )}
 
-            {/* Manual + 1-Click AI Draft SMS Reply Box */}
             <form
               onSubmit={handleSendSms}
               className="border-t border-gray-800 pt-3 space-y-2"
@@ -828,7 +838,7 @@ export default function LeadsClient({
                   type="button"
                   onClick={handleAiDraftSms}
                   disabled={draftingAiSms}
-                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-400 text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
                 >
                   {draftingAiSms ? (
                     <Loader2 size={12} className="animate-spin" />
@@ -920,7 +930,7 @@ export default function LeadsClient({
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
                     isRecording
                       ? "bg-rose-600 text-white animate-pulse"
-                      : "bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200"
+                      : "bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-300"
                   }`}
                 >
                   {isRecording ? <MicOff size={13} /> : <Mic size={13} />}
