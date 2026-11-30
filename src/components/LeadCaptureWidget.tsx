@@ -4,10 +4,29 @@ import { useState } from 'react';
 import { ArrowRight, CheckCircle2, Sparkles, ShieldCheck, Loader2 } from 'lucide-react';
 import type { LeadIntentType, LpmamaProfile } from '@/utils/leadScoring';
 
-export default function LeadCaptureWidget({ source = 'closeflow-web' }: { source?: string }) {
+const TIMELINE_LABELS: Record<string, string> = {
+  '0_30_DAYS': 'ASAP (Under 30 days)',
+  '1_3_MONTHS': 'Within 3 months',
+  '3_6_MONTHS': '3-6 months',
+  '6_PLUS_MONTHS': 'Just browsing',
+};
+
+function parseEstimatedValue(raw: string): number {
+  const cleaned = raw.replace(/,/g, '');
+  const match = cleaned.match(/(\d+(?:\.\d+)?)\s*(k|m)?/i);
+  if (!match) return 0;
+  let val = parseFloat(match[1]);
+  const suffix = match[2]?.toLowerCase();
+  if (suffix === 'k') val *= 1000;
+  if (suffix === 'm') val *= 1000000;
+  return Math.round(val);
+}
+
+export default function LeadCaptureWidget({ source = 'operreach-web' }: { source?: string }) {
   const [step, setStep] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [submittedTier, setSubmittedTier] = useState<string | null>(null);
+  const [conciergeReply, setConciergeReply] = useState<string>('');
   const [error, setError] = useState('');
 
   const [lpmama, setLpmama] = useState<LpmamaProfile>({
@@ -37,19 +56,40 @@ export default function LeadCaptureWidget({ source = 'closeflow-web' }: { source
     setSubmitting(true);
     setError('');
 
+    const timelineText = TIMELINE_LABELS[lpmama.timeline] || lpmama.timeline;
+    const inquiryNotes = [
+      `Intent: ${lpmama.intent}`,
+      lpmama.priceRange ? `Budget/Value: ${lpmama.priceRange}` : '',
+      `Timeline: ${timelineText}`,
+      `Financing: ${lpmama.financing}`,
+      lpmama.motivation ? `Motivation: ${lpmama.motivation}` : '',
+      lpmama.hasAgent ? 'Already signed with an agent' : 'Not currently represented',
+      contact.tcpaConsent ? 'TCPA SMS Consent: Yes' : 'TCPA SMS Consent: No',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
     try {
-      const res = await fetch('/api/leads/capture', {
+      const res = await fetch('/api/capture', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...contact,
-          source,
-          lpmama,
+          fullName: contact.name.trim(),
+          email: contact.email.trim(),
+          phone: contact.phone.trim(),
+          sourceType: lpmama.intent === 'SELLER' ? 'Valuation Funnel' : source,
+          propertyAddress: lpmama.location.trim(),
+          estimatedValue: parseEstimatedValue(lpmama.priceRange),
+          inquiryNotes,
         }),
       });
+
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not submit request.');
-      setSubmittedTier(data.qualification?.tier || 'WARM');
+
+      const score = Number(data.qualificationScore ?? 50);
+      setSubmittedTier(score >= 80 ? 'HOT' : score >= 50 ? 'WARM' : 'COLD');
+      setConciergeReply(data.conciergeReply || '');
     } catch (err: any) {
       setError(err.message || 'Something went wrong.');
     } finally {
@@ -63,7 +103,11 @@ export default function LeadCaptureWidget({ source = 'closeflow-web' }: { source
         <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
         <h3 className="text-lg font-bold text-white">You&apos;re All Set, {contact.name.split(' ')[0]}!</h3>
         <p className="text-xs text-slate-300 leading-relaxed">
-          We&apos;ve matched your criteria for <strong>{lpmama.location || 'your area'}</strong>. Check your phone—we just sent a quick text with next steps.
+          {conciergeReply || (
+            <>
+              We&apos;ve matched your criteria for <strong>{lpmama.location || 'your area'}</strong>. Check your phone—we just sent a quick text with next steps.
+            </>
+          )}
         </p>
       </div>
     );
@@ -74,7 +118,7 @@ export default function LeadCaptureWidget({ source = 'closeflow-web' }: { source
       <div className="flex items-center justify-between">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-rose-400">
           <Sparkles className="w-3.5 h-3.5" />
-          <span>CloseFlow Instant Match</span>
+          <span>OperReach Instant Match</span>
         </span>
         <span className="text-[11px] text-slate-400 font-semibold">Step {step + 1} of 5</span>
       </div>
@@ -257,7 +301,7 @@ export default function LeadCaptureWidget({ source = 'closeflow-web' }: { source
               className="mt-0.5 rounded bg-slate-950 border-slate-700"
             />
             <span>
-              I agree to receive calls/SMS from CloseFlow regarding my inquiry. Reply STOP to opt out anytime.
+              I agree to receive calls/SMS from OperReach regarding my inquiry. Reply STOP to opt out anytime.
             </span>
           </label>
 
