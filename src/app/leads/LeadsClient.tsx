@@ -14,6 +14,7 @@ import {
   ExternalLink,
   Lock,
   Sparkles,
+  Send,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -53,7 +54,41 @@ export default function LeadsClient({
   const [smsLead, setSmsLead] = useState<any | null>(null);
   const [smsMessages, setSmsMessages] = useState<LeadMessage[]>([]);
   const [loadingSms, setLoadingSms] = useState(false);
+const [smsDraft, setSmsDraft] = useState("");
+const [sendingSms, setSendingSms] = useState(false);
+const [smsError, setSmsError] = useState("");
 
+const handleSendSms = async (e: React.FormEvent) => {
+  e.preventDefault();
+  if (!smsLead?.phone || !smsDraft.trim()) return;
+
+  setSendingSms(true);
+  setSmsError("");
+
+  try {
+    const res = await fetch("/api/sms/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        leadId: smsLead.id,
+        to: smsLead.phone,
+        body: smsDraft.trim(),
+      }),
+    });
+
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Failed to send SMS");
+
+    if (data.message) {
+      setSmsMessages((prev) => [...prev, data.message]);
+    }
+    setSmsDraft("");
+  } catch (err: any) {
+    setSmsError(err.message || "Could not send message.");
+  } finally {
+    setSendingSms(false);
+  }
+};
   const [newLead, setNewLead] = useState({
     full_name: "",
     email: "",
@@ -530,6 +565,37 @@ export default function LeadsClient({
           </div>
         </div>
       )}
+      {/* Manual SMS Reply Box */}
+         <form
+           onSubmit={handleSendSms}
+           className="border-t border-gray-800 pt-3 space-y-2"
+         >
+           {smsError && (
+             <p className="text-xs text-rose-400">{smsError}</p>
+           )}
+           <div className="flex items-center gap-2">
+             <input
+               type="text"
+               value={smsDraft}
+               onChange={(e) => setSmsDraft(e.target.value)}
+               disabled={!smsLead.phone || sendingSms}
+               placeholder={
+                 smsLead.phone
+                   ? `Text ${smsLead.full_name || smsLead.name}...`
+                   : "No phone number on file"
+               }
+               className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500 disabled:opacity-50"
+             />
+             <button
+               type="submit"
+               disabled={!smsLead.phone || !smsDraft.trim() || sendingSms}
+               className="bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
+             >
+               <Send size={13} />
+               <span>{sendingSms ? "Sending..." : "Send"}</span>
+             </button>
+           </div>
+         </form>
     </AppShell>
   );
 }
