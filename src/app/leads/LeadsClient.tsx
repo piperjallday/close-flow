@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   Plus,
   Trash2,
@@ -17,10 +17,15 @@ import {
   Send,
   CalendarCheck,
   FileCheck2,
+  Mic,
+  MicOff,
+  Loader2,
+  Wand2,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
 import LeadCaptureWidget from "@/components/LeadCaptureWidget";
+import WhoToCallCard from "@/components/WhoToCallCard";
 import { sendLeadToOperDeal } from "@/utils/operdealHandoff";
 
 const STAGES = ["All", "New Leads", "Contacted", "Property Tours", "Fav Offers", "Closed Deals"];
@@ -52,83 +57,26 @@ export default function LeadsClient({
   const [showCaptureModal, setShowCaptureModal] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
-  // SMS History Modal state
+  // SMS History + AI Draft Modal state
   const [smsLead, setSmsLead] = useState<any | null>(null);
   const [smsMessages, setSmsMessages] = useState<LeadMessage[]>([]);
   const [loadingSms, setLoadingSms] = useState(false);
-const [smsDraft, setSmsDraft] = useState("");
-const [sendingSms, setSendingSms] = useState(false);
-const [smsError, setSmsError] = useState("");
+  const [smsDraft, setSmsDraft] = useState("");
+  const [sendingSms, setSendingSms] = useState(false);
+  const [draftingAiSms, setDraftingAiSms] = useState(false);
+  const [smsError, setSmsError] = useState("");
 
-const handleSendSms = async (e: React.FormEvent) => {
-  e.preventDefault();
-  if (!smsLead?.phone || !smsDraft.trim()) return;
+  // Voice-to-Text Call Notes Modal state
+  const [noteLead, setNoteLead] = useState<any | null>(null);
+  const [noteText, setNoteText] = useState("");
+  const [isRecording, setIsRecording] = useState(false);
+  const [savingNote, setSavingNote] = useState(false);
+  const [voiceError, setVoiceError] = useState("");
+  const recognitionRef = useRef<any>(null);
 
-  setSendingSms(true);
-  setSmsError("");
+  // Tour Prep state
+  const [sendingTourPrepId, setSendingTourPrepId] = useState<string | null>(null);
 
-  try {
-    const res = await fetch("/api/sms/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        leadId: smsLead.id,
-        to: smsLead.phone,
-        body: smsDraft.trim(),
-      }),
-    });
-
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Failed to send SMS");
-
-    if (data.message) {
-      setSmsMessages((prev) => [...prev, data.message]);
-    }
-    setSmsDraft("");
-  } catch (err: any) {
-    setSmsError(err.message || "Could not send message.");
-  } finally {
-    setSendingSms(false);
-  }
-};
-const [sendingTourPrepId, setSendingTourPrepId] = useState<string | null>(null);
-
-const handleSendTourPrep = async (lead: any) => {
-  setSendingTourPrepId(lead.id);
-  try {
-    const res = await fetch("/api/leads/tour-prep", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ leadId: lead.id }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Failed to send Tour Prep");
-    setLeads((prev: any[]) =>
-      prev.map((l) =>
-        l.id === lead.id
-          ? { ...l, status: "Property Tours", tour_prep_sent_at: data.tour_prep_sent_at }
-          : l
-      )
-    );
-    alert(`Tour Prep sent via ${data.sentChannels?.join(" & ") || "log"}!`);
-  } catch (err: any) {
-    alert(err.message || "Could not send Tour Prep.");
-  } finally {
-    setSendingTourPrepId(null);
-  }
-};
-
-const handleToggleAgreement = async (lead: any) => {
-  const nextVal = !Boolean(lead.agreement_signed);
-  setLeads((prev: any[]) =>
-    prev.map((l) => (l.id === lead.id ? { ...l, agreement_signed: nextVal } : l))
-  );
-  await fetch("/api/leads/tour-prep", {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ leadId: lead.id, agreementSigned: nextVal }),
-  });
-};
   const [newLead, setNewLead] = useState({
     full_name: "",
     email: "",
@@ -148,6 +96,8 @@ const handleToggleAgreement = async (lead: any) => {
 
   const handleOpenSms = async (lead: any) => {
     setSmsLead(lead);
+    setSmsDraft("");
+    setSmsError("");
     setLoadingSms(true);
     const { data } = await supabase
       .from("lead_messages")
@@ -156,6 +106,196 @@ const handleToggleAgreement = async (lead: any) => {
       .order("created_at", { ascending: true });
     setSmsMessages((data as LeadMessage[]) || []);
     setLoadingSms(false);
+  };
+
+  const handleAiDraftSms = async () => {
+    if (!smsLead) return;
+    setDraftingAiSms(true);
+    setSmsError("");
+    try {
+      const res = await fetch("/api/sms/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadId: smsLead.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not generate AI draft");
+      if (data.draft) setSmsDraft(data.draft);
+    } catch (err: any) {
+      setSmsError(err.message || "AI draft failed.");
+    } finally {
+      setDraftingAiSms(false);
+    }
+  };
+
+  const handleSendSms = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!smsLead?.phone || !smsDraft.trim()) return;
+
+    setSendingSms(true);
+    setSmsError("");
+
+    try {
+      const res = await fetch("/api/sms/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leadId: smsLead.id,
+          to: smsLead.phone,
+          body: smsDraft.trim(),
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to send SMS");
+
+      if (data.message) {
+        setSmsMessages((prev) => [...prev, data.message]);
+      }
+      const nowIso = new Date().toISOString();
+      setLeads((prev) =>
+        prev.map((l) => (l.id === smsLead.id ? { ...l, last_contacted_at: nowIso } : l))
+      );
+      setSmsDraft("");
+    } catch (err: any) {
+      setSmsError(err.message || "Could not send message.");
+    } finally {
+      setSendingSms(false);
+    }
+  };
+
+  // Voice-to-Text Handlers
+  const handleOpenVoiceNote = (lead: any) => {
+    setNoteLead(lead);
+    setNoteText("");
+    setVoiceError("");
+    setIsRecording(false);
+  };
+
+  const stopRecording = () => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+    }
+    setIsRecording(false);
+  };
+
+  const toggleVoiceRecording = () => {
+    if (isRecording) {
+      stopRecording();
+      return;
+    }
+
+    const SpeechRecognition =
+      typeof window !== "undefined"
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+
+    if (!SpeechRecognition) {
+      setVoiceError("Browser voice dictation requires Chrome, Edge, or Safari.");
+      return;
+    }
+
+    setVoiceError("");
+    const recognition = new SpeechRecognition();
+    recognition.lang = "en-US";
+    recognition.interimResults = false;
+    recognition.continuous = true;
+
+    recognition.onresult = (event: any) => {
+      let transcript = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) {
+          transcript += event.results[i][0].transcript + " ";
+        }
+      }
+      if (transcript.trim()) {
+        setNoteText((prev) => (prev ? `${prev.trim()} ${transcript.trim()}` : transcript.trim()));
+      }
+    };
+
+    recognition.onerror = () => {
+      setIsRecording(false);
+      setVoiceError("Microphone access blocked or interrupted.");
+    };
+
+    recognition.onend = () => {
+      setIsRecording(false);
+    };
+
+    recognitionRef.current = recognition;
+    recognition.start();
+    setIsRecording(true);
+  };
+
+  const handleSaveNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noteLead || !noteText.trim()) return;
+    stopRecording();
+    setSavingNote(true);
+    setVoiceError("");
+
+    try {
+      const res = await fetch("/api/leads/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadId: noteLead.id, note: noteText.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to save note.");
+
+      setLeads((prev) =>
+        prev.map((l) =>
+          l.id === noteLead.id
+            ? { ...l, notes: data.notes, last_contacted_at: data.last_contacted_at }
+            : l
+        )
+      );
+      setNoteLead((prev: any) => (prev ? { ...prev, notes: data.notes } : null));
+      setNoteText("");
+    } catch (err: any) {
+      setVoiceError(err.message || "Could not save note.");
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleSendTourPrep = async (lead: any) => {
+    setSendingTourPrepId(lead.id);
+    try {
+      const res = await fetch("/api/leads/tour-prep", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadId: lead.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to send Tour Prep");
+      setLeads((prev: any[]) =>
+        prev.map((l) =>
+          l.id === lead.id
+            ? { ...l, status: "Property Tours", tour_prep_sent_at: data.tour_prep_sent_at }
+            : l
+        )
+      );
+      alert(`Tour Prep sent via ${data.sentChannels?.join(" & ") || "log"}!`);
+    } catch (err: any) {
+      alert(err.message || "Could not send Tour Prep.");
+    } finally {
+      setSendingTourPrepId(null);
+    }
+  };
+
+  const handleToggleAgreement = async (lead: any) => {
+    const nextVal = !Boolean(lead.agreement_signed);
+    setLeads((prev: any[]) =>
+      prev.map((l) => (l.id === lead.id ? { ...l, agreement_signed: nextVal } : l))
+    );
+    await fetch("/api/leads/tour-prep", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ leadId: lead.id, agreementSigned: nextVal }),
+    });
   };
 
   const handleSendToOperDeal = (lead: any) => {
@@ -223,11 +363,17 @@ const handleToggleAgreement = async (lead: any) => {
     await supabase.from("leads").delete().eq("id", id);
   };
 
-  const renderTierBadge = (tier?: string, score?: number) => {
+  const renderTierBadge = (lead: any) => {
+    const rawScore = lead.qualification_score ?? lead.intent_score ?? lead.score;
+    const score = rawScore != null ? Number(rawScore) : undefined;
+    const tier =
+      lead.tier ||
+      (score != null ? (score >= 80 ? "HOT" : score >= 50 ? "WARM" : "COLD") : undefined);
+
     if (!tier && score == null) {
       return <span className="text-xs text-gray-500">—</span>;
     }
-    const label = score != null ? `${tier || "SCORE"} (${score})` : tier;
+    const label = score != null ? `${tier} (${score})` : tier;
     if (tier === "HOT") {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/40">
@@ -256,7 +402,8 @@ const handleToggleAgreement = async (lead: any) => {
       displayName.includes(q) ||
       l.email?.toLowerCase().includes(q) ||
       l.tag?.toLowerCase().includes(q) ||
-      l.location?.toLowerCase().includes(q);
+      l.location?.toLowerCase().includes(q) ||
+      l.notes?.toLowerCase().includes(q);
     const matchesStage = stageFilter === "All" || l.status === stageFilter;
     return matchesSearch && matchesStage;
   });
@@ -267,13 +414,13 @@ const handleToggleAgreement = async (lead: any) => {
       notificationCount={leads.length}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
-      searchPlaceholder="Search leads by name, email, area, or tag..."
+      searchPlaceholder="Search leads by name, email, area, notes, or tag..."
     >
       <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-semibold">Leads Directory</h1>
           <p className="text-sm text-gray-400">
-            Instant intent scoring, speed-to-lead SMS, and one-click OperDeal handoff
+            Instant intent scoring, AI-drafted SMS, voice call notes, and one-click OperDeal handoff
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -293,6 +440,13 @@ const handleToggleAgreement = async (lead: any) => {
           </button>
         </div>
       </div>
+
+      {/* Who to Call Today Priority Card */}
+      <WhoToCallCard
+        leads={leads}
+        onOpenSms={handleOpenSms}
+        onOpenVoiceNote={handleOpenVoiceNote}
+      />
 
       {/* Stage Filter Pills */}
       <div className="flex gap-2 mb-6 overflow-x-auto pb-1">
@@ -345,6 +499,11 @@ const handleToggleAgreement = async (lead: any) => {
                       {lead.location && (
                         <div className="text-xs text-gray-400 mt-0.5">{lead.location}</div>
                       )}
+                      {lead.notes && (
+                        <div className="text-[11px] text-gray-500 mt-1 line-clamp-1 max-w-xs">
+                          {lead.notes.split("\n")[0]}
+                        </div>
+                      )}
                     </td>
                     <td className="py-4 px-6 text-xs text-gray-400 space-y-1">
                       {lead.email && (
@@ -358,9 +517,7 @@ const handleToggleAgreement = async (lead: any) => {
                         </div>
                       )}
                     </td>
-                    <td className="py-4 px-6">
-                      {renderTierBadge(lead.tier, lead.score)}
-                    </td>
+                    <td className="py-4 px-6">{renderTierBadge(lead)}</td>
                     <td className="py-4 px-6 text-green-400 font-medium">{valueDisplay}</td>
                     <td className="py-4 px-6">
                       <select
@@ -380,10 +537,19 @@ const handleToggleAgreement = async (lead: any) => {
                         <button
                           onClick={() => handleOpenSms(lead)}
                           className="text-sky-400 hover:text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
-                          title="View SMS History"
+                          title="View SMS & AI Draft"
                         >
                           <MessageSquare size={13} />
                           <span>SMS</span>
+                        </button>
+
+                        <button
+                          onClick={() => handleOpenVoiceNote(lead)}
+                          className="text-purple-300 hover:text-purple-200 bg-purple-500/15 hover:bg-purple-500/25 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
+                          title="Dictate Voice Call Note"
+                        >
+                          <Mic size={13} />
+                          <span>Note</span>
                         </button>
 
                         <button
@@ -411,28 +577,36 @@ const handleToggleAgreement = async (lead: any) => {
                             </>
                           )}
                         </button>
-<button
-  onClick={() => handleSendTourPrep(lead)}
-  disabled={sendingTourPrepId === lead.id}
-  title="Send Google Calendar Booking Link + Touring Agreement"
-  className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
->
-  <CalendarCheck size={13} />
-  <span>{sendingTourPrepId === lead.id ? "Sending..." : lead.tour_prep_sent_at ? "Resend Tour" : "Tour Prep"}</span>
-</button>
 
-<button
-  onClick={() => handleToggleAgreement(lead)}
-  title="Toggle Buyer Touring Agreement Signed"
-  className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
-    lead.agreement_signed
-      ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-300"
-      : "bg-gray-800/60 border-gray-700 text-gray-400 hover:text-white"
-  }`}
->
-  <FileCheck2 size={13} />
-  <span>{lead.agreement_signed ? "Signed" : "Unsigned"}</span>
-</button>
+                        <button
+                          onClick={() => handleSendTourPrep(lead)}
+                          disabled={sendingTourPrepId === lead.id}
+                          title="Send Google Calendar Booking Link + Touring Agreement"
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                        >
+                          <CalendarCheck size={13} />
+                          <span>
+                            {sendingTourPrepId === lead.id
+                              ? "Sending..."
+                              : lead.tour_prep_sent_at
+                              ? "Resend Tour"
+                              : "Tour Prep"}
+                          </span>
+                        </button>
+
+                        <button
+                          onClick={() => handleToggleAgreement(lead)}
+                          title="Toggle Buyer Touring Agreement Signed"
+                          className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                            lead.agreement_signed
+                              ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-300"
+                              : "bg-gray-800/60 border-gray-700 text-gray-400 hover:text-white"
+                          }`}
+                        >
+                          <FileCheck2 size={13} />
+                          <span>{lead.agreement_signed ? "Signed" : "Unsigned"}</span>
+                        </button>
+
                         <button
                           onClick={() => handleDelete(lead.id)}
                           className="text-gray-500 hover:text-red-400 p-1.5 rounded transition-colors cursor-pointer"
@@ -563,7 +737,7 @@ const handleToggleAgreement = async (lead: any) => {
         </div>
       )}
 
-      {/* Two-Way SMS History Modal */}
+      {/* Two-Way SMS History + 1-Click AI Draft Modal */}
       {smsLead && (
         <div
           className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-50 p-4"
@@ -591,7 +765,7 @@ const handleToggleAgreement = async (lead: any) => {
               <p className="text-xs text-gray-400 text-center py-6">Loading messages...</p>
             ) : smsMessages.length === 0 ? (
               <p className="text-xs text-gray-500 text-center py-6">
-                No SMS messages logged yet for this lead.
+                No SMS messages logged yet for this lead. Click &ldquo;AI Draft&rdquo; below to write a tailored opener.
               </p>
             ) : (
               <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
@@ -609,7 +783,7 @@ const handleToggleAgreement = async (lead: any) => {
                             : "bg-green-600 text-white"
                         }`}
                       >
-                        <p>{msg.body}</p>
+                        <p className="whitespace-pre-line">{msg.body}</p>
                         <span className="block text-[10px] opacity-70 mt-1">
                           {isInbound ? "Lead" : "OperReach"} •{" "}
                           {new Date(msg.created_at).toLocaleTimeString([], {
@@ -623,37 +797,150 @@ const handleToggleAgreement = async (lead: any) => {
                 })}
               </div>
             )}
-            {/* Manual SMS Reply Box */}
-         <form
-           onSubmit={handleSendSms}
-           className="border-t border-gray-800 pt-3 space-y-2"
-         >
-           {smsError && (
-             <p className="text-xs text-rose-400">{smsError}</p>
-           )}
-           <div className="flex items-center gap-2">
-             <input
-               type="text"
-               value={smsDraft}
-               onChange={(e) => setSmsDraft(e.target.value)}
-               disabled={!smsLead.phone || sendingSms}
-               placeholder={
-                 smsLead.phone
-                   ? `Text ${smsLead.full_name || smsLead.name}...`
-                   : "No phone number on file"
-               }
-               className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500 disabled:opacity-50"
-             />
-             <button
-               type="submit"
-               disabled={!smsLead.phone || !smsDraft.trim() || sendingSms}
-               className="bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white px-3.5 py-2 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
-             >
-               <Send size={13} />
-               <span>{sendingSms ? "Sending..." : "Send"}</span>
-             </button>
-           </div>
-         </form>
+
+            {/* Manual + 1-Click AI Draft SMS Reply Box */}
+            <form
+              onSubmit={handleSendSms}
+              className="border-t border-gray-800 pt-3 space-y-2"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-gray-400">
+                  Reply via Twilio SMS
+                </span>
+                <button
+                  type="button"
+                  onClick={handleAiDraftSms}
+                  disabled={draftingAiSms}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                >
+                  {draftingAiSms ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Wand2 size={12} />
+                  )}
+                  <span>{draftingAiSms ? "Drafting..." : "AI Draft Reply"}</span>
+                </button>
+              </div>
+
+              {smsError && <p className="text-xs text-rose-400">{smsError}</p>}
+
+              <div className="flex items-end gap-2">
+                <textarea
+                  rows={2}
+                  value={smsDraft}
+                  onChange={(e) => setSmsDraft(e.target.value)}
+                  disabled={!smsLead?.phone || sendingSms}
+                  placeholder={
+                    smsLead?.phone
+                      ? `Text ${smsLead.full_name || smsLead.name}...`
+                      : "No phone number on file"
+                  }
+                  className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500 disabled:opacity-50 resize-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!smsLead?.phone || !smsDraft.trim() || sendingSms}
+                  className="bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white px-3.5 py-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <Send size={13} />
+                  <span>{sendingSms ? "Sending..." : "Send"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Voice-to-Text Call Notes Modal */}
+      {noteLead && (
+        <div
+          className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              stopRecording();
+              setNoteLead(null);
+            }
+          }}
+        >
+          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-lg p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+              <div>
+                <h3 className="text-base font-semibold text-white">
+                  Voice &amp; Call Notes — {noteLead.full_name || noteLead.name}
+                </h3>
+                <p className="text-xs text-gray-400">
+                  Tap the mic right after a call or showing to dictate hands-free notes
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  stopRecording();
+                  setNoteLead(null);
+                }}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {noteLead.notes && (
+              <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 max-h-44 overflow-y-auto space-y-1.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-500">
+                  Timeline &amp; Saved Notes
+                </div>
+                <p className="text-xs text-gray-300 whitespace-pre-line leading-relaxed">
+                  {noteLead.notes}
+                </p>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveNote} className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-gray-300 font-medium">New Call / Showing Note</span>
+                <button
+                  type="button"
+                  onClick={toggleVoiceRecording}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                    isRecording
+                      ? "bg-rose-600 text-white animate-pulse"
+                      : "bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200"
+                  }`}
+                >
+                  {isRecording ? <MicOff size={13} /> : <Mic size={13} />}
+                  <span>{isRecording ? "Listening... Tap to Stop" : "Tap to Dictate"}</span>
+                </button>
+              </div>
+
+              <textarea
+                rows={3}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                placeholder="Speak or type key takeaways (e.g. Pre-approved up to $525k, wants fenced yard in St. Johns, free Saturday afternoon)..."
+                className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-purple-500"
+              />
+
+              {voiceError && <p className="text-xs text-rose-400">{voiceError}</p>}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopRecording();
+                    setNoteLead(null);
+                  }}
+                  className="px-3.5 py-2 text-xs text-gray-400 hover:text-white cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={!noteText.trim() || savingNote}
+                  className="px-4 py-2 rounded-lg bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {savingNote ? "Saving..." : "Save Note"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
