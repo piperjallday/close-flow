@@ -14,8 +14,10 @@ import {
   ArrowRight,
   X,
   AlertCircle,
+  ExternalLink,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
+import OperDealHandoffModal from "../../components/OperDealHandoffModal";
 import { createClient } from "../../lib/supabase/client";
 
 interface TasksClientProps {
@@ -36,9 +38,19 @@ function getDefaultDueDate(): string {
   )}T${pad(tomorrow.getHours())}:${pad(tomorrow.getMinutes())}`;
 }
 
+function isTrueOperDealOfferTask(task: any): boolean {
+  const title = (task.title || "").trim().toLowerCase();
+  if (title.startsWith("call ")) return false;
+  return (
+    Boolean(task.is_clearclose_handoff) &&
+    (task.task_type === "OperDeal Handoff" ||
+      task.task_type === "ClearClose AI Handoff")
+  );
+}
+
 function getPlainReason(task: any): string {
   const stage = task.leads?.status;
-  if (task.is_clearclose_handoff || task.task_type === "OperDeal Handoff" || task.task_type === "ClearClose AI Handoff") {
+  if (isTrueOperDealOfferTask(task)) {
     return "Offer-ready lead queued for contract drafting in OperDeal.";
   }
   if (task.task_type === "Showing") {
@@ -95,6 +107,7 @@ export default function TasksClient({
   const [offerNotes, setOfferNotes] = useState("");
   const [isHandingOff, setIsHandingOff] = useState(false);
   const [handoffBanner, setHandoffBanner] = useState("");
+  const [launchOperDealLead, setLaunchOperDealLead] = useState<any | null>(null);
 
   // Real-time Team Sync across all logged-in teammates in this tenant
   useEffect(() => {
@@ -251,7 +264,7 @@ export default function TasksClient({
       (t) =>
         !t.completed &&
         t.lead_id === selectedHandoffLeadId &&
-        t.is_clearclose_handoff
+        isTrueOperDealOfferTask(t)
     );
     if (existingHandoff) {
       setHandoffBanner(
@@ -323,7 +336,7 @@ export default function TasksClient({
     if (filterTab === "Pending") return matchesSearch && !task.completed;
     if (filterTab === "Completed") return matchesSearch && task.completed;
     if (filterTab === "OperDeal")
-      return matchesSearch && Boolean(task.is_clearclose_handoff);
+      return matchesSearch && isTrueOperDealOfferTask(task);
     return matchesSearch;
   });
 
@@ -418,6 +431,7 @@ export default function TasksClient({
           </div>
         ) : (
           filteredTasks.map((task) => {
+            const isOfferTask = isTrueOperDealOfferTask(task);
             const isOverdue =
               !task.completed &&
               task.due_date &&
@@ -426,8 +440,8 @@ export default function TasksClient({
               <div
                 key={task.id}
                 className={`bg-[#24282B] border rounded-xl p-4 flex items-center justify-between gap-4 transition-colors ${
-                  task.is_clearclose_handoff
-                    ? "border-purple-500/40"
+                  isOfferTask
+                    ? "border-indigo-500/40"
                     : isOverdue
                     ? "border-red-500/40"
                     : "border-gray-800 hover:border-gray-700"
@@ -458,9 +472,9 @@ export default function TasksClient({
                         {task.title}
                       </span>
 
-                      {task.is_clearclose_handoff && (
+                      {isOfferTask && (
                         <span className="inline-flex items-center gap-1 bg-indigo-600 text-white text-[10px] px-2 py-0.5 rounded font-semibold">
-                          <Sparkles size={10} /> OperDeal
+                          <Sparkles size={10} /> Offer Ready
                         </span>
                       )}
 
@@ -518,13 +532,26 @@ export default function TasksClient({
                   </div>
                 </div>
 
-                <button
-                  onClick={() => handleDeleteTask(task.id)}
-                  className="text-gray-500 hover:text-red-400 p-2 rounded-lg transition-colors cursor-pointer shrink-0"
-                  title="Delete across team"
-                >
-                  <Trash2 size={16} />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {isOfferTask && task.leads && (
+                    <button
+                      type="button"
+                      onClick={() => setLaunchOperDealLead(task.leads)}
+                      className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <ExternalLink size={13} />
+                      <span>Launch in OperDeal</span>
+                    </button>
+                  )}
+
+                  <button
+                    onClick={() => handleDeleteTask(task.id)}
+                    className="text-gray-500 hover:text-red-400 p-2 rounded-lg transition-colors cursor-pointer"
+                    title="Delete across team"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
               </div>
             );
           })
@@ -698,10 +725,10 @@ export default function TasksClient({
       {/* Modal 2: Transition Lead to OperDeal */}
       {isHandoffModalOpen && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-[#24282B] border border-purple-500/40 rounded-xl w-full max-w-md p-6 shadow-2xl">
+          <div className="bg-[#24282B] border border-indigo-500/40 rounded-xl w-full max-w-md p-6 shadow-2xl">
             <div className="flex justify-between items-center mb-4">
               <div className="flex items-center gap-2">
-                <Sparkles size={18} className="text-purple-400" />
+                <Sparkles size={18} className="text-indigo-400" />
                 <h3 className="text-lg font-semibold">OperDeal Offer Handoff</h3>
               </div>
               <button
@@ -739,7 +766,7 @@ export default function TasksClient({
                   <Link
                     href="/settings"
                     onClick={() => setIsHandoffModalOpen(false)}
-                    className="bg-purple-600 hover:bg-purple-500 text-white text-sm font-medium px-4 py-2 rounded-lg"
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-4 py-2 rounded-lg"
                   >
                     Manage in Settings →
                   </Link>
@@ -761,7 +788,7 @@ export default function TasksClient({
                     required
                     value={selectedHandoffLeadId}
                     onChange={(e) => setSelectedHandoffLeadId(e.target.value)}
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-purple-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
                   >
                     {openLeads.map((lead) => (
                       <option key={lead.id} value={lead.id}>
@@ -781,7 +808,7 @@ export default function TasksClient({
                     placeholder="e.g. $875k offer on 1245 Maple Ave, 21-day close"
                     value={offerNotes}
                     onChange={(e) => setOfferNotes(e.target.value)}
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-purple-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
                   />
                 </div>
 
@@ -796,7 +823,7 @@ export default function TasksClient({
                   <button
                     type="submit"
                     disabled={isHandingOff}
-                    className="flex items-center gap-1.5 bg-purple-600 hover:bg-purple-500 text-white text-sm font-medium px-4 py-2 rounded-lg cursor-pointer"
+                    className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-4 py-2 rounded-lg cursor-pointer"
                   >
                     <span>
                       {isHandingOff ? "Transitioning..." : "Queue for OperDeal"}
@@ -809,6 +836,13 @@ export default function TasksClient({
           </div>
         </div>
       )}
+
+      {/* Launch Pre-Filled Offer in OperDeal Modal */}
+      <OperDealHandoffModal
+        lead={launchOperDealLead}
+        hasBothApps={hasClearCloseAI}
+        onClose={() => setLaunchOperDealLead(null)}
+      />
     </AppShell>
   );
 }
