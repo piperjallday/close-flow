@@ -1,8 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import {
-  Plus, Mail, Phone, Search, Trash2, X, UserCheck, Tag
+  Plus,
+  Mail,
+  Phone,
+  Trash2,
+  X,
+  UserCheck,
+  Tag,
+  CheckCircle2,
+  Link2,
+  Unlink,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -15,19 +24,34 @@ const STAGES = [
   "Closed Deals",
 ];
 
+function normalizeEmail(email?: string | null): string {
+  return (email || "").trim().toLowerCase();
+}
+
+function normalizePhone(phone?: string | null): string {
+  return (phone || "").replace(/\D/g, "");
+}
+
 export default function ContactsClient({
   userEmail,
+  tenantId,
+  initialGmailConnected,
   initialContacts,
 }: {
   userEmail: string;
+  tenantId: string;
+  initialGmailConnected: boolean;
   initialContacts: any[];
 }) {
   const supabase = createClient();
   const [contacts, setContacts] = useState(initialContacts);
+  const [gmailConnected, setGmailConnected] = useState(initialGmailConnected);
+  const [gmailBusy, setGmailBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [stageFilter, setStageFilter] = useState("All");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [duplicateError, setDuplicateError] = useState("");
   const [newContact, setNewContact] = useState({
     full_name: "",
     email: "",
@@ -37,33 +61,118 @@ export default function ContactsClient({
     estimated_value: "",
   });
 
+  // Deduplicate contacts by email or phone (keeps the most recently updated/created record)
+  const { dedupedContacts, duplicatesHidden } = useMemo(() => {
+    const seenEmails = new Set<string>();
+    const seenPhones = new Set<string>();
+    const sortedByNewest = [...contacts].sort(
+      (a, b) =>
+        new Date(b.updated_at || b.created_at || 0).getTime() -
+        new Date(a.updated_at || a.created_at || 0).getTime()
+    );
+
+    const unique: any[] = [];
+    for (const c of sortedByNewest) {
+      const emailKey = normalizeEmail(c.email);
+      const phoneKey = normalizePhone(c.phone);
+
+      if (emailKey && seenEmails.has(emailKey)) continue;
+      if (phoneKey && phoneKey.length >= 7 && seenPhones.has(phoneKey)) continue;
+
+      if (emailKey) seenEmails.add(emailKey);
+      if (phoneKey && phoneKey.length >= 7) seenPhones.add(phoneKey);
+      unique.push(c);
+    }
+
+    unique.sort((a, b) =>
+      (a.full_name || a.name || "").localeCompare(b.full_name || b.name || "")
+    );
+
+    return {
+      dedupedContacts: unique,
+      duplicatesHidden: contacts.length - unique.length,
+    };
+  }, [contacts]);
+
+  const handleConnectGmail = async () => {
+    setGmailBusy(true);
+    await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: `${window.location.origin}/auth/callback?next=/contacts`,
+        queryParams: { prompt: "select_account" },
+      },
+    });
+    setGmailBusy(false);
+  };
+
+  const handleDisconnectGmail = async () => {
+    setGmailBusy(true);
+    const { error } = await supabase.auth.updateUser({
+      data: { gmail_disconnected: true },
+    });
+    if (!error) setGmailConnected(false);
+    setGmailBusy(false);
+  };
+
+  const getEmailHref = (contact: any) => {
+    const to = (contact.email || "").trim();
+    if (!to) return "#";
+    if (gmailConnected) {
+      const firstName = (contact.full_name || contact.name || "").split(" ")[0];
+      const subject = `Following up — ${contact.full_name || contact.name || "Real Estate Inquiry"}`;
+      const body = firstName ? `Hi ${firstName},\n\n` : "Hi,\n\n";
+      return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+        to
+      )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    }
+    return `mailto:${to}`;
+  };
+
   const handleAddContact = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newContact.full_name.trim()) return;
+    setDuplicateError("");
+
+    const emailKey = normalizeEmail(newContact.email);
+    const phoneKey = normalizePhone(newContact.phone);
+
+    const existing = dedupedContacts.find(
+      (c) =>
+        (emailKey && normalizeEmail(c.email) === emailKey) ||
+        (phoneKey && phoneKey.length >= 7 && normalizePhone(c.phone) === phoneKey)
+    );
+
+    if (existing) {
+      setDuplicateError(
+        `A contact with this ${
+          emailKey && normalizeEmail(existing.email) === emailKey ? "email" : "phone number"
+        } already exists (${existing.full_name || existing.name}).`
+      );
+      return;
+    }
+
     setIsSaving(true);
+
+    const payload: Record<string, any> = {
+      full_name: newContact.full_name.trim(),
+      email: newContact.email.trim() || null,
+      phone: newContact.phone.trim() || null,
+      tag: newContact.tag.trim() || "Client",
+      status: newContact.status,
+      estimated_value: Number(newContact.estimated_value) || 0,
+    };
+    if (tenantId) payload.tenant_id = tenantId;
 
     const { data, error } = await supabase
       .from("leads")
-      .insert([
-        {
-          full_name: newContact.full_name.trim(),
-          email: newContact.email.trim() || null,
-          phone: newContact.phone.trim() || null,
-          tag: newContact.tag.trim() || "Client",
-          status: newContact.status,
-          estimated_value: Number(newContact.estimated_value) || 0,
-        },
-      ])
+      .insert([payload])
       .select()
       .single();
 
     setIsSaving(false);
     if (!error && data) {
-      setContacts((prev) =>
-        [...prev, data].sort((a, b) =>
-          (a.full_name || "").localeCompare(b.full_name || "")
-        )
-      );
+      setContacts((prev) => [...prev, data]);
       setNewContact({
         full_name: "",
         email: "",
@@ -81,12 +190,14 @@ export default function ContactsClient({
     await supabase.from("leads").delete().eq("id", id);
   };
 
-  const filtered = contacts.filter((c) => {
+  const filtered = dedupedContacts.filter((c) => {
+    const name = (c.full_name || c.name || "").toLowerCase();
+    const q = searchQuery.toLowerCase();
     const matchesSearch =
-      c.full_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.email?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.phone?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.tag?.toLowerCase().includes(searchQuery.toLowerCase());
+      name.includes(q) ||
+      c.email?.toLowerCase().includes(q) ||
+      c.phone?.toLowerCase().includes(q) ||
+      c.tag?.toLowerCase().includes(q);
 
     const matchesStage = stageFilter === "All" || c.status === stageFilter;
     return matchesSearch && matchesStage;
@@ -103,17 +214,49 @@ export default function ContactsClient({
         <div>
           <h1 className="text-2xl font-semibold">Contacts Directory</h1>
           <p className="text-sm text-gray-400">
-            {contacts.length} total clients, buyers, and sellers in your workspace
+            {dedupedContacts.length} unique clients, buyers, and sellers
+            {duplicatesHidden > 0
+              ? ` (${duplicatesHidden} duplicate${duplicatesHidden === 1 ? "" : "s"} merged)`
+              : ""}
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Gmail Sync Status & Connect/Disconnect Control */}
+          {gmailConnected ? (
+            <div className="inline-flex items-center gap-2 bg-green-500/10 border border-green-500/30 rounded-lg px-3 py-1.5 text-xs">
+              <CheckCircle2 size={14} className="text-green-400 shrink-0" />
+              <span className="text-green-300 font-medium">
+                Gmail Synced ({userEmail})
+              </span>
+              <button
+                type="button"
+                disabled={gmailBusy}
+                onClick={handleDisconnectGmail}
+                title="Disconnect Gmail"
+                className="text-gray-400 hover:text-red-400 ml-1 cursor-pointer disabled:opacity-50"
+              >
+                <Unlink size={13} />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={gmailBusy}
+              onClick={handleConnectGmail}
+              className="inline-flex items-center gap-2 bg-[#24282B] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3 py-2 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Link2 size={14} className="text-green-400" />
+              <span>{gmailBusy ? "Connecting..." : "Connect Gmail"}</span>
+            </button>
+          )}
+
           <select
             value={stageFilter}
             onChange={(e) => setStageFilter(e.target.value)}
             className="bg-[#24282B] border border-gray-700 rounded-lg px-3 py-2 text-xs text-gray-200 outline-none focus:border-green-500 cursor-pointer"
           >
-            <option value="All">All Stages ({contacts.length})</option>
+            <option value="All">All Stages ({dedupedContacts.length})</option>
             {STAGES.map((st) => (
               <option key={st} value={st}>
                 {st}
@@ -122,7 +265,10 @@ export default function ContactsClient({
           </select>
 
           <button
-            onClick={() => setIsModalOpen(true)}
+            onClick={() => {
+              setDuplicateError("");
+              setIsModalOpen(true);
+            }}
             className="flex items-center gap-2 bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
           >
             <Plus size={16} />
@@ -131,7 +277,7 @@ export default function ContactsClient({
         </div>
       </div>
 
-      <div className="bg-[#24282B] border border-gray-800 rounded-xl overflow-hidden">
+      <div className="bg-[#24282B] border border-gray-800 rounded-xl overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-gray-800 text-xs text-gray-400 uppercase bg-[#1A1D1F]">
@@ -151,63 +297,76 @@ export default function ContactsClient({
                 </td>
               </tr>
             ) : (
-              filtered.map((contact) => (
-                <tr key={contact.id} className="hover:bg-[#2A2E32]/60 transition-colors">
-                  <td className="py-4 px-6 font-medium text-white flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-full bg-green-600/20 border border-green-500/30 flex items-center justify-center text-green-400 text-xs font-bold uppercase shrink-0">
-                      {contact.full_name?.charAt(0) || "?"}
-                    </div>
-                    <span>{contact.full_name}</span>
-                  </td>
-                  <td className="py-4 px-6 text-gray-300">
-                    {contact.email ? (
-                      <a
-                        href={`mailto:${contact.email}`}
-                        className="inline-flex items-center gap-1.5 hover:text-green-400 transition-colors"
+              filtered.map((contact) => {
+                const displayName = contact.full_name || contact.name || "Unnamed";
+                return (
+                  <tr
+                    key={contact.id}
+                    className="hover:bg-[#2A2E32]/60 transition-colors"
+                  >
+                    <td className="py-4 px-6 font-medium text-white flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-full bg-green-600/20 border border-green-500/30 flex items-center justify-center text-green-400 text-xs font-bold uppercase shrink-0">
+                        {displayName.charAt(0) || "?"}
+                      </div>
+                      <span>{displayName}</span>
+                    </td>
+                    <td className="py-4 px-6 text-gray-300">
+                      {contact.email ? (
+                        <a
+                          href={getEmailHref(contact)}
+                          target={gmailConnected ? "_blank" : undefined}
+                          rel={gmailConnected ? "noopener noreferrer" : undefined}
+                          title={
+                            gmailConnected
+                              ? "Compose in Gmail"
+                              : "Compose with default mail app"
+                          }
+                          className="inline-flex items-center gap-1.5 hover:text-green-400 transition-colors"
+                        >
+                          <Mail size={14} className="text-gray-500" />
+                          {contact.email}
+                        </a>
+                      ) : (
+                        <span className="text-gray-600">—</span>
+                      )}
+                    </td>
+                    <td className="py-4 px-6 text-gray-300">
+                      {contact.phone ? (
+                        <a
+                          href={`tel:${contact.phone}`}
+                          className="inline-flex items-center gap-1.5 hover:text-green-400 transition-colors"
+                        >
+                          <Phone size={14} className="text-gray-500" />
+                          {contact.phone}
+                        </a>
+                      ) : (
+                        <span className="text-gray-600">—</span>
+                      )}
+                    </td>
+                    <td className="py-4 px-6">
+                      <span className="inline-flex items-center gap-1 bg-green-500/15 text-green-400 text-xs px-2.5 py-0.5 rounded">
+                        <Tag size={11} />
+                        {contact.tag || "Client"}
+                      </span>
+                    </td>
+                    <td className="py-4 px-6 text-xs text-gray-400">
+                      <span className="inline-flex items-center gap-1.5 bg-[#111315] border border-gray-800 px-2.5 py-1 rounded">
+                        <UserCheck size={12} className="text-green-500" />
+                        {contact.status}
+                      </span>
+                    </td>
+                    <td className="py-4 px-6 text-right">
+                      <button
+                        onClick={() => handleDelete(contact.id)}
+                        className="text-gray-500 hover:text-red-400 p-1.5 rounded transition-colors cursor-pointer"
+                        title="Delete contact"
                       >
-                        <Mail size={14} className="text-gray-500" />
-                        {contact.email}
-                      </a>
-                    ) : (
-                      <span className="text-gray-600">—</span>
-                    )}
-                  </td>
-                  <td className="py-4 px-6 text-gray-300">
-                    {contact.phone ? (
-                      <a
-                        href={`tel:${contact.phone}`}
-                        className="inline-flex items-center gap-1.5 hover:text-green-400 transition-colors"
-                      >
-                        <Phone size={14} className="text-gray-500" />
-                        {contact.phone}
-                      </a>
-                    ) : (
-                      <span className="text-gray-600">—</span>
-                    )}
-                  </td>
-                  <td className="py-4 px-6">
-                    <span className="inline-flex items-center gap-1 bg-green-500/15 text-green-400 text-xs px-2.5 py-0.5 rounded">
-                      <Tag size={11} />
-                      {contact.tag || "Client"}
-                    </span>
-                  </td>
-                  <td className="py-4 px-6 text-xs text-gray-400">
-                    <span className="inline-flex items-center gap-1.5 bg-[#111315] border border-gray-800 px-2.5 py-1 rounded">
-                      <UserCheck size={12} className="text-green-500" />
-                      {contact.status}
-                    </span>
-                  </td>
-                  <td className="py-4 px-6 text-right">
-                    <button
-                      onClick={() => handleDelete(contact.id)}
-                      className="text-gray-500 hover:text-red-400 p-1.5 rounded transition-colors cursor-pointer"
-                      title="Delete contact"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </td>
-                </tr>
-              ))
+                        <Trash2 size={16} />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -225,6 +384,11 @@ export default function ContactsClient({
                 <X size={20} />
               </button>
             </div>
+            {duplicateError && (
+              <div className="mb-3 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
+                {duplicateError}
+              </div>
+            )}
             <form onSubmit={handleAddContact} className="space-y-4">
               <input
                 type="text"

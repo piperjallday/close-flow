@@ -9,6 +9,11 @@ const UNLIMITED_TEAM_EMAILS = [
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get("code");
+  const nextPath = searchParams.get("next");
+  const safeNext =
+    nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
+      ? nextPath
+      : "/dashboard";
 
   if (code) {
     const supabase = await createClient();
@@ -16,7 +21,17 @@ export async function GET(request: Request) {
 
     if (!error && data.user) {
       const userEmail = (data.user.email || "").toLowerCase().trim();
-      const isInternalFounder = UNLIMITED_TEAM_EMAILS.map((e) => e.toLowerCase()).includes(userEmail);
+      const isInternalFounder = UNLIMITED_TEAM_EMAILS.map((e) =>
+        e.toLowerCase()
+      ).includes(userEmail);
+
+      // If signed in via Google, ensure gmail_disconnected is cleared
+      const hasGoogle =
+        data.user.app_metadata?.provider === "google" ||
+        data.user.identities?.some((id) => id.provider === "google");
+      if (hasGoogle && data.user.user_metadata?.gmail_disconnected) {
+        await supabase.auth.updateUser({ data: { gmail_disconnected: false } });
+      }
 
       // Use service role key to safely check & claim workspace invites across RLS
       const adminSupabase = createAdminClient(
@@ -31,7 +46,6 @@ export async function GET(request: Request) {
         .single();
 
       if (!existingProfile) {
-        // 1. Check if this email has a pending workspace invite
         const { data: invite } = await adminSupabase
           .from("workspace_invites")
           .select("id, tenant_id, role")
@@ -56,7 +70,6 @@ export async function GET(request: Request) {
             .update({ status: "accepted" })
             .eq("id", invite.id);
         } else {
-          // 2. Otherwise provision a new workspace (unlimited if founder email)
           const displayName =
             data.user.user_metadata?.full_name ||
             userEmail.split("@")[0] ||
@@ -88,7 +101,7 @@ export async function GET(request: Request) {
         }
       }
 
-      return NextResponse.redirect(`${origin}/dashboard`);
+      return NextResponse.redirect(`${origin}${safeNext}`);
     }
   }
 
