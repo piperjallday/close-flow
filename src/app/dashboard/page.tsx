@@ -2,6 +2,8 @@ import { redirect } from "next/navigation";
 import { createClient } from "../../lib/supabase/server";
 import DashboardClient from "../DashboardClient";
 
+const ADMIN_EMAILS = ["frankieguerridoworks@gmail.com", "frankieguerridworks@gmail.com"];
+
 export default async function DashboardPage() {
   const supabase = await createClient();
   const {
@@ -11,6 +13,8 @@ export default async function DashboardPage() {
   if (!user) {
     redirect("/login");
   }
+
+  const email = (user.email || "").trim().toLowerCase();
 
   const { data: profile } = await supabase
     .from("users")
@@ -30,7 +34,7 @@ export default async function DashboardPage() {
   ] = await Promise.all([
     supabase
       .from("tenants")
-      .select("theme_mode, brand_color")
+      .select("theme_mode, brand_color, has_clearclose_ai")
       .eq("id", tenantId)
       .single(),
     supabase
@@ -55,6 +59,9 @@ export default async function DashboardPage() {
       .order("created_at", { ascending: true }),
   ]);
 
+  const isAdmin = ADMIN_EMAILS.includes(email);
+  const hasOperDealSubscription = isAdmin || Boolean(tenant?.has_clearclose_ai);
+
   return (
     <DashboardClient
       userEmail={user.email || ""}
@@ -66,6 +73,7 @@ export default async function DashboardPage() {
       listings={listings || []}
       workflows={workflows || []}
       partnerLenders={partnerLenders || []}
+      hasOperDealSubscription={hasOperDealSubscription}
     />
   );
 }

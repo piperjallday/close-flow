@@ -2,6 +2,7 @@
 
 import AiConciergeDrawer, { LeadRecord } from "../components/AiConciergeDrawer";
 import SocialAutoposterModal from "../components/SocialAutoposterModal";
+import OperDealHandoffModal from "../components/OperDealHandoffModal";
 import AppShell from "../components/AppShell";
 import { useState, useEffect, useMemo } from "react";
 import {
@@ -20,8 +21,6 @@ import {
 import { AreaChart } from "@tremor/react";
 import { createClient } from "../lib/supabase/client";
 import ListingsMap from "../components/ListingsMap";
-
-const OPERDEAL_URL = process.env.NEXT_PUBLIC_OPERDEAL_URL || "https://operdeal.com";
 
 const barChartData = [
   { name: "Jan", "Active Leads": 100 }, { name: "Feb", "Active Leads": 150 },
@@ -66,6 +65,7 @@ interface DashboardProps {
   listings: any[];
   workflows: any[];
   partnerLenders?: any[];
+  hasOperDealSubscription?: boolean;
 }
 
 export default function DashboardClient({
@@ -74,6 +74,7 @@ export default function DashboardClient({
   leads: initialLeads,
   listings: initialListings,
   workflows: initialWorkflows,
+  hasOperDealSubscription = false,
 }: DashboardProps) {
   const supabase = useMemo(() => createClient(), []);
   const [today, setToday] = useState("");
@@ -1059,84 +1060,11 @@ export default function DashboardClient({
       )}
 
       {/* OperDeal Offer Handoff Modal */}
-      {operDealOfferLead && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-[#24282B] border border-gray-700 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-green-600/20 border border-green-500/40 text-green-400">
-                OperDeal • Contract &amp; Offer Engine
-              </span>
-              <button
-                type="button"
-                onClick={() => setOperDealOfferLead(null)}
-                className="text-gray-400 hover:text-white cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div>
-              <h3 className="text-lg font-semibold text-white">
-                Ready to Write an Offer for{" "}
-                {operDealOfferLead.full_name || operDealOfferLead.name}?
-              </h3>
-              <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
-                Send this qualified lead directly into <strong>OperDeal</strong> to
-                auto-draft state-specific purchase contracts, contingencies, and e-signature
-                packets in seconds.
-              </p>
-            </div>
-
-            <div className="bg-[#111315] border border-gray-800 rounded-xl p-3.5 text-xs space-y-1.5">
-              <div className="flex justify-between">
-                <span className="text-gray-400">Buyer / Client:</span>
-                <span className="font-semibold text-white">
-                  {operDealOfferLead.full_name || operDealOfferLead.name}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-gray-400">Target Offer Value:</span>
-                <span className="font-semibold text-white">
-                  ${Number(operDealOfferLead.estimated_value || 0).toLocaleString()}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-gray-400">AI Qualification Score:</span>
-                <span className="font-semibold text-white">
-                  {operDealOfferLead.qualification_score ??
-                    operDealOfferLead.intent_score ??
-                    25}
-                  %
-                </span>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2 pt-1">
-              <a
-                href={`${OPERDEAL_URL}/write-offer?lead_name=${encodeURIComponent(
-                  operDealOfferLead.full_name || operDealOfferLead.name || ""
-                )}&email=${encodeURIComponent(
-                  operDealOfferLead.email || ""
-                )}&price=${encodeURIComponent(
-                  String(operDealOfferLead.estimated_value || 0)
-                )}&source=operreach`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full bg-green-600 hover:bg-green-500 text-white text-xs font-semibold py-2.5 px-4 rounded-xl text-center transition-colors"
-              >
-                Launch Write Offer Tool in OperDeal →
-              </a>
-              <button
-                type="button"
-                onClick={() => setOperDealOfferLead(null)}
-                className="w-full text-xs text-gray-400 hover:text-white py-1.5 cursor-pointer"
-              >
-                Keep in OperReach Pipeline
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <OperDealHandoffModal
+        lead={operDealOfferLead}
+        hasBothApps={hasOperDealSubscription}
+        onClose={() => setOperDealOfferLead(null)}
+      />
 
       {/* Live AI Concierge Drawer & Simulator */}
       <AiConciergeDrawer

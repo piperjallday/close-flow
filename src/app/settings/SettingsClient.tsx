@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import TourAndAlertSettings from "@/components/TourAndAlertSettings";
 import LeadDistributionTools from "@/components/LeadDistributionTools";
+import { TwilioOnboardingCard } from "../../components/TwilioOnboardingCard";
 import {
   Building2, Users, UserPlus, Sparkles, Check, Trash2, Shield,
   CreditCard, Copy, MailCheck, Landmark, MessageSquareText, Clock,
@@ -431,11 +432,17 @@ export default function SettingsClient({
     <AppShell userEmail={userEmail} searchPlaceholder="Settings...">
       <div className="max-w-5xl space-y-6 pb-12">
         <TourAndAlertSettings themeMode={themeMode} brandColor={brandColor} />
-<LeadDistributionTools
-  tenantId={tenantId}
-  themeMode={themeMode}
-  brandColor={brandColor}
-/>
+        <LeadDistributionTools
+          tenantId={tenantId}
+          themeMode={themeMode}
+          brandColor={brandColor}
+        />
+        <TwilioOnboardingCard
+          tenantId={tenantId}
+          isAdmin={isAdmin}
+          themeMode={themeMode}
+          brandColor={brandColor}
+        />
         <div>
           <h1 className="text-2xl font-semibold">Workspace, White-Label & Billing Settings</h1>
           <p className="text-sm text-gray-400">

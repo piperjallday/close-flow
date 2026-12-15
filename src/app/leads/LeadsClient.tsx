@@ -32,11 +32,10 @@ import LeadCaptureWidget from "@/components/LeadCaptureWidget";
 import WhoToCallCard from "@/components/WhoToCallCard";
 import LeadSourceRoiCard from "@/components/LeadSourceRoiCard";
 import CsvImportModal from "@/components/CsvImportModal";
-import { sendLeadToOperDeal } from "@/utils/operdealHandoff";
+import OperDealHandoffModal from "@/components/OperDealHandoffModal";
 
 const STAGES = ["All", "New Leads", "Contacted", "Property Tours", "Fav Offers", "Closed Deals"];
 const EDIT_STAGES = ["New Leads", "Contacted", "Property Tours", "Fav Offers", "Closed Deals"];
-const OPERDEAL_URL = process.env.NEXT_PUBLIC_OPERDEAL_URL || "https://operdeal.com";
 
 interface LeadMessage {
   id: string;
@@ -62,6 +61,7 @@ export default function LeadsClient({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [showCaptureModal, setShowCaptureModal] = useState(false);
   const [showCsvModal, setShowCsvModal] = useState(false);
+  const [operDealLead, setOperDealLead] = useState<any | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   // SMS History + AI Draft Modal state
@@ -359,23 +359,7 @@ export default function LeadsClient({
   };
 
   const handleSendToOperDeal = (lead: any) => {
-    if (!hasOperDealSubscription) {
-      window.open(`${OPERDEAL_URL}/?action=upgrade&from=operreach`, "_blank", "noopener,noreferrer");
-      return;
-    }
-
-    sendLeadToOperDeal({
-      id: lead.id,
-      name: lead.full_name || lead.name || "Lead",
-      email: lead.email,
-      phone: lead.phone,
-      intent: lead.intent || "BUYER",
-      location: lead.location || "",
-      price_range: lead.price_range || (lead.estimated_value ? String(lead.estimated_value) : ""),
-      financing: lead.financing || "",
-      motivation: lead.motivation || "",
-      timeline: lead.timeline || "",
-    });
+    setOperDealLead(lead);
   };
 
   const handleAddLead = async (e: React.FormEvent) => {
@@ -1097,6 +1081,13 @@ export default function LeadsClient({
           </div>
         </div>
       )}
+
+      {/* OperDeal Offer Handoff & Entitlement Modal */}
+      <OperDealHandoffModal
+        lead={operDealLead}
+        hasBothApps={hasOperDealSubscription}
+        onClose={() => setOperDealLead(null)}
+      />
     </AppShell>
   );
 }
