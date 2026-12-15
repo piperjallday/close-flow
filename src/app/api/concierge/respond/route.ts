@@ -131,7 +131,9 @@ function isPlaceholder(value: unknown): boolean {
 
 function firstNameOf(lead: any): string {
   const name = clean(lead?.full_name || lead?.name);
-  return name && !isPlaceholder(name) ? name.split(" ")[0] : "";
+  if (!name || isPlaceholder(name)) return "";
+  const first = name.split(" ")[0];
+  return first.charAt(0).toUpperCase() + first.slice(1);
 }
 
 function normalizeHistory(value: unknown): Array<{ role: string; content: string; timestamp?: string }> {
@@ -202,19 +204,28 @@ function detectIntent(messages: string[], saved: unknown, sourceHint: string): I
   return "Unclassified";
 }
 
+function formatLocation(value: string): string {
+  return clean(value)
+    .replace(/\b(st|ave|rd|dr|ln|ct|blvd|pl|cir|ter|pkwy)\.?\b/gi, (match) => {
+      const normalized = match.replace(".", "").toLowerCase();
+      return normalized.charAt(0).toUpperCase() + normalized.slice(1) + ".";
+    })
+    .replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+}
+
 function extractLocation(lead: any, messages: string[]): string {
   for (const message of latestFirst(messages)) {
     const address = message.match(
       /\b\d{1,6}\s+[A-Za-z0-9.'-]+(?:\s+[A-Za-z0-9.'-]+){0,5}\s+(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Blvd|Boulevard|Way|Pl|Place|Cir|Circle|Ter|Terrace|Pkwy|Parkway)\b(?:,?\s*[A-Za-z .'-]{2,30})?/i
     );
-    if (address) return clean(address[0]).replace(/\b(seller|buyer|lead|contacted)\b/gi, "").trim();
+    if (address) return formatLocation(clean(address[0]).replace(/\b(seller|buyer|lead|contacted)\b/gi, ""));
 
     const lower = message.toLowerCase();
     const place = FLORIDA_PLACES.find((candidate) => lower.includes(candidate.toLowerCase()));
     if (place) return place;
 
     const area = message.match(/\b(?:in|around|near|looking at|focused on)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b/);
-    if (area && !/^(person|a few|the next|no rush)$/i.test(area[1])) return clean(area[1]);
+    if (area && !/^(person|a few|the next|no rush)$/i.test(area[1])) return formatLocation(area[1]);
   }
 
   const saved =
@@ -222,7 +233,7 @@ function extractLocation(lead: any, messages: string[]): string {
     lead?.qualification_data?.propertyAddress ||
     lead?.property_address ||
     lead?.location;
-  return isPlaceholder(saved) ? "" : clean(saved);
+  return isPlaceholder(saved) ? "" : formatLocation(String(saved));
 }
 
 function moneyLabel(raw: string): string {
@@ -258,9 +269,8 @@ function extractBudget(lead: any, messages: string[]): string {
   if (fromConversation) return fromConversation;
   const saved = lead?.qualification_data?.budget || lead?.price_range;
   if (!isPlaceholder(saved)) return clean(saved);
-  if (Number(lead?.estimated_value) > 0) {
-    return `$${Number(lead.estimated_value).toLocaleString("en-US")}`;
-  }
+  // An internal estimate is useful context, but it is not a budget or price
+  // expectation the lead actually gave us, so it must not inflate the score.
   return "";
 }
 
@@ -289,7 +299,7 @@ function extractFinancing(lead: any, messages: string[]): string {
 function extractTimeline(lead: any, messages: string[]): string {
   for (const message of latestFirst(messages)) {
     const match = message.match(
-      /(immediately|asap|right away|this month|next month|within 30 days|under 30 days|30\s*[-–]\s*60 days|within (?:2|3) months|3\s*[-–]\s*6 months|6\+?\s*months|next year|this year|no rush|just looking|just exploring|\d+\s*(?:days|weeks|months))/i
+      /(immediately|asap|right away|pretty soon|soon|in the near future|this month|next month|within 30 days|under 30 days|30\s*[-–]\s*60 days|within (?:2|3) months|a few (?:weeks|months)|a couple (?:of )?(?:weeks|months)|3\s*[-–]\s*6 months|6\+?\s*months|next year|this year|after the holidays|no rush|just looking|just exploring|\d+\s*(?:days|weeks|months))/i
     );
     if (match) return clean(match[0]);
   }
@@ -343,13 +353,20 @@ function extractMotivation(messages: string[]): string {
   return reasons.find(([pattern]) => pattern.test(text))?.[1] || "";
 }
 
-function extractAgentStatus(messages: string[]): string {
+function extractAgentStatus(messages: string[], lastQuestionKey: SlotKey | "" = ""): string {
+  const latest = (messages[messages.length - 1] || "").toLowerCase().trim();
+  if (
+    lastQuestionKey === "agent_status" &&
+    /^(you(?:'re| are)? (?:the )?first|first|you|no one|nobody|not yet|no)[.! ]*$/.test(latest)
+  ) {
+    return "No agent";
+  }
   for (const message of latestFirst(messages)) {
     const text = message.toLowerCase();
     if (/already (?:have|working with) (?:an? )?(?:agent|realtor)|my agent|our agent|signed with/.test(text)) {
       return "Already has an agent";
     }
-    if (/no agent|not working with (?:an? )?(?:agent|realtor)|don'?t have (?:an? )?(?:agent|realtor)/.test(text)) {
+    if (/no agent|not working with (?:an? )?(?:agent|realtor)|don'?t have (?:an? )?(?:agent|realtor)|you(?:'re| are) the first|first (?:team|agent|person) (?:i|we)(?:'ve| have)? (?:talked|spoken)/.test(text)) {
       return "No agent";
     }
   }
@@ -366,7 +383,11 @@ function detectMeetingFormat(messages: string[]): MeetingFormat {
   return "";
 }
 
-function detectMeetingTime(messages: string[], lastQuestionKey: SlotKey | ""): { time: string; requested: boolean } {
+function detectMeetingTime(
+  messages: string[],
+  lastQuestionKey: SlotKey | "",
+  meetingFormat: MeetingFormat = ""
+): { time: string; requested: boolean } {
   for (const message of latestFirst(messages)) {
     const text = message.toLowerCase();
     const explicit = message.match(
@@ -378,7 +399,8 @@ function detectMeetingTime(messages: string[], lastQuestionKey: SlotKey | ""): {
     if (!time) continue;
     const requested =
       /\b(book|schedule|set (?:it|that) up|works for me|that works|yes|yeah|sure|okay|ok)\b/.test(text) ||
-      lastQuestionKey === "meeting_time";
+      lastQuestionKey === "meeting_time" ||
+      Boolean(meetingFormat && explicit);
     return { time, requested };
   }
   return { time: "", requested: false };
@@ -400,7 +422,8 @@ function detectObjection(message: string): string {
 function buildSlots(lead: any, messages: string[], latest: string, state: ConversationState): Slots {
   const sourceHint = [lead?.lead_source, lead?.source, lead?.notes].filter(Boolean).join(" ");
   const intent = detectIntent(messages, lead?.qualification_data?.asset_type, sourceHint);
-  const meeting = detectMeetingTime(messages, state.lastQuestionKey);
+  const meetingFormat = detectMeetingFormat(messages);
+  const meeting = detectMeetingTime(messages, state.lastQuestionKey, meetingFormat);
   const latestLower = latest.toLowerCase().trim();
   const simpleNo = /^(no|nope|nah|not now|not right now|maybe later|later|no thanks)[.! ]*$/.test(latestLower);
 
@@ -414,11 +437,16 @@ function buildSlots(lead: any, messages: string[], latest: string, state: Conver
     financing: extractFinancing(lead, messages),
     priceExpectation:
       extractMoney(messages.filter((m) => /sell|worth|expect|hoping to get|list/i.test(m)), false) ||
+      (messages.some((m) => /show me (?:the )?comps|comps first|comparable sales first|no price in mind|don'?t know what it'?s worth/i.test(m))
+        ? "Comps first"
+        : "") ||
       clean(lead?.qualification_data?.price_expectation),
     timeline: extractTimeline(lead, messages),
-    agentStatus: extractAgentStatus(messages),
+    agentStatus:
+      extractAgentStatus(messages, state.lastQuestionKey) ||
+      clean(lead?.qualification_data?.agent_status),
     email: latestFirst(messages).join(" ").match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] || clean(lead?.email),
-    meetingFormat: detectMeetingFormat(messages),
+    meetingFormat,
     meetingTime: meeting.time,
     appointmentRequested: meeting.requested,
     lenderPermission:
@@ -463,13 +491,15 @@ function scoreLead(slots: Slots, messages: string[], lead: any): ScoreResult {
   add("fit", fitKnown ? 15 : 0, slots.criteria ? `Criteria: ${slots.criteria}` : slots.motivation ? `Motivation: ${slots.motivation}` : undefined);
   if (!fitKnown) unknowns.push("criteria or motivation");
 
-  const moneyKnown = Boolean(slots.budget || slots.monthlyComfort || slots.priceExpectation);
+  const moneyKnown = Boolean(
+    slots.budget || slots.monthlyComfort || (slots.priceExpectation && slots.priceExpectation !== "Comps first")
+  );
   add("money", moneyKnown ? 15 : 0, slots.budget ? `Budget: ${slots.budget}` : slots.monthlyComfort ? `Monthly comfort: ${slots.monthlyComfort}` : slots.priceExpectation ? `Price expectation: ${slots.priceExpectation}` : undefined);
   if (!moneyKnown) unknowns.push("budget or price expectation");
 
   const financingPoints =
     slots.intent === "Seller"
-      ? slots.priceExpectation ? 15 : slots.location ? 8 : 0
+      ? slots.priceExpectation && slots.priceExpectation !== "Comps first" ? 15 : slots.location ? 8 : 0
       : /cash|pre-approved/i.test(slots.financing)
         ? 15
         : slots.financing
@@ -497,13 +527,13 @@ function scoreLead(slots: Slots, messages: string[], lead: any): ScoreResult {
   if (slots.intent !== "Unclassified") confidence += 15;
   if (slots.location) confidence += 15;
   if (moneyKnown) confidence += 15;
-  if (slots.financing || slots.priceExpectation) confidence += 15;
+  if (slots.financing || (slots.priceExpectation && slots.priceExpectation !== "Comps first")) confidence += 15;
   if (slots.timeline) confidence += 10;
   if (contactKnown) confidence += 10;
   confidence = Math.min(100, confidence);
 
   let urgency = isLongTimeline(slots.timeline) ? 20 : slots.timeline ? 65 : 35;
-  if (/immediately|asap|right away|this month|within 30|under 30/i.test(slots.timeline)) urgency = 90;
+  if (/immediately|asap|right away|soon|this month|within 30|under 30/i.test(slots.timeline)) urgency = 85;
   if (slots.appointmentRequested) urgency = Math.max(urgency, 85);
   if (slots.wantsOffer || slots.wantsHuman) urgency = 100;
 
@@ -512,7 +542,7 @@ function scoreLead(slots: Slots, messages: string[], lead: any): ScoreResult {
     slots.intent !== "Unclassified" &&
       slots.location &&
       moneyKnown &&
-      (slots.financing || slots.priceExpectation) &&
+      (slots.financing || (slots.priceExpectation && slots.priceExpectation !== "Comps first")) &&
       contactKnown &&
       (slots.appointmentRequested || slots.wantsOffer || slots.wantsHuman || slots.lenderPermission)
   );
@@ -529,7 +559,7 @@ function scoreLead(slots: Slots, messages: string[], lead: any): ScoreResult {
   };
 }
 
-function acknowledge(slots: Slots, latest: string, firstName: string): string {
+function acknowledge(slots: Slots, latest: string, firstName: string, turnCount = 0): string {
   const text = latest.toLowerCase();
   if (/thank/.test(text)) return "Of course.";
   if (/pre-?approved/.test(text) && !/not/.test(text)) return "That puts you in a strong position.";
@@ -538,9 +568,20 @@ function acknowledge(slots: Slots, latest: string, firstName: string): string {
   if (slots.location && text.includes(slots.location.toLowerCase())) return `${slots.location} makes sense.`;
   if (slots.budget && /\$|\d+\s*k/.test(text)) return `${slots.budget} gives us a clear lane to work in.`;
   if (isLongTimeline(slots.timeline) && /month|year|looking|rush/.test(text)) return "That timing is completely fine.";
+  if (/downsiz/.test(text)) return "That makes sense — less upkeep can be a real relief.";
+  if (/^(pretty )?soon\b/.test(text)) return "Soon helps us plan the pricing and prep.";
+  if (/^(you(?:'re| are)? (?:the )?first|first)\b/.test(text)) return "Appreciate you starting with us.";
+  if (/phone call/.test(text)) return "Phone works.";
+  if (/tomorrow/.test(text)) return "Perfect.";
   if (/^(yes|yeah|yep|sure|okay|ok)\b/.test(text)) return "Perfect.";
   if (/^(no|nope|nah)\b/.test(text)) return "No problem at all.";
-  return firstName ? `Got it, ${firstName}.` : "Got it.";
+  const rotations = [
+    firstName ? `Got it, ${firstName}.` : "Got it.",
+    "Thanks — that helps.",
+    "Okay, that gives me a clearer picture.",
+    "Appreciate that.",
+  ];
+  return rotations[Math.abs(turnCount) % rotations.length];
 }
 
 function valueOffer(slots: Slots): string {
@@ -559,7 +600,7 @@ function planConversation(params: {
   partnerLender: any;
 }): Plan {
   const { slots, state, latest, firstName } = params;
-  const ack = acknowledge(slots, latest, firstName);
+  const ack = acknowledge(slots, latest, firstName, state.turnCount);
   const asked = (key: SlotKey) => state.asked[key] || 0;
   const unavailable = (key: SlotKey) => state.unknown.includes(key) || asked(key) >= 2;
   const offer = valueOffer(slots);
@@ -571,6 +612,22 @@ function planConversation(params: {
       why: "Consent controls every later step.",
       valueOffer: "",
       fallback: "Understood — I'll stop reaching out. If you ever need anything down the road, you're welcome to contact us.",
+    };
+  }
+
+  if (
+    slots.appointmentRequested &&
+    state.lastQuestionKey === "confirmed" &&
+    /^(thank you|thanks|ok|okay|perfect|great|sounds good|got it|appreciate it)[.! ]*$/i.test(latest.trim())
+  ) {
+    return {
+      key: "confirmed",
+      goal: "Close warmly in one short sentence. Do not repeat the appointment summary and do not ask another question.",
+      why: "The lead already acknowledged the next step; repeating it feels robotic.",
+      valueOffer: "",
+      fallback: /thank|appreciate/i.test(latest)
+        ? "You're welcome — we'll take it from here."
+        : "Anytime — we'll take it from here.",
     };
   }
 
