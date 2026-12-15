@@ -258,6 +258,7 @@ function extractMoney(messages: string[], monthly: boolean): string {
         /(?:\$|under|around|about|up to|budget(?: is| of)?|max(?:imum)?|comfort(?:able)?(?: around| at)?)\s*(\d+(?:\.\d+)?\s*(?:k|m|million)?|\d{2,3}(?:,\d{3})+)\b/
       ) ||
       lower.match(/\b(\d{2,3}(?:,\d{3})+|\d+(?:\.\d+)?\s*(?:k|m|million))\b/) ||
+      (!monthly ? lower.match(/^\$?\s*(\d{5,7})\s*$/) : null) ||
       (monthly ? lower.match(/\b(\d{3,5})\s*(?:a month|per month|monthly|\/mo)\b/) : null);
     if (match) return moneyLabel(match[1]);
   }
@@ -278,7 +279,7 @@ function extractFinancing(lead: any, messages: string[]): string {
   for (const message of latestFirst(messages)) {
     const text = message.toLowerCase();
     // Negatives first: "not pre-approved" must never become "pre-approved".
-    if (/not (?:yet )?pre-?approved|no lender|need (?:a )?lender|haven'?t (?:talked|spoken) to (?:a )?lender|need (?:a )?pre-?approval/.test(text)) {
+    if (/not (?:yet )?pre-?approved|no lender|need (?:a )?lender|lender intro|introduce me to (?:a |the |your )?lender|help with (?:a )?lender|haven'?t (?:talked|spoken) to (?:a )?lender|need (?:a )?pre-?approval/.test(text)) {
       return "Needs Pre-Approval";
     }
     if (/not (?:paying )?cash|not a cash buyer/.test(text)) return "Financing";
@@ -314,6 +315,9 @@ function extractCriteria(messages: string[]): string {
   const baths = text.match(/\b(\d(?:\.\d)?)\s*(?:bath|bathroom|ba)\b/);
   if (beds) found.add(`${beds[1]} bed`);
   if (baths) found.add(`${baths[1]} bath`);
+  if (!beds && !baths && /beds? and baths?|bedrooms? and bathrooms?/.test(text)) {
+    found.add("beds and baths");
+  }
   for (const [pattern, label] of [
     [/single[- ]family/, "single-family"],
     [/condo/, "condo"],
@@ -373,12 +377,18 @@ function extractAgentStatus(messages: string[], lastQuestionKey: SlotKey | "" = 
   return "";
 }
 
-function detectMeetingFormat(messages: string[]): MeetingFormat {
+function detectMeetingFormat(messages: string[], lastQuestionKey: SlotKey | "" = ""): MeetingFormat {
+  const latest = (messages[messages.length - 1] || "").toLowerCase().trim();
+  if (lastQuestionKey === "meeting_format") {
+    if (/^(phone|call|phone call)( is fine| works| please)?[.! ]*$/.test(latest)) return "Phone Call";
+    if (/^(video|zoom|google meet|facetime)( is fine| works| please)?[.! ]*$/.test(latest)) return "Google Meet / Zoom";
+    if (/^(in person|in-person|tour|showing)( is fine| works| please)?[.! ]*$/.test(latest)) return "In-Person";
+  }
   for (const message of latestFirst(messages)) {
     const text = message.toLowerCase();
     if (/\b(in person|in-person|walkthrough|walk through|tour|showing)\b/.test(text)) return "In-Person";
     if (/\b(google meet|zoom|video call|facetime)\b/.test(text)) return "Google Meet / Zoom";
-    if (/\b(phone call|by phone|over the phone|call me)\b/.test(text)) return "Phone Call";
+    if (/\b(phone call|by phone|over the phone|call me)\b/.test(text) || /^phone( is fine| works| please)?[.! ]*$/.test(text.trim())) return "Phone Call";
   }
   return "";
 }
@@ -422,7 +432,7 @@ function detectObjection(message: string): string {
 function buildSlots(lead: any, messages: string[], latest: string, state: ConversationState): Slots {
   const sourceHint = [lead?.lead_source, lead?.source, lead?.notes].filter(Boolean).join(" ");
   const intent = detectIntent(messages, lead?.qualification_data?.asset_type, sourceHint);
-  const meetingFormat = detectMeetingFormat(messages);
+  const meetingFormat = detectMeetingFormat(messages, state.lastQuestionKey);
   const meeting = detectMeetingTime(messages, state.lastQuestionKey, meetingFormat);
   const latestLower = latest.toLowerCase().trim();
   const simpleNo = /^(no|nope|nah|not now|not right now|maybe later|later|no thanks)[.! ]*$/.test(latestLower);
@@ -452,7 +462,9 @@ function buildSlots(lead: any, messages: string[], latest: string, state: Conver
     lenderPermission:
       /yes.*(?:lender|intro|introduce)|(?:lender|intro).*yes|introduce me|connect me with (?:the |your )?lender|send (?:me )?(?:the )?lender/.test(
         latestLower
-      ) || Boolean(lead?.qualification_data?.lender_permission),
+      ) ||
+      messages.some((m) => /^lender intro[.! ]*$/i.test(m.trim())) ||
+      Boolean(lead?.qualification_data?.lender_permission),
     lenderDeclined:
       (simpleNo && state.lastQuestionKey === "lender_permission") ||
       /don'?t (?:want|need) (?:a |the )?lender|no lender intro/.test(latestLower),
@@ -559,7 +571,13 @@ function scoreLead(slots: Slots, messages: string[], lead: any): ScoreResult {
   };
 }
 
-function acknowledge(slots: Slots, latest: string, firstName: string, turnCount = 0): string {
+function acknowledge(
+  slots: Slots,
+  latest: string,
+  firstName: string,
+  turnCount = 0,
+  lastQuestionKey: SlotKey | "" = ""
+): string {
   const text = latest.toLowerCase();
   if (/thank/.test(text)) return "Of course.";
   if (/pre-?approved/.test(text) && !/not/.test(text)) return "That puts you in a strong position.";
@@ -571,7 +589,12 @@ function acknowledge(slots: Slots, latest: string, firstName: string, turnCount 
   if (/downsiz/.test(text)) return "That makes sense — less upkeep can be a real relief.";
   if (/^(pretty )?soon\b/.test(text)) return "Soon helps us plan the pricing and prep.";
   if (/^(you(?:'re| are)? (?:the )?first|first)\b/.test(text)) return "Appreciate you starting with us.";
-  if (/phone call/.test(text)) return "Phone works.";
+  if (/beds? and baths?/.test(text)) return "Beds and baths are a great place to start.";
+  if (/lender intro/.test(text)) return "A lender intro is a smart first step.";
+  if (/^phone\b|phone call/.test(text)) return "Phone works.";
+  if (lastQuestionKey === "agent_status" && /^(no|nope|not yet)\b/.test(text)) {
+    return "Perfect — we'll take good care of you.";
+  }
   if (/tomorrow/.test(text)) return "Perfect.";
   if (/^(yes|yeah|yep|sure|okay|ok)\b/.test(text)) return "Perfect.";
   if (/^(no|nope|nah)\b/.test(text)) return "No problem at all.";
@@ -600,7 +623,7 @@ function planConversation(params: {
   partnerLender: any;
 }): Plan {
   const { slots, state, latest, firstName } = params;
-  const ack = acknowledge(slots, latest, firstName, state.turnCount);
+  const ack = acknowledge(slots, latest, firstName, state.turnCount, state.lastQuestionKey);
   const asked = (key: SlotKey) => state.asked[key] || 0;
   const unavailable = (key: SlotKey) => state.unknown.includes(key) || asked(key) >= 2;
   const offer = valueOffer(slots);
@@ -709,6 +732,19 @@ function planConversation(params: {
     return makePlan("location", "Learn the property address for a seller or the target area for a buyer/investor, and briefly say why it helps.", "Location makes every later recommendation real.", fallback);
   }
 
+  if (
+    slots.criteria === "beds and baths" &&
+    !/\d\s*(?:bed|bath)/.test(latest.toLowerCase()) &&
+    !unavailable("criteria")
+  ) {
+    return makePlan(
+      "criteria",
+      "Ask how many bedrooms and bathrooms they need. Do not repeat the general must-haves question.",
+      "A count turns a general preference into a searchable shortlist.",
+      `${ack} How many bedrooms and bathrooms are you thinking?`
+    );
+  }
+
   if (!slots.criteria && !slots.motivation && !unavailable("criteria")) {
     const fallback =
       slots.intent === "Seller"
@@ -769,7 +805,12 @@ function planConversation(params: {
     );
   }
 
-  if (slots.lenderPermission && slots.financing === "Needs Pre-Approval") {
+  if (
+    slots.lenderPermission &&
+    slots.financing === "Needs Pre-Approval" &&
+    !slots.meetingFormat &&
+    asked("next_step") === 0
+  ) {
     return makePlan(
       "next_step",
       "Confirm the lender intro is being arranged and offer the matched shortlist or next conversation. Do not claim the lender has already called.",
@@ -779,6 +820,14 @@ function planConversation(params: {
   }
 
   if (slots.meetingDeclined) {
+    if (state.lastQuestionKey === "next_step") {
+      return makePlan(
+        "next_step",
+        "Respect the no. Do not re-offer the same shortlist, snapshot, or call. Ask what, if anything, would actually be useful, or offer to pause.",
+        "Repeating a declined offer destroys trust.",
+        `${ack} I won't send anything for now. Would occasional updates be helpful, or should I pause outreach?`
+      );
+    }
     return makePlan(
       "next_step",
       "Respect the declined meeting and offer useful information by text instead. Do not keep pushing a call.",
