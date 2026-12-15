@@ -8,34 +8,54 @@ type RoutingLane =
   | "HUMAN_CALL_NOW"
   | "OPERDEAL_OFFER";
 
-function extractKnownLocation(lead: any, transcript: string): string {
+function isPlaceholder(val?: string | null): boolean {
+  const clean = (val || "").trim().toLowerCase();
+  return (
+    !clean ||
+    clean === "unknown" ||
+    clean === "n/a" ||
+    clean === "none" ||
+    clean === "tbd" ||
+    clean === "pending" ||
+    clean === "pending..."
+  );
+}
+
+function cleanExtractedLocation(raw: string): string {
+  return raw
+    .replace(/\b(seller|buyer|new|lead|contacted|unclassified)\b/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function extractKnownLocation(lead: any, userTranscript: string): string {
   const savedLoc =
     lead?.qualification_data?.location ||
     lead?.qualification_data?.propertyAddress ||
     lead?.property_address ||
     lead?.location;
-  if (savedLoc && String(savedLoc).trim().length > 2) {
-    return String(savedLoc).trim();
+  if (!isPlaceholder(savedLoc) && String(savedLoc).trim().length > 2) {
+    return cleanExtractedLocation(String(savedLoc));
   }
 
-  const combined = `${lead?.notes || ""} ${transcript}`;
+  // Search user messages first so notes/tags like "Seller" don't pollute the address
   const addressMatch =
-    combined.match(
-      /\b\d{1,6}\s+[A-Za-z0-9.\-'\s]{2,45}\b(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Blvd|Boulevard|Way|Pl|Place|Cir|Circle|Ter|Terrace|Pkwy|Parkway)\b(?:,?\s*[A-Za-z\s]{2,25}(?:,?\s*[A-Z]{2})?(?:\s*\d{5})?)?/i
+    userTranscript.match(
+      /\b\d{1,6}\s+[A-Za-z0-9.\-'\s]{2,40}\b(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Blvd|Boulevard|Way|Pl|Place|Cir|Circle|Ter|Terrace|Pkwy|Parkway)\b(?:,?\s*[A-Za-z]{2,20}(?:\s+[A-Za-z]{2,20})?(?:,?\s*[A-Z]{2})?(?:\s*\d{5})?)?/i
     ) ||
-    combined.match(
+    userTranscript.match(
       /\b(?:in|around|near)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})\b/
     );
 
   if (addressMatch) {
-    return (addressMatch[1] || addressMatch[0]).trim();
+    return cleanExtractedLocation(addressMatch[1] || addressMatch[0]);
   }
   return "";
 }
 
 function extractKnownBudget(lead: any, transcript: string): string {
   const saved = lead?.qualification_data?.budget || lead?.price_range;
-  if (saved && String(saved).trim()) return String(saved).trim();
+  if (!isPlaceholder(saved)) return String(saved).trim();
   if (lead?.estimated_value && Number(lead.estimated_value) > 0) {
     return `$${Number(lead.estimated_value).toLocaleString()}`;
   }
@@ -55,7 +75,7 @@ function extractKnownFinancing(lead: any, transcript: string): string {
     lead?.qualification_data?.financing_status ||
     lead?.financing_status ||
     lead?.financing;
-  if (saved && String(saved).trim()) return String(saved).trim();
+  if (!isPlaceholder(saved)) return String(saved).trim();
 
   const lower = transcript.toLowerCase();
   if (/cash buyer|all cash|paying cash|\bcash\b/.test(lower)) return "Cash";
@@ -80,11 +100,10 @@ function extractKnownFinancing(lead: any, transcript: string): string {
 
 function extractKnownTimeline(lead: any, transcript: string): string {
   const savedTimeline = lead?.qualification_data?.timeline || lead?.timeline;
-  if (savedTimeline && String(savedTimeline).trim()) {
-    return String(savedTimeline).trim();
-  }
+  if (!isPlaceholder(savedTimeline)) return String(savedTimeline).trim();
+
   const match = transcript.match(
-    /(immediately|asap|right away|under 30 days|within 30 days|30[–-]60 days|within 3 months|3[–-]6 months|6\+?\s*months|next year|this month|next month|this year|just looking|just exploring|\b\d+\s*(?:days|weeks|months)\b)/i
+    /(immediately|asap|right away|soon|under 30 days|within 30 days|30[–-]60 days|within 3 months|3[–-]6 months|6\+?\s*months|next year|this month|next month|this year|just looking|just exploring|\b\d+\s*(?:days|weeks|months)\b)/i
   );
   return match ? match[0].trim() : "";
 }
@@ -125,6 +144,7 @@ function getNextRequiredStep(params: {
   meetingFormat: string;
   alreadyBookedTime: boolean;
   isLongTermNurture: boolean;
+  declinedMeeting: boolean;
 }): { key: string; instruction: string } {
   const {
     roleTag,
@@ -135,7 +155,16 @@ function getNextRequiredStep(params: {
     meetingFormat,
     alreadyBookedTime,
     isLongTermNurture,
+    declinedMeeting,
   } = params;
+
+  if (declinedMeeting) {
+    return {
+      key: "declined_nurture",
+      instruction:
+        "They declined a call/meeting right now. Respect their preference warmly, let them know you will send occasional updates via text/email with zero pressure, and invite them to reply anytime.",
+    };
+  }
 
   if (roleTag === "Unclassified") {
     return {
@@ -149,13 +178,15 @@ function getNextRequiredStep(params: {
     if (!knownLocation) {
       return {
         key: "location",
-        instruction: "Ask for the street address of the property they are thinking of selling.",
+        instruction:
+          "Ask for the street address of the property they are thinking of selling.",
       };
     }
     if (!knownTimeline) {
       return {
         key: "timeline",
-        instruction: "Ask their ideal timeline for selling and whether they are also buying next.",
+        instruction:
+          "Ask their ideal timeline for selling and whether they are also planning to buy next.",
       };
     }
     if (isLongTermNurture) {
@@ -169,7 +200,7 @@ function getNextRequiredStep(params: {
       return {
         key: "meeting_format",
         instruction:
-          "Ask whether they prefer a quick phone call, an in-person visit, or a Google Meet / Zoom call with someone from our team.",
+          "Offer to review recent comparable sales for their home and ask whether they prefer a quick phone call, an in-person walkthrough, or a Google Meet / Zoom call with someone from our team.",
       };
     }
     if (!alreadyBookedTime) {
@@ -314,7 +345,6 @@ export async function POST(request: Request) {
         ? lead.conversation_history
         : [];
 
-      // Idempotent: if AI already started the convo, don't duplicate
       if (existingHistory.length > 0) {
         return NextResponse.json({
           alreadyStarted: true,
@@ -390,9 +420,9 @@ export async function POST(request: Request) {
       message,
     ].join(" ");
 
-    const userWithNotes = `${userMessagesOnly} ${lead.notes || ""}`;
     const fullLowerTranscript = [
-      userWithNotes,
+      userMessagesOnly,
+      lead.notes || "",
       lead.lead_source || lead.source || "",
       JSON.stringify(lead.qualification_data || {}),
     ]
@@ -400,12 +430,12 @@ export async function POST(request: Request) {
       .toLowerCase();
 
     const lowerUserOnly = userMessagesOnly.toLowerCase();
-    const lowerMessage = message.toLowerCase();
+    const lowerMessage = message.trim().toLowerCase();
 
-    const knownLocation = extractKnownLocation(lead, userWithNotes);
-    const knownBudget = extractKnownBudget(lead, userWithNotes);
-    const knownFinancing = extractKnownFinancing(lead, userWithNotes);
-    const knownTimeline = extractKnownTimeline(lead, userWithNotes);
+    const knownLocation = extractKnownLocation(lead, userMessagesOnly);
+    const knownBudget = extractKnownBudget(lead, userMessagesOnly);
+    const knownFinancing = extractKnownFinancing(lead, userMessagesOnly);
+    const knownTimeline = extractKnownTimeline(lead, userMessagesOnly);
     const meetingFormat = detectMeetingFormat(lowerUserOnly);
 
     const alreadyBookedTime =
@@ -414,11 +444,11 @@ export async function POST(request: Request) {
       );
 
     const isSeller =
-      /sell|selling|valuation|home value|worth|list my|listing my|equity|cma|owner valuation/.test(
+      /\bsell\b|selling|valuation|home value|worth|list my|listing my|equity|cma|owner valuation/.test(
         fullLowerTranscript
       );
     const isBuyer =
-      /buy|buying|tour|showing|pre-approv|preapprov|mortgage|bedroom|\b\d\s*bd\b|\b\d\s*bed|looking for a home|house hunt|property capture/.test(
+      /\bbuy\b|buying|tour|showing|pre-approv|preapprov|mortgage|bedroom|\b\d\s*bd\b|\b\d\s*bed|looking for a home|house hunt|property capture/.test(
         fullLowerTranscript
       );
 
@@ -427,7 +457,16 @@ export async function POST(request: Request) {
     else if (isSeller) roleTag = "Seller";
     else if (isBuyer) roleTag = "Buyer";
 
+    const isSellerOnly =
+      roleTag.includes("Seller") && !roleTag.includes("Buyer");
+
+    const declinedMeeting =
+      /^(no|nope|nah|not right now|not now|maybe later|later|no thanks|just email|just text)\b/.test(
+        lowerMessage
+      );
+
     const isLongTermNurture =
+      declinedMeeting ||
       /just looking|just exploring|6\+?\s*months|next year|no rush|not in a hurry|maybe next year/.test(
         lowerUserOnly
       );
@@ -453,7 +492,7 @@ export async function POST(request: Request) {
         lowerMessage
       );
     const needsLenderWarmTransfer =
-      isBuyer && knownFinancing === "Needs Pre-Approval";
+      !isSellerOnly && knownFinancing === "Needs Pre-Approval";
 
     // Decide automatic routing lane
     let routingLane: RoutingLane = "AI_SMS_QUALIFY";
@@ -469,8 +508,9 @@ export async function POST(request: Request) {
         : `Lead booked a ${meetingFormat} — human handoff ready.`;
     } else if (isLongTermNurture) {
       routingLane = "NURTURE_DRIP";
-      routingReason =
-        "Longer timeline — routed to automated email/SMS nurture drip (no human call needed yet).";
+      routingReason = declinedMeeting
+        ? "Lead declined a call right now — moved to zero-pressure automated nurture."
+        : "Longer timeline — routed to automated email/SMS nurture drip (no human call needed yet).";
     } else if (needsLenderWarmTransfer) {
       routingLane = "LENDER_WARM_TRANSFER";
       routingReason = partnerLender
@@ -487,6 +527,7 @@ export async function POST(request: Request) {
       meetingFormat,
       alreadyBookedTime,
       isLongTermNurture,
+      declinedMeeting,
     });
 
     let aiReply = "";
@@ -547,14 +588,19 @@ RULES:
       aiReply = openaiData?.choices?.[0]?.message?.content?.trim() || "";
     }
 
-    // Deterministic LPMAMA fallback (never skips financing)
+    // Deterministic LPMAMA fallback (Seller-aware + never loops on "no")
     if (!aiReply) {
       switch (nextStep.key) {
+        case "declined_nurture":
+          aiReply = `No problem at all, ${firstName}! I'll keep you on occasional market updates for ${
+            knownLocation || "your area"
+          } with zero pressure—just reply anytime you'd like to connect.`;
+          break;
         case "role":
           aiReply = `Thanks for reaching out, ${firstName}! Are you looking to buy a home, sell your current property, or both?`;
           break;
         case "location":
-          aiReply = roleTag.includes("Seller")
+          aiReply = isSellerOnly
             ? `I'd love to help with that, ${firstName}! What is the street address of the property you're thinking of selling?`
             : `Exciting, ${firstName}! Which neighborhoods or areas are at the top of your list?`;
           break;
@@ -565,22 +611,29 @@ RULES:
           aiReply = `Got it, around ${knownBudget} in ${knownLocation}. Are you planning to pay cash, or are you already pre-approved with a lender?`;
           break;
         case "timeline":
-          aiReply =
-            needsLenderWarmTransfer && partnerLender
-              ? `No problem at all—our partner lender ${partnerLender.full_name} at ${partnerLender.company} (${partnerLender.phone}) can get you pre-approved fast. When are you hoping to move?`
-              : `Awesome—having ${knownFinancing.toLowerCase()} puts you in a strong spot! When are you hoping to move?`;
+          if (isSellerOnly) {
+            aiReply = `Got it—we have ${knownLocation} pulled up! What's your ideal timeline for selling, and are you planning to buy your next place too?`;
+          } else if (needsLenderWarmTransfer && partnerLender) {
+            aiReply = `No problem at all—our partner lender ${partnerLender.full_name} at ${partnerLender.company} (${partnerLender.phone}) can get you pre-approved fast. When are you hoping to move?`;
+          } else {
+            aiReply = `Awesome—having ${knownFinancing.toLowerCase()} puts you in a strong spot! When are you hoping to move?`;
+          }
           break;
         case "nurture":
-          aiReply = `Totally fine, ${firstName}—no rush at all! I'll keep you on occasional alerts for ${
+          aiReply = `Totally fine, ${firstName}—no rush at all! I'll keep you on occasional updates for ${
             knownLocation || "your area"
-          } so you can watch the market at your own pace, and just reply anytime you want to see one.`;
+          } so you can watch the market at your own pace, and just reply anytime you're ready.`;
           break;
         case "meeting_format":
-          aiReply = `We have everything we need to pull top ${
-            knownBudget || ""
-          } matches in ${
-            knownLocation || "your area"
-          }. Would you prefer a quick phone call, an in-person tour, or a Google Meet / Zoom call with someone from our team?`;
+          aiReply = isSellerOnly
+            ? `That helps a lot, ${firstName}. Someone from our team can pull recent comparable sales for ${
+                knownLocation || "your property"
+              }—would you prefer a quick phone call, an in-person walkthrough, or a Google Meet / Zoom call?`
+            : `We have everything we need to pull top ${
+                knownBudget || ""
+              } matches in ${
+                knownLocation || "your area"
+              }. Would you prefer a quick phone call, an in-person tour, or a Google Meet / Zoom call with someone from our team?`;
           break;
         case "meeting_time":
           aiReply = `Perfect—let's get that ${meetingFormat.toLowerCase()} on the books. What day and time works best for you?`;
@@ -657,7 +710,6 @@ RULES:
       last_contacted_at: new Date().toISOString(),
     };
 
-    // Auto-assign partner lender if buyer needs pre-approval
     if (needsLenderWarmTransfer && partnerLender && !lead.assigned_lender_id) {
       leadUpdate.assigned_lender_id = partnerLender.id;
       leadUpdate.lender_routing_status = `Warm Transfer → ${partnerLender.full_name}`;
