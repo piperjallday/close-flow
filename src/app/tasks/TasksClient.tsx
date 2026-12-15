@@ -354,9 +354,9 @@ export default function TasksClient({
         <div className="flex items-center gap-3">
           <button
             onClick={() => setIsHandoffModalOpen(true)}
-            className="flex items-center gap-2 bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/50 text-purple-300 text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
+            className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
           >
-            <Sparkles size={16} className="text-purple-400" />
+            <Sparkles size={16} className="text-white" />
             <span>Offer Ready → OperDeal</span>
           </button>
 
@@ -379,14 +379,14 @@ export default function TasksClient({
 
       {/* Handoff Confirmation Banner */}
       {handoffBanner && (
-        <div className="bg-purple-500/15 border border-purple-500/40 text-purple-200 text-sm px-4 py-3 rounded-xl mb-6 flex items-center justify-between">
+        <div className="bg-indigo-600 border border-indigo-500 text-white text-sm px-4 py-3 rounded-xl mb-6 flex items-center justify-between shadow-sm">
           <div className="flex items-center gap-2">
-            <Sparkles size={16} className="text-purple-400 shrink-0" />
+            <Sparkles size={16} className="text-white shrink-0" />
             <span>{handoffBanner}</span>
           </div>
           <button
             onClick={() => setHandoffBanner("")}
-            className="text-purple-300 hover:text-white cursor-pointer"
+            className="text-indigo-100 hover:text-white cursor-pointer"
           >
             <X size={16} />
           </button>
@@ -459,7 +459,7 @@ export default function TasksClient({
                       </span>
 
                       {task.is_clearclose_handoff && (
-                        <span className="inline-flex items-center gap-1 bg-purple-500/20 text-purple-300 text-[10px] px-2 py-0.5 rounded font-medium">
+                        <span className="inline-flex items-center gap-1 bg-indigo-600 text-white text-[10px] px-2 py-0.5 rounded font-semibold">
                           <Sparkles size={10} /> OperDeal
                         </span>
                       )}
