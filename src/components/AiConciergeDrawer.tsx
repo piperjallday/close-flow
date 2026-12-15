@@ -138,7 +138,27 @@ export default function AiConciergeDrawer({
   }, [messages]);
 
   if (!isOpen) return null;
-
+const handleStartOutreach = async () => {
+    if (!lead?.id || sending) return;
+    setSending(true);
+    setError("");
+    try {
+      const res = await fetch("/api/concierge/respond", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadId: lead.id, startOutreach: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to start AI outreach");
+      if (data.brokerageName) setBrokerageName(data.brokerageName);
+      if (data.conversation_history) setMessages(data.conversation_history);
+      if (data.status) setStatus(data.status);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Error starting outreach");
+    } finally {
+      setSending(false);
+    }
+  };
   const handleSimulateInbound = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = inputMessage.trim();
@@ -299,6 +319,16 @@ export default function AiConciergeDrawer({
             <div className="text-center text-xs text-gray-500 my-10 px-6 space-y-2">
               <p className="text-gray-300 font-medium">No messages yet in this thread.</p>
               <p>
+                {lead?.id && (
+                <button
+                  type="button"
+                  onClick={handleStartOutreach}
+                  disabled={sending}
+                  className="mt-2 bg-green-600 hover:bg-green-500 text-white font-semibold px-4 py-2 rounded-lg text-xs transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {sending ? "Sending opening message..." : "Start AI Outreach"}
+                </button>
+              )}
                 Send a sample prospect message below to watch the AI Concierge qualify and score the lead.
               </p>
             </div>

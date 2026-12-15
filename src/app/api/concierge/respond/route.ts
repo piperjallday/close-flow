@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
-function extractKnownAddress(lead: any, transcript: string): string {
+function extractKnownLocation(lead: any, transcript: string): string {
   const savedLoc =
     lead?.qualification_data?.location ||
     lead?.qualification_data?.propertyAddress ||
-    lead?.property_address;
-  if (savedLoc && String(savedLoc).trim().length > 4) {
+    lead?.property_address ||
+    lead?.location;
+  if (savedLoc && String(savedLoc).trim().length > 2) {
     return String(savedLoc).trim();
   }
 
@@ -15,20 +16,54 @@ function extractKnownAddress(lead: any, transcript: string): string {
     combined.match(
       /\b\d{1,6}\s+[A-Za-z0-9.\-'\s]{2,45}\b(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Blvd|Boulevard|Way|Pl|Place|Cir|Circle|Ter|Terrace|Pkwy|Parkway)\b(?:,?\s*[A-Za-z\s]{2,25}(?:,?\s*[A-Z]{2})?(?:\s*\d{5})?)?/i
     ) ||
-    combined.match(
-      /\b\d{1,6}\s+[A-Za-z0-9.\-'\s]{2,45},?\s+[A-Za-z\s]{2,25},?\s+[A-Z]{2}\s*\d{5}\b/i
-    );
+    combined.match(/\b(?:in|around|near)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})\b/);
 
-  return addressMatch ? addressMatch[0].trim() : "";
+  if (addressMatch) {
+    return (addressMatch[1] || addressMatch[0]).trim();
+  }
+  return "";
+}
+
+function extractKnownBudget(lead: any, transcript: string): string {
+  const saved = lead?.qualification_data?.budget || lead?.price_range;
+  if (saved && String(saved).trim()) return String(saved).trim();
+
+  const match = transcript.match(
+    /(?:\$|under\s+|around\s+|up\s+to\s+|budget\s+(?:is|of)\s+)?\b(\d{2,3}(?:,\d{3})+|\d+(?:\.\d+)?\s*(?:k|m|million))\b/i
+  );
+  if (!match) return "";
+  const raw = match[0].trim();
+  return raw.startsWith("$") ? raw : `$${raw.replace(/^(under|around|up to|budget is|budget of)\s+/i, "")}`;
+}
+
+function extractKnownFinancing(lead: any, transcript: string): string {
+  const saved = lead?.qualification_data?.financing_status || lead?.financing_status;
+  if (saved && String(saved).trim()) return String(saved).trim();
+
+  const lower = transcript.toLowerCase();
+  if (/cash buyer|all cash|paying cash|\bcash\b/.test(lower)) return "Cash";
+  if (/pre-approv|preapprov|already approved|have a lender/.test(lower)) {
+    if (/not pre-approv|no lender|need pre-approval|haven't talked|not yet/.test(lower)) {
+      return "Needs Pre-Approval";
+    }
+    return "Pre-Approved";
+  }
+  if (/va loan|\bva\b/.test(lower)) return "VA Loan";
+  if (/fha loan|\bfha\b/.test(lower)) return "FHA Loan";
+  if (/conventional/.test(lower)) return "Conventional";
+  if (/need a lender|not pre-approv|no lender|haven't talked to a lender/.test(lower)) {
+    return "Needs Pre-Approval";
+  }
+  return "";
 }
 
 function extractKnownTimeline(lead: any, transcript: string): string {
-  const savedTimeline = lead?.qualification_data?.timeline;
+  const savedTimeline = lead?.qualification_data?.timeline || lead?.timeline;
   if (savedTimeline && String(savedTimeline).trim()) {
     return String(savedTimeline).trim();
   }
   const match = transcript.match(
-    /(immediately|asap|under 30 days|within 30 days|30[–-]60 days|within 3 months|3[–-]6 months|this month|next month|just exploring value|just exploring|\b\d+\s*(?:days|weeks|months)\b)/i
+    /(immediately|asap|right away|under 30 days|within 30 days|30[–-]60 days|within 3 months|3[–-]6 months|6 months|this month|next month|this year|just looking|just exploring|\b\d+\s*(?:days|weeks|months)\b)/i
   );
   return match ? match[0].trim() : "";
 }
@@ -63,11 +98,11 @@ function detectMeetingFormat(
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { leadId, tenantId, message, history = [] } = body;
+    const { leadId, tenantId, message, history = [], startOutreach = false } = body;
 
-    if (!leadId || !message) {
+    if (!leadId || (!message && !startOutreach)) {
       return NextResponse.json(
-        { error: "leadId and message are required" },
+        { error: "leadId and message (or startOutreach) are required" },
         { status: 400 }
       );
     }
@@ -114,8 +149,44 @@ export async function POST(request: Request) {
       tenant?.name ||
       "our real estate team";
     const partnerLender = lenders?.[0] || null;
+    const firstName = (lead?.full_name || lead?.name || "there").split(" ")[0];
 
-    // Only inspect the lead's own messages (not assistant prompts) for user choices
+    // Mode 1: Proactive AI Opening Outreach
+    if (startOutreach) {
+      const openingReply = `Hi ${firstName}! Thanks for reaching out to ${brokerageName}. Are you currently looking to buy, sell, or both—and what area or price range are you focused on?`;
+      const existingHistory = Array.isArray(lead?.conversation_history)
+        ? lead.conversation_history
+        : [];
+      const updatedHistory = [
+        ...existingHistory,
+        {
+          role: "assistant",
+          content: openingReply,
+          timestamp: new Date().toISOString(),
+        },
+      ];
+
+      await supabase
+        .from("leads")
+        .update({
+          status: lead?.status === "New Leads" ? "Contacted" : lead?.status,
+          conversation_history: updatedHistory,
+          last_contacted_at: new Date().toISOString(),
+        })
+        .eq("id", leadId);
+
+      return NextResponse.json({
+        reply: openingReply,
+        brokerageName,
+        qualification_score: Number(lead?.qualification_score ?? lead?.intent_score ?? 20),
+        status: lead?.status === "New Leads" ? "Contacted" : lead?.status,
+        qualificationData: lead?.qualification_data || {},
+        conversation_history: updatedHistory,
+        autoConvertMode: "AI_HANDLING",
+      });
+    }
+
+    // Mode 2: Inbound Prospect Reply -> Qualify & Convert
     const userMessagesOnly = [
       ...history
         .filter((m: any) => m.role === "user")
@@ -124,7 +195,6 @@ export async function POST(request: Request) {
     ].join(" ");
 
     const userWithNotes = `${userMessagesOnly} ${lead?.notes || ""}`;
-
     const fullLowerTranscript = [
       userWithNotes,
       lead?.lead_source || lead?.source || "",
@@ -136,18 +206,12 @@ export async function POST(request: Request) {
     const lowerUserOnly = userMessagesOnly.toLowerCase();
     const lowerMessage = message.toLowerCase();
 
-    const knownAddress = extractKnownAddress(lead, userWithNotes);
+    const knownLocation = extractKnownLocation(lead, userWithNotes);
+    const knownBudget = extractKnownBudget(lead, userWithNotes);
+    const knownFinancing = extractKnownFinancing(lead, userWithNotes);
     const knownTimeline = extractKnownTimeline(lead, userWithNotes);
     const meetingFormat = detectMeetingFormat(lowerUserOnly);
 
-    const hasPreApprovalInfo =
-      /pre-approv|preapprov|cash buyer|not pre-approv|need pre-approval/.test(
-        fullLowerTranscript
-      );
-    const alreadyAnsweredBuyingNext =
-      /buying next|also buying|buying another|not buying|just selling|only selling|don't have a property|no property/.test(
-        fullLowerTranscript
-      );
     const alreadyBookedTime =
       /tomorrow|today|this weekend|next week|saturday|sunday|monday|tuesday|wednesday|thursday|friday|\b\d{1,2}\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b|morning|afternoon|evening/.test(
         lowerUserOnly
@@ -158,25 +222,22 @@ export async function POST(request: Request) {
         fullLowerTranscript
       );
     const isBuyer =
-      /buy|buying|tour|showing|pre-approv|preapprov|mortgage|bedroom|looking for a home|house hunt|property capture/.test(
+      /buy|buying|tour|showing|pre-approv|preapprov|mortgage|bedroom|\b\d\s*bd\b|\b\d\s*bed|looking for a home|house hunt|property capture/.test(
         fullLowerTranscript
       );
 
-    let roleTag = "Unclassified";
+    let roleTag = lead?.qualification_data?.asset_type || "Unclassified";
     if (isBuyer && isSeller) roleTag = "Buyer + Seller";
     else if (isSeller) roleTag = "Seller";
     else if (isBuyer) roleTag = "Buyer";
 
-    let score = Number(lead?.qualification_score ?? lead?.intent_score ?? 25);
-    if (roleTag !== "Unclassified") score = Math.max(score, 50);
-    if (knownAddress) score = Math.max(score, 70);
-    if (knownTimeline) score = Math.max(score, 80);
-    if (hasPreApprovalInfo || alreadyAnsweredBuyingNext || meetingFormat) {
-      score = Math.max(score, 88);
-    }
-    if (alreadyBookedTime && meetingFormat) {
-      score = Math.max(score, 95);
-    }
+    let score = Number(lead?.qualification_score ?? lead?.intent_score ?? 20);
+    if (roleTag !== "Unclassified") score = Math.max(score, 40);
+    if (knownLocation) score = Math.max(score, 55);
+    if (knownBudget) score = Math.max(score, 70);
+    if (knownFinancing) score = Math.max(score, 80);
+    if (knownTimeline) score = Math.max(score, 85);
+    if (alreadyBookedTime && meetingFormat) score = Math.max(score, 95);
 
     const wantsTour =
       /tour|showing|see the home|walk through|schedule|appointment|saturday|sunday|tomorrow|\b\d{1,2}\s*(?:am|pm)\b/.test(
@@ -190,35 +251,37 @@ export async function POST(request: Request) {
       /speak to (a |an )?(human|agent|person|someone)|talk to (a |an )?(human|agent|person)|real person|call me now/.test(
         lowerMessage
       );
-
     const needsLenderWarmTransfer =
-      isBuyer &&
-      /not pre-approv|no lender|need a lender|need pre-approval|haven't talked to a lender|not yet|no preapproval/.test(
-        fullLowerTranscript
-      );
+      isBuyer && knownFinancing === "Needs Pre-Approval";
 
     let aiReply = "";
 
     if (process.env.OPENAI_API_KEY) {
-      const systemPrompt = `You are the AI Real Estate Concierge for ${brokerageName} (Powered by OperReach).
-Lead Name: ${lead?.full_name || "Prospect"}
+      const systemPrompt = `You are a top-producing, warm, conversational real estate ISA (AI Concierge) for ${brokerageName}.
+Lead Name: ${firstName}
 Detected Role: ${roleTag}
-ALREADY KNOWN FACTS (DO NOT ASK FOR THESE AGAIN):
-- Property Address: ${knownAddress || "Not yet provided"}
-- Target Timeline: ${knownTimeline || "Not yet provided"}
-- Preferred Meeting Format: ${meetingFormat || "Not yet chosen (options: Phone Call, In-Person, or Google Meet / Zoom)"}
-- Day/Time Selected: ${alreadyBookedTime ? "YES — already provided by lead" : "Not yet"}
-- Partner Lender Available: ${
+KNOWN FACTS (DO NOT RE-ASK):
+- Location / Area: ${knownLocation || "Unknown"}
+- Budget / Price Range: ${knownBudget || "Unknown"}
+- Financing / Pre-Approval: ${knownFinancing || "Unknown"}
+- Timeline: ${knownTimeline || "Unknown"}
+- Meeting Format: ${meetingFormat || "Not chosen yet"}
+- Day/Time Booked: ${alreadyBookedTime ? "Yes" : "No"}
+- Partner Lender: ${
         partnerLender
-          ? `${partnerLender.full_name} (${partnerLender.company}, ${partnerLender.phone})`
+          ? `${partnerLender.full_name} at ${partnerLender.company} (${partnerLender.phone})`
           : "None"
       }
 
-STRICT RULES:
-1. NEVER ask for information listed under ALREADY KNOWN FACTS above. If they already picked Phone Call, In-Person, or Google Meet / Zoom, acknowledge that exact choice and do NOT ask for meeting format again.
-2. Always refer to the agent/brokerage as "someone from our team" (never say "senior advisor" or "advisor").
-3. Offer three clear ways to connect: a quick phone call, an in-person meeting, or a Google Meet / Zoom video call.
-4. Once both meeting format and day/time are confirmed, let them know someone from our team has everything noted and will reach out to confirm. Keep replies concise (2-3 short sentences max).`;
+CONVERSION PLAYBOOK:
+1. Sound like a helpful, sharp local real estate pro—never robotic or pushy.
+2. Acknowledge what the lead just said first, then ask ONLY ONE natural qualifying question at a time in this order:
+   - Missing Location? Ask which neighborhood/area or address.
+   - Missing Budget? Ask their target price range so you can send the best matches.
+   - Missing Financing (for buyers)? Ask if they're paying cash or already pre-approved (if they need pre-approval and a Partner Lender is listed, offer a warm intro).
+   - Missing Timeline? Ask when they're hoping to move.
+3. DO NOT push for a phone call, Zoom, or in-person meeting until you know at least their Budget AND (Financing or Timeline), UNLESS they explicitly ask to tour or speak now.
+4. Keep replies to 2 short, friendly sentences max. Refer to the agent as "someone from our team".`;
 
       const openaiRes = await fetch(
         "https://api.openai.com/v1/chat/completions",
@@ -230,7 +293,7 @@ STRICT RULES:
           },
           body: JSON.stringify({
             model: "gpt-4o-mini",
-            temperature: 0.4,
+            temperature: 0.45,
             messages: [
               { role: "system", content: systemPrompt },
               ...history.map((h: any) => ({
@@ -247,77 +310,41 @@ STRICT RULES:
       aiReply = openaiData?.choices?.[0]?.message?.content?.trim() || "";
     }
 
+    // Smart LPMAMA fallback if OPENAI_API_KEY is not set
     if (!aiReply) {
-      const firstName = (lead?.full_name || "there").split(" ")[0];
-      const lastAssistantMsg =
-        [...history].reverse().find((m: any) => m.role === "assistant")
-          ?.content || "";
-
-      const formatLabel =
-        meetingFormat === "Phone Call"
-          ? "phone call"
-          : meetingFormat === "In-Person"
-          ? "in-person meeting"
-          : meetingFormat === "Google Meet / Zoom"
-          ? "Google Meet / Zoom video call"
-          : "";
-
-      if (/comp|comparable|recent sales/i.test(lowerMessage)) {
-        if (meetingFormat && !alreadyBookedTime) {
-          aiReply = `Got it, ${firstName}! Someone from our team is pulling the recent neighborhood comparable sales${
-            knownAddress ? ` for ${knownAddress}` : ""
-          } to go over on our ${formatLabel}. What day and time works best for you?`;
-        } else if (!meetingFormat) {
-          aiReply = `Got it, ${firstName}! Someone from our team is pulling the recent neighborhood comparable sales${
-            knownAddress ? ` for ${knownAddress}` : ""
-          }—would you prefer to go over them on a quick phone call, in person, or via Google Meet / Zoom?`;
-        } else {
-          aiReply = `Got it, ${firstName}! Someone from our team is pulling the recent neighborhood comparable sales${
-            knownAddress ? ` for ${knownAddress}` : ""
-          } and will have them ready for your ${formatLabel}.`;
-        }
-      } else if (roleTag === "Unclassified") {
-        aiReply = `Thanks ${firstName}! Just to make sure I point you in the right direction—are you looking to buy a home, sell your current property, or both?`;
+      if (roleTag === "Unclassified") {
+        aiReply = `Thanks for reaching out, ${firstName}! Are you looking to buy a home, sell your current property, or both?`;
       } else if (roleTag.includes("Seller")) {
-        if (!knownAddress) {
-          aiReply = `No problem at all, ${firstName}—we can line up your next home search once we value your current place. What is the street address of the property you're thinking of selling?`;
+        if (!knownLocation) {
+          aiReply = `I'd love to help with that, ${firstName}! What is the street address of the property you're thinking about selling?`;
         } else if (!knownTimeline) {
-          aiReply = `Got it, ${firstName}—we have ${knownAddress} pulled up! What is your ideal timeline for selling, and would you prefer a quick phone call, an in-person visit, or a Google Meet / Zoom call with someone from our team?`;
-        } else if (meetingFormat && !alreadyBookedTime) {
-          aiReply = `Got it, ${firstName}—we'll set up a ${formatLabel} with someone from our team${
-            knownAddress ? ` regarding ${knownAddress}` : ""
-          }. What day and time works best for you?`;
-        } else if (!meetingFormat && !alreadyBookedTime) {
-          aiReply = `Thanks ${firstName}! We have ${knownAddress} and your ${knownTimeline} timeline noted. Would you prefer a quick phone call, an in-person meeting, or a Google Meet / Zoom call with someone from our team, and what day/time works best?`;
-        } else if (!meetingFormat && alreadyBookedTime) {
-          aiReply = `Got that time locked in, ${firstName}! Would you prefer a quick phone call, an in-person meeting at ${knownAddress}, or a Google Meet / Zoom video call with someone from our team?`;
+          aiReply = `Got it—we have ${knownLocation} pulled up! What's your ideal timeline for selling, and are you planning to buy your next place too?`;
+        } else if (!meetingFormat) {
+          aiReply = `That helps a lot, ${firstName}. Someone from our team can pull recent comps for ${knownLocation}—would you prefer a quick phone call, an in-person walkthrough, or a Zoom call to review them?`;
+        } else if (!alreadyBookedTime) {
+          aiReply = `Sounds good—we'll set up a ${meetingFormat.toLowerCase()} for ${knownLocation}. What day and time works best for you?`;
         } else {
-          aiReply = `You're all set, ${firstName}! Someone from our team has your ${knownAddress} details and ${formatLabel} time noted and will reach out shortly to confirm.`;
+          aiReply = `You're all set, ${firstName}! Someone from our team has your ${meetingFormat.toLowerCase()} noted for ${knownLocation} and will confirm shortly.`;
         }
       } else {
-        if (needsLenderWarmTransfer && partnerLender) {
-          aiReply = `Got it, ${firstName}! I can connect you with our partner loan officer ${partnerLender.full_name} at ${partnerLender.company} (${partnerLender.phone}) for a fast pre-approval${
-            knownAddress ? ` for ${knownAddress}` : ""
-          }. What day and time works best to connect with someone from our team (phone call, in person, or Google Meet / Zoom)?`;
-        } else if (meetingFormat && !alreadyBookedTime) {
-          aiReply = `Got it, ${firstName}—we'll arrange a ${formatLabel} with someone from our team${
-            knownAddress ? ` for ${knownAddress}` : ""
-          }. What day and time works best for you?`;
-        } else if (!meetingFormat && !alreadyBookedTime) {
-          aiReply = `Awesome, ${firstName}! Would you prefer a quick phone call, an in-person tour, or a Google Meet / Zoom call with someone from our team, and what day/time works best?`;
-        } else if (!meetingFormat && alreadyBookedTime) {
-          aiReply = `Got that time noted, ${firstName}! Would you prefer a quick phone call, an in-person walkthrough, or a Google Meet / Zoom call with someone from our team?`;
+        // Buyer progressive qualification
+        if (!knownLocation) {
+          aiReply = `Exciting, ${firstName}! Which neighborhoods or areas are at the top of your list?`;
+        } else if (!knownBudget) {
+          aiReply = `Great choice—${knownLocation} has some solid options right now! What target price range are you hoping to stay around so I can narrow down the best matches?`;
+        } else if (!knownFinancing) {
+          aiReply = `Got it, around ${knownBudget} in ${knownLocation}. Are you planning to pay cash, or are you already pre-approved with a lender?`;
+        } else if (needsLenderWarmTransfer && partnerLender && !knownTimeline) {
+          aiReply = `No problem at all—our partner lender ${partnerLender.full_name} at ${partnerLender.company} (${partnerLender.phone}) can get you pre-approved fast. When are you hoping to move?`;
+        } else if (!knownTimeline) {
+          aiReply = `Awesome—having ${knownFinancing.toLowerCase()} puts you in a strong spot! When are you hoping to be in your new place?`;
+        } else if (!meetingFormat) {
+          aiReply = `We have everything we need to pull the best ${knownBudget} homes in ${knownLocation} for your ${knownTimeline} timeline. Would you like to connect with someone from our team via phone call, in-person tour, or Google Meet / Zoom?`;
+        } else if (!alreadyBookedTime) {
+          aiReply = `Perfect—let's get that ${meetingFormat.toLowerCase()} on the books. What day and time works best for you?`;
         } else {
-          aiReply = `You're all set, ${firstName}! Someone from our team has your ${formatLabel} confirmed${
-            knownAddress ? ` for ${knownAddress}` : ""
-          } and will follow up shortly.`;
+          aiReply = `You're all set, ${firstName}! Someone from our team has your ${meetingFormat.toLowerCase()} noted and will follow up shortly with top ${knownLocation} matches.`;
         }
-      }
-
-      if (aiReply === lastAssistantMsg) {
-        aiReply = `You're all set, ${firstName}! Someone from our team has your updated notes${
-          knownAddress ? ` for ${knownAddress}` : ""
-        } and will be in touch shortly.`;
       }
     }
 
@@ -325,7 +352,7 @@ STRICT RULES:
     if (wantsOffer && nextStatus !== "Closed Deals") {
       nextStatus = "Fav Offers";
     } else if (
-      (wantsTour || score >= 80) &&
+      (wantsTour || (alreadyBookedTime && meetingFormat)) &&
       (nextStatus === "New Leads" || nextStatus === "Contacted")
     ) {
       nextStatus = "Property Tours";
@@ -356,12 +383,17 @@ STRICT RULES:
       },
     ];
 
-    const summaryNote = `${roleTag} (${score}% qualified)${
-      knownAddress ? ` • ${knownAddress}` : ""
-    }${meetingFormat ? ` • ${meetingFormat}` : ""} • Latest: "${message.slice(
-      0,
-      70
-    )}"`;
+    const updatedQualData = {
+      ...(lead?.qualification_data || {}),
+      ...(roleTag !== "Unclassified" ? { asset_type: roleTag } : {}),
+      ...(knownLocation ? { location: knownLocation } : {}),
+      ...(knownBudget ? { budget: knownBudget } : {}),
+      ...(knownTimeline ? { timeline: knownTimeline } : {}),
+      ...(knownFinancing ? { financing_status: knownFinancing } : {}),
+      summary: `${roleTag} • ${knownLocation || "Area TBD"} • ${
+        knownBudget || "Budget TBD"
+      }${knownFinancing ? ` • ${knownFinancing}` : ""}`,
+    };
 
     await supabase
       .from("leads")
@@ -370,14 +402,9 @@ STRICT RULES:
         qualification_score: score,
         intent_score: score,
         status: nextStatus,
-        qualification_data: {
-          ...(lead?.qualification_data || {}),
-          ...(roleTag !== "Unclassified" ? { asset_type: roleTag } : {}),
-          ...(knownAddress ? { location: knownAddress } : {}),
-          ...(knownTimeline ? { timeline: knownTimeline } : {}),
-        },
+        qualification_data: updatedQualData,
         conversation_history: updatedHistory,
-        notes: summaryNote,
+        notes: updatedQualData.summary,
         last_contacted_at: new Date().toISOString(),
       })
       .eq("id", leadId);
@@ -398,7 +425,6 @@ STRICT RULES:
           ? "Showing"
           : "Follow-Up";
 
-      // Enforce 1 open task per obligation (no duplicates)
       const { data: existingTask } = await supabase
         .from("tasks")
         .select("id, title, task_type")
@@ -415,12 +441,12 @@ STRICT RULES:
         const taskTitle =
           escalationType === "OFFER"
             ? `OperDeal Offer Package: ${leadDisplay}${
-                knownAddress ? ` — ${knownAddress}` : ""
+                knownLocation ? ` — ${knownLocation}` : ""
               }`
             : wantsHuman
             ? `Human Handoff Requested: ${leadDisplay}`
             : `${meetingFormat} Booked: ${leadDisplay}${
-                knownAddress ? ` (${knownAddress})` : ""
+                knownLocation ? ` (${knownLocation})` : ""
               }`;
 
         const hoursAhead = escalationType === "OFFER" ? 24 : 4;
@@ -456,6 +482,7 @@ STRICT RULES:
       qualification_score: score,
       intent_score: score,
       status: nextStatus,
+      qualificationData: updatedQualData,
       conversation_history: updatedHistory,
       lenderRouted: needsLenderWarmTransfer,
       autoConvertMode: escalationType ? "ESCALATED_TO_HUMAN" : "AI_HANDLING",
