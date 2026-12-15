@@ -363,6 +363,16 @@ export default function DashboardClient({
 
     if (data) {
       setLeads((prev) => [data, ...prev]);
+      fetch("/api/concierge/respond", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leadId: data.id,
+          tenantId,
+          startOutreach: true,
+        }),
+      }).catch(() => {});
+      
       setNewLead({
         full_name: "",
         email: "",

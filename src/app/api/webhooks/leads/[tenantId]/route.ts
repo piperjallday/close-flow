@@ -84,6 +84,17 @@ export async function POST(
         { status: captureRes.status }
       );
     }
+    if (data.leadId) {
+      await fetch(`${origin}/api/concierge/respond`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leadId: data.leadId,
+          tenantId,
+          startOutreach: true,
+        }),
+      }).catch(() => {});
+    }
 
     return NextResponse.json({
       success: true,

@@ -17,6 +17,8 @@ export interface QualificationData {
   financing_status?: string | null;
   is_decision_maker?: boolean | null;
   summary?: string | null;
+routing_lane?: string | null;
+  routing_reason?: string | null;
 }
 
 export interface LeadRecord {
@@ -283,6 +285,25 @@ const handleStartOutreach = async () => {
 
         {/* Structured Qualification Brief */}
         <div className="p-4 bg-[#111315] border-b border-gray-800">
+          {qualData.routing_lane && (
+            <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px] bg-indigo-500/15 border border-indigo-500/30 text-indigo-200 rounded-lg px-3 py-1.5">
+              <span className="font-semibold">
+                Auto-Route:{" "}
+                {qualData.routing_lane === "OPERDEAL_OFFER"
+                  ? "OperDeal Offer Handoff"
+                  : qualData.routing_lane === "HUMAN_CALL_NOW"
+                  ? "Human Call Needed"
+                  : qualData.routing_lane === "LENDER_WARM_TRANSFER"
+                  ? "Lender Warm Transfer"
+                  : qualData.routing_lane === "NURTURE_DRIP"
+                  ? "Auto-Nurture Drip"
+                  : "AI Text Qualifying"}
+              </span>
+              <span className="text-indigo-300/90 truncate">
+                {qualData.routing_reason}
+              </span>
+            </div>
+          )}
           <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-400 mb-2">
             Extracted Lead Profile
           </div>
