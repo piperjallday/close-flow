@@ -50,6 +50,7 @@ export default function AiConciergeDrawer({
   const [score, setScore] = useState<number>(0);
   const [status, setStatus] = useState<string>("qualifying");
   const [qualData, setQualData] = useState<QualificationData>({});
+  const [brokerageName, setBrokerageName] = useState<string>("");
   const [inputMessage, setInputMessage] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -172,6 +173,10 @@ export default function AiConciergeDrawer({
         throw new Error(data.error || "Failed to generate AI Concierge reply");
       }
 
+      if (data.brokerageName) {
+        setBrokerageName(data.brokerageName);
+      }
+
       const nextMessages: ConciergeMessage[] =
         data.conversation_history ||
         data.history || [
@@ -225,10 +230,16 @@ export default function AiConciergeDrawer({
         {/* Top Header */}
         <div className="p-5 border-b border-gray-800 flex items-center justify-between bg-[#1A1D1F]">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
               <span className="text-xs font-semibold uppercase tracking-wider text-green-400">
-                AI Concierge
+                {brokerageName ? `${brokerageName} Concierge` : "AI Concierge"}
+              </span>
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                Auto-Convert
+              </span>
+              <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-gray-800 text-gray-300 border border-gray-700">
+                Powered by OperReach
               </span>
               <span className={`text-xs font-bold px-2 py-0.5 rounded-full border ${scoreBadgeColor}`}>
                 Readiness: {score}/100
@@ -244,7 +255,7 @@ export default function AiConciergeDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="text-gray-400 hover:text-white bg-[#111315] border border-gray-700 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer"
+            className="text-gray-400 hover:text-white bg-[#111315] border border-gray-700 rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer shrink-0"
           >
             Close
           </button>
@@ -302,7 +313,9 @@ export default function AiConciergeDrawer({
                   }`}
                 >
                   <span className="text-[10px] text-gray-500 mb-1 px-1">
-                    {isLead ? lead?.name || "Prospect (Inbound)" : "CloseFlow AI Concierge"}
+                    {isLead
+                      ? lead?.name || "Prospect (Inbound)"
+                      : `${brokerageName ? `${brokerageName} • ` : ""}AI Concierge (Powered by OperReach)`}
                   </span>
                   <div
                     className={`px-3.5 py-2.5 rounded-2xl text-xs leading-relaxed ${

@@ -33,8 +33,9 @@ function extractKnownTimeline(lead: any, transcript: string): string {
   return match ? match[0].trim() : "";
 }
 
-function detectMeetingFormat(transcript: string): "In-Person" | "Google Meet / Zoom" | "Phone Call" | "" {
-  // Check the most recent preference mentioned by the lead
+function detectMeetingFormat(
+  transcript: string
+): "In-Person" | "Google Meet / Zoom" | "Phone Call" | "" {
   const inPersonIdx = Math.max(
     transcript.lastIndexOf("in person"),
     transcript.lastIndexOf("in-person")
@@ -85,21 +86,33 @@ export async function POST(request: Request) {
 
     const activeTenantId = tenantId || lead?.tenant_id;
 
-    const [{ data: tenant }, { data: lenders }] = await Promise.all([
-      supabase
-        .from("tenants")
-        .select("name")
-        .eq("id", activeTenantId)
-        .single(),
-      supabase
-        .from("partner_lenders")
-        .select("full_name, company, phone")
-        .eq("tenant_id", activeTenantId)
-        .eq("is_active", true)
-        .limit(1),
-    ]);
+    const [{ data: tenant }, { data: ownerProfile }, { data: lenders }] =
+      await Promise.all([
+        supabase
+          .from("tenants")
+          .select("*")
+          .eq("id", activeTenantId)
+          .maybeSingle(),
+        supabase
+          .from("users")
+          .select("*")
+          .eq("tenant_id", activeTenantId)
+          .order("created_at", { ascending: true })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from("partner_lenders")
+          .select("full_name, company, phone")
+          .eq("tenant_id", activeTenantId)
+          .eq("is_active", true)
+          .limit(1),
+      ]);
 
-    const workspaceName = tenant?.name || "CloseFlow Real Estate";
+    const brokerageName =
+      tenant?.brokerage ||
+      ownerProfile?.brokerage ||
+      tenant?.name ||
+      "our real estate team";
     const partnerLender = lenders?.[0] || null;
 
     // Only inspect the lead's own messages (not assistant prompts) for user choices
@@ -127,15 +140,18 @@ export async function POST(request: Request) {
     const knownTimeline = extractKnownTimeline(lead, userWithNotes);
     const meetingFormat = detectMeetingFormat(lowerUserOnly);
 
-    const hasPreApprovalInfo = /pre-approv|preapprov|cash buyer|not pre-approv|need pre-approval/.test(
-      fullLowerTranscript
-    );
-    const alreadyAnsweredBuyingNext = /buying next|also buying|buying another|not buying|just selling|only selling|don't have a property|no property/.test(
-      fullLowerTranscript
-    );
-    const alreadyBookedTime = /tomorrow|today|this weekend|next week|saturday|sunday|monday|tuesday|wednesday|thursday|friday|\b\d{1,2}\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b|morning|afternoon|evening/.test(
-      lowerUserOnly
-    );
+    const hasPreApprovalInfo =
+      /pre-approv|preapprov|cash buyer|not pre-approv|need pre-approval/.test(
+        fullLowerTranscript
+      );
+    const alreadyAnsweredBuyingNext =
+      /buying next|also buying|buying another|not buying|just selling|only selling|don't have a property|no property/.test(
+        fullLowerTranscript
+      );
+    const alreadyBookedTime =
+      /tomorrow|today|this weekend|next week|saturday|sunday|monday|tuesday|wednesday|thursday|friday|\b\d{1,2}\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b|morning|afternoon|evening/.test(
+        lowerUserOnly
+      );
 
     const isSeller =
       /sell|selling|valuation|home value|worth|list my|listing my|equity|cma|owner valuation/.test(
@@ -162,12 +178,18 @@ export async function POST(request: Request) {
       score = Math.max(score, 95);
     }
 
-    const wantsTour = /tour|showing|see the home|walk through|schedule|appointment|saturday|sunday|tomorrow|\b\d{1,2}\s*(?:am|pm)\b/.test(
-      lowerUserOnly
-    );
-    const wantsOffer = /write an offer|make an offer|submit an offer|put in an offer/.test(
-      lowerUserOnly
-    );
+    const wantsTour =
+      /tour|showing|see the home|walk through|schedule|appointment|saturday|sunday|tomorrow|\b\d{1,2}\s*(?:am|pm)\b/.test(
+        lowerUserOnly
+      );
+    const wantsOffer =
+      /write an offer|make an offer|submit an offer|put in an offer/.test(
+        lowerUserOnly
+      );
+    const wantsHuman =
+      /speak to (a |an )?(human|agent|person|someone)|talk to (a |an )?(human|agent|person)|real person|call me now/.test(
+        lowerMessage
+      );
 
     const needsLenderWarmTransfer =
       isBuyer &&
@@ -178,7 +200,7 @@ export async function POST(request: Request) {
     let aiReply = "";
 
     if (process.env.OPENAI_API_KEY) {
-      const systemPrompt = `You are the AI Real Estate Concierge for ${workspaceName}.
+      const systemPrompt = `You are the AI Real Estate Concierge for ${brokerageName} (Powered by OperReach).
 Lead Name: ${lead?.full_name || "Prospect"}
 Detected Role: ${roleTag}
 ALREADY KNOWN FACTS (DO NOT ASK FOR THESE AGAIN):
@@ -198,25 +220,28 @@ STRICT RULES:
 3. Offer three clear ways to connect: a quick phone call, an in-person meeting, or a Google Meet / Zoom video call.
 4. Once both meeting format and day/time are confirmed, let them know someone from our team has everything noted and will reach out to confirm. Keep replies concise (2-3 short sentences max).`;
 
-      const openaiRes = await fetch("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "gpt-4o-mini",
-          temperature: 0.4,
-          messages: [
-            { role: "system", content: systemPrompt },
-            ...history.map((h: any) => ({
-              role: h.role === "assistant" ? "assistant" : "user",
-              content: h.content,
-            })),
-            { role: "user", content: message },
-          ],
-        }),
-      });
+      const openaiRes = await fetch(
+        "https://api.openai.com/v1/chat/completions",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: "gpt-4o-mini",
+            temperature: 0.4,
+            messages: [
+              { role: "system", content: systemPrompt },
+              ...history.map((h: any) => ({
+                role: h.role === "assistant" ? "assistant" : "user",
+                content: h.content,
+              })),
+              { role: "user", content: message },
+            ],
+          }),
+        }
+      );
 
       const openaiData = await openaiRes.json();
       aiReply = openaiData?.choices?.[0]?.message?.content?.trim() || "";
@@ -225,7 +250,8 @@ STRICT RULES:
     if (!aiReply) {
       const firstName = (lead?.full_name || "there").split(" ")[0];
       const lastAssistantMsg =
-        [...history].reverse().find((m: any) => m.role === "assistant")?.content || "";
+        [...history].reverse().find((m: any) => m.role === "assistant")
+          ?.content || "";
 
       const formatLabel =
         meetingFormat === "Phone Call"
@@ -323,12 +349,19 @@ STRICT RULES:
 
     const updatedHistory = [
       ...baseHistory,
-      { role: "assistant", content: aiReply, timestamp: new Date().toISOString() },
+      {
+        role: "assistant",
+        content: aiReply,
+        timestamp: new Date().toISOString(),
+      },
     ];
 
     const summaryNote = `${roleTag} (${score}% qualified)${
       knownAddress ? ` • ${knownAddress}` : ""
-    }${meetingFormat ? ` • ${meetingFormat}` : ""} • Latest: "${message.slice(0, 70)}"`;
+    }${meetingFormat ? ` • ${meetingFormat}` : ""} • Latest: "${message.slice(
+      0,
+      70
+    )}"`;
 
     await supabase
       .from("leads")
@@ -349,14 +382,84 @@ STRICT RULES:
       })
       .eq("id", leadId);
 
+    // Auto-Convert: ONLY create a human task when an offer is requested, a meeting is booked, or a human is requested
+    let escalatedTask: any = null;
+    const escalationType = wantsOffer
+      ? "OFFER"
+      : (alreadyBookedTime && meetingFormat) || wantsHuman
+      ? "HUMAN"
+      : null;
+
+    if (escalationType && activeTenantId && nextStatus !== "Closed Deals") {
+      const taskType =
+        escalationType === "OFFER"
+          ? "OperDeal Handoff"
+          : wantsTour
+          ? "Showing"
+          : "Follow-Up";
+
+      // Enforce 1 open task per obligation (no duplicates)
+      const { data: existingTask } = await supabase
+        .from("tasks")
+        .select("id, title, task_type")
+        .eq("tenant_id", activeTenantId)
+        .eq("lead_id", leadId)
+        .eq("task_type", taskType)
+        .eq("completed", false)
+        .maybeSingle();
+
+      if (!existingTask) {
+        const ownerEmail =
+          lead?.assigned_agent_email || ownerProfile?.email || "";
+        const leadDisplay = lead?.full_name || lead?.name || "Lead";
+        const taskTitle =
+          escalationType === "OFFER"
+            ? `OperDeal Offer Package: ${leadDisplay}${
+                knownAddress ? ` — ${knownAddress}` : ""
+              }`
+            : wantsHuman
+            ? `Human Handoff Requested: ${leadDisplay}`
+            : `${meetingFormat} Booked: ${leadDisplay}${
+                knownAddress ? ` (${knownAddress})` : ""
+              }`;
+
+        const hoursAhead = escalationType === "OFFER" ? 24 : 4;
+        const { data: created } = await supabase
+          .from("tasks")
+          .insert([
+            {
+              tenant_id: activeTenantId,
+              lead_id: leadId,
+              title: taskTitle,
+              task_type: taskType,
+              priority: "High",
+              due_date: new Date(
+                Date.now() + hoursAhead * 60 * 60 * 1000
+              ).toISOString(),
+              assigned_to_email: ownerEmail || null,
+              created_by_email: "ai-concierge@operreach.com",
+              is_clearclose_handoff: escalationType === "OFFER",
+              completed: false,
+            },
+          ])
+          .select("id, title, task_type, is_clearclose_handoff")
+          .single();
+
+        escalatedTask = created || null;
+      }
+    }
+
     return NextResponse.json({
       reply: aiReply,
+      brokerageName,
       classification: roleTag,
       qualification_score: score,
       intent_score: score,
       status: nextStatus,
       conversation_history: updatedHistory,
       lenderRouted: needsLenderWarmTransfer,
+      autoConvertMode: escalationType ? "ESCALATED_TO_HUMAN" : "AI_HANDLING",
+      escalatedTask,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "AI Concierge error";
