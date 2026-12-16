@@ -7,6 +7,7 @@ import OperReachLogo from "./OperReachLogo";
 import {
   LayoutDashboard,
   Users,
+  PhoneCall,
   Building2,
   DollarSign,
   Contact2,
@@ -25,6 +26,7 @@ import { createClient } from "../lib/supabase/client";
 const NAV_ITEMS = [
   { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { label: "Leads", href: "/leads", icon: Users },
+  { label: "AI Call Center", href: "/call-center", icon: PhoneCall },
   { label: "Listings", href: "/listings", icon: Building2 },
   { label: "Deals", href: "/deals", icon: DollarSign },
   { label: "Contacts", href: "/contacts", icon: Contact2 },
@@ -58,13 +60,23 @@ export default function AppShell({
 
   const [activeTenantId, setActiveTenantId] = useState<string>("");
   const [notifications, setNotifications] = useState<
-    Array<{ id: string; title: string; detail: string; time: string; unread: boolean }>
+    Array<{
+      id: string;
+      title: string;
+      detail: string;
+      time: string;
+      unread: boolean;
+      href?: string;
+    }>
   >([]);
   const [bellOpen, setBellOpen] = useState(false);
   const [instantAlert, setInstantAlert] = useState<{
     id: string;
+    heading: string;
     name: string;
-    source: string;
+    detail: string;
+    ctaLabel: string;
+    href: string;
   } | null>(null);
 
   useEffect(() => {
@@ -116,6 +128,7 @@ export default function AppShell({
                 minute: "2-digit",
               }),
               unread: isUnread,
+              href: "/leads",
             };
           })
         );
@@ -145,13 +158,105 @@ export default function AppShell({
               detail: `Submitted ${lead.source || "Capture Form"}`,
               time: "Just now",
               unread: true,
+              href: "/leads",
             };
 
             setNotifications((prev) => [alertItem, ...prev.slice(0, 19)]);
             setInstantAlert({
               id: alertItem.id,
+              heading: "New Lead Captured — Auto-Converting!",
               name: lead.full_name || "New Prospect",
-              source: lead.source || "Lead Capture Form",
+              detail: `via ${lead.source || "Lead Capture Form"}`,
+              ctaLabel: "Open Lead & AI Concierge",
+              href: "/leads",
+            });
+          }
+        )
+        .on(
+          "postgres_changes",
+          {
+            event: "UPDATE",
+            schema: "public",
+            table: "call_logs",
+            filter: `tenant_id=eq.${tenantId}`,
+          },
+          (payload) => {
+            const log = payload.new as any;
+            const finished = ["completed", "voicemail", "transferred"].includes(
+              log.status
+            );
+            if (!finished) return;
+
+            const outcomeLabel = log.outcome || log.status;
+            const alertItem = {
+              id: `call-${log.id}-${log.status}`,
+              title: `Call Complete (${outcomeLabel})`,
+              detail: log.summary || `Dialed ${log.phone_dialed || "lead"}`,
+              time: "Just now",
+              unread: true,
+              href: "/call-center",
+            };
+
+            setNotifications((prev) =>
+              prev.some((n) => n.id === alertItem.id)
+                ? prev
+                : [alertItem, ...prev.slice(0, 19)]
+            );
+
+            if (
+              outcomeLabel === "Hot Appointment" ||
+              outcomeLabel === "Offer Ready" ||
+              outcomeLabel === "Lender Transfer"
+            ) {
+              setInstantAlert({
+                id: alertItem.id,
+                heading: `AI Call Alert: ${outcomeLabel}`,
+                name: log.phone_dialed || "Lead",
+                detail: log.summary || "Ready for follow-up",
+                ctaLabel: "View Call Transcript",
+                href: "/call-center",
+              });
+            }
+          }
+        )
+        .on(
+          "postgres_changes",
+          {
+            event: "UPDATE",
+            schema: "public",
+            table: "call_sessions",
+            filter: `tenant_id=eq.${tenantId}`,
+          },
+          (payload) => {
+            const session = payload.new as any;
+            if (session.status !== "completed") return;
+
+            const alertItem = {
+              id: `session-done-${session.id}`,
+              title: `Session Complete: ${session.name}`,
+              detail: `${session.connected_count || 0} connected • ${
+                session.voicemail_count || 0
+              } voicemail+SMS • ${session.hot_handoffs_count || 0} hot handoffs`,
+              time: "Just now",
+              unread: true,
+              href: "/call-center",
+            };
+
+            setNotifications((prev) =>
+              prev.some((n) => n.id === alertItem.id)
+                ? prev
+                : [alertItem, ...prev.slice(0, 19)]
+            );
+
+            setInstantAlert({
+              id: alertItem.id,
+              heading: "AI Dialer Session Complete!",
+              name: session.name || "Outbound Session",
+              detail: `${session.connected_count || 0} live calls • ${
+                session.hot_handoffs_count || 0
+              } hot handoffs ready`,
+              ctaLabel: "Review Session Results",
+              href: "/call-center",
             });
           }
         )
@@ -297,7 +402,7 @@ export default function AppShell({
                 <div className="absolute right-0 mt-2 w-80 bg-[#24282B] border border-gray-700 rounded-2xl shadow-2xl overflow-hidden z-50">
                   <div className="px-4 py-3 border-b border-gray-800 flex items-center justify-between">
                     <span className="text-xs font-semibold text-white">
-                      Live Lead &amp; Form Alerts
+                      Live Lead &amp; Call Center Alerts
                     </span>
                     <div className="flex items-center gap-3">
                       {unreadCount > 0 && (
@@ -325,7 +430,7 @@ export default function AppShell({
                       notifications.map((n) => (
                         <Link
                           key={n.id}
-                          href="/leads"
+                          href={n.href || "/leads"}
                           onClick={() => setBellOpen(false)}
                           className="block p-3.5 hover:bg-white/5 transition-colors"
                         >
@@ -333,7 +438,9 @@ export default function AppShell({
                             <span>{n.title}</span>
                             <span className="text-[10px] text-gray-400">{n.time}</span>
                           </div>
-                          <p className="text-[11px] text-gray-400 mt-0.5">{n.detail}</p>
+                          <p className="text-[11px] text-gray-400 mt-0.5 line-clamp-2">
+                            {n.detail}
+                          </p>
                         </Link>
                       ))
                     )}
@@ -356,7 +463,7 @@ export default function AppShell({
           </div>
         </header>
 
-        {/* Instant New Lead / Form Submission Toast Banner (Shows on ANY Page) */}
+        {/* Global Instant Toast Banner (New Leads, Hot Calls & Completed Dialer Sessions) */}
         {instantAlert && (
           <div className="fixed bottom-5 right-5 z-50 bg-[#24282B] border border-green-500 rounded-2xl p-4 shadow-2xl max-w-sm flex items-start gap-3">
             <div className="w-9 h-9 rounded-xl bg-green-600 text-white flex items-center justify-center shrink-0">
@@ -364,18 +471,18 @@ export default function AppShell({
             </div>
             <div className="flex-1 min-w-0">
               <div className="text-xs font-bold text-white">
-                New Form Lead Captured!
+                {instantAlert.heading}
               </div>
-              <p className="text-xs text-gray-300 mt-0.5 truncate">
-                <strong>{instantAlert.name}</strong> via {instantAlert.source}
+              <p className="text-xs text-gray-300 mt-0.5 line-clamp-2">
+                <strong>{instantAlert.name}</strong> — {instantAlert.detail}
               </p>
               <div className="mt-2 flex items-center gap-2">
                 <Link
-                  href="/leads"
+                  href={instantAlert.href}
                   onClick={() => setInstantAlert(null)}
                   className="bg-green-600 text-white text-[11px] font-semibold px-3 py-1 rounded-lg"
                 >
-                  Open Lead &amp; AI Concierge
+                  {instantAlert.ctaLabel}
                 </Link>
                 <button
                   type="button"
