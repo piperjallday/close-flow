@@ -22,6 +22,7 @@ export async function POST(request: Request) {
     const sessionId = meta.sessionId;
     const leadId = meta.leadId;
     const tenantId = meta.tenantId;
+    const partnerLenderId = meta.partnerLenderId;
 
     // 1. Live state: Call Connected / In Progress
     if (event === "call_started") {
@@ -46,7 +47,6 @@ export async function POST(request: Request) {
 
     // 2. Post-Call Completion & Analysis
     if (event === "call_analyzed" || event === "call_ended") {
-      // Wait for call_analyzed if Retell sends both, unless analysis is already attached
       if (event === "call_ended" && !call.call_analysis && !payload.simulated) {
         if (callLogId) {
           await supabase
@@ -63,14 +63,28 @@ export async function POST(request: Request) {
         return NextResponse.json({ received: true, state: "analyzing" });
       }
 
-      const [{ data: tenant }, { data: lead }] = await Promise.all([
-        tenantId
-          ? supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle()
-          : Promise.resolve({ data: null }),
-        leadId
-          ? supabase.from("leads").select("*").eq("id", leadId).maybeSingle()
-          : Promise.resolve({ data: null }),
-      ]);
+      // Check existing callLog so we don't double-bill or double-count lender referrals
+      const [{ data: tenant }, { data: lead }, { data: existingLog }] =
+        await Promise.all([
+          tenantId
+            ? supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle()
+            : Promise.resolve({ data: null }),
+          leadId
+            ? supabase.from("leads").select("*").eq("id", leadId).maybeSingle()
+            : Promise.resolve({ data: null }),
+          callLogId
+            ? supabase
+                .from("call_logs")
+                .select("id, status, outcome")
+                .eq("id", callLogId)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
+        ]);
+
+      const alreadyProcessed = Boolean(
+        existingLog &&
+          ["completed", "voicemail", "transferred"].includes(existingLog.status)
+      );
 
       const analysis = call.call_analysis || {};
       const custom = analysis.custom_analysis_data || {};
@@ -85,18 +99,25 @@ export async function POST(request: Request) {
           ? "Reached voicemail — queued instant SMS follow-up."
           : "AI qualification call completed.");
 
-      const outcome =
-        custom.call_outcome ||
-        custom.outcome ||
-        (inVoicemail
-          ? "Voicemail + SMS"
-          : /offer/i.test(summary)
-          ? "Offer Ready"
-          : /lender|pre-approv/i.test(summary) && /need/i.test(summary)
-          ? "Lender Transfer"
-          : /tour|saturday|sunday|appointment|booked|call back/i.test(summary)
-          ? "Hot Appointment"
-          : "Nurture Drip");
+      const wasTransferredToLender =
+        custom.call_outcome === "Lender Transfer" ||
+        custom.outcome === "Lender Transfer" ||
+        (/transfer/i.test(String(call.disconnection_reason || "")) &&
+          /lender|pre-approv|loan|financing/i.test(`${summary} ${transcript}`)) ||
+        (/lender|pre-approv/i.test(summary) &&
+          /transfer|connect|routed/i.test(summary));
+
+      const outcome = wasTransferredToLender
+        ? "Lender Transfer"
+        : custom.call_outcome ||
+          custom.outcome ||
+          (inVoicemail
+            ? "Voicemail + SMS"
+            : /offer/i.test(summary)
+            ? "Offer Ready"
+            : /tour|saturday|sunday|appointment|booked|call back/i.test(summary)
+            ? "Hot Appointment"
+            : "Nurture Drip");
 
       const finalCallStatus = inVoicemail
         ? "voicemail"
@@ -122,8 +143,43 @@ export async function POST(request: Request) {
           .eq("id", callLogId);
       }
 
-      // Real-Time Voice Billing (Master Retell account only — skips BYOK & simulated calls)
+      // Increment Partner Lender referrals_count (once per transferred call)
+      if (!alreadyProcessed && outcome === "Lender Transfer" && tenantId) {
+        let targetLender: any = null;
+
+        if (partnerLenderId) {
+          const { data } = await supabase
+            .from("partner_lenders")
+            .select("id, referrals_count")
+            .eq("id", partnerLenderId)
+            .maybeSingle();
+          targetLender = data;
+        }
+
+        if (!targetLender) {
+          const { data } = await supabase
+            .from("partner_lenders")
+            .select("id, referrals_count")
+            .eq("tenant_id", tenantId)
+            .eq("is_active", true)
+            .limit(1)
+            .maybeSingle();
+          targetLender = data;
+        }
+
+        if (targetLender?.id) {
+          await supabase
+            .from("partner_lenders")
+            .update({
+              referrals_count: Number(targetLender.referrals_count || 0) + 1,
+            })
+            .eq("id", targetLender.id);
+        }
+      }
+
+      // Real-Time Voice Billing (Master Account only — skips custom API key & simulator)
       if (
+        !alreadyProcessed &&
         !payload.simulated &&
         tenant &&
         !tenant.retell_api_key &&
@@ -132,7 +188,8 @@ export async function POST(request: Request) {
         const billedMinutes = Math.max(1, Math.ceil(durationMs / 60000));
         const remainingIncluded = Math.max(
           0,
-          (tenant.included_voice_minutes || 0) - (tenant.used_voice_minutes || 0)
+          (tenant.included_voice_minutes ?? 150) -
+            (tenant.used_voice_minutes ?? 0)
         );
         const minutesFromIncluded = Math.min(billedMinutes, remainingIncluded);
         const overageMinutes = billedMinutes - minutesFromIncluded;
@@ -142,10 +199,10 @@ export async function POST(request: Request) {
           .from("tenants")
           .update({
             used_voice_minutes:
-              (tenant.used_voice_minutes || 0) + minutesFromIncluded,
+              (tenant.used_voice_minutes ?? 0) + minutesFromIncluded,
             voice_credits_cents: Math.max(
               0,
-              (tenant.voice_credits_cents || 0) - overageCostCents
+              (tenant.voice_credits_cents ?? 0) - overageCostCents
             ),
           })
           .eq("id", tenant.id);
@@ -187,7 +244,7 @@ export async function POST(request: Request) {
 
         let nextStage = lead.status || "New Leads";
         if (outcome === "Offer Ready" && nextStage !== "Closed Deals") {
-          nextStage = "Fav Offers";
+          nextStage = "Active Offers";
         } else if (
           outcome === "Hot Appointment" &&
           (nextStage === "New Leads" || nextStage === "Contacted")
@@ -224,17 +281,22 @@ export async function POST(request: Request) {
           })
           .eq("id", leadId);
 
-        // A) Voicemail Auto-SMS Fallback (if live Twilio configured & opted-in)
+        // A) Voicemail Auto-SMS Fallback
         const fromPhone =
           formatE164(
             tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
           ) || "";
         const toLeadPhone = formatE164(lead.phone) || "";
+        const agentName = tenant?.agent_name || "";
         const brokerageName =
           tenant?.brokerage || tenant?.name || "our real estate team";
+        const senderIdentity = agentName
+          ? `${agentName}'s team at ${brokerageName}`
+          : brokerageName;
         const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
 
         if (
+          !alreadyProcessed &&
           inVoicemail &&
           !payload.simulated &&
           toLeadPhone &&
@@ -244,7 +306,7 @@ export async function POST(request: Request) {
         ) {
           const sid = process.env.TWILIO_ACCOUNT_SID;
           const token = process.env.TWILIO_AUTH_TOKEN;
-          const followUpSms = `Hi ${firstName}! Just left you a quick voicemail from ${brokerageName}. Are you still looking to make a move this year, or just watching the market? (Reply STOP to opt out)`;
+          const followUpSms = `Hi ${firstName}! Just left you a quick voicemail on behalf of ${senderIdentity}. Are you still looking to make a move this year, or just watching the market? (Reply STOP to opt out)`;
 
           await fetch(
             `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
@@ -265,7 +327,7 @@ export async function POST(request: Request) {
           ).catch(() => null);
         }
 
-        // B) Escalate Hot Appointment / Offer Ready to Agent Tasks + Instant Alert
+        // B) Escalate Hot Appointment / Offer Ready to Agent Tasks
         if (
           (outcome === "Hot Appointment" || outcome === "Offer Ready") &&
           tenantId
@@ -304,7 +366,7 @@ export async function POST(request: Request) {
         }
       }
 
-      // 3. Roll up Session Progress & Fire "Session Complete" Agent Alert when all calls finish
+      // 3. Roll up Session Progress
       if (sessionId) {
         const { data: allLogs } = await supabase
           .from("call_logs")
@@ -350,14 +412,13 @@ export async function POST(request: Request) {
             .select()
             .single();
 
-          // Send 1 Session-Complete Recap Notification to the Agent (Email / SMS)
           if (isDone && updatedSession && !updatedSession.summary_notified) {
             await supabase
               .from("call_sessions")
               .update({ summary_notified: true })
               .eq("id", sessionId);
 
-            const agentEmail = meta.userEmail || tenant?.alert_email || "";
+            const agentEmail = meta.userEmail || tenant?.agent_alert_email || "";
             if (agentEmail && process.env.RESEND_API_KEY) {
               await fetch("https://api.resend.com/emails", {
                 method: "POST",
@@ -380,7 +441,7 @@ export async function POST(request: Request) {
                       <li><strong>Voicemails + Auto-SMS Sent:</strong> ${voicemailCount}</li>
                       <li><strong>🔥 Hot Handoffs / Lender Transfers:</strong> ${hotHandoffsCount}</li>
                     </ul>
-                    <p style="font-size:13px;color:#6b7280;">Open OperReach → Call Center or Tasks to review transcripts and jump on your hot appointments.</p>
+                    <p style="font-size:13px;color:#6b7280;">Open OperReach → AI Call Center or Tasks to review transcripts and jump on your hot appointments.</p>
                   </div>`,
                 }),
               }).catch(() => null);

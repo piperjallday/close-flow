@@ -59,6 +59,9 @@ export default function AppShell({
   const supabase = useMemo(() => createClient(), []);
 
   const [activeTenantId, setActiveTenantId] = useState<string>("");
+  const [themeMode, setThemeMode] = useState<"dark" | "light">("dark");
+  const [brandColor, setBrandColor] = useState<string>("#22c55e");
+
   const [notifications, setNotifications] = useState<
     Array<{
       id: string;
@@ -79,6 +82,30 @@ export default function AppShell({
     href: string;
   } | null>(null);
 
+  const isLight = themeMode === "light";
+
+  // Listen for live theme toggles from SettingsClient
+  useEffect(() => {
+    const savedMode = localStorage.getItem("operreach_theme_mode");
+    const savedColor = localStorage.getItem("operreach_brand_color");
+    if (savedMode === "light" || savedMode === "dark") setThemeMode(savedMode);
+    if (savedColor) setBrandColor(savedColor);
+
+    const handleThemeEvent = (e: Event) => {
+      const custom = e as CustomEvent;
+      const nextMode = custom.detail?.themeMode === "light" ? "light" : "dark";
+      const nextColor = custom.detail?.brandColor || "#22c55e";
+      setThemeMode(nextMode);
+      setBrandColor(nextColor);
+      localStorage.setItem("operreach_theme_mode", nextMode);
+      localStorage.setItem("operreach_brand_color", nextColor);
+    };
+
+    window.addEventListener("closeflow:theme-updated", handleThemeEvent);
+    return () =>
+      window.removeEventListener("closeflow:theme-updated", handleThemeEvent);
+  }, []);
+
   useEffect(() => {
     let activeChannel: any = null;
 
@@ -92,11 +119,35 @@ export default function AppShell({
         .from("users")
         .select("tenant_id")
         .eq("id", user.id)
-        .single();
+        .maybeSingle();
 
-      const tenantId = profile?.tenant_id;
+      let tenantId = profile?.tenant_id;
+      if (!tenantId && user.email) {
+        const { data: byEmail } = await supabase
+          .from("users")
+          .select("tenant_id")
+          .eq("email", user.email)
+          .maybeSingle();
+        tenantId = byEmail?.tenant_id;
+      }
       if (!tenantId) return;
       setActiveTenantId(tenantId);
+
+      // Sync saved tenant theme_mode and brand_color
+      const { data: tenantRow } = await supabase
+        .from("tenants")
+        .select("theme_mode, brand_color")
+        .eq("id", tenantId)
+        .maybeSingle();
+
+      if (tenantRow) {
+        const dbMode = tenantRow.theme_mode === "light" ? "light" : "dark";
+        const dbColor = tenantRow.brand_color || "#22c55e";
+        setThemeMode(dbMode);
+        setBrandColor(dbColor);
+        localStorage.setItem("operreach_theme_mode", dbMode);
+        localStorage.setItem("operreach_brand_color", dbColor);
+      }
 
       const clearedAt =
         localStorage.getItem(`operreach_alerts_cleared_${tenantId}`) ||
@@ -294,11 +345,27 @@ export default function AppShell({
   };
 
   return (
-    <div className="min-h-screen bg-[#111315] text-white flex">
+    <div
+      data-theme={themeMode}
+      style={{ "--brand-color": brandColor } as React.CSSProperties}
+      className={`min-h-screen flex transition-colors ${
+        isLight ? "bg-slate-50 text-slate-900" : "bg-[#111315] text-white"
+      }`}
+    >
       {/* Left Sidebar */}
-      <aside className="w-60 shrink-0 bg-[#14171A] border-r border-gray-800 flex flex-col justify-between">
+      <aside
+        className={`w-60 shrink-0 border-r flex flex-col justify-between transition-colors ${
+          isLight
+            ? "bg-white border-slate-200"
+            : "bg-[#14171A] border-gray-800"
+        }`}
+      >
         <div>
-          <div className="h-14 px-4 flex items-center border-b border-gray-800">
+          <div
+            className={`h-14 px-4 flex items-center border-b ${
+              isLight ? "border-slate-200" : "border-gray-800"
+            }`}
+          >
             <Link href="/dashboard" className="truncate">
               <OperReachLogo size="sm" showSubtext={false} />
             </Link>
@@ -313,10 +380,21 @@ export default function AppShell({
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  style={
                     isActive
-                      ? "bg-green-600/20 text-green-400 border border-green-500/30"
-                      : "text-gray-400 hover:text-white hover:bg-white/5"
+                      ? {
+                          backgroundColor: `${brandColor}1f`,
+                          color: brandColor,
+                          borderColor: `${brandColor}4d`,
+                        }
+                      : undefined
+                  }
+                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                    isActive
+                      ? "border-current"
+                      : isLight
+                      ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                      : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
                   }`}
                 >
                   <Icon size={16} />
@@ -327,12 +405,18 @@ export default function AppShell({
           </nav>
         </div>
 
-        <div className="p-2.5 border-t border-gray-800 space-y-0.5">
+        <div
+          className={`p-2.5 border-t space-y-0.5 ${
+            isLight ? "border-slate-200" : "border-gray-800"
+          }`}
+        >
           <Link
             href="/support"
             className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
               pathname === "/support"
-                ? "bg-green-600/20 text-green-400 border border-green-500/30"
+                ? "bg-emerald-500/15 text-emerald-600 border border-emerald-500/30"
+                : isLight
+                ? "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                 : "text-gray-400 hover:text-white hover:bg-white/5"
             }`}
           >
@@ -343,7 +427,9 @@ export default function AppShell({
             href="/settings"
             className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
               pathname === "/settings"
-                ? "bg-green-600/20 text-green-400 border border-green-500/30"
+                ? "bg-emerald-500/15 text-emerald-600 border border-emerald-500/30"
+                : isLight
+                ? "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
                 : "text-gray-400 hover:text-white hover:bg-white/5"
             }`}
           >
@@ -353,7 +439,11 @@ export default function AppShell({
           <button
             type="button"
             onClick={handleSignOut}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-gray-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+              isLight
+                ? "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                : "text-gray-400 hover:text-white hover:bg-white/5"
+            }`}
           >
             <LogOut size={16} />
             <span>Sign Out</span>
@@ -364,18 +454,28 @@ export default function AppShell({
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Global Top Header */}
-        <header className="h-14 bg-[#14171A] border-b border-gray-800 px-6 flex items-center justify-between gap-4 relative z-30">
+        <header
+          className={`h-14 border-b px-6 flex items-center justify-between gap-4 relative z-30 transition-colors ${
+            isLight
+              ? "bg-white border-slate-200"
+              : "bg-[#14171A] border-gray-800"
+          }`}
+        >
           <div className="relative w-full max-w-sm">
             <Search
               size={15}
-              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500"
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400"
             />
             <input
               type="text"
               value={searchValue ?? searchQuery ?? ""}
               onChange={(e) => onSearchChange?.(e.target.value)}
               placeholder={searchPlaceholder}
-              className="w-full bg-[#111315] border border-gray-800 rounded-xl pl-9 pr-3.5 py-1.5 text-xs text-white outline-none focus:border-green-500"
+              className={`w-full border rounded-xl pl-9 pr-3.5 py-1.5 text-xs outline-none transition-colors ${
+                isLight
+                  ? "bg-slate-100 border-slate-200 text-slate-900 placeholder-slate-400 focus:border-emerald-500"
+                  : "bg-[#111315] border-gray-800 text-white placeholder-gray-500 focus:border-green-500"
+              }`}
             />
           </div>
 
@@ -387,21 +487,38 @@ export default function AppShell({
               <button
                 type="button"
                 onClick={handleOpenBell}
-                className="relative p-2 rounded-xl bg-[#111315] border border-gray-800 text-gray-300 hover:text-white cursor-pointer"
+                className={`relative p-2 rounded-xl border cursor-pointer transition-colors ${
+                  isLight
+                    ? "bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900"
+                    : "bg-[#111315] border-gray-800 text-gray-300 hover:text-white"
+                }`}
                 aria-label="Notifications"
               >
                 <Bell size={17} />
                 {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-green-600 text-white text-[10px] font-bold flex items-center justify-center">
+                  <span
+                    style={{ backgroundColor: brandColor }}
+                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center"
+                  >
                     {unreadCount}
                   </span>
                 )}
               </button>
 
               {bellOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-[#24282B] border border-gray-700 rounded-2xl shadow-2xl overflow-hidden z-50">
-                  <div className="px-4 py-3 border-b border-gray-800 flex items-center justify-between">
-                    <span className="text-xs font-semibold text-white">
+                <div
+                  className={`absolute right-0 mt-2 w-80 border rounded-2xl shadow-2xl overflow-hidden z-50 ${
+                    isLight
+                      ? "bg-white border-slate-200 text-slate-900"
+                      : "bg-[#24282B] border-gray-700 text-white"
+                  }`}
+                >
+                  <div
+                    className={`px-4 py-3 border-b flex items-center justify-between ${
+                      isLight ? "border-slate-200" : "border-gray-800"
+                    }`}
+                  >
+                    <span className="text-xs font-semibold">
                       Live Lead &amp; Call Center Alerts
                     </span>
                     <div className="flex items-center gap-3">
@@ -409,7 +526,8 @@ export default function AppShell({
                         <button
                           type="button"
                           onClick={handleClearAllAlerts}
-                          className="text-[11px] text-green-400 hover:underline cursor-pointer"
+                          style={{ color: brandColor }}
+                          className="text-[11px] hover:underline cursor-pointer font-medium"
                         >
                           Clear all
                         </button>
@@ -417,13 +535,17 @@ export default function AppShell({
                       <button
                         type="button"
                         onClick={() => setBellOpen(false)}
-                        className="text-gray-400 hover:text-white cursor-pointer"
+                        className="text-gray-400 hover:opacity-80 cursor-pointer"
                       >
                         <X size={14} />
                       </button>
                     </div>
                   </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-gray-800">
+                  <div
+                    className={`max-h-72 overflow-y-auto divide-y ${
+                      isLight ? "divide-slate-100" : "divide-gray-800"
+                    }`}
+                  >
                     {notifications.length === 0 ? (
                       <p className="p-4 text-xs text-gray-400">No recent alerts.</p>
                     ) : (
@@ -432,13 +554,19 @@ export default function AppShell({
                           key={n.id}
                           href={n.href || "/leads"}
                           onClick={() => setBellOpen(false)}
-                          className="block p-3.5 hover:bg-white/5 transition-colors"
+                          className={`block p-3.5 transition-colors ${
+                            isLight ? "hover:bg-slate-50" : "hover:bg-white/5"
+                          }`}
                         >
-                          <div className="flex items-center justify-between text-xs font-semibold text-white">
+                          <div className="flex items-center justify-between text-xs font-semibold">
                             <span>{n.title}</span>
                             <span className="text-[10px] text-gray-400">{n.time}</span>
                           </div>
-                          <p className="text-[11px] text-gray-400 mt-0.5 line-clamp-2">
+                          <p
+                            className={`text-[11px] mt-0.5 line-clamp-2 ${
+                              isLight ? "text-slate-500" : "text-gray-400"
+                            }`}
+                          >
                             {n.detail}
                           </p>
                         </Link>
@@ -449,12 +577,23 @@ export default function AppShell({
               )}
             </div>
 
-            <div className="flex items-center gap-2.5 pl-2 border-l border-gray-800">
-              <div className="w-8 h-8 rounded-full bg-green-600/20 border border-green-500/40 flex items-center justify-center text-green-400 text-xs font-bold uppercase">
+            <div
+              className={`flex items-center gap-2.5 pl-2 border-l ${
+                isLight ? "border-slate-200" : "border-gray-800"
+              }`}
+            >
+              <div
+                style={{
+                  backgroundColor: `${brandColor}22`,
+                  borderColor: `${brandColor}55`,
+                  color: brandColor,
+                }}
+                className="w-8 h-8 rounded-full border flex items-center justify-center text-xs font-bold uppercase"
+              >
                 {userEmail?.charAt(0) || "A"}
               </div>
               <div className="hidden sm:block text-left">
-                <div className="text-xs font-medium text-white truncate max-w-[140px]">
+                <div className="text-xs font-medium truncate max-w-[140px]">
                   {userEmail?.split("@")[0]}
                 </div>
                 <div className="text-[10px] text-gray-400">Admin</div>
@@ -463,31 +602,43 @@ export default function AppShell({
           </div>
         </header>
 
-        {/* Global Instant Toast Banner (New Leads, Hot Calls & Completed Dialer Sessions) */}
+        {/* Global Instant Toast Banner */}
         {instantAlert && (
-          <div className="fixed bottom-5 right-5 z-50 bg-[#24282B] border border-green-500 rounded-2xl p-4 shadow-2xl max-w-sm flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-green-600 text-white flex items-center justify-center shrink-0">
+          <div
+            className={`fixed bottom-5 right-5 z-50 border rounded-2xl p-4 shadow-2xl max-w-sm flex items-start gap-3 ${
+              isLight
+                ? "bg-white border-emerald-500 text-slate-900"
+                : "bg-[#24282B] border-green-500 text-white"
+            }`}
+          >
+            <div
+              style={{ backgroundColor: brandColor }}
+              className="w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0"
+            >
               <Sparkles size={18} />
             </div>
             <div className="flex-1 min-w-0">
-              <div className="text-xs font-bold text-white">
-                {instantAlert.heading}
-              </div>
-              <p className="text-xs text-gray-300 mt-0.5 line-clamp-2">
+              <div className="text-xs font-bold">{instantAlert.heading}</div>
+              <p
+                className={`text-xs mt-0.5 line-clamp-2 ${
+                  isLight ? "text-slate-600" : "text-gray-300"
+                }`}
+              >
                 <strong>{instantAlert.name}</strong> — {instantAlert.detail}
               </p>
               <div className="mt-2 flex items-center gap-2">
                 <Link
                   href={instantAlert.href}
                   onClick={() => setInstantAlert(null)}
-                  className="bg-green-600 text-white text-[11px] font-semibold px-3 py-1 rounded-lg"
+                  style={{ backgroundColor: brandColor }}
+                  className="text-white text-[11px] font-semibold px-3 py-1 rounded-lg"
                 >
                   {instantAlert.ctaLabel}
                 </Link>
                 <button
                   type="button"
                   onClick={() => setInstantAlert(null)}
-                  className="text-[11px] text-gray-400 hover:text-white cursor-pointer"
+                  className="text-[11px] text-gray-400 hover:opacity-80 cursor-pointer"
                 >
                   Dismiss
                 </button>

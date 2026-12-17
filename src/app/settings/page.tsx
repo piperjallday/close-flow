@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "../../lib/supabase/server";
 import SettingsClient from "./SettingsClient";
 
+export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
   const supabase = await createClient();
@@ -11,14 +12,39 @@ export default async function SettingsPage() {
 
   if (!user) redirect("/login");
 
-  const { data: profile } = await supabase
+  let tenantId = "";
+  let currentUserRole = "admin";
+
+  const { data: profileById } = await supabase
     .from("users")
     .select("tenant_id, role")
     .eq("id", user.id)
-    .single();
+    .maybeSingle();
 
-  const tenantId = profile?.tenant_id || "";
-  const currentUserRole = profile?.role || "agent";
+  if (profileById?.tenant_id) {
+    tenantId = profileById.tenant_id;
+    currentUserRole = profileById.role || "admin";
+  } else if (user.email) {
+    const { data: profileByEmail } = await supabase
+      .from("users")
+      .select("tenant_id, role")
+      .eq("email", user.email)
+      .maybeSingle();
+    if (profileByEmail?.tenant_id) {
+      tenantId = profileByEmail.tenant_id;
+      currentUserRole = profileByEmail.role || "admin";
+    }
+  }
+
+  if (!tenantId) {
+    const { data: fallbackTenant } = await supabase
+      .from("tenants")
+      .select("id")
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    tenantId = fallbackTenant?.id || "";
+  }
 
   const [
     { data: tenant },
@@ -26,7 +52,7 @@ export default async function SettingsPage() {
     { data: invites },
     { data: lenders },
   ] = await Promise.all([
-    supabase.from("tenants").select("*").eq("id", tenantId).single(),
+    supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
     supabase
       .from("users")
       .select("id, email, role")
@@ -50,7 +76,8 @@ export default async function SettingsPage() {
       userEmail={user.email || ""}
       currentUserRole={currentUserRole}
       tenantId={tenantId}
-      initialWorkspaceName={tenant?.name || "CloseFlow Workspace"}
+      initialWorkspaceName={tenant?.name || "OperReach Workspace"}
+      initialBrokerageLogoUrl={tenant?.brokerage_logo_url || ""}
       initialClearCloseAI={Boolean(tenant?.has_clearclose_ai)}
       initialPlanTier={tenant?.plan_tier || "agent"}
       initialSubscriptionStatus={tenant?.subscription_status || "trialing"}
@@ -71,6 +98,7 @@ export default async function SettingsPage() {
       initialMetaPageId={tenant?.meta_page_id || ""}
       initialMetaAccessToken={tenant?.meta_access_token || ""}
       initialLinkedinAccessToken={tenant?.linkedin_access_token || ""}
+      initialTiktokAccessToken={tenant?.tiktok_access_token || ""}
       initialSocialWebhookUrl={tenant?.social_webhook_url || ""}
       initialMembers={members || []}
       initialInvites={invites || []}

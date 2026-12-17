@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import TeamRoutingLeaderboardCard from "@/components/TeamRoutingLeaderboardCard";
 import {
   Plus,
+  Pencil,
   Trash2,
   Mail,
   Phone,
@@ -25,6 +26,7 @@ import {
   Upload,
   Brain,
   UserCheck,
+  UserX,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -33,9 +35,23 @@ import WhoToCallCard from "@/components/WhoToCallCard";
 import LeadSourceRoiCard from "@/components/LeadSourceRoiCard";
 import CsvImportModal from "@/components/CsvImportModal";
 import OperDealHandoffModal from "@/components/OperDealHandoffModal";
+import { formatE164 } from "@/lib/formatE164";
 
-const STAGES = ["All", "New Leads", "Contacted", "Property Tours", "Fav Offers", "Closed Deals"];
-const EDIT_STAGES = ["New Leads", "Contacted", "Property Tours", "Fav Offers", "Closed Deals"];
+const STAGES = [
+  "All",
+  "New Leads",
+  "Contacted",
+  "Property Tours",
+  "Active Offers",
+  "Closed Deals",
+];
+const EDIT_STAGES = [
+  "New Leads",
+  "Contacted",
+  "Property Tours",
+  "Active Offers",
+  "Closed Deals",
+];
 
 interface LeadMessage {
   id: string;
@@ -55,7 +71,12 @@ export default function LeadsClient({
   hasOperDealSubscription: boolean;
 }) {
   const supabase = createClient();
-  const [leads, setLeads] = useState(initialLeads);
+  const [leads, setLeads] = useState(
+    (initialLeads || []).map((l) =>
+      l.status === "Fav Offers" ? { ...l, status: "Active Offers" } : l
+    )
+  );
+  const [teamMembers, setTeamMembers] = useState<Array<{ email: string }>>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [stageFilter, setStageFilter] = useState("All");
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -63,6 +84,11 @@ export default function LeadsClient({
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [operDealLead, setOperDealLead] = useState<any | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
+  // Edit & Assign Lead Modal state
+  const [editingLead, setEditingLead] = useState<any | null>(null);
+  const [editError, setEditError] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // SMS History + AI Draft Modal state
   const [smsLead, setSmsLead] = useState<any | null>(null);
@@ -83,23 +109,131 @@ export default function LeadsClient({
   const recognitionRef = useRef<any>(null);
 
   // Tour Prep state
-  const [sendingTourPrepId, setSendingTourPrepId] = useState<string | null>(null);
+  const [sendingTourPrepId, setSendingTourPrepId] = useState<string | null>(
+    null
+  );
 
   const [newLead, setNewLead] = useState({
     full_name: "",
     email: "",
     phone: "",
+    location: "",
     estimated_value: "",
     status: "New Leads",
     tag: "New",
+    assigned_agent_email: userEmail || "",
   });
+
+  // Load workspace teammates so leads can be assigned/reassigned to any member
+  useEffect(() => {
+    async function loadTeammates() {
+      const { data } = await supabase.from("users").select("email");
+      if (data && data.length > 0) {
+        setTeamMembers(data.filter((u) => Boolean(u.email)));
+      } else if (userEmail) {
+        setTeamMembers([{ email: userEmail }]);
+      }
+    }
+    loadTeammates();
+  }, [supabase, userEmail]);
 
   const refreshLeads = async () => {
     const { data } = await supabase
       .from("leads")
       .select("*")
       .order("created_at", { ascending: false });
-    if (data) setLeads(data);
+    if (data) {
+      setLeads(
+        data.map((l) =>
+          l.status === "Fav Offers" ? { ...l, status: "Active Offers" } : l
+        )
+      );
+    }
+  };
+
+  const handleOpenEdit = (lead: any) => {
+    setEditError("");
+    setEditingLead({
+      id: lead.id,
+      full_name: lead.full_name || lead.name || "",
+      email: lead.email || "",
+      phone: lead.phone || "",
+      location: lead.location || lead.qualification_data?.location || "",
+      estimated_value: lead.estimated_value || "",
+      status:
+        lead.status === "Fav Offers"
+          ? "Active Offers"
+          : lead.status || "New Leads",
+      tag: lead.tag || "New",
+      notes: lead.notes || "",
+      assigned_agent_email: lead.assigned_agent_email || "",
+    });
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLead) return;
+    setSavingEdit(true);
+    setEditError("");
+
+    try {
+      const res = await fetch("/api/leads/update", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leadId: editingLead.id,
+          ...editingLead,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setEditError(data.error || "Could not update lead.");
+        return;
+      }
+
+      setLeads((prev) =>
+        prev.map((l) => (l.id === editingLead.id ? { ...l, ...data.lead } : l))
+      );
+      setEditingLead(null);
+    } catch {
+      setEditError("Network error while updating lead.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleAssignOrUnassign = async (
+    lead: any,
+    targetEmail: string | null
+  ) => {
+    const nowIso = targetEmail ? new Date().toISOString() : null;
+    setLeads((prev) =>
+      prev.map((l) =>
+        l.id === lead.id
+          ? {
+              ...l,
+              claimed_at: nowIso,
+              assigned_agent_email: targetEmail,
+            }
+          : l
+      )
+    );
+    await fetch("/api/leads/update", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        leadId: lead.id,
+        full_name: lead.full_name || lead.name || "Prospect",
+        email: lead.email,
+        phone: lead.phone,
+        location: lead.location,
+        estimated_value: lead.estimated_value,
+        status: lead.status,
+        tag: lead.tag,
+        notes: lead.notes,
+        assigned_agent_email: targetEmail,
+      }),
+    });
   };
 
   const handleOpenSms = async (lead: any) => {
@@ -162,7 +296,9 @@ export default function LeadsClient({
       }
       const nowIso = new Date().toISOString();
       setLeads((prev) =>
-        prev.map((l) => (l.id === smsLead.id ? { ...l, last_contacted_at: nowIso } : l))
+        prev.map((l) =>
+          l.id === smsLead.id ? { ...l, last_contacted_at: nowIso } : l
+        )
       );
       setSmsDraft("");
     } catch (err: any) {
@@ -196,7 +332,8 @@ export default function LeadsClient({
 
     const SpeechRecognition =
       typeof window !== "undefined"
-        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        ? (window as any).SpeechRecognition ||
+          (window as any).webkitSpeechRecognition
         : null;
 
     if (!SpeechRecognition) {
@@ -218,7 +355,9 @@ export default function LeadsClient({
         }
       }
       if (transcript.trim()) {
-        setNoteText((prev) => (prev ? `${prev.trim()} ${transcript.trim()}` : transcript.trim()));
+        setNoteText((prev) =>
+          prev ? `${prev.trim()} ${transcript.trim()}` : transcript.trim()
+        );
       }
     };
 
@@ -282,7 +421,11 @@ export default function LeadsClient({
       setLeads((prev) =>
         prev.map((l) =>
           l.id === targetId
-            ? { ...l, notes: data.notes, last_contacted_at: data.last_contacted_at }
+            ? {
+                ...l,
+                notes: data.notes,
+                last_contacted_at: data.last_contacted_at,
+              }
             : l
         )
       );
@@ -294,31 +437,6 @@ export default function LeadsClient({
     } finally {
       setSavingNote(false);
     }
-  };
-
-  const handleClaimLead = async (lead: any) => {
-    const nowIso = new Date().toISOString();
-    setLeads((prev) =>
-      prev.map((l) =>
-        l.id === lead.id
-          ? {
-              ...l,
-              claimed_at: nowIso,
-              assigned_agent_email: userEmail,
-              last_contacted_at: nowIso,
-            }
-          : l
-      )
-    );
-    await fetch("/api/leads/assign", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        leadId: lead.id,
-        assignedEmail: userEmail,
-        claimNow: true,
-      }),
-    });
   };
 
   const handleSendTourPrep = async (lead: any) => {
@@ -334,11 +452,19 @@ export default function LeadsClient({
       setLeads((prev: any[]) =>
         prev.map((l) =>
           l.id === lead.id
-            ? { ...l, status: "Property Tours", tour_prep_sent_at: data.tour_prep_sent_at }
+            ? {
+                ...l,
+                status: "Property Tours",
+                tour_prep_sent_at: data.tour_prep_sent_at,
+              }
             : l
         )
       );
-      alert(`Showing Prep & Agreement sent via ${data.sentChannels?.join(" & ") || "log"}!`);
+      alert(
+        `Showing Prep & Agreement sent via ${
+          data.sentChannels?.join(" & ") || "log"
+        }!`
+      );
     } catch (err: any) {
       alert(err.message || "Could not send Showing Prep.");
     } finally {
@@ -349,7 +475,9 @@ export default function LeadsClient({
   const handleToggleAgreement = async (lead: any) => {
     const nextVal = !Boolean(lead.agreement_signed);
     setLeads((prev: any[]) =>
-      prev.map((l) => (l.id === lead.id ? { ...l, agreement_signed: nextVal } : l))
+      prev.map((l) =>
+        l.id === lead.id ? { ...l, agreement_signed: nextVal } : l
+      )
     );
     await fetch("/api/leads/tour-prep", {
       method: "PATCH",
@@ -358,14 +486,19 @@ export default function LeadsClient({
     });
   };
 
-  const handleSendToOperDeal = (lead: any) => {
-    setOperDealLead(lead);
-  };
-
   const handleAddLead = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newLead.full_name.trim()) return;
+    const rawPhone = newLead.phone.trim();
+    const formattedPhone = rawPhone ? formatE164(rawPhone) : null;
+    if (rawPhone && !formattedPhone) {
+      alert("Please enter a valid 10-digit phone number.");
+      return;
+    }
+
     setIsSaving(true);
+
+    const assignee = newLead.assigned_agent_email.trim() || null;
 
     const { data, error } = await supabase
       .from("leads")
@@ -373,10 +506,13 @@ export default function LeadsClient({
         {
           full_name: newLead.full_name.trim(),
           email: newLead.email.trim() || null,
-          phone: newLead.phone.trim() || null,
+          phone: formattedPhone,
+          location: newLead.location.trim() || null,
           estimated_value: Number(newLead.estimated_value) || 0,
           status: newLead.status,
           tag: newLead.tag.trim() || "New",
+          assigned_agent_email: assignee,
+          claimed_at: assignee ? new Date().toISOString() : null,
         },
       ])
       .select()
@@ -389,9 +525,11 @@ export default function LeadsClient({
         full_name: "",
         email: "",
         phone: "",
+        location: "",
         estimated_value: "",
         status: "New Leads",
         tag: "New",
+        assigned_agent_email: userEmail || "",
       });
       setIsModalOpen(false);
     }
@@ -415,11 +553,18 @@ export default function LeadsClient({
   };
 
   const renderTierBadge = (lead: any) => {
-    const rawScore = lead.qualification_score ?? lead.intent_score ?? lead.score;
+    const rawScore =
+      lead.qualification_score ?? lead.intent_score ?? lead.score;
     const score = rawScore != null ? Number(rawScore) : undefined;
     const tier =
       lead.tier ||
-      (score != null ? (score >= 80 ? "HOT" : score >= 50 ? "WARM" : "COLD") : undefined);
+      (score != null
+        ? score >= 80
+          ? "HOT"
+          : score >= 50
+          ? "WARM"
+          : "COLD"
+        : undefined);
 
     if (!tier && score == null) {
       return <span className="text-xs text-gray-500">—</span>;
@@ -452,6 +597,7 @@ export default function LeadsClient({
     const matchesSearch =
       displayName.includes(q) ||
       l.email?.toLowerCase().includes(q) ||
+      l.phone?.toLowerCase().includes(q) ||
       l.tag?.toLowerCase().includes(q) ||
       l.location?.toLowerCase().includes(q) ||
       l.notes?.toLowerCase().includes(q);
@@ -464,13 +610,13 @@ export default function LeadsClient({
       userEmail={userEmail}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
-      searchPlaceholder="Search leads by name, email, area, notes, or tag..."
+      searchPlaceholder="Search leads by name, phone, email, area, notes, or tag..."
     >
       <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-semibold">Leads Directory</h1>
           <p className="text-sm text-gray-400">
-            Instant intent scoring, cold CSV revival, AI-drafted SMS, and Showing Agreement compliance
+            Instant intent scoring, editable contact profiles, agent assignment, AI-drafted SMS, and Showing Agreements
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -498,17 +644,14 @@ export default function LeadsClient({
         </div>
       </div>
 
-      {/* Single Who to Call Today Priority Card */}
       <WhoToCallCard
         leads={leads}
         onOpenSms={handleOpenSms}
         onOpenVoiceNote={handleOpenVoiceNote}
       />
 
-      {/* Lead Source ROI & Projected GCI Banner */}
       <LeadSourceRoiCard leads={leads} />
 
-      {/* Team Round-Robin & Speed-to-Lead Leaderboard */}
       <TeamRoutingLeaderboardCard
         leads={leads}
         onLeadsReassigned={(updates) => {
@@ -519,7 +662,7 @@ export default function LeadsClient({
         }}
       />
 
-      {/* Stage Filter Pills */}
+      {/* Stage Filter Pills ("Fav Offers" -> "Active Offers") */}
       <div className="flex gap-2 mb-6 overflow-x-auto pb-1">
         {STAGES.map((stage) => (
           <button
@@ -537,11 +680,11 @@ export default function LeadsClient({
       </div>
 
       {/* Leads Table */}
-      <div className="bg-[#24282B] rounded-xl border border-gray-800 overflow-x-auto">
+      <div className="bg-[#24282B] rounded-xl border border-gray-800 overflow-x-auto text-white">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="border-b border-gray-800 text-xs text-gray-400 uppercase">
-              <th className="py-3.5 px-6">Lead Name</th>
+              <th className="py-3.5 px-6">Lead &amp; Assignment</th>
               <th className="py-3.5 px-6">Contact</th>
               <th className="py-3.5 px-6">Intent Score</th>
               <th className="py-3.5 px-6">Est. Value</th>
@@ -558,38 +701,72 @@ export default function LeadsClient({
               </tr>
             ) : (
               filtered.map((lead) => {
-                const displayName = lead.full_name || lead.name || "Unnamed Lead";
+                const displayName =
+                  lead.full_name || lead.name || "Unnamed Lead";
                 const valueDisplay = lead.price_range
                   ? lead.price_range
                   : `$${Number(lead.estimated_value || 0).toLocaleString()}`;
 
                 return (
-                  <tr key={lead.id} className="hover:bg-[#2A2E32]/60 transition-colors">
+                  <tr
+                    key={lead.id}
+                    className="hover:bg-[#2A2E32]/60 transition-colors"
+                  >
                     <td className="py-4 px-6">
-                      <div className="font-medium text-white">{displayName}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-medium text-white">
+                          {displayName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEdit(lead)}
+                          title="Edit lead info or assign agent"
+                          className="text-gray-400 hover:text-white p-1 rounded cursor-pointer"
+                        >
+                          <Pencil size={12} />
+                        </button>
+                      </div>
                       {lead.location && (
-                        <div className="text-xs text-gray-400 mt-0.5">{lead.location}</div>
+                        <div className="text-xs text-gray-400 mt-0.5">
+                          {lead.location}
+                        </div>
                       )}
                       {lead.notes && (
                         <div className="text-[11px] text-gray-500 mt-1 line-clamp-1 max-w-xs">
                           {lead.notes.split("\n")[0]}
                         </div>
                       )}
-                      <div className="flex items-center gap-2 mt-1.5">
-                        {lead.assigned_agent_email && (
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-[#111315] border border-gray-700 text-gray-300">
-                            Owner: {lead.assigned_agent_email.split("@")[0]}
-                          </span>
-                        )}
-                        {!lead.claimed_at && lead.status !== "Closed Deals" && (
-                          <button
-                            type="button"
-                            onClick={() => handleClaimLead(lead)}
-                            className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <UserCheck size={10} />
-                            <span>Claim Lead</span>
-                          </button>
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                        {lead.assigned_agent_email ? (
+                          <>
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-[#111315] border border-gray-700 text-gray-300">
+                              Owner: {lead.assigned_agent_email.split("@")[0]}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleAssignOrUnassign(lead, null)
+                              }
+                              title="Unassign lead back to open pool"
+                              className="text-[10px] px-2 py-0.5 rounded bg-gray-800 hover:bg-red-500/20 border border-gray-700 hover:border-red-500/40 text-gray-400 hover:text-red-300 inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <UserX size={10} />
+                              <span>Unassign</span>
+                            </button>
+                          </>
+                        ) : (
+                          lead.status !== "Closed Deals" && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleAssignOrUnassign(lead, userEmail)
+                              }
+                              className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <UserCheck size={10} />
+                              <span>Claim Lead</span>
+                            </button>
+                          )
                         )}
                       </div>
                     </td>
@@ -604,13 +781,30 @@ export default function LeadsClient({
                           <Phone size={12} /> {lead.phone}
                         </div>
                       )}
+                      {!lead.email && !lead.phone && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEdit(lead)}
+                          className="text-amber-400 hover:underline cursor-pointer"
+                        >
+                          + Add phone / email
+                        </button>
+                      )}
                     </td>
                     <td className="py-4 px-6">{renderTierBadge(lead)}</td>
-                    <td className="py-4 px-6 text-green-400 font-medium">{valueDisplay}</td>
+                    <td className="py-4 px-6 text-green-400 font-medium">
+                      {valueDisplay}
+                    </td>
                     <td className="py-4 px-6">
                       <select
-                        value={lead.status || "New Leads"}
-                        onChange={(e) => handleStageChange(lead.id, e.target.value)}
+                        value={
+                          lead.status === "Fav Offers"
+                            ? "Active Offers"
+                            : lead.status || "New Leads"
+                        }
+                        onChange={(e) =>
+                          handleStageChange(lead.id, e.target.value)
+                        }
                         className="bg-[#111315] text-gray-200 text-xs border border-gray-700 rounded-lg px-2.5 py-1.5 outline-none focus:border-green-500 cursor-pointer"
                       >
                         {EDIT_STAGES.map((st) => (
@@ -622,6 +816,15 @@ export default function LeadsClient({
                     </td>
                     <td className="py-4 px-6 text-right">
                       <div className="inline-flex items-center justify-end gap-2">
+                        <button
+                          onClick={() => handleOpenEdit(lead)}
+                          className="text-gray-300 hover:text-white bg-gray-800 hover:bg-gray-700 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
+                          title="Edit Contact Info & Assigned Agent"
+                        >
+                          <Pencil size={13} />
+                          <span>Edit</span>
+                        </button>
+
                         <button
                           onClick={() => handleOpenSms(lead)}
                           className="text-sky-400 hover:text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
@@ -641,17 +844,12 @@ export default function LeadsClient({
                         </button>
 
                         <button
-                          onClick={() => handleSendToOperDeal(lead)}
+                          onClick={() => setOperDealLead(lead)}
                           className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
                             hasOperDealSubscription
                               ? "bg-emerald-600 hover:bg-emerald-500 text-white"
                               : "bg-[#111315] hover:bg-gray-800 text-amber-400 border border-amber-500/40"
                           }`}
-                          title={
-                            hasOperDealSubscription
-                              ? "Send lead to OperDeal"
-                              : "Upgrade to send leads to OperDeal"
-                          }
                         >
                           {hasOperDealSubscription ? (
                             <>
@@ -669,7 +867,6 @@ export default function LeadsClient({
                         <button
                           onClick={() => handleSendTourPrep(lead)}
                           disabled={sendingTourPrepId === lead.id}
-                          title="Send Google Calendar Booking Link + Showing Agreement"
                           className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-400 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
                         >
                           <CalendarCheck size={13} />
@@ -684,7 +881,6 @@ export default function LeadsClient({
 
                         <button
                           onClick={() => handleToggleAgreement(lead)}
-                          title="Toggle Buyer Showing Agreement Signed"
                           className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
                             lead.agreement_signed
                               ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-400"
@@ -692,7 +888,9 @@ export default function LeadsClient({
                           }`}
                         >
                           <FileCheck2 size={13} />
-                          <span>{lead.agreement_signed ? "Signed" : "Showing Agr."}</span>
+                          <span>
+                            {lead.agreement_signed ? "Signed" : "Showing Agr."}
+                          </span>
                         </button>
 
                         <button
@@ -712,6 +910,192 @@ export default function LeadsClient({
         </table>
       </div>
 
+      {/* Edit Lead & Assign/Unassign Modal */}
+      {editingLead && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-lg p-6 text-white">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-lg font-semibold">
+                Edit Lead &amp; Agent Assignment
+              </h3>
+              <button
+                onClick={() => setEditingLead(null)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="space-y-3.5 text-sm">
+              <div>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Full Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editingLead.full_name}
+                  onChange={(e) =>
+                    setEditingLead({
+                      ...editingLead,
+                      full_name: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Phone Number (Auto-formats +1)
+                  </label>
+                  <input
+                    type="tel"
+                    value={editingLead.phone}
+                    onChange={(e) =>
+                      setEditingLead({ ...editingLead, phone: e.target.value })
+                    }
+                    placeholder="(904) 555-0199"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Email Address
+                  </label>
+                  <input
+                    type="email"
+                    value={editingLead.email}
+                    onChange={(e) =>
+                      setEditingLead({ ...editingLead, email: e.target.value })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Target Area / Address
+                  </label>
+                  <input
+                    type="text"
+                    value={editingLead.location}
+                    onChange={(e) =>
+                      setEditingLead({
+                        ...editingLead,
+                        location: e.target.value,
+                      })
+                    }
+                    placeholder="e.g. Jacksonville, FL"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Estimated Budget ($)
+                  </label>
+                  <input
+                    type="number"
+                    value={editingLead.estimated_value}
+                    onChange={(e) =>
+                      setEditingLead({
+                        ...editingLead,
+                        estimated_value: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Assigned Agent
+                  </label>
+                  <select
+                    value={editingLead.assigned_agent_email || ""}
+                    onChange={(e) =>
+                      setEditingLead({
+                        ...editingLead,
+                        assigned_agent_email: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500 cursor-pointer"
+                  >
+                    <option value="">Unassigned (Open Pool)</option>
+                    {teamMembers.map((m) => (
+                      <option key={m.email} value={m.email}>
+                        {m.email}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Pipeline Stage
+                  </label>
+                  <select
+                    value={editingLead.status}
+                    onChange={(e) =>
+                      setEditingLead({ ...editingLead, status: e.target.value })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500 cursor-pointer"
+                  >
+                    {EDIT_STAGES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Lead Notes
+                </label>
+                <textarea
+                  rows={3}
+                  value={editingLead.notes}
+                  onChange={(e) =>
+                    setEditingLead({ ...editingLead, notes: e.target.value })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+                />
+              </div>
+
+              {editError && (
+                <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
+                  {editError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingLead(null)}
+                  className="px-4 py-2 text-sm text-gray-400 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="bg-green-600 hover:bg-green-500 text-white text-sm font-semibold px-5 py-2 rounded-lg cursor-pointer"
+                >
+                  {savingEdit ? "Saving..." : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* CSV Cold Lead Upload & Revival Modal */}
       {showCsvModal && (
         <CsvImportModal
@@ -723,7 +1107,7 @@ export default function LeadsClient({
       {/* Add Lead Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6">
+          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6 text-white">
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-lg font-semibold">Add New Lead</h3>
               <button
@@ -739,7 +1123,9 @@ export default function LeadsClient({
                 required
                 placeholder="Full Name *"
                 value={newLead.full_name}
-                onChange={(e) => setNewLead({ ...newLead, full_name: e.target.value })}
+                onChange={(e) =>
+                  setNewLead({ ...newLead, full_name: e.target.value })
+                }
                 className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
               />
               <div className="grid grid-cols-2 gap-3">
@@ -747,44 +1133,74 @@ export default function LeadsClient({
                   type="email"
                   placeholder="Email"
                   value={newLead.email}
-                  onChange={(e) => setNewLead({ ...newLead, email: e.target.value })}
+                  onChange={(e) =>
+                    setNewLead({ ...newLead, email: e.target.value })
+                  }
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
                 <input
                   type="text"
-                  placeholder="Phone"
+                  placeholder="Phone (10 digits)"
                   value={newLead.phone}
-                  onChange={(e) => setNewLead({ ...newLead, phone: e.target.value })}
+                  onChange={(e) =>
+                    setNewLead({ ...newLead, phone: e.target.value })
+                  }
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <input
-                  type="number"
-                  placeholder="Est. Value ($)"
-                  value={newLead.estimated_value}
-                  onChange={(e) => setNewLead({ ...newLead, estimated_value: e.target.value })}
+                  type="text"
+                  placeholder="Location / City"
+                  value={newLead.location}
+                  onChange={(e) =>
+                    setNewLead({ ...newLead, location: e.target.value })
+                  }
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
                 <input
-                  type="text"
-                  placeholder="Tag (Hot, Buyer)"
-                  value={newLead.tag}
-                  onChange={(e) => setNewLead({ ...newLead, tag: e.target.value })}
+                  type="number"
+                  placeholder="Est. Value ($)"
+                  value={newLead.estimated_value}
+                  onChange={(e) =>
+                    setNewLead({ ...newLead, estimated_value: e.target.value })
+                  }
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
               </div>
-              <select
-                value={newLead.status}
-                onChange={(e) => setNewLead({ ...newLead, status: e.target.value })}
-                className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
-              >
-                {EDIT_STAGES.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
+              <div className="grid grid-cols-2 gap-3">
+                <select
+                  value={newLead.assigned_agent_email}
+                  onChange={(e) =>
+                    setNewLead({
+                      ...newLead,
+                      assigned_agent_email: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                >
+                  <option value="">Unassigned (Open Pool)</option>
+                  {teamMembers.map((m) => (
+                    <option key={m.email} value={m.email}>
+                      {m.email}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={newLead.status}
+                  onChange={(e) =>
+                    setNewLead({ ...newLead, status: e.target.value })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                >
+                  {EDIT_STAGES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
@@ -833,7 +1249,7 @@ export default function LeadsClient({
         </div>
       )}
 
-      {/* Two-Way SMS History + 1-Click AI Draft Modal */}
+      {/* Two-Way SMS Modal */}
       {smsLead && (
         <div
           className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-50 p-4"
@@ -841,13 +1257,15 @@ export default function LeadsClient({
             if (e.target === e.currentTarget) setSmsLead(null);
           }}
         >
-          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-lg p-5 space-y-4">
+          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-lg p-5 space-y-4 text-white">
             <div className="flex items-center justify-between border-b border-gray-800 pb-3">
               <div>
-                <h3 className="text-base font-semibold text-white">
+                <h3 className="text-base font-semibold">
                   SMS History — {smsLead.full_name || smsLead.name}
                 </h3>
-                <p className="text-xs text-gray-400">{smsLead.phone || "No phone on file"}</p>
+                <p className="text-xs text-gray-400">
+                  {smsLead.phone || "No phone on file"}
+                </p>
               </div>
               <button
                 onClick={() => setSmsLead(null)}
@@ -858,7 +1276,9 @@ export default function LeadsClient({
             </div>
 
             {loadingSms ? (
-              <p className="text-xs text-gray-400 text-center py-6">Loading messages...</p>
+              <p className="text-xs text-gray-400 text-center py-6">
+                Loading messages...
+              </p>
             ) : smsMessages.length === 0 ? (
               <p className="text-xs text-gray-500 text-center py-6">
                 No SMS messages logged yet for this lead. Click &ldquo;AI Draft Reply&rdquo; below to write a tailored opener.
@@ -870,7 +1290,9 @@ export default function LeadsClient({
                   return (
                     <div
                       key={msg.id}
-                      className={`flex ${isInbound ? "justify-start" : "justify-end"}`}
+                      className={`flex ${
+                        isInbound ? "justify-start" : "justify-end"
+                      }`}
                     >
                       <div
                         className={`max-w-[80%] rounded-xl px-3.5 py-2 text-xs leading-relaxed ${
@@ -900,7 +1322,7 @@ export default function LeadsClient({
             >
               <div className="flex items-center justify-between">
                 <span className="text-[11px] text-gray-400">
-                  Reply via Twilio SMS
+                  Reply via SMS Line
                 </span>
                 <button
                   type="button"
@@ -957,10 +1379,10 @@ export default function LeadsClient({
             }
           }}
         >
-          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-lg p-5 space-y-4">
+          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-lg p-5 space-y-4 text-white">
             <div className="flex items-center justify-between border-b border-gray-800 pb-3">
               <div>
-                <h3 className="text-base font-semibold text-white">
+                <h3 className="text-base font-semibold">
                   Voice &amp; Call Notes — {noteLead.full_name || noteLead.name}
                 </h3>
                 <p className="text-xs text-gray-400">
@@ -978,7 +1400,6 @@ export default function LeadsClient({
               </button>
             </div>
 
-            {/* AI Client Memory Card */}
             <div className="bg-[#111315] border border-purple-500/30 rounded-lg p-3.5 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-bold text-purple-400 flex items-center gap-1.5">
@@ -1033,7 +1454,9 @@ export default function LeadsClient({
 
             <form onSubmit={handleSaveNote} className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-gray-300 font-medium">New Call / Showing Note</span>
+                <span className="text-xs text-gray-300 font-medium">
+                  New Call / Showing Note
+                </span>
                 <button
                   type="button"
                   onClick={toggleVoiceRecording}
@@ -1044,7 +1467,9 @@ export default function LeadsClient({
                   }`}
                 >
                   {isRecording ? <MicOff size={13} /> : <Mic size={13} />}
-                  <span>{isRecording ? "Listening... Tap to Stop" : "Tap to Dictate"}</span>
+                  <span>
+                    {isRecording ? "Listening... Tap to Stop" : "Tap to Dictate"}
+                  </span>
                 </button>
               </div>
 
@@ -1052,7 +1477,7 @@ export default function LeadsClient({
                 rows={3}
                 value={noteText}
                 onChange={(e) => setNoteText(e.target.value)}
-                placeholder="Speak or type key takeaways (e.g. Pre-approved up to $525k, wants fenced yard in St. Johns, free Saturday afternoon)..."
+                placeholder="Speak or type key takeaways..."
                 className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-purple-500"
               />
 
@@ -1081,8 +1506,7 @@ export default function LeadsClient({
           </div>
         </div>
       )}
-
-      {/* OperDeal Offer Handoff & Entitlement Modal */}
+      
       <OperDealHandoffModal
         lead={operDealLead}
         hasBothApps={hasOperDealSubscription}

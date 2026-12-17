@@ -1,17 +1,38 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import TourAndAlertSettings from "@/components/TourAndAlertSettings";
 import LeadDistributionTools from "@/components/LeadDistributionTools";
 import { TwilioOnboardingCard } from "../../components/TwilioOnboardingCard";
 import {
-  Building2, Users, UserPlus, Sparkles, Check, Trash2, Shield,
-  CreditCard, Copy, MailCheck, Landmark, MessageSquareText, Clock,
-  AlertTriangle, ShieldCheck, Palette, Sun, Moon, Link as LinkIcon, Share2
+  Building2,
+  Users,
+  UserPlus,
+  Sparkles,
+  Check,
+  Trash2,
+  Shield,
+  CreditCard,
+  Copy,
+  MailCheck,
+  Landmark,
+  MessageSquareText,
+  Clock,
+  AlertTriangle,
+  ShieldCheck,
+  Palette,
+  Sun,
+  Moon,
+  Link as LinkIcon,
+  Share2,
+  Upload,
+  Image as ImageIcon,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
 import { startSubscriptionCheckout } from "../../lib/billing";
+import { formatE164 } from "@/lib/formatE164";
 
 const PLANS = [
   {
@@ -27,7 +48,7 @@ const PLANS = [
       "14-day free trial, then $99/mo",
       "Up to 2 team seats",
       "Public Property & Home Valuation Capture Pages",
-      "Autonomous AI SMS Qualifier",
+      "Autonomous AI Voice & SMS Qualifier",
       "Interactive Google Maps Listing Inventory",
     ],
   },
@@ -45,7 +66,7 @@ const PLANS = [
       "Up to 10 team seats with role permissions",
       "Real-Time Multi-User Pipeline Sync",
       "Partner Lender Routing & Warm-Transfer Fallback",
-      "70% Behavioral Intent Scoring & Priority Alerts",
+      "Behavioral Intent Scoring & Priority Alerts",
     ],
   },
   {
@@ -68,7 +89,7 @@ const PLANS = [
 ];
 
 const BRAND_SWATCHES = [
-  { label: "CloseFlow Emerald", hex: "#22c55e" },
+  { label: "OperReach Emerald", hex: "#22c55e" },
   { label: "Royal Blue", hex: "#3b82f6" },
   { label: "Luxury Gold", hex: "#eab308" },
   { label: "Crimson Red", hex: "#ef4444" },
@@ -82,6 +103,7 @@ export default function SettingsClient({
   currentUserRole,
   tenantId,
   initialWorkspaceName,
+  initialBrokerageLogoUrl = "",
   initialClearCloseAI,
   initialPlanTier,
   initialSubscriptionStatus,
@@ -99,6 +121,7 @@ export default function SettingsClient({
   initialMetaPageId = "",
   initialMetaAccessToken = "",
   initialLinkedinAccessToken = "",
+  initialTiktokAccessToken = "",
   initialSocialWebhookUrl = "",
   initialMembers,
   initialInvites,
@@ -109,6 +132,7 @@ export default function SettingsClient({
   currentUserRole: string;
   tenantId: string;
   initialWorkspaceName: string;
+  initialBrokerageLogoUrl?: string;
   initialClearCloseAI: boolean;
   initialPlanTier: string;
   initialSubscriptionStatus: string;
@@ -126,13 +150,15 @@ export default function SettingsClient({
   initialMetaPageId?: string;
   initialMetaAccessToken?: string;
   initialLinkedinAccessToken?: string;
+  initialTiktokAccessToken?: string;
   initialSocialWebhookUrl?: string;
   initialMembers: any[];
   initialInvites: any[];
   initialLenders: any[];
 }) {
+  const router = useRouter();
   const supabase = createClient();
-  const isAdmin = currentUserRole === "admin";
+  const isAdmin = currentUserRole === "admin" || isUnlimited;
 
   const [paywallReason, setPaywallReason] = useState<string | null>(null);
   useEffect(() => {
@@ -144,17 +170,22 @@ export default function SettingsClient({
     ? Math.max(
         0,
         Math.ceil(
-          (new Date(initialTrialEndsAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
+          (new Date(initialTrialEndsAt).getTime() - Date.now()) /
+            (1000 * 60 * 60 * 24)
         )
       )
     : 0;
 
-  // Workspace Name, White-Label Branding, Social Links & AI Script State
+  // Workspace Name, Brokerage Logo, Theme, Social Links & AI Script State
   const [workspaceName, setWorkspaceName] = useState(initialWorkspaceName);
+  const [brokerageLogoUrl, setBrokerageLogoUrl] = useState(
+    initialBrokerageLogoUrl
+  );
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [themeMode, setThemeMode] = useState(initialThemeMode || "dark");
   const [brandColor, setBrandColor] = useState(initialBrandColor || "#22c55e");
   const [openingScript, setOpeningScript] = useState(initialOpeningScript);
-  
+
   // Public Social URLs
   const [facebookUrl, setFacebookUrl] = useState(initialFacebookUrl);
   const [xUrl, setXUrl] = useState(initialXUrl);
@@ -166,11 +197,19 @@ export default function SettingsClient({
   // Auto-Post API Integrations
   const [metaPageId, setMetaPageId] = useState(initialMetaPageId);
   const [metaAccessToken, setMetaAccessToken] = useState(initialMetaAccessToken);
-  const [linkedinAccessToken, setLinkedinAccessToken] = useState(initialLinkedinAccessToken);
-  const [socialWebhookUrl, setSocialWebhookUrl] = useState(initialSocialWebhookUrl);
-  
+  const [linkedinAccessToken, setLinkedinAccessToken] = useState(
+    initialLinkedinAccessToken
+  );
+  const [tiktokAccessToken, setTiktokAccessToken] = useState(
+    initialTiktokAccessToken
+  );
+  const [socialWebhookUrl, setSocialWebhookUrl] = useState(
+    initialSocialWebhookUrl
+  );
+
   const [isSavingWorkspace, setIsSavingWorkspace] = useState(false);
   const [workspaceSavedMsg, setWorkspaceSavedMsg] = useState("");
+  const [workspaceErrorMsg, setWorkspaceErrorMsg] = useState("");
 
   // Billing & Multi-App Bundle State
   const [planTier, setPlanTier] = useState(initialPlanTier);
@@ -199,11 +238,31 @@ export default function SettingsClient({
   const [inviteSuccess, setInviteSuccess] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const canCustomizeBranding =
-    isUnlimited || isAdmin || planTier === "brokerage" || planTier === "enterprise";
+  const isLight = themeMode === "light";
+  const cardSurface = isLight
+    ? "bg-white border-slate-200 text-slate-900 shadow-xs"
+    : "bg-[#24282B] border-gray-800 text-white";
+  const subSurface = isLight
+    ? "bg-slate-50 border-slate-200 text-slate-900"
+    : "bg-[#1A1D1F] border-gray-800 text-white";
+  const inputSurface = isLight
+    ? "bg-white border-slate-300 text-slate-900"
+    : "bg-[#111315] border-gray-700 text-white";
 
-  const broadcastLiveTheme = (nextMode: string, nextColor: string, nextName?: string) => {
+  const canCustomizeBranding =
+    isUnlimited ||
+    isAdmin ||
+    planTier === "brokerage" ||
+    planTier === "enterprise";
+
+  const broadcastLiveTheme = (
+    nextMode: string,
+    nextColor: string,
+    nextName?: string
+  ) => {
     if (typeof window === "undefined") return;
+    localStorage.setItem("operreach_theme_mode", nextMode);
+    localStorage.setItem("operreach_brand_color", nextColor);
     window.dispatchEvent(
       new CustomEvent("closeflow:theme-updated", {
         detail: {
@@ -225,37 +284,89 @@ export default function SettingsClient({
     broadcastLiveTheme(themeMode, nextColor);
   };
 
+  const handleLogoFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file || !tenantId) return;
+    setUploadingLogo(true);
+    setWorkspaceErrorMsg("");
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("tenantId", tenantId);
+
+      const res = await fetch("/api/settings/workspace", {
+        method: "PUT",
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.logoUrl) {
+        setWorkspaceErrorMsg(
+          data.error || "Logo upload failed. Make sure the branding bucket exists."
+        );
+      } else {
+        setBrokerageLogoUrl(data.logoUrl);
+        setWorkspaceSavedMsg("Brokerage logo uploaded and saved!");
+        router.refresh();
+      }
+    } catch {
+      setWorkspaceErrorMsg("Network error while uploading brokerage logo.");
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
   const handleSaveWorkspace = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!workspaceName.trim() || !isAdmin) return;
+    if (!workspaceName.trim()) return;
     setIsSavingWorkspace(true);
     setWorkspaceSavedMsg("");
+    setWorkspaceErrorMsg("");
 
-    const { error } = await supabase
-      .from("tenants")
-      .update({
-        name: workspaceName.trim(),
-        theme_mode: themeMode,
-        brand_color: brandColor,
-        ai_opening_script: openingScript.trim(),
-        social_facebook_url: facebookUrl.trim() || null,
-        social_x_url: xUrl.trim() || null,
-        social_instagram_url: instagramUrl.trim() || null,
-        social_youtube_url: youtubeUrl.trim() || null,
-        social_linkedin_url: linkedinUrl.trim() || null,
-        social_tiktok_url: tiktokUrl.trim() || null,
-        meta_page_id: metaPageId.trim() || null,
-        meta_access_token: metaAccessToken.trim() || null,
-        linkedin_access_token: linkedinAccessToken.trim() || null,
-        social_webhook_url: socialWebhookUrl.trim() || null,
-      })
-      .eq("id", tenantId);
+    try {
+      const res = await fetch("/api/settings/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          updates: {
+            name: workspaceName.trim(),
+            brokerage_logo_url: brokerageLogoUrl.trim() || null,
+            theme_mode: themeMode,
+            brand_color: brandColor,
+            ai_opening_script: openingScript.trim(),
+            social_facebook_url: facebookUrl.trim() || null,
+            social_x_url: xUrl.trim() || null,
+            social_instagram_url: instagramUrl.trim() || null,
+            social_youtube_url: youtubeUrl.trim() || null,
+            social_linkedin_url: linkedinUrl.trim() || null,
+            social_tiktok_url: tiktokUrl.trim() || null,
+            meta_page_id: metaPageId.trim() || null,
+            meta_access_token: metaAccessToken.trim() || null,
+            linkedin_access_token: linkedinAccessToken.trim() || null,
+            tiktok_access_token: tiktokAccessToken.trim() || null,
+            social_webhook_url: socialWebhookUrl.trim() || null,
+          },
+        }),
+      });
 
-    setIsSavingWorkspace(false);
-    if (!error) {
-      broadcastLiveTheme(themeMode, brandColor, workspaceName.trim());
-      setWorkspaceSavedMsg("Workspace settings & social profiles saved!");
-      setTimeout(() => setWorkspaceSavedMsg(""), 3000);
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setWorkspaceErrorMsg(
+          data.error || "Could not save workspace settings."
+        );
+      } else {
+        broadcastLiveTheme(themeMode, brandColor, workspaceName.trim());
+        setWorkspaceSavedMsg("Workspace settings, logo & social profiles saved!");
+        router.refresh();
+        setTimeout(() => setWorkspaceSavedMsg(""), 4000);
+      }
+    } catch {
+      setWorkspaceErrorMsg("Network error while saving workspace settings.");
+    } finally {
+      setIsSavingWorkspace(false);
     }
   };
 
@@ -310,10 +421,16 @@ export default function SettingsClient({
     }
   };
 
-  // Partner Lender Handlers
+  // Partner Lender Handlers (with E.164 formatting + default 0 referrals)
   const handleAddLender = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newLender.full_name.trim() || !newLender.phone.trim() || !isAdmin) return;
+    if (!newLender.full_name.trim() || !newLender.phone.trim()) return;
+    const formattedPhone = formatE164(newLender.phone);
+    if (!formattedPhone) {
+      alert("Please enter a valid 10-digit phone number for the lender.");
+      return;
+    }
+
     setIsAddingLender(true);
 
     const { data, error } = await supabase
@@ -324,7 +441,8 @@ export default function SettingsClient({
           full_name: newLender.full_name.trim(),
           company: newLender.company.trim() || "Partner Lending",
           email: newLender.email.trim(),
-          phone: newLender.phone.trim(),
+          phone: formattedPhone,
+          referrals_count: 0,
           is_active: true,
         },
       ])
@@ -335,12 +453,15 @@ export default function SettingsClient({
     if (!error && data) {
       setLenders((prev) => [...prev, data]);
       setNewLender({ full_name: "", company: "", email: "", phone: "" });
+      router.refresh();
     }
   };
 
   const handleToggleLender = async (lenderId: string, currentActive: boolean) => {
     setLenders((prev) =>
-      prev.map((l) => (l.id === lenderId ? { ...l, is_active: !currentActive } : l))
+      prev.map((l) =>
+        l.id === lenderId ? { ...l, is_active: !currentActive } : l
+      )
     );
     await supabase
       .from("partner_lenders")
@@ -409,7 +530,9 @@ export default function SettingsClient({
   };
 
   const handleCopyInviteLink = (id: string, email: string) => {
-    const link = `${window.location.origin}/login?invite=${encodeURIComponent(email)}`;
+    const link = `${window.location.origin}/login?invite=${encodeURIComponent(
+      email
+    )}`;
     navigator.clipboard.writeText(link);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
@@ -444,89 +567,100 @@ export default function SettingsClient({
           brandColor={brandColor}
         />
         <div>
-          <h1 className="text-2xl font-semibold">Workspace, White-Label & Billing Settings</h1>
-          <p className="text-sm text-gray-400">
-            Manage your OperReach subscription, OperDeal bundle discount, white-label brand colors, connected social media profiles, partner lenders, and AI Concierge scripts
+          <h1 className="text-2xl font-semibold">
+            Workspace, Brokerage Compliance &amp; Billing Settings
+          </h1>
+          <p className={`text-sm ${isLight ? "text-slate-500" : "text-gray-400"}`}>
+            Manage your OperReach subscription, brokerage marketing logo, white-label theme, social auto-posting, and partner lenders
           </p>
         </div>
 
         {/* Unlimited Founder & Team Access Banner */}
         {isUnlimited && (
-          <div className="bg-green-500/15 border border-green-500/40 rounded-xl p-4 flex items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2.5 text-green-300">
-              <ShieldCheck size={18} className="text-green-400 shrink-0" />
+          <div className="bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-4 flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 text-emerald-600 dark:text-emerald-300">
+              <ShieldCheck size={18} className="text-emerald-500 shrink-0" />
               <span>
                 <strong>Unlimited Enterprise Workspace Active:</strong> Your founder account and all invited teammates have unrestricted access with no trial limits.
               </span>
             </div>
-            <span className="bg-green-500/20 text-green-400 px-3 py-1 rounded-full font-semibold shrink-0">
+            <span className="bg-emerald-500/20 text-emerald-500 px-3 py-1 rounded-full font-semibold shrink-0">
               Unlimited Plan
             </span>
           </div>
         )}
 
-        {/* Trial Expiration Paywall Banner (External Users Only) */}
-        {!isUnlimited && paywallReason === "trial_expired" && subStatus !== "active" && (
-          <div className="bg-red-500/15 border border-red-500/40 rounded-xl p-4 flex items-center gap-3 text-sm text-red-200">
-            <AlertTriangle size={20} className="text-red-400 shrink-0" />
-            <div>
-              <div className="font-semibold text-white">Your 14-Day Free Trial Has Ended</div>
-              <p className="text-xs text-red-200/80">
-                Select a CloseFlow subscription tier below to unlock your pipeline, listings, and AI Concierge.
-              </p>
+        {/* Trial Expiration Paywall Banner */}
+        {!isUnlimited &&
+          paywallReason === "trial_expired" &&
+          subStatus !== "active" && (
+            <div className="bg-red-500/15 border border-red-500/40 rounded-xl p-4 flex items-center gap-3 text-sm text-red-500">
+              <AlertTriangle size={20} className="shrink-0" />
+              <div>
+                <div className="font-semibold">Your 14-Day Free Trial Has Ended</div>
+                <p className="text-xs opacity-80">
+                  Select an OperReach subscription tier below to unlock your pipeline, listings, and AI Concierge.
+                </p>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Active Trial Status Banner (External Users Only) */}
-        {!isUnlimited && subStatus === "trialing" && paywallReason !== "trial_expired" && (
-          <div className="bg-green-500/10 border border-green-500/30 rounded-xl p-4 flex items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2.5 text-green-300">
-              <Clock size={16} className="text-green-400 shrink-0" />
-              <span>
-                <strong>14-Day Free Trial Active:</strong> {daysRemaining}{" "}
-                {daysRemaining === 1 ? "day" : "days"} remaining before a paid CloseFlow plan is required.
+        {/* Active Trial Status Banner */}
+        {!isUnlimited &&
+          subStatus === "trialing" &&
+          paywallReason !== "trial_expired" && (
+            <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2.5 text-emerald-600">
+                <Clock size={16} className="shrink-0" />
+                <span>
+                  <strong>14-Day Free Trial Active:</strong> {daysRemaining}{" "}
+                  {daysRemaining === 1 ? "day" : "days"} remaining.
+                </span>
+              </div>
+              <span className="bg-emerald-500/20 text-emerald-500 px-2.5 py-1 rounded-full font-medium shrink-0">
+                Trialing
               </span>
             </div>
-            <span className="bg-green-500/20 text-green-400 px-2.5 py-1 rounded-full font-medium shrink-0">
-              Trialing
-            </span>
-          </div>
-        )}
+          )}
 
-        {/* Subscription Plans + Multi-App Bundle Discount */}
-        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6">
+        {/* Subscription Plans */}
+        <div className={`border rounded-xl p-6 ${cardSurface}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
             <div className="flex items-center gap-2.5">
-              <CreditCard size={18} className="text-green-400" />
+              <CreditCard size={18} style={{ color: brandColor }} />
               <div>
-                <h2 className="text-base font-medium">Plans Built to Scale With Your Deal Volume</h2>
+                <h2 className="text-base font-medium">
+                  Plans Built to Scale With Your Deal Volume
+                </h2>
                 <p className="text-xs text-gray-400">
                   Current Tier:{" "}
-                  <span className="text-green-400 font-semibold uppercase">
+                  <span style={{ color: brandColor }} className="font-semibold uppercase">
                     {isUnlimited ? "UNLIMITED ENTERPRISE" : planTier}
                   </span>{" "}
-                  • Status:{" "}
-                  <span className="capitalize">{isUnlimited ? "Active" : subStatus}</span>
+                  - Status:{" "}
+                  <span className="capitalize">
+                    {isUnlimited ? "Active" : subStatus}
+                  </span>
                 </p>
               </div>
             </div>
             {hasClearCloseAI && (
-              <span className="bg-purple-500/20 border border-purple-500/40 text-purple-300 text-xs px-3 py-1 rounded-full font-medium">
-                ✓ 20% ClearClose AI Bundle Discount Active
+              <span className="bg-purple-500/20 border border-purple-500/40 text-purple-400 text-xs px-3 py-1 rounded-full font-medium">
+                ✓ 20% OperDeal Bundle Discount Active
               </span>
             )}
           </div>
 
           {billingNotice && (
-            <div className="bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs p-3 rounded-lg mb-4">
+            <div className="bg-amber-500/10 border border-amber-500/30 text-amber-500 text-xs p-3 rounded-lg mb-4">
               {billingNotice}
             </div>
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {PLANS.map((plan) => {
-              const isCurrent = !isUnlimited && planTier === plan.id && subStatus === "active";
+              const isCurrent =
+                !isUnlimited && planTier === plan.id && subStatus === "active";
               const isPopular = plan.id === "team";
               const displayPrice = hasClearCloseAI ? plan.bundlePrice : plan.price;
 
@@ -535,44 +669,41 @@ export default function SettingsClient({
                   key={plan.id}
                   className={`rounded-xl p-5 border flex flex-col justify-between ${
                     isCurrent || isPopular
-                      ? "bg-[#1A1D1F] border-green-500"
-                      : "bg-[#111315] border-gray-800"
+                      ? `${subSurface} border-emerald-500`
+                      : subSurface
                   }`}
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2 mb-2">
-                      <span className="font-semibold text-white">{plan.name}</span>
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
-                          isCurrent
-                            ? "bg-green-500/20 text-green-400"
-                            : isPopular
-                            ? "bg-green-500/20 text-green-400"
-                            : "bg-gray-800 text-gray-300"
-                        }`}
-                      >
+                      <span className="font-semibold">{plan.name}</span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-medium bg-emerald-500/15 text-emerald-500">
                         {isCurrent ? "Active" : plan.badge}
                       </span>
                     </div>
 
                     <div className="flex items-baseline gap-2 mb-1">
-                      <span className="text-3xl font-bold text-white">{displayPrice}</span>
+                      <span className="text-3xl font-bold">{displayPrice}</span>
                       <span className="text-xs text-gray-400">{plan.period}</span>
                       {hasClearCloseAI && (
-                        <span className="text-xs text-gray-500 line-through">
+                        <span className="text-xs text-gray-400 line-through">
                           {plan.price}
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-green-400 font-medium mb-3">
-                      Or {plan.bundlePrice}/mo with ClearClose AI (20% Bundle Savings)
+                    <p className="text-[11px] text-emerald-500 font-medium mb-3">
+                      Or {plan.bundlePrice}/mo bundled (20% Savings)
                     </p>
 
-                    <p className="text-xs text-gray-400 mb-4 leading-relaxed">{plan.description}</p>
-                    <ul className="space-y-2 text-xs text-gray-300 mb-5">
+                    <p className="text-xs text-gray-400 mb-4 leading-relaxed">
+                      {plan.description}
+                    </p>
+                    <ul className="space-y-2 text-xs mb-5">
                       {plan.features.map((feat) => (
                         <li key={feat} className="flex items-start gap-2">
-                          <Check size={13} className="text-green-400 shrink-0 mt-0.5" />
+                          <Check
+                            size={13}
+                            className="text-emerald-500 shrink-0 mt-0.5"
+                          />
                           <span>{feat}</span>
                         </li>
                       ))}
@@ -581,12 +712,22 @@ export default function SettingsClient({
 
                   <button
                     type="button"
-                    disabled={!isAdmin || isUnlimited || isCurrent || billingLoading === plan.id}
+                    disabled={
+                      !isAdmin ||
+                      isUnlimited ||
+                      isCurrent ||
+                      billingLoading === plan.id
+                    }
                     onClick={() => handleSelectPlan(plan.id as any)}
+                    style={
+                      !isUnlimited && !isCurrent
+                        ? { backgroundColor: brandColor }
+                        : undefined
+                    }
                     className={`w-full py-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                       isUnlimited || isCurrent
-                        ? "bg-gray-800 text-gray-400 cursor-default"
-                        : "bg-green-600 hover:bg-green-500 text-white"
+                        ? "bg-gray-500/20 text-gray-400 cursor-default"
+                        : "text-white hover:opacity-90"
                     }`}
                   >
                     {isUnlimited
@@ -603,86 +744,103 @@ export default function SettingsClient({
           </div>
         </div>
 
-        {/* ClearClose AI Separate App & 20% Bundle Discount Toggle */}
-        <div className="bg-[#24282B] border border-purple-500/30 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Sparkles size={18} className="text-purple-400" />
-              <h2 className="text-base font-medium">
-                ClearClose AI App — Save 20% When Bundled With CloseFlow
-              </h2>
-              <span
-                className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
-                  hasClearCloseAI
-                    ? "bg-purple-500/20 text-purple-300 border border-purple-500/40"
-                    : "bg-gray-800 text-gray-400"
-                }`}
-              >
-                {hasClearCloseAI ? "20% Bundle Active" : "20% Bundle Savings"}
-              </span>
-            </div>
-            <p className="text-xs text-gray-400 max-w-xl">
-              Have both CloseFlow CRM and ClearClose AI Transaction Coordinator? Link your
-              ClearClose AI subscription to unlock 20% off CloseFlow plus instant Offer-Ready handoffs.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            disabled={!isAdmin || billingLoading === "clearclose_ai"}
-            onClick={() => handleSelectPlan("clearclose_ai")}
-            className={`px-4 py-2 rounded-lg text-xs font-medium transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
-              hasClearCloseAI
-                ? "bg-purple-600 hover:bg-purple-500 text-white"
-                : "bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-200"
-            }`}
-          >
-            {hasClearCloseAI ? "Bundle Linked (20% Off)" : "Link / Add ClearClose AI"}
-          </button>
-        </div>
-
-        {/* MAIN WORKSPACE FORM: Branding, Social Links, and Scripts */}
+        {/* MAIN WORKSPACE FORM: Brokerage Name, Florida Brokerage Logo, Theme, Social Links & Scripts */}
         <form
           onSubmit={handleSaveWorkspace}
-          className="bg-[#24282B] border border-gray-800 rounded-xl p-6 space-y-6"
+          className={`border rounded-xl p-6 space-y-6 ${cardSurface}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
-              <Building2 size={18} className="text-green-400" />
+              <Building2 size={18} style={{ color: brandColor }} />
               <div>
                 <h2 className="text-base font-medium">
-                  Workspace Profile, White-Label Colors & Social Links
+                  Workspace Profile, Brokerage Marketing Logo &amp; Social Links
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Customize your brokerage name, Dark/Light mode, brand colors, public social links, and AI Concierge greeting
+                  Configure your brokerage name, mandatory marketing logo, Dark/Light mode, brand colors, and social auto-posting
                 </p>
               </div>
             </div>
-            <span className="text-[11px] bg-green-500/15 border border-green-500/30 text-green-400 px-2.5 py-1 rounded-full font-medium">
+            <span className="text-[11px] bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 px-2.5 py-1 rounded-full font-medium">
               Workspace Settings
             </span>
           </div>
 
-          <div>
-            <label className="block text-xs text-gray-400 mb-1.5">Brokerage / Team Name</label>
-            <input
-              type="text"
-              disabled={!isAdmin}
-              value={workspaceName}
-              onChange={(e) => setWorkspaceName(e.target.value)}
-              className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3.5 py-2 text-sm text-white outline-none focus:border-green-500 disabled:opacity-60"
-            />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div>
+              <label className="block text-xs text-gray-400 mb-1.5">
+                Brokerage / Team Name (Required on Marketing &amp; Calls)
+              </label>
+              <input
+                type="text"
+                disabled={!isAdmin}
+                value={workspaceName}
+                onChange={(e) => setWorkspaceName(e.target.value)}
+                placeholder="e.g. RE/MAX Specialists"
+                className={`w-full border rounded-lg px-3.5 py-2 text-sm outline-none disabled:opacity-60 ${inputSurface}`}
+              />
+            </div>
+
+            {/* Brokerage Logo Uploader for Florida Advertising Compliance */}
+            <div>
+              <label className="block text-xs text-gray-400 mb-1.5">
+                Brokerage Logo (Auto-stamped on Social Posts &amp; AI Videos)
+              </label>
+              <div className="flex items-center gap-3">
+                <div
+                  className={`h-11 w-16 rounded-lg border flex items-center justify-center overflow-hidden shrink-0 ${subSurface}`}
+                >
+                  {brokerageLogoUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={brokerageLogoUrl}
+                      alt="Brokerage Logo"
+                      className="max-h-9 max-w-14 object-contain"
+                    />
+                  ) : (
+                    <ImageIcon size={18} className="text-gray-400" />
+                  )}
+                </div>
+
+                <label
+                  style={{ backgroundColor: brandColor }}
+                  className="inline-flex items-center gap-1.5 text-white text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer hover:opacity-90 shrink-0"
+                >
+                  <Upload size={13} />
+                  <span>{uploadingLogo ? "Uploading..." : "Upload Logo"}</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    onChange={handleLogoFileUpload}
+                    disabled={!isAdmin || uploadingLogo}
+                    className="hidden"
+                  />
+                </label>
+
+                <input
+                  type="url"
+                  disabled={!isAdmin}
+                  value={brokerageLogoUrl}
+                  onChange={(e) => setBrokerageLogoUrl(e.target.value)}
+                  placeholder="Or paste logo URL..."
+                  className={`flex-1 min-w-0 border rounded-lg px-2.5 py-2 text-xs outline-none ${inputSurface}`}
+                />
+              </div>
+              <p className="text-[11px] text-gray-400 mt-1">
+                Transparent PNG/SVG recommended for Florida FREC brokerage advertising compliance.
+              </p>
+            </div>
           </div>
 
           {/* White-Label Theme Mode & Brand Accent Color Picker */}
-          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-4 space-y-4">
+          <div className={`border rounded-xl p-4 space-y-4 ${subSurface}`}>
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-semibold text-gray-200">
+              <div className="flex items-center gap-2 text-xs font-semibold">
                 <Palette size={15} style={{ color: brandColor }} />
-                <span>White-Label Theme Mode & Brand Accent Color</span>
+                <span>White-Label Theme Mode &amp; Brand Accent Color</span>
               </div>
               {!canCustomizeBranding && (
-                <span className="text-[11px] text-amber-400">
+                <span className="text-[11px] text-amber-500">
                   Available on White-Label Brokerage ($599/mo)
                 </span>
               )}
@@ -691,7 +849,9 @@ export default function SettingsClient({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {/* Dark / Light Mode Toggle */}
               <div>
-                <label className="block text-xs text-gray-400 mb-2">Workspace Theme Mode</label>
+                <label className="block text-xs text-gray-400 mb-2">
+                  Workspace Theme Mode
+                </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -699,8 +859,8 @@ export default function SettingsClient({
                     onClick={() => handleThemeModeChange("dark")}
                     className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                       themeMode === "dark"
-                        ? "bg-[#111315] border-green-500 text-white"
-                        : "bg-[#111315]/60 border-gray-800 text-gray-400 hover:text-white"
+                        ? "bg-[#111315] border-emerald-500 text-white"
+                        : "border-gray-400/30 text-gray-400"
                     }`}
                   >
                     <Moon size={14} />
@@ -712,8 +872,8 @@ export default function SettingsClient({
                     onClick={() => handleThemeModeChange("light")}
                     className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                       themeMode === "light"
-                        ? "bg-white border-green-500 text-gray-900"
-                        : "bg-[#111315]/60 border-gray-800 text-gray-400 hover:text-white"
+                        ? "bg-white border-emerald-500 text-slate-900 shadow-xs"
+                        : "border-gray-400/30 text-gray-400"
                     }`}
                   >
                     <Sun size={14} />
@@ -722,9 +882,11 @@ export default function SettingsClient({
                 </div>
               </div>
 
-              {/* Brand Accent Color Swatches + Custom Hex Picker */}
+              {/* Brand Accent Color Swatches */}
               <div>
-                <label className="block text-xs text-gray-400 mb-2">Brand Accent Color</label>
+                <label className="block text-xs text-gray-400 mb-2">
+                  Brand Accent Color
+                </label>
                 <div className="flex flex-wrap items-center gap-2">
                   {BRAND_SWATCHES.map((swatch) => (
                     <button
@@ -736,12 +898,14 @@ export default function SettingsClient({
                       style={{ backgroundColor: swatch.hex }}
                       className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer disabled:opacity-50 ${
                         brandColor.toLowerCase() === swatch.hex.toLowerCase()
-                          ? "border-white scale-110"
+                          ? "border-current scale-110"
                           : "border-transparent opacity-80 hover:opacity-100"
                       }`}
                     />
                   ))}
-                  <div className="flex items-center gap-1.5 bg-[#111315] border border-gray-700 rounded-lg px-2 py-1">
+                  <div
+                    className={`flex items-center gap-1.5 border rounded-lg px-2 py-1 ${inputSurface}`}
+                  >
                     <input
                       type="color"
                       disabled={!canCustomizeBranding}
@@ -755,144 +919,100 @@ export default function SettingsClient({
                       disabled={!canCustomizeBranding}
                       value={brandColor}
                       onChange={(e) => handleBrandColorChange(e.target.value)}
-                      className="w-16 bg-transparent text-xs text-gray-200 outline-none uppercase"
+                      className="w-16 bg-transparent text-xs outline-none uppercase"
                     />
                   </div>
                 </div>
               </div>
             </div>
-
-            {/* Live White-Label Preview Strip */}
-            <div
-              className={`rounded-lg p-3 border flex items-center justify-between text-xs ${
-                themeMode === "light"
-                  ? "bg-gray-100 border-gray-300 text-gray-900"
-                  : "bg-[#111315] border-gray-800 text-white"
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <span
-                  style={{ backgroundColor: brandColor }}
-                  className="w-6 h-6 rounded-full flex items-center justify-center text-black font-bold text-xs"
-                >
-                  {workspaceName.charAt(0) || "C"}
-                </span>
-                <span className="font-semibold">{workspaceName || "Your Brokerage"}</span>
-                <span className="opacity-60">• Live White-Label Preview</span>
-              </div>
-              <span
-                style={{ backgroundColor: brandColor }}
-                className="text-black font-semibold px-3 py-1 rounded-md text-[11px]"
-              >
-                Primary Accent Button
-              </span>
-            </div>
           </div>
 
           {/* Public Social Media Profile URLs */}
-          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-4 space-y-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-gray-200">
-              <LinkIcon size={15} className="text-green-400" />
+          <div className={`border rounded-xl p-4 space-y-4 ${subSurface}`}>
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <LinkIcon size={15} style={{ color: brandColor }} />
               <span>Public Social Media Profiles</span>
             </div>
-            
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-300 mb-1.5">
-                  Facebook
-                </label>
-                <input
-                  type="url"
-                  disabled={!isAdmin}
-                  value={facebookUrl}
-                  onChange={(e) => setFacebookUrl(e.target.value)}
-                  placeholder="https://www.facebook.com/..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-300 mb-1.5">
-                  YouTube
-                </label>
-                <input
-                  type="url"
-                  disabled={!isAdmin}
-                  value={youtubeUrl}
-                  onChange={(e) => setYoutubeUrl(e.target.value)}
-                  placeholder="https://www.youtube.com/channel/..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-300 mb-1.5">
-                  X (Twitter)
-                </label>
-                <input
-                  type="url"
-                  disabled={!isAdmin}
-                  value={xUrl}
-                  onChange={(e) => setXUrl(e.target.value)}
-                  placeholder="https://x.com/..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-300 mb-1.5">
-                  LinkedIn
-                </label>
-                <input
-                  type="url"
-                  disabled={!isAdmin}
-                  value={linkedinUrl}
-                  onChange={(e) => setLinkedinUrl(e.target.value)}
-                  placeholder="https://www.linkedin.com/in/..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-300 mb-1.5">
-                  Instagram
-                </label>
-                <input
-                  type="url"
-                  disabled={!isAdmin}
-                  value={instagramUrl}
-                  onChange={(e) => setInstagramUrl(e.target.value)}
-                  placeholder="https://www.instagram.com/..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-gray-300 mb-1.5">
-                  TikTok
-                </label>
-                <input
-                  type="url"
-                  disabled={!isAdmin}
-                  value={tiktokUrl}
-                  onChange={(e) => setTiktokUrl(e.target.value)}
-                  placeholder="https://www.tiktok.com/@..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
-                />
-              </div>
+              {[
+                {
+                  label: "TikTok",
+                  val: tiktokUrl,
+                  set: setTiktokUrl,
+                  ph: "https://www.tiktok.com/@...",
+                },
+                {
+                  label: "Instagram",
+                  val: instagramUrl,
+                  set: setInstagramUrl,
+                  ph: "https://www.instagram.com/...",
+                },
+                {
+                  label: "Facebook",
+                  val: facebookUrl,
+                  set: setFacebookUrl,
+                  ph: "https://www.facebook.com/...",
+                },
+                {
+                  label: "YouTube",
+                  val: youtubeUrl,
+                  set: setYoutubeUrl,
+                  ph: "https://www.youtube.com/@...",
+                },
+                {
+                  label: "LinkedIn",
+                  val: linkedinUrl,
+                  set: setLinkedinUrl,
+                  ph: "https://www.linkedin.com/in/...",
+                },
+                {
+                  label: "X (Twitter)",
+                  val: xUrl,
+                  set: setXUrl,
+                  ph: "https://x.com/...",
+                },
+              ].map((item) => (
+                <div key={item.label}>
+                  <label className="block text-[11px] font-semibold mb-1.5">
+                    {item.label}
+                  </label>
+                  <input
+                    type="url"
+                    disabled={!isAdmin}
+                    value={item.val}
+                    onChange={(e) => item.set(e.target.value)}
+                    placeholder={item.ph}
+                    className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                  />
+                </div>
+              ))}
             </div>
           </div>
 
-          {/* Hidden Auto-Post API Connections */}
-          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-4 space-y-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-gray-200">
-              <Share2 size={15} className="text-green-400" />
-              <span>Social Media Auto-Post Integrations</span>
+          {/* Social Auto-Post API Connections (Including TikTok Content Posting API) */}
+          <div className={`border rounded-xl p-4 space-y-4 ${subSurface}`}>
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              <Share2 size={15} style={{ color: brandColor }} />
+              <span>Social &amp; TikTok Auto-Post Integrations</span>
             </div>
             <p className="text-[11px] text-gray-400">
-              Connect Developer API tokens to automatically post new listings to your linked profiles.
+              Connect direct publishing tokens for TikTok Video Auto-Posting, Instagram Reels, Facebook, LinkedIn, and Make/Zapier webhooks.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
+              <div>
+                <label className="block text-[11px] text-gray-400 mb-1">
+                  TikTok Content Posting Access Token (Direct Auto-Post)
+                </label>
+                <input
+                  type="password"
+                  disabled={!isAdmin}
+                  value={tiktokAccessToken}
+                  onChange={(e) => setTiktokAccessToken(e.target.value)}
+                  placeholder="act.tiktok..."
+                  className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                />
+              </div>
               <div>
                 <label className="block text-[11px] text-gray-400 mb-1">
                   Facebook / Instagram Page ID
@@ -903,12 +1023,12 @@ export default function SettingsClient({
                   value={metaPageId}
                   onChange={(e) => setMetaPageId(e.target.value)}
                   placeholder="e.g. 109482736451920"
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+                  className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-gray-400 mb-1">
-                  Meta Graph Access Token (FB + IG)
+                  Meta Graph Access Token (FB + IG Reels)
                 </label>
                 <input
                   type="password"
@@ -916,7 +1036,7 @@ export default function SettingsClient({
                   value={metaAccessToken}
                   onChange={(e) => setMetaAccessToken(e.target.value)}
                   placeholder="EAABsbCS1iHgBO..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+                  className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
                 />
               </div>
               <div>
@@ -929,12 +1049,12 @@ export default function SettingsClient({
                   value={linkedinAccessToken}
                   onChange={(e) => setLinkedinAccessToken(e.target.value)}
                   placeholder="AQV..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+                  className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
                 />
               </div>
-              <div>
+              <div className="md:col-span-2">
                 <label className="block text-[11px] text-gray-400 mb-1">
-                  Webhook Dispatch URL (Make/Zapier)
+                  Universal Social Webhook URL (Optional — Make / Zapier)
                 </label>
                 <input
                   type="url"
@@ -942,7 +1062,7 @@ export default function SettingsClient({
                   value={socialWebhookUrl}
                   onChange={(e) => setSocialWebhookUrl(e.target.value)}
                   placeholder="https://hook.us1.make.com/..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+                  className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
                 />
               </div>
             </div>
@@ -952,10 +1072,11 @@ export default function SettingsClient({
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs text-gray-400 flex items-center gap-1.5">
                 <MessageSquareText size={14} className="text-purple-400" />
-                <span>Custom AI Concierge Opening Greeting</span>
+                <span>Custom AI SMS Concierge Opening Greeting</span>
               </label>
-              <span className="text-[11px] text-gray-500">
-                Placeholders: <code>{"{{first_name}}"}</code>, <code>{"{{source_label}}"}</code>
+              <span className="text-[11px] text-gray-400">
+                Placeholders: <code>{"{{first_name}}"}</code>,{" "}
+                <code>{"{{source_label}}"}</code>
               </span>
             </div>
             <textarea
@@ -963,41 +1084,46 @@ export default function SettingsClient({
               disabled={!isAdmin}
               value={openingScript}
               onChange={(e) => setOpeningScript(e.target.value)}
-              className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3.5 py-2.5 text-xs text-white outline-none focus:border-green-500 disabled:opacity-60 leading-relaxed"
+              className={`w-full border rounded-lg px-3.5 py-2.5 text-xs outline-none leading-relaxed ${inputSurface}`}
             />
           </div>
 
-          {isAdmin && (
-            <div className="flex items-center gap-3">
-              <button
-                type="submit"
-                disabled={isSavingWorkspace}
-                className="bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-6 py-2 rounded-lg transition-colors cursor-pointer"
-              >
-                {isSavingWorkspace ? "Saving..." : "Save Workspace Settings"}
-              </button>
-              {workspaceSavedMsg && (
-                <span className="text-xs text-green-400 flex items-center gap-1">
-                  <Check size={14} /> {workspaceSavedMsg}
-                </span>
-              )}
+          {workspaceErrorMsg && (
+            <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/30 rounded-lg px-3.5 py-2.5">
+              {workspaceErrorMsg}
             </div>
           )}
+
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={isSavingWorkspace}
+              style={{ backgroundColor: brandColor }}
+              className="text-white text-sm font-semibold px-6 py-2 rounded-lg transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-50"
+            >
+              {isSavingWorkspace ? "Saving..." : "Save Workspace Settings"}
+            </button>
+            {workspaceSavedMsg && (
+              <span className="text-xs text-emerald-500 font-medium flex items-center gap-1">
+                <Check size={14} /> {workspaceSavedMsg}
+              </span>
+            )}
+          </div>
         </form>
 
-        {/* Free Partner Lender Network */}
-        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6 space-y-5">
+        {/* Partner Lender Network */}
+        <div className={`border rounded-xl p-6 space-y-5 ${cardSurface}`}>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <Landmark size={18} className="text-green-400" />
+              <Landmark size={18} style={{ color: brandColor }} />
               <div>
                 <h2 className="text-base font-medium">Partner Lender Network</h2>
                 <p className="text-xs text-gray-400">
-                  Free for lending partners to join — unapproved buyers auto-route here during AI Concierge qualification
+                  Unapproved buyers warm-transfer here during AI calls — referral counts update automatically on transfer
                 </p>
               </div>
             </div>
-            <span className="text-xs bg-green-500/15 text-green-400 border border-green-500/30 px-2.5 py-1 rounded-full">
+            <span className="text-xs bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 px-2.5 py-1 rounded-full">
               Free Partner Access
             </span>
           </div>
@@ -1005,42 +1131,51 @@ export default function SettingsClient({
           {isAdmin && (
             <form
               onSubmit={handleAddLender}
-              className="bg-[#1A1D1F] border border-gray-800 rounded-lg p-4 grid grid-cols-1 sm:grid-cols-5 gap-3"
+              className={`border rounded-lg p-4 grid grid-cols-1 sm:grid-cols-5 gap-3 ${subSurface}`}
             >
               <input
                 type="text"
                 required
                 placeholder="Lender Name *"
                 value={newLender.full_name}
-                onChange={(e) => setNewLender({ ...newLender, full_name: e.target.value })}
-                className="bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+                onChange={(e) =>
+                  setNewLender({ ...newLender, full_name: e.target.value })
+                }
+                className={`border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
               />
               <input
                 type="text"
                 placeholder="Mortgage Company"
                 value={newLender.company}
-                onChange={(e) => setNewLender({ ...newLender, company: e.target.value })}
-                className="bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+                onChange={(e) =>
+                  setNewLender({ ...newLender, company: e.target.value })
+                }
+                className={`border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
               />
               <input
                 type="tel"
                 required
                 placeholder="Direct Phone *"
                 value={newLender.phone}
-                onChange={(e) => setNewLender({ ...newLender, phone: e.target.value })}
-                className="bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+                onChange={(e) =>
+                  setNewLender({ ...newLender, phone: e.target.value })
+                }
+                className={`border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
               />
               <input
                 type="email"
                 placeholder="Lender Email"
                 value={newLender.email}
-                onChange={(e) => setNewLender({ ...newLender, email: e.target.value })}
-                className="bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+                onChange={(e) =>
+                  setNewLender({ ...newLender, email: e.target.value })
+                }
+                className={`border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
               />
               <button
                 type="submit"
                 disabled={isAddingLender}
-                className="bg-green-600 hover:bg-green-500 text-white text-xs font-medium px-3 py-2 rounded-lg transition-colors cursor-pointer"
+                style={{ backgroundColor: brandColor }}
+                className="text-white text-xs font-semibold px-3 py-2 rounded-lg hover:opacity-90 cursor-pointer"
               >
                 {isAddingLender ? "Adding..." : "+ Add Lender"}
               </button>
@@ -1048,34 +1183,43 @@ export default function SettingsClient({
           )}
 
           {lenders.length === 0 ? (
-            <p className="text-xs text-gray-500 italic">
-              No partner lenders added yet. Add a loan officer above to enable automatic pre-qualification routing.
+            <p className="text-xs text-gray-400 italic">
+              No partner lenders added yet. Add a loan officer above to enable automatic pre-qualification warm transfers.
             </p>
           ) : (
-            <div className="divide-y divide-gray-800 border border-gray-800 rounded-lg overflow-hidden">
+            <div className="divide-y divide-gray-500/20 border border-gray-500/20 rounded-lg overflow-hidden">
               {lenders.map((lender) => (
                 <div
                   key={lender.id}
-                  className="flex flex-wrap items-center justify-between gap-2 p-3.5 bg-[#1A1D1F]/60 text-xs"
+                  className={`flex flex-wrap items-center justify-between gap-2 p-3.5 text-xs ${subSurface}`}
                 >
                   <div>
-                    <div className="font-semibold text-white">
+                    <div className="font-semibold">
                       {lender.full_name}{" "}
-                      <span className="text-gray-400 font-normal">({lender.company})</span>
+                      <span className="text-gray-400 font-normal">
+                        ({lender.company})
+                      </span>
                     </div>
                     <div className="text-gray-400 mt-0.5">
                       {lender.phone} {lender.email ? `• ${lender.email}` : ""} •{" "}
-                      <span className="text-green-400">{lender.referrals_count} referrals</span>
+                      <span className="text-emerald-500 font-semibold">
+                        {Number(lender.referrals_count || 0)}{" "}
+                        {Number(lender.referrals_count || 0) === 1
+                          ? "referral"
+                          : "referrals"}
+                      </span>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => handleToggleLender(lender.id, lender.is_active)}
+                      onClick={() =>
+                        handleToggleLender(lender.id, lender.is_active)
+                      }
                       className={`px-2.5 py-1 rounded-full font-medium cursor-pointer ${
                         lender.is_active
-                          ? "bg-green-500/20 text-green-400"
-                          : "bg-gray-800 text-gray-400"
+                          ? "bg-emerald-500/20 text-emerald-500"
+                          : "bg-gray-500/20 text-gray-400"
                       }`}
                     >
                       {lender.is_active ? "Active Rotation" : "Paused"}
@@ -1084,7 +1228,7 @@ export default function SettingsClient({
                       <button
                         type="button"
                         onClick={() => handleDeleteLender(lender.id)}
-                        className="text-gray-500 hover:text-red-400 p-1 cursor-pointer"
+                        className="text-gray-400 hover:text-red-500 p-1 cursor-pointer"
                       >
                         <Trash2 size={14} />
                       </button>
@@ -1096,19 +1240,21 @@ export default function SettingsClient({
           )}
         </div>
 
-        {/* Invite Team Members */}
-        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6 space-y-6">
+        {/* Team Members & Invites */}
+        <div className={`border rounded-xl p-6 space-y-6 ${cardSurface}`}>
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <Users size={18} className="text-green-400" />
+              <Users size={18} style={{ color: brandColor }} />
               <div>
-                <h2 className="text-base font-medium">Team Members & Automated Invites</h2>
+                <h2 className="text-base font-medium">
+                  Team Members &amp; Automated Invites
+                </h2>
                 <p className="text-xs text-gray-400">
-                  Invited teammates receive an email link and join this workspace automatically with full access
+                  Invited teammates receive an email link and join this workspace automatically
                 </p>
               </div>
             </div>
-            <span className="text-xs bg-[#111315] border border-gray-700 text-gray-300 px-2.5 py-1 rounded-full">
+            <span className={`text-xs border px-2.5 py-1 rounded-full ${subSurface}`}>
               {members.length} Active {members.length === 1 ? "Member" : "Members"}
             </span>
           </div>
@@ -1116,21 +1262,21 @@ export default function SettingsClient({
           {isAdmin && (
             <form
               onSubmit={handleInviteMember}
-              className="bg-[#1A1D1F] border border-gray-800 rounded-lg p-4 space-y-3"
+              className={`border rounded-lg p-4 space-y-3 ${subSurface}`}
             >
-              <div className="text-xs font-medium text-gray-300 flex items-center gap-1.5">
-                <UserPlus size={14} className="text-green-400" />
+              <div className="text-xs font-medium flex items-center gap-1.5">
+                <UserPlus size={14} style={{ color: brandColor }} />
                 <span>Invite a Teammate</span>
               </div>
 
               {inviteError && (
-                <div className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 p-2 rounded">
+                <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/30 p-2 rounded">
                   {inviteError}
                 </div>
               )}
 
               {inviteSuccess && (
-                <div className="text-xs text-green-400 bg-green-500/10 border border-green-500/30 p-2 rounded flex items-center gap-1.5">
+                <div className="text-xs text-emerald-500 bg-emerald-500/10 border border-emerald-500/30 p-2 rounded flex items-center gap-1.5">
                   <MailCheck size={14} /> {inviteSuccess}
                 </div>
               )}
@@ -1142,12 +1288,12 @@ export default function SettingsClient({
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
                   placeholder="agent@brokerage.com"
-                  className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  className={`flex-1 border rounded-lg px-3 py-2 text-sm outline-none ${inputSurface}`}
                 />
                 <select
                   value={inviteRole}
                   onChange={(e) => setInviteRole(e.target.value)}
-                  className="bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-gray-200 outline-none focus:border-green-500 cursor-pointer"
+                  className={`border rounded-lg px-3 py-2 text-sm outline-none cursor-pointer ${inputSurface}`}
                 >
                   <option value="agent">Agent</option>
                   <option value="admin">Admin</option>
@@ -1155,7 +1301,8 @@ export default function SettingsClient({
                 <button
                   type="submit"
                   disabled={isInviting}
-                  className="bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
+                  style={{ backgroundColor: brandColor }}
+                  className="text-white text-sm font-medium px-4 py-2 rounded-lg hover:opacity-90 cursor-pointer"
                 >
                   {isInviting ? "Sending..." : "Send Invite"}
                 </button>
@@ -1163,44 +1310,49 @@ export default function SettingsClient({
             </form>
           )}
 
-          {/* Active Members List */}
-          <div className="divide-y divide-gray-800 border border-gray-800 rounded-lg overflow-hidden">
+          <div className="divide-y divide-gray-500/20 border border-gray-500/20 rounded-lg overflow-hidden">
             {members.map((member) => {
               const isSelf = member.id === currentUserId;
               return (
                 <div
                   key={member.id}
-                  className="flex items-center justify-between p-3.5 bg-[#1A1D1F]/60 text-sm"
+                  className={`flex items-center justify-between p-3.5 text-sm ${subSurface}`}
                 >
                   <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-full bg-green-600/20 border border-green-500/30 flex items-center justify-center text-green-400 font-semibold uppercase text-xs">
+                    <div className="w-8 h-8 rounded-full bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-500 font-semibold uppercase text-xs">
                       {member.email?.charAt(0)}
                     </div>
                     <div>
-                      <div className="font-medium text-white flex items-center gap-2">
+                      <div className="font-medium flex items-center gap-2">
                         <span>{member.email}</span>
                         {isSelf && (
-                          <span className="text-[10px] bg-gray-800 text-gray-400 px-2 py-0.5 rounded">
+                          <span className="text-[10px] bg-gray-500/20 text-gray-400 px-2 py-0.5 rounded">
                             You
                           </span>
                         )}
                       </div>
-                      <div className="text-xs text-gray-500">Active Workspace Member</div>
+                      <div className="text-xs text-gray-400">
+                        Active Workspace Member
+                      </div>
                     </div>
                   </div>
 
                   {isAdmin && !isSelf ? (
                     <select
                       value={member.role}
-                      onChange={(e) => handleRoleChange(member.id, e.target.value)}
-                      className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1 text-xs text-gray-200 outline-none focus:border-green-500 cursor-pointer"
+                      onChange={(e) =>
+                        handleRoleChange(member.id, e.target.value)
+                      }
+                      className={`border rounded-lg px-2.5 py-1 text-xs outline-none cursor-pointer ${inputSurface}`}
                     >
                       <option value="agent">Agent</option>
                       <option value="admin">Admin</option>
                     </select>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-xs bg-[#111315] border border-gray-700 text-gray-300 px-2.5 py-1 rounded capitalize">
-                      <Shield size={12} className="text-green-400" />
+                    <span
+                      className={`inline-flex items-center gap-1 text-xs border px-2.5 py-1 rounded capitalize ${inputSurface}`}
+                    >
+                      <Shield size={12} className="text-emerald-500" />
                       {member.role}
                     </span>
                   )}
@@ -1209,28 +1361,27 @@ export default function SettingsClient({
             })}
           </div>
 
-          {/* Pending Invites */}
           {invites.length > 0 && (
             <div className="space-y-2">
               <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider">
                 Invitations
               </h3>
-              <div className="divide-y divide-gray-800 border border-gray-800 rounded-lg overflow-hidden">
+              <div className="divide-y divide-gray-500/20 border border-gray-500/20 rounded-lg overflow-hidden">
                 {invites.map((inv) => (
                   <div
                     key={inv.id}
-                    className="flex items-center justify-between p-3 bg-[#111315] text-xs"
+                    className={`flex items-center justify-between p-3 text-xs ${inputSurface}`}
                   >
                     <div className="flex items-center gap-2.5">
-                      <span className="text-gray-200 font-medium">{inv.email}</span>
-                      <span className="bg-gray-800 text-gray-400 px-2 py-0.5 rounded capitalize">
+                      <span className="font-medium">{inv.email}</span>
+                      <span className="bg-gray-500/20 text-gray-400 px-2 py-0.5 rounded capitalize">
                         {inv.role}
                       </span>
                       <span
                         className={`px-2 py-0.5 rounded ${
                           inv.status === "Accepted"
-                            ? "bg-green-500/20 text-green-400"
-                            : "bg-yellow-500/20 text-yellow-400"
+                            ? "bg-emerald-500/20 text-emerald-500"
+                            : "bg-amber-500/20 text-amber-500"
                         }`}
                       >
                         {inv.status}
@@ -1242,10 +1393,12 @@ export default function SettingsClient({
                         <button
                           type="button"
                           onClick={() => handleCopyInviteLink(inv.id, inv.email)}
-                          className="inline-flex items-center gap-1 bg-gray-800 hover:bg-gray-700 text-gray-200 px-2.5 py-1 rounded cursor-pointer"
+                          className="inline-flex items-center gap-1 bg-gray-500/20 hover:bg-gray-500/30 px-2.5 py-1 rounded cursor-pointer"
                         >
                           <Copy size={12} />
-                          <span>{copiedId === inv.id ? "Copied!" : "Copy Link"}</span>
+                          <span>
+                            {copiedId === inv.id ? "Copied!" : "Copy Link"}
+                          </span>
                         </button>
                       )}
                       {isAdmin && (
@@ -1253,7 +1406,7 @@ export default function SettingsClient({
                           type="button"
                           onClick={() => handleRevokeInvite(inv.id)}
                           title="Delete invitation"
-                          className="text-gray-500 hover:text-red-400 p-1 cursor-pointer"
+                          className="text-gray-400 hover:text-red-500 p-1 cursor-pointer"
                         >
                           <Trash2 size={14} />
                         </button>
@@ -1266,6 +1419,6 @@ export default function SettingsClient({
           )}
         </div>
       </div>
- </AppShell>
+    </AppShell>
   );
 }

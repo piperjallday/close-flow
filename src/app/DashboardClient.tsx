@@ -21,39 +21,54 @@ import {
 import { AreaChart } from "@tremor/react";
 import { createClient } from "../lib/supabase/client";
 import ListingsMap from "../components/ListingsMap";
+import { formatE164 } from "@/lib/formatE164";
 
 const barChartData = [
-  { name: "Jan", "Active Leads": 100 }, { name: "Feb", "Active Leads": 150 },
-  { name: "Mar", "Active Leads": 200 }, { name: "Apr", "Active Leads": 300 },
-  { name: "May", "Active Leads": 250 }, { name: "Jun", "Active Leads": 280 },
+  { name: "Jan", "Active Leads": 100 },
+  { name: "Feb", "Active Leads": 150 },
+  { name: "Mar", "Active Leads": 200 },
+  { name: "Apr", "Active Leads": 300 },
+  { name: "May", "Active Leads": 250 },
+  { name: "Jun", "Active Leads": 280 },
 ];
 
 const areaChartData = [
-  { name: "Jan", "Deals Closed": 50 }, { name: "Feb", "Deals Closed": 80 },
-  { name: "Mar", "Deals Closed": 60 }, { name: "Apr", "Deals Closed": 90 },
-  { name: "May", "Deals Closed": 120 }, { name: "Jun", "Deals Closed": 150 },
+  { name: "Jan", "Deals Closed": 50 },
+  { name: "Feb", "Deals Closed": 80 },
+  { name: "Mar", "Deals Closed": 60 },
+  { name: "Apr", "Deals Closed": 90 },
+  { name: "May", "Deals Closed": 120 },
+  { name: "Jun", "Deals Closed": 150 },
 ];
 
 const sparkDataActive = [
-  { month: "Jan", Performance: 4000 }, { month: "Feb", Performance: 3000 },
-  { month: "Mar", Performance: 2000 }, { month: "Apr", Performance: 2780 },
-  { month: "May", Performance: 1890 }, { month: "Jun", Performance: 2390 },
+  { month: "Jan", Performance: 4000 },
+  { month: "Feb", Performance: 3000 },
+  { month: "Mar", Performance: 2000 },
+  { month: "Apr", Performance: 2780 },
+  { month: "May", Performance: 1890 },
+  { month: "Jun", Performance: 2390 },
 ];
 
 const sparkDataPaused = [
-  { month: "Jan", Performance: 1000 }, { month: "Feb", Performance: 1000 },
-  { month: "Mar", Performance: 1000 }, { month: "Apr", Performance: 1000 },
+  { month: "Jan", Performance: 1000 },
+  { month: "Feb", Performance: 1000 },
+  { month: "Mar", Performance: 1000 },
+  { month: "Apr", Performance: 1000 },
 ];
 
 const PIPELINE_STAGES = [
   "New Leads",
   "Contacted",
   "Property Tours",
-  "Fav Offers",
+  "Active Offers",
   "Closed Deals",
 ];
 
 const LISTING_STATUSES = ["For Sale", "Under Contract", "Sold"];
+
+const normalizeLeadStage = (lead: any) =>
+  lead?.status === "Fav Offers" ? { ...lead, status: "Active Offers" } : lead;
 
 interface DashboardProps {
   userEmail: string;
@@ -78,7 +93,9 @@ export default function DashboardClient({
 }: DashboardProps) {
   const supabase = useMemo(() => createClient(), []);
   const [today, setToday] = useState("");
-  const [leads, setLeads] = useState<any[]>(initialLeads);
+  const [leads, setLeads] = useState<any[]>(
+    (initialLeads || []).map(normalizeLeadStage)
+  );
   const [listings, setListings] = useState<any[]>(initialListings);
   const [workflows, setWorkflows] = useState<any[]>(initialWorkflows);
   const [searchQuery, setSearchQuery] = useState("");
@@ -92,10 +109,13 @@ export default function DashboardClient({
   const [instantLeadToast, setInstantLeadToast] = useState<any | null>(null);
   const [mlsDripToast, setMlsDripToast] = useState<string>("");
   const [workflowToast, setWorkflowToast] = useState<string>("");
-  const [runningWorkflowId, setRunningWorkflowId] = useState<string | null>(null);
+  const [runningWorkflowId, setRunningWorkflowId] = useState<string | null>(
+    null
+  );
 
   // AI Concierge Drawer State
-  const [activeConciergeLead, setActiveConciergeLead] = useState<LeadRecord | null>(null);
+  const [activeConciergeLead, setActiveConciergeLead] =
+    useState<LeadRecord | null>(null);
   const [isConciergeOpen, setIsConciergeOpen] = useState(false);
 
   // OperDeal Offer Handoff Modal State
@@ -158,18 +178,18 @@ export default function DashboardClient({
         },
         (payload) => {
           if (payload.eventType === "INSERT") {
+            const incoming = normalizeLeadStage(payload.new);
             setLeads((prev) =>
-              prev.some((l) => l.id === payload.new.id)
+              prev.some((l) => l.id === incoming.id)
                 ? prev
-                : [payload.new, ...prev]
+                : [incoming, ...prev]
             );
-            setInstantLeadToast(payload.new);
+            setInstantLeadToast(incoming);
             setTimeout(() => setInstantLeadToast(null), 8000);
           } else if (payload.eventType === "UPDATE") {
+            const updated = normalizeLeadStage(payload.new);
             setLeads((prev) =>
-              prev.map((l) =>
-                l.id === payload.new.id ? { ...l, ...payload.new } : l
-              )
+              prev.map((l) => (l.id === updated.id ? { ...l, ...updated } : l))
             );
           } else if (payload.eventType === "DELETE") {
             setLeads((prev) => prev.filter((l) => l.id !== payload.old.id));
@@ -230,7 +250,9 @@ export default function DashboardClient({
               )
             );
           } else if (payload.eventType === "DELETE") {
-            setWorkflows((prev) => prev.filter((wf) => wf.id !== payload.old.id));
+            setWorkflows((prev) =>
+              prev.filter((wf) => wf.id !== payload.old.id)
+            );
           }
         }
       )
@@ -335,6 +357,13 @@ export default function DashboardClient({
     e.preventDefault();
     if (!newLead.full_name.trim()) return;
 
+    const rawPhone = newLead.phone.trim();
+    const formattedPhone = rawPhone ? formatE164(rawPhone) : null;
+    if (rawPhone && !formattedPhone) {
+      setFormError("Please enter a valid 10-digit phone number.");
+      return;
+    }
+
     setIsSaving(true);
     setFormError("");
 
@@ -345,7 +374,7 @@ export default function DashboardClient({
           tenant_id: tenantId,
           full_name: newLead.full_name.trim(),
           email: newLead.email.trim() || null,
-          phone: newLead.phone.trim() || null,
+          phone: formattedPhone,
           estimated_value: Number(newLead.estimated_value) || 0,
           status: newLead.status,
           tag: newLead.tag.trim() || "New",
@@ -362,7 +391,7 @@ export default function DashboardClient({
     }
 
     if (data) {
-      setLeads((prev) => [data, ...prev]);
+      setLeads((prev) => [normalizeLeadStage(data), ...prev]);
       fetch("/api/concierge/respond", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -372,7 +401,7 @@ export default function DashboardClient({
           startOutreach: true,
         }),
       }).catch(() => {});
-      
+
       setNewLead({
         full_name: "",
         email: "",
@@ -393,7 +422,7 @@ export default function DashboardClient({
       prev.map((l) => (l.id === leadId ? { ...l, status: newStatus } : l))
     );
 
-    if (newStatus === "Fav Offers" && targetLead) {
+    if (newStatus === "Active Offers" && targetLead) {
       setOperDealOfferLead({ ...targetLead, status: newStatus });
     }
 
@@ -431,12 +460,17 @@ export default function DashboardClient({
     }
   };
 
-  const handleToggleWorkflow = async (workflowId: string, currentStatus: string) => {
+  const handleToggleWorkflow = async (
+    workflowId: string,
+    currentStatus: string
+  ) => {
     const nextStatus = currentStatus === "Active" ? "Paused" : "Active";
     const previousWorkflows = [...workflows];
 
     setWorkflows((prev) =>
-      prev.map((wf) => (wf.id === workflowId ? { ...wf, status: nextStatus } : wf))
+      prev.map((wf) =>
+        wf.id === workflowId ? { ...wf, status: nextStatus } : wf
+      )
     );
 
     const { error } = await supabase
@@ -471,7 +505,10 @@ export default function DashboardClient({
         setWorkflows((prev) =>
           prev.map((item) =>
             item.id === wf.id
-              ? { ...item, triggers_count: Number(item.triggers_count || 0) + 1 }
+              ? {
+                  ...item,
+                  triggers_count: Number(item.triggers_count || 0) + 1,
+                }
               : item
           )
         );
@@ -502,7 +539,8 @@ export default function DashboardClient({
           status: newWorkflow.status,
           trigger_stage: newWorkflow.trigger_stage,
           triggers_count: 0,
-          subtext: newWorkflow.subtext.trim() || `On "${newWorkflow.trigger_stage}"`,
+          subtext:
+            newWorkflow.subtext.trim() || `On "${newWorkflow.trigger_stage}"`,
           steps: [
             {
               day: 0,
@@ -588,7 +626,10 @@ export default function DashboardClient({
     }
   };
 
-  const handleListingStatusChange = async (listingId: string, nextStatus: string) => {
+  const handleListingStatusChange = async (
+    listingId: string,
+    nextStatus: string
+  ) => {
     const previousListings = [...listings];
     const nextTag =
       nextStatus === "Sold"
@@ -599,7 +640,9 @@ export default function DashboardClient({
 
     setListings((prev) =>
       prev.map((item) =>
-        item.id === listingId ? { ...item, status: nextStatus, tag: nextTag } : item
+        item.id === listingId
+          ? { ...item, status: nextStatus, tag: nextTag }
+          : item
       )
     );
 
@@ -623,7 +666,10 @@ export default function DashboardClient({
       setSelectedListingId(updatedListings[0]?.id || null);
     }
 
-    const { error } = await supabase.from("listings").delete().eq("id", listingId);
+    const { error } = await supabase
+      .from("listings")
+      .delete()
+      .eq("id", listingId);
 
     if (error) {
       console.error("Failed to delete listing:", error.message);
@@ -634,13 +680,19 @@ export default function DashboardClient({
   // Filter leads by search input
   const filteredLeads = leads.filter(
     (l) =>
-      (l.full_name || l.name)?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (l.full_name || l.name)
+        ?.toLowerCase()
+        .includes(searchQuery.toLowerCase()) ||
       l.tag?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   // Live Metric Calculations
-  const activeLeadsCount = leads.filter((l) => l.status !== "Closed Deals").length;
-  const newListingsCount = listings.filter((item) => item.status !== "Sold").length;
+  const activeLeadsCount = leads.filter(
+    (l) => l.status !== "Closed Deals"
+  ).length;
+  const newListingsCount = listings.filter(
+    (item) => item.status !== "Sold"
+  ).length;
   const closedDeals = leads.filter((l) => l.status === "Closed Deals");
   const dealsClosedCount = closedDeals.length;
   const totalRevenue = closedDeals.reduce(
@@ -648,15 +700,18 @@ export default function DashboardClient({
     0
   );
 
-  // Live Pipeline & Quota Percentages
   const progressedLeadsCount = leads.filter(
     (l) => l.status && l.status !== "New Leads"
   ).length;
   const pipelinePct =
-    leads.length > 0 ? Math.min(100, Math.round((progressedLeadsCount / leads.length) * 100)) : 0;
+    leads.length > 0
+      ? Math.min(100, Math.round((progressedLeadsCount / leads.length) * 100))
+      : 0;
 
   const quotaPct =
-    monthlyQuota > 0 ? Math.min(100, Math.round((totalRevenue / monthlyQuota) * 100)) : 0;
+    monthlyQuota > 0
+      ? Math.min(100, Math.round((totalRevenue / monthlyQuota) * 100))
+      : 0;
 
   const formattedRevenue =
     totalRevenue >= 1_000_000
@@ -716,27 +771,50 @@ export default function DashboardClient({
         {/* Top Row: Metrics & Kanban */}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-6 items-start">
           {/* Key Metrics Overview Card */}
-          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col">
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col text-white">
             <div className="flex justify-between items-center mb-6">
-              <h2 className="text-lg font-medium text-gray-200">Key Metrics Overview</h2>
-              <MoreHorizontal size={20} className="text-gray-500 cursor-pointer hover:text-white" />
+              <h2 className="text-lg font-medium text-gray-200">
+                Key Metrics Overview
+              </h2>
+              <MoreHorizontal
+                size={20}
+                className="text-gray-500 cursor-pointer hover:text-white"
+              />
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-              <Metric label="Active Leads" value={activeLeadsCount.toString()} trend="Live DB" />
-              <Metric label="Active Listings" value={newListingsCount.toString()} trend="Live DB" />
-              <Metric label="Deals Closed" value={dealsClosedCount.toString()} trend="Live DB" />
-              <Metric label="Total Revenue" value={formattedRevenue} trend="Live DB" />
+              <Metric
+                label="Active Leads"
+                value={activeLeadsCount.toString()}
+                trend="Live DB"
+              />
+              <Metric
+                label="Active Listings"
+                value={newListingsCount.toString()}
+                trend="Live DB"
+              />
+              <Metric
+                label="Deals Closed"
+                value={dealsClosedCount.toString()}
+                trend="Live DB"
+              />
+              <Metric
+                label="Total Revenue"
+                value={formattedRevenue}
+                trend="Live DB"
+              />
             </div>
 
             <div className="grid grid-cols-3 gap-4 items-end pt-2">
-              {/* Bar Chart */}
               <div className="col-span-1 flex flex-col justify-end h-32">
                 <div className="flex items-end justify-between gap-1.5 h-24 px-1">
                   {barChartData.map((d) => {
                     const heightPct = Math.round((d["Active Leads"] / 300) * 100);
                     return (
-                      <div key={d.name} className="flex-1 flex flex-col items-center gap-1 h-full justify-end">
+                      <div
+                        key={d.name}
+                        className="flex-1 flex flex-col items-center gap-1 h-full justify-end"
+                      >
                         <div
                           style={{ height: `${heightPct}%` }}
                           className="w-full bg-green-600 rounded-t transition-all"
@@ -753,13 +831,20 @@ export default function DashboardClient({
                 </div>
               </div>
 
-              {/* Trend Area Chart */}
               <div className="col-span-1 flex flex-col justify-end h-32">
                 <svg viewBox="0 0 180 80" className="w-full h-24 overflow-visible">
                   <defs>
                     <linearGradient id="emeraldArea" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="var(--brand-color)" stopOpacity="0.45" />
-                      <stop offset="100%" stopColor="var(--brand-color)" stopOpacity="0.02" />
+                      <stop
+                        offset="0%"
+                        stopColor="var(--brand-color)"
+                        stopOpacity="0.45"
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor="var(--brand-color)"
+                        stopOpacity="0.02"
+                      />
                     </linearGradient>
                   </defs>
                   <polygon
@@ -782,7 +867,6 @@ export default function DashboardClient({
                 </div>
               </div>
 
-              {/* Live Pipeline & Editable Quota Rings */}
               <div className="col-span-1 flex justify-around items-center h-32">
                 <MetricRing
                   value={pipelinePct}
@@ -802,13 +886,17 @@ export default function DashboardClient({
           </div>
 
           {/* Lead Pipeline (Kanban) */}
-          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col">
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col text-white">
             <div className="flex flex-wrap justify-between items-center gap-2 mb-6">
-              <h2 className="text-lg font-medium text-gray-200">Lead Pipeline (Kanban)</h2>
+              <h2 className="text-lg font-medium text-gray-200">
+                Lead Pipeline (Kanban)
+              </h2>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => copyPublicLink("valuation", `/valuation/${tenantId}`)}
+                  onClick={() =>
+                    copyPublicLink("valuation", `/valuation/${tenantId}`)
+                  }
                   className="text-xs bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-100 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
                 >
                   {copiedLinkKey === "valuation"
@@ -842,7 +930,9 @@ export default function DashboardClient({
 
             <div className="flex gap-4 overflow-x-auto overflow-y-auto max-h-[420px] pb-2 pr-1">
               {PIPELINE_STAGES.map((stage) => {
-                const stageLeads = filteredLeads.filter((l) => l.status === stage);
+                const stageLeads = filteredLeads.filter(
+                  (l) => l.status === stage
+                );
                 return (
                   <KanbanColumn
                     key={stage}
@@ -876,11 +966,12 @@ export default function DashboardClient({
 
         {/* Bottom Row: Workflows & Listings */}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-          {/* Automated Workflows */}
-          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800">
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 text-white">
             <div className="flex justify-between items-center mb-4">
               <div>
-                <h2 className="text-lg font-medium text-gray-200">Automated Workflows</h2>
+                <h2 className="text-lg font-medium text-gray-200">
+                  Automated Workflows
+                </h2>
                 <p className="text-[11px] text-gray-500">
                   Toggle Active / Paused or click Run to trigger immediately
                 </p>
@@ -908,8 +999,12 @@ export default function DashboardClient({
                   icon={getWorkflowIcon(wf.icon_name)}
                   status={wf.status}
                   triggers={String(wf.triggers_count || 0)}
-                  subtext={wf.subtext || `On "${wf.trigger_stage || "New Leads"}"`}
-                  data={wf.status === "Paused" ? sparkDataPaused : sparkDataActive}
+                  subtext={
+                    wf.subtext || `On "${wf.trigger_stage || "New Leads"}"`
+                  }
+                  data={
+                    wf.status === "Paused" ? sparkDataPaused : sparkDataActive
+                  }
                   color={wf.status === "Paused" ? "slate" : "green"}
                   isRunning={runningWorkflowId === wf.id}
                   onToggle={() => handleToggleWorkflow(wf.id, wf.status)}
@@ -919,8 +1014,7 @@ export default function DashboardClient({
             </div>
           </div>
 
-          {/* Recent Listings */}
-          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col">
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col text-white">
             <div className="flex justify-between items-center mb-6">
               <h2 className="text-lg font-medium text-gray-200">
                 Recent Listings (Map &amp; List)
@@ -973,12 +1067,13 @@ export default function DashboardClient({
         </div>
       </div>
 
-      {/* Edit Monthly Quota Modal */}
       {isEditingQuota && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-sm p-6 shadow-2xl">
             <div className="flex justify-between items-center mb-4">
-              <h3 className="text-base font-semibold text-white">Set Monthly Revenue Quota</h3>
+              <h3 className="text-base font-semibold text-white">
+                Set Monthly Revenue Quota
+              </h3>
               <button
                 onClick={() => setIsEditingQuota(false)}
                 className="text-gray-400 hover:text-white cursor-pointer"
@@ -1020,7 +1115,6 @@ export default function DashboardClient({
         </div>
       )}
 
-      {/* MLS Drip CC Email Copied Toast */}
       {mlsDripToast && (
         <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-[#24282B] border border-green-500 rounded-2xl px-4 py-3 shadow-2xl max-w-lg text-xs text-white flex items-center gap-3">
           <span className="font-semibold">{mlsDripToast}</span>
@@ -1034,14 +1128,15 @@ export default function DashboardClient({
         </div>
       )}
 
-      {/* Instant Form Lead Alert Banner */}
       {instantLeadToast && (
         <div className="fixed bottom-5 right-5 z-50 bg-[#24282B] border border-green-500 rounded-2xl p-4 shadow-2xl max-w-sm flex items-start gap-3">
           <div className="w-9 h-9 rounded-xl bg-green-600 text-white flex items-center justify-center shrink-0">
             <Sparkles size={18} />
           </div>
           <div className="flex-1 min-w-0">
-            <div className="text-xs font-bold text-white">New Form Lead Captured!</div>
+            <div className="text-xs font-bold text-white">
+              New Form Lead Captured!
+            </div>
             <p className="text-xs text-gray-300 mt-0.5 truncate">
               <strong>{instantLeadToast.full_name || "Prospect"}</strong> •{" "}
               {instantLeadToast.source || "Lead Capture Form"}
@@ -1069,14 +1164,12 @@ export default function DashboardClient({
         </div>
       )}
 
-      {/* OperDeal Offer Handoff Modal */}
       <OperDealHandoffModal
         lead={operDealOfferLead}
         hasBothApps={hasOperDealSubscription}
         onClose={() => setOperDealOfferLead(null)}
       />
 
-      {/* Live AI Concierge Drawer & Simulator */}
       <AiConciergeDrawer
         lead={activeConciergeLead}
         isOpen={isConciergeOpen}
@@ -1102,7 +1195,6 @@ export default function DashboardClient({
         }}
       />
 
-      {/* Social & Video Autoposter Studio Modal */}
       <SocialAutoposterModal
         isOpen={Boolean(socialListing)}
         onClose={() => setSocialListing(null)}
@@ -1132,12 +1224,16 @@ export default function DashboardClient({
 
             <form onSubmit={handleAddLead} className="space-y-4">
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Full Name *</label>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Full Name *
+                </label>
                 <input
                   type="text"
                   required
                   value={newLead.full_name}
-                  onChange={(e) => setNewLead({ ...newLead, full_name: e.target.value })}
+                  onChange={(e) =>
+                    setNewLead({ ...newLead, full_name: e.target.value })
+                  }
                   placeholder="e.g. Jordan Taylor"
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
@@ -1145,22 +1241,30 @@ export default function DashboardClient({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Email</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Email
+                  </label>
                   <input
                     type="email"
                     value={newLead.email}
-                    onChange={(e) => setNewLead({ ...newLead, email: e.target.value })}
+                    onChange={(e) =>
+                      setNewLead({ ...newLead, email: e.target.value })
+                    }
                     placeholder="jordan@email.com"
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Phone</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Phone
+                  </label>
                   <input
                     type="text"
                     value={newLead.phone}
-                    onChange={(e) => setNewLead({ ...newLead, phone: e.target.value })}
-                    placeholder="555-0199"
+                    onChange={(e) =>
+                      setNewLead({ ...newLead, phone: e.target.value })
+                    }
+                    placeholder="(904) 555-0199"
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
@@ -1168,12 +1272,17 @@ export default function DashboardClient({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Estimated Value ($)</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Estimated Value ($)
+                  </label>
                   <input
                     type="number"
                     value={newLead.estimated_value}
                     onChange={(e) =>
-                      setNewLead({ ...newLead, estimated_value: e.target.value })
+                      setNewLead({
+                        ...newLead,
+                        estimated_value: e.target.value,
+                      })
                     }
                     placeholder="550000"
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
@@ -1184,7 +1293,9 @@ export default function DashboardClient({
                   <input
                     type="text"
                     value={newLead.tag}
-                    onChange={(e) => setNewLead({ ...newLead, tag: e.target.value })}
+                    onChange={(e) =>
+                      setNewLead({ ...newLead, tag: e.target.value })
+                    }
                     placeholder="Hot, Buyer, Pre-Approved"
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
@@ -1192,10 +1303,14 @@ export default function DashboardClient({
               </div>
 
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Pipeline Stage</label>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Pipeline Stage
+                </label>
                 <select
                   value={newLead.status}
-                  onChange={(e) => setNewLead({ ...newLead, status: e.target.value })}
+                  onChange={(e) =>
+                    setNewLead({ ...newLead, status: e.target.value })
+                  }
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 >
                   {PIPELINE_STAGES.map((stage) => (
@@ -1232,7 +1347,9 @@ export default function DashboardClient({
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6 shadow-2xl">
             <div className="flex justify-between items-center mb-5">
-              <h3 className="text-lg font-semibold text-white">Create Automated Workflow</h3>
+              <h3 className="text-lg font-semibold text-white">
+                Create Automated Workflow
+              </h3>
               <button
                 onClick={() => setIsWorkflowModalOpen(false)}
                 className="text-gray-400 hover:text-white cursor-pointer"
@@ -1249,12 +1366,16 @@ export default function DashboardClient({
 
             <form onSubmit={handleAddWorkflow} className="space-y-4">
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Workflow Name *</label>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Workflow Name *
+                </label>
                 <input
                   type="text"
                   required
                   value={newWorkflow.title}
-                  onChange={(e) => setNewWorkflow({ ...newWorkflow, title: e.target.value })}
+                  onChange={(e) =>
+                    setNewWorkflow({ ...newWorkflow, title: e.target.value })
+                  }
                   placeholder="e.g. Open House Follow-up"
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
@@ -1262,11 +1383,16 @@ export default function DashboardClient({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Trigger Stage</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Trigger Stage
+                  </label>
                   <select
                     value={newWorkflow.trigger_stage}
                     onChange={(e) =>
-                      setNewWorkflow({ ...newWorkflow, trigger_stage: e.target.value })
+                      setNewWorkflow({
+                        ...newWorkflow,
+                        trigger_stage: e.target.value,
+                      })
                     }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   >
@@ -1278,10 +1404,14 @@ export default function DashboardClient({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Initial Status</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Initial Status
+                  </label>
                   <select
                     value={newWorkflow.status}
-                    onChange={(e) => setNewWorkflow({ ...newWorkflow, status: e.target.value })}
+                    onChange={(e) =>
+                      setNewWorkflow({ ...newWorkflow, status: e.target.value })
+                    }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   >
                     <option value="Active">Active</option>
@@ -1292,11 +1422,16 @@ export default function DashboardClient({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Icon</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Icon
+                  </label>
                   <select
                     value={newWorkflow.icon_name}
                     onChange={(e) =>
-                      setNewWorkflow({ ...newWorkflow, icon_name: e.target.value })
+                      setNewWorkflow({
+                        ...newWorkflow,
+                        icon_name: e.target.value,
+                      })
                     }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   >
@@ -1307,11 +1442,18 @@ export default function DashboardClient({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Trigger Subtext</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Trigger Subtext
+                  </label>
                   <input
                     type="text"
                     value={newWorkflow.subtext}
-                    onChange={(e) => setNewWorkflow({ ...newWorkflow, subtext: e.target.value })}
+                    onChange={(e) =>
+                      setNewWorkflow({
+                        ...newWorkflow,
+                        subtext: e.target.value,
+                      })
+                    }
                     placeholder="triggered today"
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
@@ -1344,7 +1486,9 @@ export default function DashboardClient({
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
             <div className="flex justify-between items-center mb-5">
-              <h3 className="text-lg font-semibold text-white">Add Property Listing</h3>
+              <h3 className="text-lg font-semibold text-white">
+                Add Property Listing
+              </h3>
               <button
                 onClick={() => setIsListingModalOpen(false)}
                 className="text-gray-400 hover:text-white cursor-pointer"
@@ -1361,12 +1505,16 @@ export default function DashboardClient({
 
             <form onSubmit={handleAddListing} className="space-y-4">
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Property Address *</label>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Property Address *
+                </label>
                 <input
                   type="text"
                   required
                   value={newListing.address}
-                  onChange={(e) => setNewListing({ ...newListing, address: e.target.value })}
+                  onChange={(e) =>
+                    setNewListing({ ...newListing, address: e.target.value })
+                  }
                   placeholder="e.g. 500 Brickell Ave, Miami, FL"
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
@@ -1374,22 +1522,30 @@ export default function DashboardClient({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Price ($) *</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Price ($) *
+                  </label>
                   <input
                     type="number"
                     required
                     value={newListing.price}
-                    onChange={(e) => setNewListing({ ...newListing, price: e.target.value })}
+                    onChange={(e) =>
+                      setNewListing({ ...newListing, price: e.target.value })
+                    }
                     placeholder="925000"
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Square Feet (SqFt)</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Square Feet (SqFt)
+                  </label>
                   <input
                     type="number"
                     value={newListing.sqft}
-                    onChange={(e) => setNewListing({ ...newListing, sqft: e.target.value })}
+                    onChange={(e) =>
+                      setNewListing({ ...newListing, sqft: e.target.value })
+                    }
                     placeholder="2450"
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
@@ -1398,43 +1554,62 @@ export default function DashboardClient({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Beds / Units</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Beds / Units
+                  </label>
                   <input
                     type="number"
                     value={newListing.beds}
-                    onChange={(e) => setNewListing({ ...newListing, beds: e.target.value })}
+                    onChange={(e) =>
+                      setNewListing({ ...newListing, beds: e.target.value })
+                    }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Baths</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Baths
+                  </label>
                   <input
                     type="number"
                     step="0.5"
                     value={newListing.baths}
-                    onChange={(e) => setNewListing({ ...newListing, baths: e.target.value })}
+                    onChange={(e) =>
+                      setNewListing({ ...newListing, baths: e.target.value })
+                    }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Hero Photo URL (Optional)</label>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Hero Photo URL (Optional)
+                </label>
                 <input
                   type="url"
                   value={newListing.image_url}
-                  onChange={(e) => setNewListing({ ...newListing, image_url: e.target.value })}
+                  onChange={(e) =>
+                    setNewListing({ ...newListing, image_url: e.target.value })
+                  }
                   placeholder="https://images.unsplash.com/..."
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
               </div>
 
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Property Highlights / Description</label>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Property Highlights / Description
+                </label>
                 <textarea
                   rows={2}
                   value={newListing.description}
-                  onChange={(e) => setNewListing({ ...newListing, description: e.target.value })}
+                  onChange={(e) =>
+                    setNewListing({
+                      ...newListing,
+                      description: e.target.value,
+                    })
+                  }
                   placeholder="Turnkey property with updated finishes, prime location, and strong value..."
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
                 />
@@ -1442,10 +1617,14 @@ export default function DashboardClient({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Listing Status</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Listing Status
+                  </label>
                   <select
                     value={newListing.status}
-                    onChange={(e) => setNewListing({ ...newListing, status: e.target.value })}
+                    onChange={(e) =>
+                      setNewListing({ ...newListing, status: e.target.value })
+                    }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   >
                     {LISTING_STATUSES.map((status) => (
@@ -1456,11 +1635,15 @@ export default function DashboardClient({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Badge Tag</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Badge Tag
+                  </label>
                   <input
                     type="text"
                     value={newListing.tag}
-                    onChange={(e) => setNewListing({ ...newListing, tag: e.target.value })}
+                    onChange={(e) =>
+                      setNewListing({ ...newListing, tag: e.target.value })
+                    }
                     placeholder="New, Featured, Open House"
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
@@ -1492,7 +1675,15 @@ export default function DashboardClient({
 }
 
 // Reusable Components
-function Metric({ label, value, trend }: { label: string; value: string; trend: string }) {
+function Metric({
+  label,
+  value,
+  trend,
+}: {
+  label: string;
+  value: string;
+  trend: string;
+}) {
   return (
     <div className="flex flex-col">
       <span className="text-gray-400 text-sm mb-1">{label}</span>
@@ -1560,7 +1751,9 @@ function KanbanColumn({
         </div>
       ) : (
         leads.map((lead) => {
-          const score = Number(lead.qualification_score ?? lead.intent_score ?? 25);
+          const score = Number(
+            lead.qualification_score ?? lead.intent_score ?? 25
+          );
           const isHot = score >= 75;
           return (
             <div
@@ -1812,7 +2005,9 @@ function ListingItem({
     <div
       onClick={onSelect}
       className={`flex flex-col gap-1.5 text-sm p-2 rounded-lg transition-colors cursor-pointer ${
-        isSelected ? "bg-[#1A1D1F] border border-gray-700" : "hover:bg-[#1A1D1F]/60"
+        isSelected
+          ? "bg-[#1A1D1F] border border-gray-700"
+          : "hover:bg-[#1A1D1F]/60"
       }`}
     >
       <div className="flex justify-between items-center gap-2 text-gray-200">

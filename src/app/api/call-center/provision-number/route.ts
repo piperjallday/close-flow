@@ -52,7 +52,7 @@ export async function POST(request: Request) {
       body: JSON.stringify({
         ...(cleanAreaCode && cleanAreaCode >= 200 ? { area_code: cleanAreaCode } : {}),
         outbound_agent_id: masterAgentId,
-        inbound_agent_id: masterAgentId,
+        inbound_agent_id: process.env.RETELL_INBOUND_AGENT_ID || masterAgentId,
         nickname: `${tenant?.name || "Tenant"} (${tenantId.slice(0, 8)})`,
       }),
     });

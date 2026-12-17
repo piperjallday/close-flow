@@ -32,51 +32,75 @@ export async function POST(request: Request) {
         supabase.from("leads").select("*").in("id", leadIds),
         supabase
           .from("partner_lenders")
-          .select("full_name, company, phone")
+          .select("id, full_name, company, phone, referrals_count")
           .eq("tenant_id", tenantId)
           .eq("is_active", true)
+          .order("referrals_count", { ascending: true })
           .limit(1),
       ]);
 
     if (!leads || leads.length === 0) {
-      return NextResponse.json({ error: "No matching leads found." }, { status: 404 });
+      return NextResponse.json(
+        { error: "No matching leads found." },
+        { status: 404 }
+      );
     }
 
     const retellKey = tenant?.retell_api_key || process.env.RETELL_API_KEY || "";
     const retellAgentId =
-      tenant?.retell_agent_id || process.env.RETELL_AGENT_ID || "";
+      tenant?.retell_agent_id ||
+      process.env.RETELL_MASTER_AGENT_ID ||
+      process.env.RETELL_AGENT_ID ||
+      "";
     const rawFromNumber =
       tenant?.retell_from_number ||
       tenant?.twilio_phone_number ||
       process.env.TWILIO_PHONE_NUMBER ||
       "";
     const fromNumber = formatE164(rawFromNumber) || "";
+
+    const agentName =
+      tenant?.agent_name?.trim() ||
+      userEmail?.split("@")[0]?.replace(/[._]/g, " ") ||
+      "our lead agent";
     const brokerageName =
-      tenant?.brokerage || tenant?.name || "our real estate team";
+      tenant?.brokerage?.trim() ||
+      tenant?.name?.trim() ||
+      "our real estate team";
+
     const partnerLender = lenders?.[0] || null;
     const formattedLenderPhone = formatE164(partnerLender?.phone) || "";
     const formattedAgentTransferPhone =
       formatE164(tenant?.agent_transfer_phone) || "";
 
-    const useSimulation = simulate || !retellKey || !retellAgentId || !fromNumber;
+    const useSimulation =
+      simulate || !retellKey || !retellAgentId || !fromNumber;
     const origin = new URL(request.url).origin;
-const isUsingByok = Boolean(tenant?.retell_api_key);
-    const remainingIncluded =
-      (tenant?.included_voice_minutes || 0) - (tenant?.used_voice_minutes || 0);
-    const creditsCents = tenant?.voice_credits_cents || 0;
 
-    if (!useSimulation && !isUsingByok && remainingIncluded <= 0 && creditsCents < 30) {
+    // Enforce Plan Minutes & Prepaid Wallet Gate (Master Account users only)
+    const isUsingCustomKey = Boolean(tenant?.retell_api_key);
+    const remainingIncluded =
+      (tenant?.included_voice_minutes ?? 150) -
+      (tenant?.used_voice_minutes ?? 0);
+    const creditsCents = tenant?.voice_credits_cents ?? 0;
+
+    if (
+      !useSimulation &&
+      !isUsingCustomKey &&
+      remainingIncluded <= 0 &&
+      creditsCents < 30
+    ) {
       return NextResponse.json(
         {
           error:
-            "Out of AI Voice minutes. Please top up your prepaid wallet to continue dialing.",
+            "You have used all included plan minutes. Please top up your prepaid voice wallet to continue dialing.",
           code: "INSUFFICIENT_VOICE_CREDITS",
         },
         { status: 402 }
       );
     }
-    
-    // 1. Create the Call Session header
+
+    // 1. Create Call Session
     const { data: session, error: sessionErr } = await supabase
       .from("call_sessions")
       .insert([
@@ -119,10 +143,10 @@ const isUsingByok = Boolean(tenant?.retell_api_key);
             status: formattedPhone || useSimulation ? "ringing" : "failed",
             summary:
               formattedPhone || useSimulation
-                ? `Dialing ${lead.full_name || "lead"}...`
+                ? `Dialing ${lead.full_name || "lead"} on behalf of ${agentName}...`
                 : rawPhone
-                  ? `Skipped — invalid phone format (${rawPhone}).`
-                  : "Skipped — missing phone number on lead.",
+                ? `Skipped — invalid phone format (${rawPhone}).`
+                : "Skipped — missing phone number on lead.",
           },
         ])
         .select()
@@ -137,13 +161,13 @@ const isUsingByok = Boolean(tenant?.retell_api_key);
             formattedPhone || useSimulation
               ? "Ringing..."
               : rawPhone
-                ? "Failed (Invalid Phone)"
-                : "Failed (No Phone)",
+              ? "Failed (Invalid Phone)"
+              : "Failed (No Phone)",
           last_called_at: new Date().toISOString(),
         })
         .eq("id", lead.id);
 
-      // A) LIVE RETELL OUTBOUND CALL (Agent-funded BYOK)
+      // A) LIVE OUTBOUND CALL
       if (!useSimulation && formattedPhone && callLog) {
         const retellRes = await fetch(
           "https://api.retellai.com/v2/create-phone-call",
@@ -163,17 +187,19 @@ const isUsingByok = Boolean(tenant?.retell_api_key);
                 callLogId: callLog.id,
                 leadId: lead.id,
                 userEmail,
+                partnerLenderId: partnerLender?.id || null,
               },
               retell_llm_dynamic_variables: {
                 first_name: firstName,
                 full_name: lead.full_name || lead.name || "Prospect",
+                agent_name: agentName,
                 brokerage_name: brokerageName,
                 known_location:
                   lead.qualification_data?.location || lead.location || "",
                 known_budget:
                   lead.qualification_data?.budget ||
                   (lead.estimated_value ? `$${lead.estimated_value}` : ""),
-                partner_lender_name: partnerLender?.full_name || "",
+                partner_lender_name: partnerLender?.full_name || "our local lender",
                 partner_lender_phone: formattedLenderPhone,
                 agent_transfer_phone: formattedAgentTransferPhone,
               },
@@ -195,14 +221,13 @@ const isUsingByok = Boolean(tenant?.retell_api_key);
             .from("call_logs")
             .update({
               status: "failed",
-              summary:
-                "Retell dial failed — verify phone E.164 format (+1...) & Retell settings.",
+              summary: "Voice dial failed — check Voice Settings & active line.",
             })
             .eq("id", callLog.id);
         }
       }
 
-      // B) BUILT-IN SIMULATOR: Fires realistic webhook progression so agent sees live updates
+      // B) BUILT-IN SIMULATOR
       if (useSimulation && callLog) {
         const outcomes = [
           {
@@ -213,8 +238,8 @@ const isUsingByok = Boolean(tenant?.retell_api_key);
             budget: "$425,000",
             financing: "Pre-Approved",
             timeline: "Within 30 days",
-            transcript: `AI (${brokerageName}): Hi ${firstName}, calling from ${brokerageName}—saw you were checking out homes locally and wanted to see if you're still looking to make a move?\n${firstName}: Yeah, actually we're pre-approved up to $425k and hoping to tour this Saturday morning.\nAI (${brokerageName}): Love it—Saturday morning works great. I'm flagging our senior agent right now with your $425k pre-approval notes to lock in your tour route!`,
-            summary: `${firstName} answered live — Pre-approved up to $425k, moving within 30 days, requested Saturday morning tour. Escalated to agent Tasks.`,
+            transcript: `AI (for ${agentName} • ${brokerageName}): Hi ${firstName}, this is Alex calling on a recorded line on behalf of ${agentName} with ${brokerageName}—caught you at an okay moment?\n${firstName}: Yeah, actually we're pre-approved up to $425k and hoping to tour this Saturday morning.\nAI: Love it—Saturday morning works great. I'm flagging ${agentName} right now with your $425k pre-approval notes to lock in your tour route!`,
+            summary: `${firstName} answered live — Pre-approved up to $425k, moving within 30 days, requested Saturday morning tour with ${agentName}.`,
           },
           {
             status: "voicemail",
@@ -224,8 +249,8 @@ const isUsingByok = Boolean(tenant?.retell_api_key);
             budget: "",
             financing: "",
             timeline: "",
-            transcript: `[Voicemail Detected] Left friendly 20-second voicemail from ${brokerageName} and triggered instant SMS + 3-step Auto-Nurture drip.`,
-            summary: `Reached voicemail — dropped message & auto-texted ${firstName} to continue via SMS qualification.`,
+            transcript: `[Voicemail Detected] Left friendly 20-second voicemail on behalf of ${agentName} with ${brokerageName} and triggered instant SMS follow-up.`,
+            summary: `Reached voicemail — dropped message for ${agentName} & auto-texted ${firstName}.`,
           },
           {
             status: "transferred",
@@ -235,8 +260,8 @@ const isUsingByok = Boolean(tenant?.retell_api_key);
             budget: "$360,000",
             financing: "Needs Pre-Approval",
             timeline: "60 days",
-            transcript: `AI (${brokerageName}): Got it, around $360k over the next couple months. Have you spoken with a lender for pre-approval yet, or paying cash?\n${firstName}: Not yet, I need to get pre-approved.\nAI (${brokerageName}): No problem—let me connect you with our partner loan officer right now so you know your exact numbers.`,
-            summary: `${firstName} is targeting $360k in 60 days and needs pre-approval — warm-routed to partner lender.`,
+            transcript: `AI (for ${agentName} • ${brokerageName}): Got it, around $360k over the next couple months. Have you spoken with a lender for pre-approval yet, or paying cash?\n${firstName}: Not yet, I need to get pre-approved.\nAI: No problem—let me connect you with ${partnerLender?.full_name || "our preferred local lender"} right now so you know your exact numbers.`,
+            summary: `${firstName} is targeting $360k in 60 days and needs pre-approval — warm-routed to ${partnerLender?.full_name || "partner lender"}.`,
           },
         ];
         const picked = outcomes[i % outcomes.length];
@@ -265,6 +290,7 @@ const isUsingByok = Boolean(tenant?.retell_api_key);
                 callLogId: callLog.id,
                 leadId: lead.id,
                 userEmail,
+                partnerLenderId: partnerLender?.id || null,
               },
               call_analysis: {
                 call_summary: picked.summary,

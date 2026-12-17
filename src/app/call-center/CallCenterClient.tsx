@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import Link from "next/link";
 import {
   PhoneCall,
   PhoneForwarded,
@@ -16,9 +15,12 @@ import {
   CheckSquare,
   Square,
   Upload,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import ProvisionAiNumberCard from "../../components/ProvisionAiNumberCard";
+import CsvImportModal from "@/components/CsvImportModal";
 import { createClient } from "../../lib/supabase/client";
 
 interface CallCenterClientProps {
@@ -40,6 +42,13 @@ export default function CallCenterClient({
 }: CallCenterClientProps) {
   const supabase = useMemo(() => createClient(), []);
   const [tenantState, setTenantState] = useState<any>(initialTenant || {});
+  const [themeMode, setThemeMode] = useState<"dark" | "light">(
+    initialTenant?.theme_mode === "light" ? "light" : "dark"
+  );
+  const [brandColor, setBrandColor] = useState<string>(
+    initialTenant?.brand_color || "#22c55e"
+  );
+
   const [leads, setLeads] = useState<any[]>(initialLeads || []);
   const [sessions, setSessions] = useState<any[]>(initialSessions || []);
   const [callLogs, setCallLogs] = useState<any[]>(initialCallLogs || []);
@@ -55,31 +64,56 @@ export default function CallCenterClient({
     null
   );
 
-  // BYOK Retell Config Modal
+  // In-Page CSV Upload Modal
+  const [showCsvModal, setShowCsvModal] = useState(false);
+
+  // Voice Settings Modal
   const [isConfigOpen, setIsConfigOpen] = useState(false);
+  const [showAdvancedKeys, setShowAdvancedKeys] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
-  const [retellConfig, setRetellConfig] = useState({
+  const [voiceConfig, setVoiceConfig] = useState({
+    agent_name:
+      initialTenant?.agent_name ||
+      userEmail?.split("@")[0]?.replace(/[._]/g, " ") ||
+      "",
     brokerage: initialTenant?.brokerage || initialTenant?.name || "",
-    retell_api_key: initialTenant?.retell_api_key || "",
-    retell_agent_id: initialTenant?.retell_agent_id || "",
+    agent_transfer_phone: initialTenant?.agent_transfer_phone || "",
     retell_from_number:
       initialTenant?.retell_from_number ||
       initialTenant?.twilio_phone_number ||
       "",
-    agent_transfer_phone: initialTenant?.agent_transfer_phone || "",
+    retell_api_key: initialTenant?.retell_api_key || "",
+    retell_agent_id: initialTenant?.retell_agent_id || "",
   });
 
-  const activeFromNumber =
-    retellConfig.retell_from_number || tenantState?.retell_from_number || "";
+  const isLight = themeMode === "light";
 
-  const hasByokRetell = Boolean(
-    retellConfig.retell_api_key &&
-      retellConfig.retell_agent_id &&
+  const activeFromNumber =
+    voiceConfig.retell_from_number || tenantState?.retell_from_number || "";
+
+  const hasCustomKey = Boolean(
+    voiceConfig.retell_api_key &&
+      voiceConfig.retell_agent_id &&
       activeFromNumber
   );
+  const hasMasterVoiceLine = Boolean(tenantState?.retell_from_number);
+  const isVoiceConnected = hasCustomKey || hasMasterVoiceLine;
 
-  const hasMasterRetellLine = Boolean(tenantState?.retell_from_number);
-  const hasLiveRetell = hasByokRetell || hasMasterRetellLine;
+  // Sync live theme changes
+  useEffect(() => {
+    const handleThemeEvent = (e: Event) => {
+      const custom = e as CustomEvent;
+      if (custom.detail?.themeMode) {
+        setThemeMode(custom.detail.themeMode === "light" ? "light" : "dark");
+      }
+      if (custom.detail?.brandColor) {
+        setBrandColor(custom.detail.brandColor);
+      }
+    };
+    window.addEventListener("closeflow:theme-updated", handleThemeEvent);
+    return () =>
+      window.removeEventListener("closeflow:theme-updated", handleThemeEvent);
+  }, []);
 
   useEffect(() => {
     if (!tenantId) return;
@@ -140,6 +174,7 @@ export default function CallCenterClient({
             );
             if (payload.new.status === "completed") {
               setSessionDoneBanner(payload.new);
+              refreshCallCenterData();
             }
           }
         }
@@ -158,6 +193,18 @@ export default function CallCenterClient({
               l.id === payload.new.id ? { ...l, ...payload.new } : l
             )
           );
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "tenants",
+          filter: `id=eq.${tenantId}`,
+        },
+        (payload) => {
+          setTenantState((prev: any) => ({ ...prev, ...payload.new }));
         }
       )
       .subscribe();
@@ -203,12 +250,7 @@ export default function CallCenterClient({
       supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
     ]);
 
-    if (latestSessions) {
-      setSessions(latestSessions);
-      if (latestSessions[0]?.status === "completed") {
-        setSessionDoneBanner(latestSessions[0]);
-      }
-    }
+    if (latestSessions) setSessions(latestSessions);
     if (latestLogs) setCallLogs(latestLogs);
     if (latestLeads) setLeads(latestLeads);
     if (latestTenant) setTenantState(latestTenant);
@@ -229,7 +271,7 @@ export default function CallCenterClient({
           leadIds: selectedLeadIds,
           sessionName,
           userEmail,
-          simulate: simulateOverride || !hasLiveRetell,
+          simulate: simulateOverride || !isVoiceConnected,
         }),
       });
       const data = await res.json();
@@ -251,11 +293,12 @@ export default function CallCenterClient({
     e.preventDefault();
     setSavingConfig(true);
     const updates = {
-      brokerage: retellConfig.brokerage.trim() || null,
-      retell_api_key: retellConfig.retell_api_key.trim() || null,
-      retell_agent_id: retellConfig.retell_agent_id.trim() || null,
-      retell_from_number: retellConfig.retell_from_number.trim() || null,
-      agent_transfer_phone: retellConfig.agent_transfer_phone.trim() || null,
+      agent_name: voiceConfig.agent_name.trim() || null,
+      brokerage: voiceConfig.brokerage.trim() || null,
+      agent_transfer_phone: voiceConfig.agent_transfer_phone.trim() || null,
+      retell_from_number: voiceConfig.retell_from_number.trim() || null,
+      retell_api_key: voiceConfig.retell_api_key.trim() || null,
+      retell_agent_id: voiceConfig.retell_agent_id.trim() || null,
     };
 
     await supabase.from("tenants").update(updates).eq("id", tenantId);
@@ -275,10 +318,20 @@ export default function CallCenterClient({
 
   const activeSession = sessions[0] || null;
 
+  const cardSurface = isLight
+    ? "bg-white border-slate-200 text-slate-900 shadow-xs"
+    : "bg-[#1A1D21] border-gray-800 text-white";
+
+  const subSurface = isLight
+    ? "bg-slate-50 border-slate-200 text-slate-900"
+    : "bg-[#111315] border-gray-800 text-white";
+
+  const mutedText = isLight ? "text-slate-500" : "text-gray-400";
+
   const statusBadge = (status: string, outcome?: string) => {
     if (status === "in_progress" || status === "ringing") {
       return (
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 animate-pulse">
           <PhoneCall size={11} />
           {status === "ringing" ? "Ringing..." : "Live on Call"}
         </span>
@@ -286,7 +339,7 @@ export default function CallCenterClient({
     }
     if (outcome === "Hot Appointment" || outcome === "Offer Ready") {
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30">
           <Sparkles size={11} />
           {outcome}
         </span>
@@ -294,7 +347,7 @@ export default function CallCenterClient({
     }
     if (status === "transferred" || outcome === "Lender Transfer") {
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40">
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30">
           <PhoneForwarded size={11} />
           Lender Transfer
         </span>
@@ -302,14 +355,26 @@ export default function CallCenterClient({
     }
     if (status === "voicemail") {
       return (
-        <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-gray-800 text-gray-300 border border-gray-700">
+        <span
+          className={`inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
+            isLight
+              ? "bg-slate-100 text-slate-600 border-slate-200"
+              : "bg-gray-800 text-gray-300 border-gray-700"
+          }`}
+        >
           <Voicemail size={11} />
           Voicemail + Auto-SMS
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-gray-800 text-gray-300 border border-gray-700">
+      <span
+        className={`inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
+          isLight
+            ? "bg-slate-100 text-slate-600 border-slate-200"
+            : "bg-gray-800 text-gray-300 border-gray-700"
+        }`}
+      >
         {outcome || status}
       </span>
     );
@@ -328,53 +393,59 @@ export default function CallCenterClient({
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-2xl font-semibold">AI Call Center Floor</h1>
             <span
-              className={`text-[11px] px-2.5 py-0.5 rounded-full font-medium border ${
-                hasLiveRetell
-                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400"
-                  : "bg-amber-500/15 border-amber-500/30 text-amber-400"
+              className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${
+                isVoiceConnected
+                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-600"
+                  : "bg-amber-500/15 border-amber-500/30 text-amber-600"
               }`}
             >
-              {hasByokRetell
-                ? "Live Retell Voice Connected (BYOK)"
-                : hasMasterRetellLine
-                ? "Live Retell Voice Ready (Included & Wallet Minutes)"
-                : "Simulator Mode Ready (Get AI Number or Connect Key)"}
+              {isVoiceConnected ? "Voice Connected" : "Simulator Mode"}
             </span>
           </div>
-          <p className="text-sm text-gray-400 mt-0.5">
-            Autonomous outbound voice ISA — dials lists, drops voicemails + SMS, warm-transfers lenders, and alerts you when complete.
+          <p className={`text-sm mt-0.5 ${mutedText}`}>
+            Autonomous outbound voice ISA — calls on your behalf, drops voicemails + SMS, warm-transfers lenders, and books tours.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <Link
-            href="/leads"
-            className="flex items-center gap-1.5 bg-[#24282B] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3.5 py-2 rounded-lg"
+          <button
+            type="button"
+            onClick={() => setShowCsvModal(true)}
+            className={`flex items-center gap-1.5 border text-xs font-medium px-3.5 py-2 rounded-lg cursor-pointer transition-colors ${
+              isLight
+                ? "bg-white hover:bg-slate-50 border-slate-300 text-slate-700"
+                : "bg-[#1A1D21] hover:bg-gray-800 border-gray-700 text-gray-200"
+            }`}
           >
             <Upload size={14} />
-            <span>Upload CSV / Add Leads</span>
-          </Link>
+            <span>Import CSV Leads</span>
+          </button>
 
           <button
             type="button"
             onClick={() => setIsConfigOpen(true)}
-            className="flex items-center gap-2 bg-[#24282B] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3.5 py-2 rounded-lg cursor-pointer"
+            className={`flex items-center gap-2 border text-xs font-medium px-3.5 py-2 rounded-lg cursor-pointer transition-colors ${
+              isLight
+                ? "bg-white hover:bg-slate-50 border-slate-300 text-slate-700"
+                : "bg-[#1A1D21] hover:bg-gray-800 border-gray-700 text-gray-200"
+            }`}
           >
             <Settings size={15} />
-            <span>Voice &amp; BYOK Settings</span>
+            <span>Voice Settings</span>
           </button>
 
           <button
             type="button"
             disabled={isLaunching || selectedLeadIds.length === 0}
             onClick={() => handleLaunchDialer(false)}
-            className="flex items-center gap-2 bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 rounded-lg cursor-pointer"
+            style={{ backgroundColor: brandColor }}
+            className="flex items-center gap-2 hover:opacity-90 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 rounded-lg cursor-pointer transition"
           >
             <Play size={15} />
             <span>
               {isLaunching
                 ? "Dialing Queue..."
-                : `${hasLiveRetell ? "Dial" : "Simulate Dial"} (${
+                : `${isVoiceConnected ? "Dial" : "Simulate Dial"} (${
                     selectedLeadIds.length
                   } Leads)`}
             </span>
@@ -391,12 +462,14 @@ export default function CallCenterClient({
             includedMinutes={tenantState?.included_voice_minutes ?? 150}
             usedMinutes={tenantState?.used_voice_minutes ?? 0}
             creditsCents={tenantState?.voice_credits_cents ?? 0}
+            themeMode={themeMode}
+            brandColor={brandColor}
             onProvisioned={(newNumber) => {
               setTenantState((prev: any) => ({
                 ...prev,
                 retell_from_number: newNumber,
               }));
-              setRetellConfig((prev) => ({
+              setVoiceConfig((prev) => ({
                 ...prev,
                 retell_from_number: newNumber,
               }));
@@ -406,12 +479,12 @@ export default function CallCenterClient({
       )}
 
       {errorBanner && (
-        <div className="mb-6 bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-4 py-3 rounded-xl flex items-center justify-between">
+        <div className="mb-6 bg-red-500/15 border border-red-500/40 text-red-600 text-xs px-4 py-3 rounded-xl flex items-center justify-between">
           <span>{errorBanner}</span>
           <button
             type="button"
             onClick={() => setErrorBanner("")}
-            className="text-red-200 hover:text-white cursor-pointer"
+            className="hover:opacity-80 cursor-pointer"
           >
             <X size={16} />
           </button>
@@ -420,14 +493,14 @@ export default function CallCenterClient({
 
       {/* Session Complete Real-Time Notification Banner */}
       {sessionDoneBanner && (
-        <div className="mb-6 bg-emerald-600/20 border border-emerald-500/50 rounded-xl p-4 flex items-center justify-between gap-4">
+        <div className="mb-6 bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-4 flex items-center justify-between gap-4">
           <div className="flex items-start gap-3">
-            <CheckCircle2 className="text-emerald-400 shrink-0 mt-0.5" size={20} />
+            <CheckCircle2 className="text-emerald-500 shrink-0 mt-0.5" size={20} />
             <div>
               <div className="text-sm font-semibold">
                 Session Complete: {sessionDoneBanner.name}
               </div>
-              <p className="text-xs text-gray-300 mt-0.5">
+              <p className={`text-xs mt-0.5 ${mutedText}`}>
                 Dialed <strong>{sessionDoneBanner.total_leads}</strong> leads •{" "}
                 <strong>{sessionDoneBanner.connected_count}</strong> live conversations •{" "}
                 <strong>{sessionDoneBanner.voicemail_count}</strong> voicemails + auto-SMS •{" "}
@@ -437,7 +510,7 @@ export default function CallCenterClient({
           </div>
           <button
             onClick={() => setSessionDoneBanner(null)}
-            className="text-gray-300 hover:text-white cursor-pointer"
+            className="opacity-70 hover:opacity-100 cursor-pointer"
           >
             <X size={18} />
           </button>
@@ -446,38 +519,44 @@ export default function CallCenterClient({
 
       {/* Active Session Live Progress Bar */}
       {activeSession && (
-        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-4 mb-6 text-white">
+        <div className={`border rounded-xl p-4 mb-6 ${cardSurface}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
             <div className="flex items-center gap-2">
               <span className="text-sm font-semibold">
                 Latest Session: {activeSession.name}
               </span>
-              <span className="text-[10px] uppercase px-2 py-0.5 rounded bg-[#111315] border border-gray-700 text-gray-300">
+              <span
+                className={`text-[10px] uppercase px-2 py-0.5 rounded border ${subSurface}`}
+              >
                 {activeSession.status} ({activeSession.mode})
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-4 text-xs text-gray-300">
+            <div className={`flex flex-wrap items-center gap-4 text-xs ${mutedText}`}>
               <span>
                 Progress:{" "}
-                <strong>
+                <strong className={isLight ? "text-slate-900" : "text-white"}>
                   {activeSession.completed_calls}/{activeSession.total_leads}
                 </strong>
               </span>
-              <span className="text-emerald-400">
+              <span className="text-emerald-600 font-medium">
                 Connected: <strong>{activeSession.connected_count}</strong>
               </span>
-              <span className="text-gray-400">
+              <span>
                 Voicemail + SMS: <strong>{activeSession.voicemail_count}</strong>
               </span>
-              <span className="text-amber-300">
+              <span className="text-amber-600 font-medium">
                 Hot Handoffs: <strong>{activeSession.hot_handoffs_count}</strong>
               </span>
             </div>
           </div>
-          <div className="w-full h-2 bg-[#111315] rounded-full overflow-hidden">
+          <div
+            className={`w-full h-2 rounded-full overflow-hidden ${
+              isLight ? "bg-slate-100" : "bg-[#111315]"
+            }`}
+          >
             <div
-              className="h-full bg-green-500 transition-all duration-500"
               style={{
+                backgroundColor: brandColor,
                 width: `${
                   activeSession.total_leads > 0
                     ? Math.min(
@@ -491,22 +570,23 @@ export default function CallCenterClient({
                     : 0
                 }%`,
               }}
+              className="h-full transition-all duration-500"
             />
           </div>
         </div>
       )}
 
-      {/* 2-Column Floor: Left = Lead Dial Queue, Right = Live Call Feed & Transcripts */}
+      {/* 2-Column Floor */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        {/* Left: Select Leads to Dial */}
-        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 flex flex-col text-white">
+        {/* Left: Lead Queue */}
+        <div className={`border rounded-xl p-5 flex flex-col ${cardSurface}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
               <h2 className="text-base font-semibold">
                 1. Lead Queue ({selectedLeadIds.length} Selected)
               </h2>
-              <p className="text-xs text-gray-400">
-                Check leads from CSV uploads, ads, or manual entry to dial
+              <p className={`text-xs ${mutedText}`}>
+                Check leads or import a CSV right here to launch an instant blitz
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -515,7 +595,7 @@ export default function CallCenterClient({
                 value={sessionName}
                 onChange={(e) => setSessionName(e.target.value)}
                 placeholder="Session name..."
-                className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1 text-xs text-white outline-none focus:border-green-500"
+                className={`border rounded-lg px-2.5 py-1 text-xs outline-none ${subSurface}`}
               />
               {filteredLeads.length > 0 && (
                 <button
@@ -527,7 +607,8 @@ export default function CallCenterClient({
                         : filteredLeads.map((l) => l.id)
                     )
                   }
-                  className="text-xs text-green-400 hover:underline cursor-pointer"
+                  style={{ color: brandColor }}
+                  className="text-xs font-medium hover:underline cursor-pointer"
                 >
                   {selectedLeadIds.length === filteredLeads.length
                     ? "Clear All"
@@ -539,14 +620,22 @@ export default function CallCenterClient({
 
           <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
             {filteredLeads.length === 0 ? (
-              <div className="text-center text-xs text-gray-400 py-14 border border-dashed border-gray-800 rounded-xl space-y-2">
+              <div
+                className={`text-center text-xs py-14 border border-dashed rounded-xl space-y-2.5 ${
+                  isLight
+                    ? "border-slate-300 text-slate-500"
+                    : "border-gray-800 text-gray-400"
+                }`}
+              >
                 <p>No active leads in your dial queue yet.</p>
-                <Link
-                  href="/leads"
-                  className="inline-block bg-green-600 text-white font-semibold px-3.5 py-1.5 rounded-lg"
+                <button
+                  type="button"
+                  onClick={() => setShowCsvModal(true)}
+                  style={{ backgroundColor: brandColor }}
+                  className="inline-block text-white font-semibold px-3.5 py-1.5 rounded-lg cursor-pointer"
                 >
-                  Upload CSV or Add Leads →
-                </Link>
+                  Import CSV Leads Here →
+                </button>
               </div>
             ) : (
               filteredLeads.map((lead) => {
@@ -555,26 +644,37 @@ export default function CallCenterClient({
                   <div
                     key={lead.id}
                     onClick={() => toggleLead(lead.id)}
+                    style={
+                      checked
+                        ? {
+                            backgroundColor: `${brandColor}14`,
+                            borderColor: `${brandColor}66`,
+                          }
+                        : undefined
+                    }
                     className={`p-3 rounded-lg border flex items-center justify-between gap-3 cursor-pointer transition-colors ${
                       checked
-                        ? "bg-green-600/10 border-green-500/40"
-                        : "bg-[#1A1D1F] border-gray-800 hover:border-gray-700"
+                        ? ""
+                        : isLight
+                        ? "bg-slate-50 border-slate-200 hover:border-slate-300"
+                        : "bg-[#14171A] border-gray-800 hover:border-gray-700"
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       {checked ? (
                         <CheckSquare
                           size={17}
-                          className="text-green-400 shrink-0"
+                          style={{ color: brandColor }}
+                          className="shrink-0"
                         />
                       ) : (
-                        <Square size={17} className="text-gray-500 shrink-0" />
+                        <Square size={17} className="text-gray-400 shrink-0" />
                       )}
                       <div className="min-w-0">
-                        <div className="text-sm font-medium text-white truncate">
+                        <div className="text-sm font-medium truncate">
                           {lead.full_name || lead.name || "Unnamed Lead"}
                         </div>
-                        <div className="text-xs text-gray-400 truncate">
+                        <div className={`text-xs truncate ${mutedText}`}>
                           {lead.phone || "No phone"} • {lead.status}
                           {lead.last_call_summary
                             ? ` • ${lead.last_call_summary}`
@@ -599,44 +699,56 @@ export default function CallCenterClient({
           </div>
         </div>
 
-        {/* Right: Live Per-Lead Call Activity & Outcomes */}
-        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 flex flex-col text-white">
+        {/* Right: Live Call Activity */}
+        <div className={`border rounded-xl p-5 flex flex-col ${cardSurface}`}>
           <div className="mb-4">
             <h2 className="text-base font-semibold">
               2. Live Call Stream &amp; Post-Call Summaries
             </h2>
-            <p className="text-xs text-gray-400">
+            <p className={`text-xs ${mutedText}`}>
               Updates automatically as each call connects, transfers, or finishes
             </p>
           </div>
 
           <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
             {callLogs.length === 0 ? (
-              <div className="text-center text-xs text-gray-400 py-14 border border-dashed border-gray-800 rounded-xl px-4">
+              <div
+                className={`text-center text-xs py-14 border border-dashed rounded-xl px-4 ${
+                  isLight
+                    ? "border-slate-300 text-slate-500"
+                    : "border-gray-800 text-gray-400"
+                }`}
+              >
                 No calls placed yet. Select leads on the left and click{" "}
-                <strong className="text-white">Simulate Dial</strong> (or get an AI number / connect your Retell key) to watch the AI Call Center work live.
+                <strong>{isVoiceConnected ? "Dial" : "Simulate Dial"}</strong> to watch your AI ISA work live.
               </div>
             ) : (
               callLogs.map((log) => (
                 <div
                   key={log.id}
-                  className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-3.5 space-y-2"
+                  className={`border rounded-xl p-3.5 space-y-2 ${subSurface}`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="font-medium text-sm text-white truncate">
+                    <div className="font-medium text-sm truncate">
                       {log.leads?.full_name || "Prospect"}{" "}
-                      <span className="text-xs text-gray-400 font-normal">
+                      <span className={`text-xs font-normal ${mutedText}`}>
                         ({log.phone_dialed})
                       </span>
                     </div>
                     {statusBadge(log.status, log.outcome)}
                   </div>
 
-                  <p className="text-xs text-gray-300 leading-relaxed">
+                  <p
+                    className={`text-xs leading-relaxed ${
+                      isLight ? "text-slate-600" : "text-gray-300"
+                    }`}
+                  >
                     {log.summary || "Waiting for call update..."}
                   </p>
 
-                  <div className="flex items-center justify-between text-[11px] text-gray-400 pt-1">
+                  <div
+                    className={`flex items-center justify-between text-[11px] pt-1 ${mutedText}`}
+                  >
                     <span>
                       Duration: {log.duration_seconds || 0}s •{" "}
                       {new Date(log.created_at).toLocaleTimeString([], {
@@ -650,7 +762,7 @@ export default function CallCenterClient({
                           href={log.recording_url}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-indigo-300 hover:text-indigo-200"
+                          className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-medium"
                         >
                           <Volume2 size={12} />
                           <span>Audio</span>
@@ -660,7 +772,8 @@ export default function CallCenterClient({
                         <button
                           type="button"
                           onClick={() => setActiveTranscriptLog(log)}
-                          className="inline-flex items-center gap-1 text-green-400 hover:text-green-300 cursor-pointer"
+                          style={{ color: brandColor }}
+                          className="inline-flex items-center gap-1 hover:underline font-medium cursor-pointer"
                         >
                           <FileText size={12} />
                           <span>Transcript</span>
@@ -675,152 +788,199 @@ export default function CallCenterClient({
         </div>
       </div>
 
+      {/* In-Page CSV Upload Modal — Auto-selects imported leads for immediate dialing */}
+      {showCsvModal && (
+        <CsvImportModal
+          onClose={() => setShowCsvModal(false)}
+          onImported={(newRows) => {
+            setLeads((prev) => [...newRows, ...prev]);
+            setSelectedLeadIds(newRows.map((r: any) => r.id).filter(Boolean));
+            setShowCsvModal(false);
+          }}
+        />
+      )}
+
       {/* Transcript Modal */}
       {activeTranscriptLog && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-lg p-6 space-y-4 text-white">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className={`border rounded-xl w-full max-w-lg p-6 space-y-4 ${cardSurface}`}>
             <div className="flex justify-between items-center">
               <h3 className="text-base font-semibold">
                 Call Transcript — {activeTranscriptLog.leads?.full_name || "Lead"}
               </h3>
               <button
                 onClick={() => setActiveTranscriptLog(null)}
-                className="text-gray-400 hover:text-white cursor-pointer"
+                className="opacity-60 hover:opacity-100 cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
-            <div className="bg-[#111315] border border-gray-800 rounded-lg p-4 text-xs text-gray-200 whitespace-pre-wrap max-h-80 overflow-y-auto leading-relaxed">
+            <div
+              className={`border rounded-lg p-4 text-xs whitespace-pre-wrap max-h-80 overflow-y-auto leading-relaxed ${subSurface}`}
+            >
               {activeTranscriptLog.transcript}
             </div>
           </div>
         </div>
       )}
 
-      {/* Agent-Funded Retell BYOK Settings Modal */}
+      {/* Clean White-Labeled Voice Settings Modal */}
       {isConfigOpen && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6 text-white">
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className={`border rounded-xl w-full max-w-md p-6 ${cardSurface}`}>
             <div className="flex justify-between items-center mb-4">
-              <h3 className="text-lg font-semibold">
-                Voice ISA &amp; Agent-Funded Retell Keys
-              </h3>
+              <h3 className="text-lg font-semibold">AI Voice ISA Settings</h3>
               <button
                 onClick={() => setIsConfigOpen(false)}
-                className="text-gray-400 hover:text-white cursor-pointer"
+                className="opacity-60 hover:opacity-100 cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
             <form onSubmit={handleSaveConfig} className="space-y-3.5 text-xs">
               <div>
-                <label className="block text-gray-400 mb-1">
+                <label className={`block mb-1 font-medium ${mutedText}`}>
+                  Your Full Name (AI calls on your behalf)
+                </label>
+                <input
+                  type="text"
+                  value={voiceConfig.agent_name}
+                  onChange={(e) =>
+                    setVoiceConfig({ ...voiceConfig, agent_name: e.target.value })
+                  }
+                  placeholder="e.g. Frankie Grillo"
+                  className={`w-full border rounded-lg px-3 py-2 outline-none ${subSurface}`}
+                />
+              </div>
+
+              <div>
+                <label className={`block mb-1 font-medium ${mutedText}`}>
                   Brokerage Name Spoken on Calls
                 </label>
                 <input
                   type="text"
-                  value={retellConfig.brokerage}
+                  value={voiceConfig.brokerage}
                   onChange={(e) =>
-                    setRetellConfig({
-                      ...retellConfig,
-                      brokerage: e.target.value,
-                    })
+                    setVoiceConfig({ ...voiceConfig, brokerage: e.target.value })
                   }
                   placeholder="e.g. RE/MAX Specialists"
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
+                  className={`w-full border rounded-lg px-3 py-2 outline-none ${subSurface}`}
                 />
+                <p className={`text-[11px] mt-1 ${mutedText}`}>
+                  AI says: &ldquo;Calling on behalf of{" "}
+                  <strong>{voiceConfig.agent_name || "Your Name"}</strong> with{" "}
+                  <strong>{voiceConfig.brokerage || "Your Brokerage"}</strong>&rdquo;
+                </p>
               </div>
-              <div>
-                <label className="block text-gray-400 mb-1">
-                  Agent&apos;s Retell API Key (Optional — leave blank to use included plan minutes)
-                </label>
-                <input
-                  type="password"
-                  value={retellConfig.retell_api_key}
-                  onChange={(e) =>
-                    setRetellConfig({
-                      ...retellConfig,
-                      retell_api_key: e.target.value,
-                    })
-                  }
-                  placeholder="key_..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
-                />
-              </div>
-              <div>
-                <label className="block text-gray-400 mb-1">
-                  Retell Agent ID (Optional — defaults to Master ISA Agent)
-                </label>
-                <input
-                  type="text"
-                  value={retellConfig.retell_agent_id}
-                  onChange={(e) =>
-                    setRetellConfig({
-                      ...retellConfig,
-                      retell_agent_id: e.target.value,
-                    })
-                  }
-                  placeholder="agent_..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
-                />
-              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-gray-400 mb-1">
-                    Outbound Caller ID (+1...)
+                  <label className={`block mb-1 font-medium ${mutedText}`}>
+                    Your Live-Transfer Cell
                   </label>
                   <input
                     type="text"
-                    value={retellConfig.retell_from_number}
+                    value={voiceConfig.agent_transfer_phone}
                     onChange={(e) =>
-                      setRetellConfig({
-                        ...retellConfig,
+                      setVoiceConfig({
+                        ...voiceConfig,
+                        agent_transfer_phone: e.target.value,
+                      })
+                    }
+                    placeholder="(904) 555-0100"
+                    className={`w-full border rounded-lg px-3 py-2 outline-none ${subSurface}`}
+                  />
+                </div>
+                <div>
+                  <label className={`block mb-1 font-medium ${mutedText}`}>
+                    AI Caller ID Number
+                  </label>
+                  <input
+                    type="text"
+                    value={voiceConfig.retell_from_number}
+                    onChange={(e) =>
+                      setVoiceConfig({
+                        ...voiceConfig,
                         retell_from_number: e.target.value,
                       })
                     }
                     placeholder="+19045550199"
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-gray-400 mb-1">
-                    Agent Live-Transfer Cell
-                  </label>
-                  <input
-                    type="text"
-                    value={retellConfig.agent_transfer_phone}
-                    onChange={(e) =>
-                      setRetellConfig({
-                        ...retellConfig,
-                        agent_transfer_phone: e.target.value,
-                      })
-                    }
-                    placeholder="+19045550100"
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
+                    className={`w-full border rounded-lg px-3 py-2 outline-none ${subSurface}`}
                   />
                 </div>
               </div>
 
-              <p className="text-[11px] text-gray-400 pt-1">
-                In Retell, set your Agent Webhook URL to:{" "}
-                <code className="text-green-400">
-                  {typeof window !== "undefined" ? window.location.origin : ""}
-                  /api/call-center/webhook
-                </code>
-              </p>
+              {/* Hidden Advanced Override (Keeps vendor names out of sight for normal users) */}
+              <div className="pt-2 border-t border-gray-500/20">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedKeys((prev) => !prev)}
+                  className={`flex items-center justify-between w-full text-[11px] font-medium py-1 cursor-pointer ${mutedText}`}
+                >
+                  <span>Advanced: Custom Voice API Override (Optional)</span>
+                  {showAdvancedKeys ? (
+                    <ChevronUp size={14} />
+                  ) : (
+                    <ChevronDown size={14} />
+                  )}
+                </button>
 
-              <div className="flex justify-end gap-2 pt-2">
+                {showAdvancedKeys && (
+                  <div className="space-y-3 pt-2">
+                    <p className={`text-[11px] ${mutedText}`}>
+                      Leave these blank to use your included OperReach plan minutes and wallet.
+                    </p>
+                    <div>
+                      <label className={`block mb-1 ${mutedText}`}>
+                        Custom Voice API Key
+                      </label>
+                      <input
+                        type="password"
+                        value={voiceConfig.retell_api_key}
+                        onChange={(e) =>
+                          setVoiceConfig({
+                            ...voiceConfig,
+                            retell_api_key: e.target.value,
+                          })
+                        }
+                        placeholder="Leave blank for OperReach Managed Voice"
+                        className={`w-full border rounded-lg px-3 py-2 outline-none ${subSurface}`}
+                      />
+                    </div>
+                    <div>
+                      <label className={`block mb-1 ${mutedText}`}>
+                        Custom Voice Agent ID
+                      </label>
+                      <input
+                        type="text"
+                        value={voiceConfig.retell_agent_id}
+                        onChange={(e) =>
+                          setVoiceConfig({
+                            ...voiceConfig,
+                            retell_agent_id: e.target.value,
+                          })
+                        }
+                        placeholder="Leave blank for OperReach Master Agent"
+                        className={`w-full border rounded-lg px-3 py-2 outline-none ${subSurface}`}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3">
                 <button
                   type="button"
                   onClick={() => setIsConfigOpen(false)}
-                  className="px-3 py-2 text-gray-400 hover:text-white cursor-pointer"
+                  className={`px-3 py-2 cursor-pointer ${mutedText}`}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingConfig}
-                  className="bg-green-600 hover:bg-green-500 text-white font-semibold px-4 py-2 rounded-lg cursor-pointer"
+                  style={{ backgroundColor: brandColor }}
+                  className="text-white font-semibold px-4 py-2 rounded-lg cursor-pointer hover:opacity-90"
                 >
                   {savingConfig ? "Saving..." : "Save Voice Settings"}
                 </button>
