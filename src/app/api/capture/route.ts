@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { runAiConcierge, ConciergeMessage } from "../../../lib/concierge";
+import { formatE164 } from "../../../lib/formatE164";
 
 export async function POST(request: Request) {
   try {
@@ -29,6 +30,16 @@ export async function POST(request: Request) {
     if (!email?.trim() && !phone?.trim()) {
       return NextResponse.json(
         { error: "Please provide either an email address or phone number." },
+        { status: 400 }
+      );
+    }
+
+    const rawPhone = String(phone || "").trim();
+    const formattedPhone = rawPhone ? formatE164(rawPhone) : null;
+
+    if (rawPhone && !formattedPhone) {
+      return NextResponse.json(
+        { error: "Please enter a valid 10-digit phone number." },
         { status: 400 }
       );
     }
@@ -74,12 +85,12 @@ export async function POST(request: Request) {
     }
 
     const { data: tenant } = await supabase
-  .from("tenants")
-  .select(
-    "id, name, twilio_phone_number, ai_opening_script, booking_url, touring_agreement_url, agent_alert_phone, agent_alert_email, round_robin_enabled, last_assigned_user_id"
-  )
-  .eq("id", resolvedTenantId)
-  .single();
+      .from("tenants")
+      .select(
+        "id, name, twilio_phone_number, ai_opening_script, booking_url, touring_agreement_url, agent_alert_phone, agent_alert_email, round_robin_enabled, last_assigned_user_id"
+      )
+      .eq("id", resolvedTenantId)
+      .single();
 
     const workspaceName = tenant?.name || "OperReach Real Estate";
     const targetTenantId = tenant?.id || resolvedTenantId || null;
@@ -140,7 +151,7 @@ export async function POST(request: Request) {
           ...(targetTenantId ? { tenant_id: targetTenantId } : {}),
           full_name: fullName.trim(),
           email: email?.trim() || null,
-          phone: phone?.trim() || null,
+          phone: formattedPhone,
           estimated_value: Number(estimatedValue) || 0,
           status: initialStage,
           tag: sourceType === "Valuation Funnel" ? "Seller / Valuation" : "Property Inquiry",
@@ -163,14 +174,18 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: leadError.message }, { status: 400 });
     }
 
-    const cleanPhone = String(phone || "").trim();
+    const cleanPhone = formattedPhone || "";
     const cleanEmail = String(email || "").trim();
+    const twilioFrom =
+      formatE164(tenant?.twilio_phone_number) || tenant?.twilio_phone_number || "";
+    const agentAlertPhone =
+      formatE164(tenant?.agent_alert_phone) || tenant?.agent_alert_phone || "";
 
     // 1. Instant SMS Speed-to-Lead via Twilio (only if lead opted in)
     if (
       Boolean(tcpaConsent) &&
       cleanPhone &&
-      tenant?.twilio_phone_number &&
+      twilioFrom &&
       process.env.TWILIO_ACCOUNT_SID &&
       process.env.TWILIO_AUTH_TOKEN
     ) {
@@ -184,7 +199,7 @@ export async function POST(request: Request) {
         },
         body: new URLSearchParams({
           To: cleanPhone,
-          From: tenant.twilio_phone_number,
+          From: twilioFrom,
           Body: finalReply,
         }),
       }).catch((err) => console.error("Twilio outbound welcome failed:", err));
@@ -220,8 +235,8 @@ export async function POST(request: Request) {
       const alertText = `🔥 HOT LEAD (${concierge.score}/100): ${fullName.trim()} | ${cleanPhone || cleanEmail} | ${propertyAddress || "Area TBD"} | ${inquiryNotes.slice(0, 120)}`;
 
       if (
-        tenant?.agent_alert_phone &&
-        tenant?.twilio_phone_number &&
+        agentAlertPhone &&
+        twilioFrom &&
         process.env.TWILIO_ACCOUNT_SID &&
         process.env.TWILIO_AUTH_TOKEN
       ) {
@@ -234,8 +249,8 @@ export async function POST(request: Request) {
             "Content-Type": "application/x-www-form-urlencoded",
           },
           body: new URLSearchParams({
-            To: tenant.agent_alert_phone,
-            From: tenant.twilio_phone_number,
+            To: agentAlertPhone,
+            From: twilioFrom,
             Body: alertText,
           }),
         }).catch((err) => console.error("Agent HOT SMS alert failed:", err));

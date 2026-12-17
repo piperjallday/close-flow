@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { formatE164 } from "@/lib/formatE164";
 
 export async function POST(request: Request) {
   try {
@@ -75,7 +76,8 @@ export async function POST(request: Request) {
       const custom = analysis.custom_analysis_data || {};
       const inVoicemail =
         Boolean(analysis.in_voicemail) || custom.status === "voicemail";
-      const durationSec = Math.round(Number(call.duration_ms || 0) / 1000);
+      const durationMs = Number(call.duration_ms || 0);
+      const durationSec = Math.round(durationMs / 1000);
       const transcript = String(call.transcript || "").trim();
       const summary =
         analysis.call_summary ||
@@ -84,6 +86,7 @@ export async function POST(request: Request) {
           : "AI qualification call completed.");
 
       const outcome =
+        custom.call_outcome ||
         custom.outcome ||
         (inVoicemail
           ? "Voicemail + SMS"
@@ -117,6 +120,35 @@ export async function POST(request: Request) {
             updated_at: new Date().toISOString(),
           })
           .eq("id", callLogId);
+      }
+
+      // Real-Time Voice Billing (Master Retell account only — skips BYOK & simulated calls)
+      if (
+        !payload.simulated &&
+        tenant &&
+        !tenant.retell_api_key &&
+        durationMs > 0
+      ) {
+        const billedMinutes = Math.max(1, Math.ceil(durationMs / 60000));
+        const remainingIncluded = Math.max(
+          0,
+          (tenant.included_voice_minutes || 0) - (tenant.used_voice_minutes || 0)
+        );
+        const minutesFromIncluded = Math.min(billedMinutes, remainingIncluded);
+        const overageMinutes = billedMinutes - minutesFromIncluded;
+        const overageCostCents = overageMinutes * 30; // $0.30/min overage rate
+
+        await supabase
+          .from("tenants")
+          .update({
+            used_voice_minutes:
+              (tenant.used_voice_minutes || 0) + minutesFromIncluded,
+            voice_credits_cents: Math.max(
+              0,
+              (tenant.voice_credits_cents || 0) - overageCostCents
+            ),
+          })
+          .eq("id", tenant.id);
       }
 
       // Update Lead Profile, Score, Stage & Conversation History
@@ -194,7 +226,10 @@ export async function POST(request: Request) {
 
         // A) Voicemail Auto-SMS Fallback (if live Twilio configured & opted-in)
         const fromPhone =
-          tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
+          formatE164(
+            tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
+          ) || "";
+        const toLeadPhone = formatE164(lead.phone) || "";
         const brokerageName =
           tenant?.brokerage || tenant?.name || "our real estate team";
         const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
@@ -202,7 +237,7 @@ export async function POST(request: Request) {
         if (
           inVoicemail &&
           !payload.simulated &&
-          lead.phone &&
+          toLeadPhone &&
           fromPhone &&
           process.env.TWILIO_ACCOUNT_SID &&
           process.env.TWILIO_AUTH_TOKEN
@@ -222,7 +257,7 @@ export async function POST(request: Request) {
                 "Content-Type": "application/x-www-form-urlencoded",
               },
               body: new URLSearchParams({
-                To: String(lead.phone).trim(),
+                To: toLeadPhone,
                 From: fromPhone,
                 Body: followUpSms,
               }),

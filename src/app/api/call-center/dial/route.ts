@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { formatE164 } from "@/lib/formatE164";
 
 export async function POST(request: Request) {
   try {
@@ -44,18 +45,37 @@ export async function POST(request: Request) {
     const retellKey = tenant?.retell_api_key || process.env.RETELL_API_KEY || "";
     const retellAgentId =
       tenant?.retell_agent_id || process.env.RETELL_AGENT_ID || "";
-    const fromNumber =
+    const rawFromNumber =
       tenant?.retell_from_number ||
       tenant?.twilio_phone_number ||
       process.env.TWILIO_PHONE_NUMBER ||
       "";
+    const fromNumber = formatE164(rawFromNumber) || "";
     const brokerageName =
       tenant?.brokerage || tenant?.name || "our real estate team";
     const partnerLender = lenders?.[0] || null;
+    const formattedLenderPhone = formatE164(partnerLender?.phone) || "";
+    const formattedAgentTransferPhone =
+      formatE164(tenant?.agent_transfer_phone) || "";
 
     const useSimulation = simulate || !retellKey || !retellAgentId || !fromNumber;
     const origin = new URL(request.url).origin;
+const isUsingByok = Boolean(tenant?.retell_api_key);
+    const remainingIncluded =
+      (tenant?.included_voice_minutes || 0) - (tenant?.used_voice_minutes || 0);
+    const creditsCents = tenant?.voice_credits_cents || 0;
 
+    if (!useSimulation && !isUsingByok && remainingIncluded <= 0 && creditsCents < 30) {
+      return NextResponse.json(
+        {
+          error:
+            "Out of AI Voice minutes. Please top up your prepaid wallet to continue dialing.",
+          code: "INSUFFICIENT_VOICE_CREDITS",
+        },
+        { status: 402 }
+      );
+    }
+    
     // 1. Create the Call Session header
     const { data: session, error: sessionErr } = await supabase
       .from("call_sessions")
@@ -84,7 +104,8 @@ export async function POST(request: Request) {
     // 2. Queue & dial each lead
     for (let i = 0; i < leads.length; i++) {
       const lead = leads[i];
-      const cleanPhone = String(lead.phone || "").trim();
+      const rawPhone = String(lead.phone || "").trim();
+      const formattedPhone = formatE164(rawPhone);
       const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
 
       const { data: callLog } = await supabase
@@ -94,12 +115,14 @@ export async function POST(request: Request) {
             session_id: session.id,
             tenant_id: tenantId,
             lead_id: lead.id,
-            phone_dialed: cleanPhone || "No phone",
-            status: cleanPhone || useSimulation ? "ringing" : "failed",
+            phone_dialed: formattedPhone || rawPhone || "No phone",
+            status: formattedPhone || useSimulation ? "ringing" : "failed",
             summary:
-              cleanPhone || useSimulation
+              formattedPhone || useSimulation
                 ? `Dialing ${lead.full_name || "lead"}...`
-                : "Skipped — missing phone number on lead.",
+                : rawPhone
+                  ? `Skipped — invalid phone format (${rawPhone}).`
+                  : "Skipped — missing phone number on lead.",
           },
         ])
         .select()
@@ -110,13 +133,18 @@ export async function POST(request: Request) {
       await supabase
         .from("leads")
         .update({
-          last_call_status: cleanPhone || useSimulation ? "Ringing..." : "Failed (No Phone)",
+          last_call_status:
+            formattedPhone || useSimulation
+              ? "Ringing..."
+              : rawPhone
+                ? "Failed (Invalid Phone)"
+                : "Failed (No Phone)",
           last_called_at: new Date().toISOString(),
         })
         .eq("id", lead.id);
 
       // A) LIVE RETELL OUTBOUND CALL (Agent-funded BYOK)
-      if (!useSimulation && cleanPhone && callLog) {
+      if (!useSimulation && formattedPhone && callLog) {
         const retellRes = await fetch(
           "https://api.retellai.com/v2/create-phone-call",
           {
@@ -127,7 +155,7 @@ export async function POST(request: Request) {
             },
             body: JSON.stringify({
               from_number: fromNumber,
-              to_number: cleanPhone,
+              to_number: formattedPhone,
               override_agent_id: retellAgentId,
               metadata: {
                 tenantId,
@@ -146,8 +174,8 @@ export async function POST(request: Request) {
                   lead.qualification_data?.budget ||
                   (lead.estimated_value ? `$${lead.estimated_value}` : ""),
                 partner_lender_name: partnerLender?.full_name || "",
-                partner_lender_phone: partnerLender?.phone || "",
-                agent_transfer_phone: tenant?.agent_transfer_phone || "",
+                partner_lender_phone: formattedLenderPhone,
+                agent_transfer_phone: formattedAgentTransferPhone,
               },
             }),
           }
@@ -167,7 +195,8 @@ export async function POST(request: Request) {
             .from("call_logs")
             .update({
               status: "failed",
-              summary: "Retell dial failed — verify phone E.164 format (+1...) & Retell settings.",
+              summary:
+                "Retell dial failed — verify phone E.164 format (+1...) & Retell settings.",
             })
             .eq("id", callLog.id);
         }
@@ -212,7 +241,6 @@ export async function POST(request: Request) {
         ];
         const picked = outcomes[i % outcomes.length];
 
-        // Trigger simulated "in_progress" then "call_analyzed" via webhook
         await supabase
           .from("call_logs")
           .update({
