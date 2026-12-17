@@ -28,6 +28,7 @@ export async function POST(request: Request) {
       .update({
         name: updates.name,
         brokerage: updates.name,
+        agent_name: updates.agent_name?.trim() || null,
         brokerage_logo_url: updates.brokerage_logo_url ?? null,
         theme_mode: updates.theme_mode || "dark",
         brand_color: updates.brand_color || "#22c55e",

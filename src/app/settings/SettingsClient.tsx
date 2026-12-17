@@ -103,8 +103,9 @@ export default function SettingsClient({
   currentUserRole,
   tenantId,
   initialWorkspaceName,
+  initialAgentName = "",
   initialBrokerageLogoUrl = "",
-  initialClearCloseAI,
+  initialOperDealBundle = false,
   initialPlanTier,
   initialSubscriptionStatus,
   initialTrialEndsAt,
@@ -132,8 +133,9 @@ export default function SettingsClient({
   currentUserRole: string;
   tenantId: string;
   initialWorkspaceName: string;
+  initialAgentName?: string;
   initialBrokerageLogoUrl?: string;
-  initialClearCloseAI: boolean;
+  initialOperDealBundle?: boolean;
   initialPlanTier: string;
   initialSubscriptionStatus: string;
   initialTrialEndsAt: string | null;
@@ -176,7 +178,8 @@ export default function SettingsClient({
       )
     : 0;
 
-  // Workspace Name, Brokerage Logo, Theme, Social Links & AI Script State
+  // Agent Name, Workspace Name, Brokerage Logo, Theme, Social Links & AI Script State
+  const [agentName, setAgentName] = useState(initialAgentName);
   const [workspaceName, setWorkspaceName] = useState(initialWorkspaceName);
   const [brokerageLogoUrl, setBrokerageLogoUrl] = useState(
     initialBrokerageLogoUrl
@@ -211,10 +214,12 @@ export default function SettingsClient({
   const [workspaceSavedMsg, setWorkspaceSavedMsg] = useState("");
   const [workspaceErrorMsg, setWorkspaceErrorMsg] = useState("");
 
-  // Billing & Multi-App Bundle State
+  // Billing & OperDeal Multi-App Bundle State
   const [planTier, setPlanTier] = useState(initialPlanTier);
   const [subStatus, setSubStatus] = useState(initialSubscriptionStatus);
-  const [hasClearCloseAI, setHasClearCloseAI] = useState(initialClearCloseAI);
+  const [hasOperDealBundle, setHasOperDealBundle] = useState(
+    initialOperDealBundle
+  );
   const [billingLoading, setBillingLoading] = useState<string | null>(null);
   const [billingNotice, setBillingNotice] = useState("");
 
@@ -258,20 +263,20 @@ export default function SettingsClient({
   const broadcastLiveTheme = (
     nextMode: string,
     nextColor: string,
-    nextName?: string
+    nextName?: string,
+    nextAgentName?: string
   ) => {
     if (typeof window === "undefined") return;
     localStorage.setItem("operreach_theme_mode", nextMode);
     localStorage.setItem("operreach_brand_color", nextColor);
-    window.dispatchEvent(
-      new CustomEvent("closeflow:theme-updated", {
-        detail: {
-          themeMode: nextMode,
-          brandColor: nextColor,
-          workspaceName: nextName ?? workspaceName,
-        },
-      })
-    );
+    const detail = {
+      themeMode: nextMode,
+      brandColor: nextColor,
+      workspaceName: nextName ?? workspaceName,
+      agentName: nextAgentName ?? agentName,
+    };
+    window.dispatchEvent(new CustomEvent("operreach:theme-updated", { detail }));
+    window.dispatchEvent(new CustomEvent("closeflow:theme-updated", { detail }));
   };
 
   const handleThemeModeChange = (nextMode: "dark" | "light") => {
@@ -333,6 +338,7 @@ export default function SettingsClient({
           tenantId,
           updates: {
             name: workspaceName.trim(),
+            agent_name: agentName.trim() || null,
             brokerage_logo_url: brokerageLogoUrl.trim() || null,
             theme_mode: themeMode,
             brand_color: brandColor,
@@ -358,8 +364,15 @@ export default function SettingsClient({
           data.error || "Could not save workspace settings."
         );
       } else {
-        broadcastLiveTheme(themeMode, brandColor, workspaceName.trim());
-        setWorkspaceSavedMsg("Workspace settings, logo & social profiles saved!");
+        broadcastLiveTheme(
+          themeMode,
+          brandColor,
+          workspaceName.trim(),
+          agentName.trim()
+        );
+        setWorkspaceSavedMsg(
+          "OperReach workspace settings, agent name & social profiles saved!"
+        );
         router.refresh();
         setTimeout(() => setWorkspaceSavedMsg(""), 4000);
       }
@@ -371,15 +384,17 @@ export default function SettingsClient({
   };
 
   const handleSelectPlan = async (
-    targetPlan: "agent" | "team" | "brokerage" | "clearclose_ai"
+    targetPlan: "agent" | "team" | "brokerage" | "operdeal_bundle"
   ) => {
     if (!isAdmin) return;
     setBillingLoading(targetPlan);
     setBillingNotice("");
 
     try {
+      const billingKey =
+        targetPlan === "operdeal_bundle" ? "clearclose_ai" : targetPlan;
       const data = await startSubscriptionCheckout({
-        plan: targetPlan as any,
+        plan: billingKey as any,
         tenantId,
       });
 
@@ -395,9 +410,9 @@ export default function SettingsClient({
         return;
       }
 
-      if (targetPlan === "clearclose_ai") {
-        const nextVal = !hasClearCloseAI;
-        setHasClearCloseAI(nextVal);
+      if (targetPlan === "operdeal_bundle") {
+        const nextVal = !hasOperDealBundle;
+        setHasOperDealBundle(nextVal);
         await supabase
           .from("tenants")
           .update({ has_clearclose_ai: nextVal })
@@ -421,7 +436,7 @@ export default function SettingsClient({
     }
   };
 
-  // Partner Lender Handlers (with E.164 formatting + default 0 referrals)
+  // Partner Lender Handlers
   const handleAddLender = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newLender.full_name.trim() || !newLender.phone.trim()) return;
@@ -551,6 +566,8 @@ export default function SettingsClient({
     await supabase.from("users").update({ role: nextRole }).eq("id", memberId);
   };
 
+  const fallbackEmailName = userEmail ? userEmail.split("@")[0] : "Agent";
+
   return (
     <AppShell userEmail={userEmail} searchPlaceholder="Settings...">
       <div className="max-w-5xl space-y-6 pb-12">
@@ -568,10 +585,10 @@ export default function SettingsClient({
         />
         <div>
           <h1 className="text-2xl font-semibold">
-            Workspace, Brokerage Compliance &amp; Billing Settings
+            OperReach Workspace, Brokerage Compliance &amp; Billing
           </h1>
           <p className={`text-sm ${isLight ? "text-slate-500" : "text-gray-400"}`}>
-            Manage your OperReach subscription, brokerage marketing logo, white-label theme, social auto-posting, and partner lenders
+            Manage your OperReach subscription, OperDeal bundle discount, agent identity, brokerage marketing logo, white-label theme, and partner lenders
           </p>
         </div>
 
@@ -581,7 +598,8 @@ export default function SettingsClient({
             <div className="flex items-center gap-2.5 text-emerald-600 dark:text-emerald-300">
               <ShieldCheck size={18} className="text-emerald-500 shrink-0" />
               <span>
-                <strong>Unlimited Enterprise Workspace Active:</strong> Your founder account and all invited teammates have unrestricted access with no trial limits.
+                <strong>Unlimited OperReach Enterprise Workspace Active:</strong>{" "}
+                Your founder account and all invited teammates have unrestricted access with no trial limits.
               </span>
             </div>
             <span className="bg-emerald-500/20 text-emerald-500 px-3 py-1 rounded-full font-semibold shrink-0">
@@ -613,8 +631,8 @@ export default function SettingsClient({
               <div className="flex items-center gap-2.5 text-emerald-600">
                 <Clock size={16} className="shrink-0" />
                 <span>
-                  <strong>14-Day Free Trial Active:</strong> {daysRemaining}{" "}
-                  {daysRemaining === 1 ? "day" : "days"} remaining.
+                  <strong>14-Day OperReach Free Trial Active:</strong>{" "}
+                  {daysRemaining} {daysRemaining === 1 ? "day" : "days"} remaining.
                 </span>
               </div>
               <span className="bg-emerald-500/20 text-emerald-500 px-2.5 py-1 rounded-full font-medium shrink-0">
@@ -630,11 +648,14 @@ export default function SettingsClient({
               <CreditCard size={18} style={{ color: brandColor }} />
               <div>
                 <h2 className="text-base font-medium">
-                  Plans Built to Scale With Your Deal Volume
+                  OperReach Plans Built to Scale With Your Deal Volume
                 </h2>
                 <p className="text-xs text-gray-400">
                   Current Tier:{" "}
-                  <span style={{ color: brandColor }} className="font-semibold uppercase">
+                  <span
+                    style={{ color: brandColor }}
+                    className="font-semibold uppercase"
+                  >
                     {isUnlimited ? "UNLIMITED ENTERPRISE" : planTier}
                   </span>{" "}
                   - Status:{" "}
@@ -644,9 +665,9 @@ export default function SettingsClient({
                 </p>
               </div>
             </div>
-            {hasClearCloseAI && (
+            {hasOperDealBundle && (
               <span className="bg-purple-500/20 border border-purple-500/40 text-purple-400 text-xs px-3 py-1 rounded-full font-medium">
-                ✓ 20% OperDeal Bundle Discount Active
+                ✓ 20% OperReach + OperDeal Bundle Active
               </span>
             )}
           </div>
@@ -662,7 +683,9 @@ export default function SettingsClient({
               const isCurrent =
                 !isUnlimited && planTier === plan.id && subStatus === "active";
               const isPopular = plan.id === "team";
-              const displayPrice = hasClearCloseAI ? plan.bundlePrice : plan.price;
+              const displayPrice = hasOperDealBundle
+                ? plan.bundlePrice
+                : plan.price;
 
               return (
                 <div
@@ -684,14 +707,14 @@ export default function SettingsClient({
                     <div className="flex items-baseline gap-2 mb-1">
                       <span className="text-3xl font-bold">{displayPrice}</span>
                       <span className="text-xs text-gray-400">{plan.period}</span>
-                      {hasClearCloseAI && (
+                      {hasOperDealBundle && (
                         <span className="text-xs text-gray-400 line-through">
                           {plan.price}
                         </span>
                       )}
                     </div>
                     <p className="text-[11px] text-emerald-500 font-medium mb-3">
-                      Or {plan.bundlePrice}/mo bundled (20% Savings)
+                      Or {plan.bundlePrice}/mo with OperDeal (20% Bundle Savings)
                     </p>
 
                     <p className="text-xs text-gray-400 mb-4 leading-relaxed">
@@ -744,7 +767,48 @@ export default function SettingsClient({
           </div>
         </div>
 
-        {/* MAIN WORKSPACE FORM: Brokerage Name, Florida Brokerage Logo, Theme, Social Links & Scripts */}
+        {/* OperDeal Companion App & 20% OperReach Bundle Discount Card */}
+        <div
+          className={`border border-purple-500/30 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${cardSurface}`}
+        >
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <Sparkles size={18} className="text-purple-400" />
+              <h2 className="text-base font-medium">
+                OperDeal Transaction Suite — Save 20% When Bundled With OperReach
+              </h2>
+              <span
+                className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
+                  hasOperDealBundle
+                    ? "bg-purple-500/20 text-purple-400 border border-purple-500/40"
+                    : "bg-gray-500/20 text-gray-400"
+                }`}
+              >
+                {hasOperDealBundle ? "20% Bundle Active" : "20% Bundle Savings"}
+              </span>
+            </div>
+            <p className="text-xs text-gray-400 max-w-xl">
+              Run both OperReach CRM &amp; Voice ISA alongside OperDeal Offer &amp; Transaction Management to unlock 20% off OperReach plus 1-click Active Offer handoffs.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={!isAdmin || billingLoading === "operdeal_bundle"}
+            onClick={() => handleSelectPlan("operdeal_bundle")}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${
+              hasOperDealBundle
+                ? "bg-purple-600 hover:bg-purple-500 text-white"
+                : `border hover:opacity-90 ${inputSurface}`
+            }`}
+          >
+            {hasOperDealBundle
+              ? "OperDeal Linked (20% Off)"
+              : "Link / Add OperDeal Bundle"}
+          </button>
+        </div>
+
+        {/* MAIN WORKSPACE FORM */}
         <form
           onSubmit={handleSaveWorkspace}
           className={`border rounded-xl p-6 space-y-6 ${cardSurface}`}
@@ -754,10 +818,10 @@ export default function SettingsClient({
               <Building2 size={18} style={{ color: brandColor }} />
               <div>
                 <h2 className="text-base font-medium">
-                  Workspace Profile, Brokerage Marketing Logo &amp; Social Links
+                  OperReach Workspace Profile, Agent Identity &amp; Brokerage Logo
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Configure your brokerage name, mandatory marketing logo, Dark/Light mode, brand colors, and social auto-posting
+                  Configure your agent name, brokerage name, mandatory marketing logo, Dark/Light mode, brand colors, and social auto-posting
                 </p>
               </div>
             </div>
@@ -767,6 +831,23 @@ export default function SettingsClient({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div>
+              <label className="block text-xs text-gray-400 mb-1.5">
+                Agent Full Name (Shown on Dashboard &amp; Spoken on Calls)
+              </label>
+              <input
+                type="text"
+                disabled={!isAdmin}
+                value={agentName}
+                onChange={(e) => setAgentName(e.target.value)}
+                placeholder="e.g. Frankie Grillo"
+                className={`w-full border rounded-lg px-3.5 py-2 text-sm outline-none disabled:opacity-60 ${inputSurface}`}
+              />
+              <p className="text-[11px] text-gray-400 mt-1">
+                Leave blank to default to your email name ({fallbackEmailName}).
+              </p>
+            </div>
+
             <div>
               <label className="block text-xs text-gray-400 mb-1.5">
                 Brokerage / Team Name (Required on Marketing &amp; Calls)
@@ -779,57 +860,62 @@ export default function SettingsClient({
                 placeholder="e.g. RE/MAX Specialists"
                 className={`w-full border rounded-lg px-3.5 py-2 text-sm outline-none disabled:opacity-60 ${inputSurface}`}
               />
-            </div>
-
-            {/* Brokerage Logo Uploader for Florida Advertising Compliance */}
-            <div>
-              <label className="block text-xs text-gray-400 mb-1.5">
-                Brokerage Logo (Auto-stamped on Social Posts &amp; AI Videos)
-              </label>
-              <div className="flex items-center gap-3">
-                <div
-                  className={`h-11 w-16 rounded-lg border flex items-center justify-center overflow-hidden shrink-0 ${subSurface}`}
-                >
-                  {brokerageLogoUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={brokerageLogoUrl}
-                      alt="Brokerage Logo"
-                      className="max-h-9 max-w-14 object-contain"
-                    />
-                  ) : (
-                    <ImageIcon size={18} className="text-gray-400" />
-                  )}
-                </div>
-
-                <label
-                  style={{ backgroundColor: brandColor }}
-                  className="inline-flex items-center gap-1.5 text-white text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer hover:opacity-90 shrink-0"
-                >
-                  <Upload size={13} />
-                  <span>{uploadingLogo ? "Uploading..." : "Upload Logo"}</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                    onChange={handleLogoFileUpload}
-                    disabled={!isAdmin || uploadingLogo}
-                    className="hidden"
-                  />
-                </label>
-
-                <input
-                  type="url"
-                  disabled={!isAdmin}
-                  value={brokerageLogoUrl}
-                  onChange={(e) => setBrokerageLogoUrl(e.target.value)}
-                  placeholder="Or paste logo URL..."
-                  className={`flex-1 min-w-0 border rounded-lg px-2.5 py-2 text-xs outline-none ${inputSurface}`}
-                />
-              </div>
               <p className="text-[11px] text-gray-400 mt-1">
-                Transparent PNG/SVG recommended for Florida FREC brokerage advertising compliance.
+                AI says: &ldquo;Calling on behalf of{" "}
+                <strong>{agentName.trim() || fallbackEmailName}</strong> with{" "}
+                <strong>{workspaceName.trim() || "Your Brokerage"}</strong>&rdquo;
               </p>
             </div>
+          </div>
+
+          {/* Brokerage Logo Uploader for Florida Advertising Compliance */}
+          <div>
+            <label className="block text-xs text-gray-400 mb-1.5">
+              Brokerage Logo (Auto-stamped on Social Posts &amp; AI Videos)
+            </label>
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
+              <div
+                className={`h-11 w-16 rounded-lg border flex items-center justify-center overflow-hidden shrink-0 ${subSurface}`}
+              >
+                {brokerageLogoUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={brokerageLogoUrl}
+                    alt="Brokerage Logo"
+                    className="max-h-9 max-w-14 object-contain"
+                  />
+                ) : (
+                  <ImageIcon size={18} className="text-gray-400" />
+                )}
+              </div>
+
+              <label
+                style={{ backgroundColor: brandColor }}
+                className="inline-flex items-center gap-1.5 text-white text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer hover:opacity-90 shrink-0"
+              >
+                <Upload size={13} />
+                <span>{uploadingLogo ? "Uploading..." : "Upload Logo"}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  onChange={handleLogoFileUpload}
+                  disabled={!isAdmin || uploadingLogo}
+                  className="hidden"
+                />
+              </label>
+
+              <input
+                type="url"
+                disabled={!isAdmin}
+                value={brokerageLogoUrl}
+                onChange={(e) => setBrokerageLogoUrl(e.target.value)}
+                placeholder="Or paste logo URL..."
+                className={`flex-1 min-w-0 border rounded-lg px-2.5 py-2 text-xs outline-none ${inputSurface}`}
+              />
+            </div>
+            <p className="text-[11px] text-gray-400 mt-1">
+              Transparent PNG/SVG recommended for Florida FREC brokerage advertising compliance.
+            </p>
           </div>
 
           {/* White-Label Theme Mode & Brand Accent Color Picker */}
@@ -847,7 +933,6 @@ export default function SettingsClient({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Dark / Light Mode Toggle */}
               <div>
                 <label className="block text-xs text-gray-400 mb-2">
                   Workspace Theme Mode
@@ -882,7 +967,6 @@ export default function SettingsClient({
                 </div>
               </div>
 
-              {/* Brand Accent Color Swatches */}
               <div>
                 <label className="block text-xs text-gray-400 mb-2">
                   Brand Accent Color
@@ -990,11 +1074,11 @@ export default function SettingsClient({
             </div>
           </div>
 
-          {/* Social Auto-Post API Connections (Including TikTok Content Posting API) */}
+          {/* Social Auto-Post API Connections */}
           <div className={`border rounded-xl p-4 space-y-4 ${subSurface}`}>
             <div className="flex items-center gap-2 text-xs font-semibold">
               <Share2 size={15} style={{ color: brandColor }} />
-              <span>Social &amp; TikTok Auto-Post Integrations</span>
+              <span>OperReach Social &amp; TikTok Auto-Post Integrations</span>
             </div>
             <p className="text-[11px] text-gray-400">
               Connect direct publishing tokens for TikTok Video Auto-Posting, Instagram Reels, Facebook, LinkedIn, and Make/Zapier webhooks.
@@ -1072,7 +1156,7 @@ export default function SettingsClient({
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs text-gray-400 flex items-center gap-1.5">
                 <MessageSquareText size={14} className="text-purple-400" />
-                <span>Custom AI SMS Concierge Opening Greeting</span>
+                <span>Custom OperReach AI SMS Opening Greeting</span>
               </label>
               <span className="text-[11px] text-gray-400">
                 Placeholders: <code>{"{{first_name}}"}</code>,{" "}
@@ -1250,7 +1334,7 @@ export default function SettingsClient({
                   Team Members &amp; Automated Invites
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Invited teammates receive an email link and join this workspace automatically
+                  Invited teammates receive an email link and join this OperReach workspace automatically
                 </p>
               </div>
             </div>
@@ -1332,7 +1416,7 @@ export default function SettingsClient({
                         )}
                       </div>
                       <div className="text-xs text-gray-400">
-                        Active Workspace Member
+                        Active OperReach Member
                       </div>
                     </div>
                   </div>

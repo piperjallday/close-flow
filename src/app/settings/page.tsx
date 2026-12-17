@@ -77,8 +77,9 @@ export default async function SettingsPage() {
       currentUserRole={currentUserRole}
       tenantId={tenantId}
       initialWorkspaceName={tenant?.name || "OperReach Workspace"}
+      initialAgentName={tenant?.agent_name || ""}
       initialBrokerageLogoUrl={tenant?.brokerage_logo_url || ""}
-      initialClearCloseAI={Boolean(tenant?.has_clearclose_ai)}
+      initialOperDealBundle={Boolean(tenant?.has_clearclose_ai)}
       initialPlanTier={tenant?.plan_tier || "agent"}
       initialSubscriptionStatus={tenant?.subscription_status || "trialing"}
       initialTrialEndsAt={tenant?.trial_ends_at || null}

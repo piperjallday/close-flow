@@ -70,8 +70,39 @@ const LISTING_STATUSES = ["For Sale", "Under Contract", "Sold"];
 const normalizeLeadStage = (lead: any) =>
   lead?.status === "Fav Offers" ? { ...lead, status: "Active Offers" } : lead;
 
+export type LeadRole = "Buyer" | "Seller" | "Investor";
+
+export function resolveLeadRole(lead: any): LeadRole {
+  const combined = [
+    lead?.lead_type,
+    lead?.intent_type,
+    lead?.qualification_data?.lead_type,
+    lead?.qualification_data?.goal,
+    lead?.tag,
+    lead?.source,
+    lead?.notes,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  if (combined.includes("invest") || combined.includes("flip") || combined.includes("rental")) {
+    return "Investor";
+  }
+  if (
+    combined.includes("seller") ||
+    combined.includes("selling") ||
+    combined.includes("valuation") ||
+    combined.includes("list my")
+  ) {
+    return "Seller";
+  }
+  return "Buyer";
+}
+
 interface DashboardProps {
   userEmail: string;
+  agentName?: string;
   userRole?: string;
   tenantId: string;
   themeMode?: string;
@@ -85,6 +116,7 @@ interface DashboardProps {
 
 export default function DashboardClient({
   userEmail,
+  agentName: initialAgentName = "",
   tenantId,
   leads: initialLeads,
   listings: initialListings,
@@ -93,6 +125,7 @@ export default function DashboardClient({
 }: DashboardProps) {
   const supabase = useMemo(() => createClient(), []);
   const [today, setToday] = useState("");
+  const [agentName, setAgentName] = useState<string>(initialAgentName);
   const [leads, setLeads] = useState<any[]>(
     (initialLeads || []).map(normalizeLeadStage)
   );
@@ -133,7 +166,7 @@ export default function DashboardClient({
   const [dragOverStage, setDragOverStage] = useState<string | null>(null);
   const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
 
-  // Load saved monthly quota target
+  // Load saved monthly quota + tenant agent_name (falls back to email prefix if blank)
   useEffect(() => {
     if (!tenantId) return;
     const savedQuota = localStorage.getItem(`operreach_quota_${tenantId}`);
@@ -141,7 +174,37 @@ export default function DashboardClient({
       setMonthlyQuota(Number(savedQuota));
       setQuotaInput(savedQuota);
     }
-  }, [tenantId]);
+
+    supabase
+      .from("tenants")
+      .select("agent_name")
+      .eq("id", tenantId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data && typeof data.agent_name === "string") {
+          setAgentName(data.agent_name);
+        }
+      });
+
+    const handleSettingsBroadcast = (e: Event) => {
+      const custom = e as CustomEvent;
+      if (typeof custom.detail?.agentName === "string") {
+        setAgentName(custom.detail.agentName);
+      }
+    };
+    window.addEventListener("operreach:theme-updated", handleSettingsBroadcast);
+    window.addEventListener("closeflow:theme-updated", handleSettingsBroadcast);
+    return () => {
+      window.removeEventListener(
+        "operreach:theme-updated",
+        handleSettingsBroadcast
+      );
+      window.removeEventListener(
+        "closeflow:theme-updated",
+        handleSettingsBroadcast
+      );
+    };
+  }, [tenantId, supabase]);
 
   const handleSaveQuota = (e: React.FormEvent) => {
     e.preventDefault();
@@ -154,7 +217,7 @@ export default function DashboardClient({
     setIsEditingQuota(false);
   };
 
-  // Real-time Team Sync across Leads, Listings, and Workflows
+  // Real-time Team Sync across Leads, Listings, Workflows & Tenant Agent Name
   useEffect(() => {
     if (!tenantId) return;
 
@@ -168,6 +231,21 @@ export default function DashboardClient({
 
     const channel = supabase
       .channel(channelName)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "tenants",
+          filter: `id=eq.${tenantId}`,
+        },
+        (payload) => {
+          const nextAgent = (payload.new as any)?.agent_name;
+          if (typeof nextAgent === "string" || nextAgent === null) {
+            setAgentName(nextAgent || "");
+          }
+        }
+      )
       .on(
         "postgres_changes",
         {
@@ -263,17 +341,26 @@ export default function DashboardClient({
     };
   }, [tenantId, supabase]);
 
-  // Add Lead Modal State
+  // Add Lead Modal State (includes Buyer / Seller / Investor role)
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState("");
-  const [newLead, setNewLead] = useState({
+  const [newLead, setNewLead] = useState<{
+    full_name: string;
+    email: string;
+    phone: string;
+    estimated_value: string;
+    lead_role: LeadRole;
+    status: string;
+    tag: string;
+  }>({
     full_name: "",
     email: "",
     phone: "",
     estimated_value: "",
+    lead_role: "Buyer",
     status: "New Leads",
-    tag: "New",
+    tag: "Buyer",
   });
 
   // Add Workflow Modal State
@@ -367,6 +454,13 @@ export default function DashboardClient({
     setIsSaving(true);
     setFormError("");
 
+    const customTag = newLead.tag.trim();
+    const tagWithRole =
+      customTag &&
+      !customTag.toLowerCase().includes(newLead.lead_role.toLowerCase())
+        ? `${newLead.lead_role} • ${customTag}`
+        : customTag || newLead.lead_role;
+
     const { data, error } = await supabase
       .from("leads")
       .insert([
@@ -377,7 +471,10 @@ export default function DashboardClient({
           phone: formattedPhone,
           estimated_value: Number(newLead.estimated_value) || 0,
           status: newLead.status,
-          tag: newLead.tag.trim() || "New",
+          tag: tagWithRole,
+          qualification_data: {
+            lead_type: newLead.lead_role,
+          },
         },
       ])
       .select()
@@ -407,8 +504,9 @@ export default function DashboardClient({
         email: "",
         phone: "",
         estimated_value: "",
+        lead_role: "Buyer",
         status: "New Leads",
-        tag: "New",
+        tag: "Buyer",
       });
       setIsAddModalOpen(false);
     }
@@ -677,14 +775,16 @@ export default function DashboardClient({
     }
   };
 
-  // Filter leads by search input
-  const filteredLeads = leads.filter(
-    (l) =>
-      (l.full_name || l.name)
-        ?.toLowerCase()
-        .includes(searchQuery.toLowerCase()) ||
-      l.tag?.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  // Filter leads by search input (also matches Buyer / Seller / Investor role)
+  const filteredLeads = leads.filter((l) => {
+    const q = searchQuery.toLowerCase();
+    const role = resolveLeadRole(l).toLowerCase();
+    return (
+      (l.full_name || l.name)?.toLowerCase().includes(q) ||
+      l.tag?.toLowerCase().includes(q) ||
+      role.includes(q)
+    );
+  });
 
   // Live Metric Calculations
   const activeLeadsCount = leads.filter(
@@ -718,7 +818,12 @@ export default function DashboardClient({
       ? `$${(totalRevenue / 1_000_000).toFixed(2)}M`
       : `$${totalRevenue.toLocaleString()}`;
 
-  const displayName = userEmail.split("@")[0];
+  // Use saved Agent Name from Settings; fall back to email prefix if blank
+  const hasCustomAgentName = Boolean(agentName && agentName.trim());
+  const displayName = hasCustomAgentName
+    ? agentName.trim()
+    : userEmail.split("@")[0];
+
   const selectedListing =
     listings.find((item) => item.id === selectedListingId) || listings[0];
 
@@ -740,7 +845,7 @@ export default function DashboardClient({
       userEmail={userEmail}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
-      searchPlaceholder="Search leads by name or tag..."
+      searchPlaceholder="Search leads by name, Buyer/Seller/Investor, or tag..."
       headerActions={
         <button
           type="button"
@@ -756,12 +861,16 @@ export default function DashboardClient({
       }
     >
       <div className="pb-8">
-        <h1 className="text-2xl font-semibold mb-1 capitalize">
+        <h1
+          className={`text-2xl font-semibold mb-1 ${
+            hasCustomAgentName ? "" : "capitalize"
+          }`}
+        >
           Dashboard: Welcome back, {displayName}!
         </h1>
         <div className="flex items-center gap-3 mb-8">
           <p className="text-gray-400 text-sm">
-            {today ? `${today} | ` : ""}👋 Live Workspace Overview
+            {today ? `${today} | ` : ""}👋 Live OperReach Workspace Overview
           </p>
           <span className="bg-green-500/15 border border-green-500/30 text-green-400 text-[11px] px-2.5 py-0.5 rounded-full">
             Live Team Sync
@@ -1273,6 +1382,32 @@ export default function DashboardClient({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-gray-400 mb-1">
+                    Lead Type (Buyer / Seller / Investor)
+                  </label>
+                  <select
+                    value={newLead.lead_role}
+                    onChange={(e) => {
+                      const role = e.target.value as LeadRole;
+                      setNewLead({
+                        ...newLead,
+                        lead_role: role,
+                        tag:
+                          newLead.tag === "Buyer" ||
+                          newLead.tag === "Seller" ||
+                          newLead.tag === "Investor"
+                            ? role
+                            : newLead.tag,
+                      });
+                    }}
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  >
+                    <option value="Buyer">Buyer</option>
+                    <option value="Seller">Seller</option>
+                    <option value="Investor">Investor</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
                     Estimated Value ($)
                   </label>
                   <input
@@ -1288,6 +1423,27 @@ export default function DashboardClient({
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Pipeline Stage
+                  </label>
+                  <select
+                    value={newLead.status}
+                    onChange={(e) =>
+                      setNewLead({ ...newLead, status: e.target.value })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  >
+                    {PIPELINE_STAGES.map((stage) => (
+                      <option key={stage} value={stage}>
+                        {stage}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div>
                   <label className="block text-xs text-gray-400 mb-1">Tag</label>
                   <input
@@ -1296,29 +1452,10 @@ export default function DashboardClient({
                     onChange={(e) =>
                       setNewLead({ ...newLead, tag: e.target.value })
                     }
-                    placeholder="Hot, Buyer, Pre-Approved"
+                    placeholder="Hot, Pre-Approved, Cash"
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label className="block text-xs text-gray-400 mb-1">
-                  Pipeline Stage
-                </label>
-                <select
-                  value={newLead.status}
-                  onChange={(e) =>
-                    setNewLead({ ...newLead, status: e.target.value })
-                  }
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
-                >
-                  {PIPELINE_STAGES.map((stage) => (
-                    <option key={stage} value={stage}>
-                      {stage}
-                    </option>
-                  ))}
-                </select>
               </div>
 
               <div className="flex justify-end gap-3 pt-2">
@@ -1693,6 +1830,24 @@ function Metric({
   );
 }
 
+function LeadRoleBadge({ role }: { role: LeadRole }) {
+  const styles =
+    role === "Seller"
+      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+      : role === "Investor"
+      ? "bg-purple-500/15 text-purple-300 border-purple-500/30"
+      : "bg-sky-500/15 text-sky-300 border-sky-500/30";
+
+  return (
+    <span
+      className={`text-[10px] px-2 py-0.5 rounded font-semibold border ${styles}`}
+      title={`Lead Intent: ${role}`}
+    >
+      {role}
+    </span>
+  );
+}
+
 function KanbanColumn({
   title,
   leads,
@@ -1733,7 +1888,7 @@ function KanbanColumn({
         e.preventDefault();
         onDropLead();
       }}
-      className={`flex-1 min-w-[225px] flex flex-col gap-3 rounded-lg p-2.5 transition-colors ${
+      className={`flex-1 min-w-[235px] flex flex-col gap-3 rounded-lg p-2.5 transition-colors ${
         isDragOver
           ? "bg-green-500/10 border border-dashed border-green-500/60"
           : "border border-transparent"
@@ -1755,6 +1910,8 @@ function KanbanColumn({
             lead.qualification_score ?? lead.intent_score ?? 25
           );
           const isHot = score >= 75;
+          const role = resolveLeadRole(lead);
+
           return (
             <div
               key={lead.id}
@@ -1771,7 +1928,8 @@ function KanbanColumn({
                     ${Number(lead.estimated_value || 0).toLocaleString()}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
+                  <LeadRoleBadge role={role} />
                   <span
                     className={`text-[10px] px-2 py-0.5 rounded font-semibold ${
                       isHot
