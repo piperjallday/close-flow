@@ -18,6 +18,7 @@ import {
   Upload,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
+import ProvisionAiNumberCard from "../../components/ProvisionAiNumberCard";
 import { createClient } from "../../lib/supabase/client";
 
 interface CallCenterClientProps {
@@ -38,6 +39,7 @@ export default function CallCenterClient({
   initialCallLogs,
 }: CallCenterClientProps) {
   const supabase = useMemo(() => createClient(), []);
+  const [tenantState, setTenantState] = useState<any>(initialTenant || {});
   const [leads, setLeads] = useState<any[]>(initialLeads || []);
   const [sessions, setSessions] = useState<any[]>(initialSessions || []);
   const [callLogs, setCallLogs] = useState<any[]>(initialCallLogs || []);
@@ -67,11 +69,17 @@ export default function CallCenterClient({
     agent_transfer_phone: initialTenant?.agent_transfer_phone || "",
   });
 
-  const hasLiveRetell = Boolean(
+  const activeFromNumber =
+    retellConfig.retell_from_number || tenantState?.retell_from_number || "";
+
+  const hasByokRetell = Boolean(
     retellConfig.retell_api_key &&
       retellConfig.retell_agent_id &&
-      retellConfig.retell_from_number
+      activeFromNumber
   );
+
+  const hasMasterRetellLine = Boolean(tenantState?.retell_from_number);
+  const hasLiveRetell = hasByokRetell || hasMasterRetellLine;
 
   useEffect(() => {
     if (!tenantId) return;
@@ -167,28 +175,33 @@ export default function CallCenterClient({
 
   const refreshCallCenterData = async () => {
     if (!tenantId) return;
-    const [{ data: latestSessions }, { data: latestLogs }, { data: latestLeads }] =
-      await Promise.all([
-        supabase
-          .from("call_sessions")
-          .select("*")
-          .eq("tenant_id", tenantId)
-          .order("created_at", { ascending: false })
-          .limit(10),
-        supabase
-          .from("call_logs")
-          .select("*, leads(id, full_name, phone, status, qualification_score)")
-          .eq("tenant_id", tenantId)
-          .order("created_at", { ascending: false })
-          .limit(100),
-        supabase
-          .from("leads")
-          .select("*")
-          .eq("tenant_id", tenantId)
-          .neq("status", "Closed Deals")
-          .order("created_at", { ascending: false })
-          .limit(200),
-      ]);
+    const [
+      { data: latestSessions },
+      { data: latestLogs },
+      { data: latestLeads },
+      { data: latestTenant },
+    ] = await Promise.all([
+      supabase
+        .from("call_sessions")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .order("created_at", { ascending: false })
+        .limit(10),
+      supabase
+        .from("call_logs")
+        .select("*, leads(id, full_name, phone, status, qualification_score)")
+        .eq("tenant_id", tenantId)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      supabase
+        .from("leads")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .neq("status", "Closed Deals")
+        .order("created_at", { ascending: false })
+        .limit(200),
+      supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
+    ]);
 
     if (latestSessions) {
       setSessions(latestSessions);
@@ -198,6 +211,7 @@ export default function CallCenterClient({
     }
     if (latestLogs) setCallLogs(latestLogs);
     if (latestLeads) setLeads(latestLeads);
+    if (latestTenant) setTenantState(latestTenant);
   };
 
   const handleLaunchDialer = async (simulateOverride = false) => {
@@ -236,16 +250,16 @@ export default function CallCenterClient({
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingConfig(true);
-    await supabase
-      .from("tenants")
-      .update({
-        brokerage: retellConfig.brokerage.trim() || null,
-        retell_api_key: retellConfig.retell_api_key.trim() || null,
-        retell_agent_id: retellConfig.retell_agent_id.trim() || null,
-        retell_from_number: retellConfig.retell_from_number.trim() || null,
-        agent_transfer_phone: retellConfig.agent_transfer_phone.trim() || null,
-      })
-      .eq("id", tenantId);
+    const updates = {
+      brokerage: retellConfig.brokerage.trim() || null,
+      retell_api_key: retellConfig.retell_api_key.trim() || null,
+      retell_agent_id: retellConfig.retell_agent_id.trim() || null,
+      retell_from_number: retellConfig.retell_from_number.trim() || null,
+      agent_transfer_phone: retellConfig.agent_transfer_phone.trim() || null,
+    };
+
+    await supabase.from("tenants").update(updates).eq("id", tenantId);
+    setTenantState((prev: any) => ({ ...prev, ...updates }));
     setSavingConfig(false);
     setIsConfigOpen(false);
   };
@@ -320,9 +334,11 @@ export default function CallCenterClient({
                   : "bg-amber-500/15 border-amber-500/30 text-amber-400"
               }`}
             >
-              {hasLiveRetell
-                ? "Live Retell Voice Connected (Agent-Funded)"
-                : "Simulator Mode Ready (Connect Retell Key for Live Calls)"}
+              {hasByokRetell
+                ? "Live Retell Voice Connected (BYOK)"
+                : hasMasterRetellLine
+                ? "Live Retell Voice Ready (Included & Wallet Minutes)"
+                : "Simulator Mode Ready (Get AI Number or Connect Key)"}
             </span>
           </div>
           <p className="text-sm text-gray-400 mt-0.5">
@@ -365,6 +381,29 @@ export default function CallCenterClient({
           </button>
         </div>
       </div>
+
+      {/* 1-Click AI Number Provisioning & Minutes/Wallet Card */}
+      {tenantId && (
+        <div className="mb-6">
+          <ProvisionAiNumberCard
+            tenantId={tenantId}
+            currentNumber={tenantState?.retell_from_number}
+            includedMinutes={tenantState?.included_voice_minutes ?? 150}
+            usedMinutes={tenantState?.used_voice_minutes ?? 0}
+            creditsCents={tenantState?.voice_credits_cents ?? 0}
+            onProvisioned={(newNumber) => {
+              setTenantState((prev: any) => ({
+                ...prev,
+                retell_from_number: newNumber,
+              }));
+              setRetellConfig((prev) => ({
+                ...prev,
+                retell_from_number: newNumber,
+              }));
+            }}
+          />
+        </div>
+      )}
 
       {errorBanner && (
         <div className="mb-6 bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-4 py-3 rounded-xl flex items-center justify-between">
@@ -575,7 +614,7 @@ export default function CallCenterClient({
             {callLogs.length === 0 ? (
               <div className="text-center text-xs text-gray-400 py-14 border border-dashed border-gray-800 rounded-xl px-4">
                 No calls placed yet. Select leads on the left and click{" "}
-                <strong className="text-white">Simulate Dial</strong> (or connect your Retell key) to watch the AI Call Center work live.
+                <strong className="text-white">Simulate Dial</strong> (or get an AI number / connect your Retell key) to watch the AI Call Center work live.
               </div>
             ) : (
               callLogs.map((log) => (
@@ -693,7 +732,7 @@ export default function CallCenterClient({
               </div>
               <div>
                 <label className="block text-gray-400 mb-1">
-                  Agent&apos;s Retell API Key (Agent covers own call minutes)
+                  Agent&apos;s Retell API Key (Optional — leave blank to use included plan minutes)
                 </label>
                 <input
                   type="password"
@@ -709,7 +748,9 @@ export default function CallCenterClient({
                 />
               </div>
               <div>
-                <label className="block text-gray-400 mb-1">Retell Agent ID</label>
+                <label className="block text-gray-400 mb-1">
+                  Retell Agent ID (Optional — defaults to Master ISA Agent)
+                </label>
                 <input
                   type="text"
                   value={retellConfig.retell_agent_id}
