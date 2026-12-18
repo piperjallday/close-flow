@@ -21,6 +21,9 @@ import {
   Upload,
   Play,
   UserCircle2,
+  Mic,
+  Square,
+  Music,
 } from "lucide-react";
 
 type PlatformKey = "tiktok" | "instagram" | "facebook" | "youtube" | "linkedin";
@@ -30,6 +33,7 @@ type ContentAngle =
   | "investor_numbers"
   | "seller_equity";
 type CadencePreset = "daily" | "every_2_days" | "three_per_week";
+type AudioMode = "beat" | "record" | "ai" | "none";
 
 interface VideoScene {
   headline: string;
@@ -124,6 +128,64 @@ function buildAutoSchedule(cadence: CadencePreset): ScheduleSlot[] {
   });
 }
 
+// $0 Built-in Upbeat Commercial Background Beat (WebAudio Synth)
+function scheduleCommercialBeat(
+  ctx: AudioContext,
+  target: AudioNode,
+  durationSec: number,
+  volume: number
+) {
+  const master = ctx.createGain();
+  master.gain.value = volume;
+  master.connect(target);
+
+  const bpm = 120;
+  const beatSec = 60 / bpm;
+  const totalBeats = Math.ceil(durationSec / beatSec);
+  const start = ctx.currentTime + 0.05;
+  // Bright commercial chord progression (C - G - Am - F)
+  const chords = [
+    [261.63, 329.63, 392.0],
+    [196.0, 246.94, 293.66],
+    [220.0, 261.63, 329.63],
+    [174.61, 220.0, 261.63],
+  ];
+
+  for (let i = 0; i < totalBeats; i++) {
+    const t = start + i * beatSec;
+
+    // Punchy commercial kick on every beat
+    const kickOsc = ctx.createOscillator();
+    const kickGain = ctx.createGain();
+    kickOsc.type = "sine";
+    kickOsc.frequency.setValueAtTime(140, t);
+    kickOsc.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+    kickGain.gain.setValueAtTime(0.85, t);
+    kickGain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    kickOsc.connect(kickGain);
+    kickGain.connect(master);
+    kickOsc.start(t);
+    kickOsc.stop(t + 0.18);
+
+    // Crisp off-beat synth stab
+    if (i % 2 === 0) {
+      const chord = chords[Math.floor(i / 4) % chords.length];
+      chord.forEach((freq) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.18, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + beatSec * 0.85);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(t);
+        osc.stop(t + beatSec * 0.9);
+      });
+    }
+  }
+}
+
 function drawStarburst(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -210,10 +272,19 @@ export default function SocialAutoposterModal({
   });
   const [videoScenes, setVideoScenes] = useState<VideoScene[]>([]);
   const [voiceoverText, setVoiceoverText] = useState("");
-  const [includeVoiceover, setIncludeVoiceover] = useState(true);
+
+  // 3+1 Audio Mode Selector (Defaults to $0 Commercial Beat)
+  const [audioMode, setAudioMode] = useState<AudioMode>("beat");
+  const [layerBeatUnderVoice, setLayerBeatUnderVoice] = useState(true);
   const [voiceoverPreviewUrl, setVoiceoverPreviewUrl] = useState<string | null>(null);
   const [loadingVoiceover, setLoadingVoiceover] = useState(false);
   const [voiceoverError, setVoiceoverError] = useState("");
+
+  // In-Browser Microphone Recorder State ($0 Option)
+  const [isRecordingMic, setIsRecordingMic] = useState(false);
+  const [recordedAudioUrl, setRecordedAudioUrl] = useState<string | null>(null);
+  const micRecorderRef = useRef<MediaRecorder | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
 
   const [agentName, setAgentName] = useState("Local Specialist");
   const [brokerageName, setBrokerageName] = useState(fallbackBrokerage);
@@ -270,6 +341,42 @@ export default function SocialAutoposterModal({
     if (savedHeadshot) setAgentHeadshotUrl(savedHeadshot);
   }, [isOpen]);
 
+  const stopMicRecording = () => {
+    if (micRecorderRef.current && micRecorderRef.current.state !== "inactive") {
+      micRecorderRef.current.stop();
+    }
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    }
+    setIsRecordingMic(false);
+  };
+
+  const startMicRecording = async () => {
+    setVoiceoverError("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStreamRef.current = stream;
+      const chunks: BlobPart[] = [];
+      const rec = new MediaRecorder(stream);
+      micRecorderRef.current = rec;
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      rec.onstop = () => {
+        const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+        const url = URL.createObjectURL(blob);
+        setRecordedAudioUrl(url);
+      };
+      rec.start();
+      setIsRecordingMic(true);
+    } catch {
+      setVoiceoverError(
+        "Microphone permission was blocked. Allow mic access in your browser bar and try again."
+      );
+    }
+  };
+
   const handleHeadshotUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -281,7 +388,7 @@ export default function SocialAutoposterModal({
         try {
           localStorage.setItem("operreach_agent_headshot", dataUrl);
         } catch {
-          // Ignore storage quota errors for large images
+          // Ignore storage quota errors
         }
       }
     };
@@ -354,15 +461,27 @@ export default function SocialAutoposterModal({
       }
       setVoiceoverError(
         data?.error ||
-          "Voiceover API did not return audio. Check OPENAI_API_KEY in Vercel."
+          "AI Voiceover requires OPENAI_API_KEY in Vercel. Switch to Free Beat or Record My Voice for $0."
       );
       return null;
     } catch {
-      setVoiceoverError("Network error generating voiceover audio.");
+      setVoiceoverError("Network error generating AI voiceover.");
       return null;
     } finally {
       setLoadingVoiceover(false);
     }
+  };
+
+  const previewCommercialBeat = async () => {
+    const AudioContextCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioContextCtor) return;
+    const ctx = new AudioContextCtor();
+    await ctx.resume();
+    scheduleCommercialBeat(ctx, ctx.destination, 4, 0.3);
+    setTimeout(() => ctx.close().catch(() => {}), 4300);
   };
 
   useEffect(() => {
@@ -374,6 +493,7 @@ export default function SocialAutoposterModal({
     setScheduleSlots(nextSlots);
     setScheduledFor(nextSlots[0]?.datetimeLocal || "");
     fetchGeneratedCampaign(angle);
+    return () => stopMicRecording();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, listing?.id, listing?.address]);
 
@@ -431,8 +551,14 @@ export default function SocialAutoposterModal({
       img.src = url;
     });
 
-  // High-Energy Car-Sales Commercial 9:16 Video Renderer + Agent Headshot + Audible Voiceover
   const handleRenderAiVideo = async (): Promise<string | null> => {
+    if (audioMode === "record" && !recordedAudioUrl) {
+      setVoiceoverError(
+        "Click Record My Voice first (or switch to Free Beat) before rendering."
+      );
+      return null;
+    }
+
     setRenderingVideo(true);
     setRenderProgress(8);
     setErrorNotice("");
@@ -465,41 +591,63 @@ export default function SocialAutoposterModal({
       let audioStreamTrack: MediaStreamTrack | null = null;
       let durationMs = 10000;
 
-      if (includeVoiceover && voiceoverText.trim()) {
-        const audioDataUrl =
-          voiceoverPreviewUrl || (await generateVoiceoverAudio());
+      if (audioMode !== "none") {
+        const AudioContextCtor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
 
-        if (audioDataUrl) {
-          audioElement = new Audio(audioDataUrl);
-          audioElement.crossOrigin = "anonymous";
-          await Promise.race([
-            new Promise<void>((res) => {
-              audioElement!.onloadedmetadata = () => res();
-              audioElement!.onerror = () => res();
-            }),
-            new Promise<void>((res) => setTimeout(res, 2500)),
-          ]);
-          if (audioElement.duration && isFinite(audioElement.duration)) {
-            durationMs = Math.min(
-              20000,
-              Math.max(8500, Math.ceil(audioElement.duration * 1000) + 400)
+        if (AudioContextCtor) {
+          audioCtx = new AudioContextCtor();
+          await audioCtx.resume();
+          const destNode = audioCtx.createMediaStreamDestination();
+
+          let voiceSourceUrl: string | null = null;
+          if (audioMode === "record") {
+            voiceSourceUrl = recordedAudioUrl;
+          } else if (audioMode === "ai") {
+            voiceSourceUrl =
+              voiceoverPreviewUrl || (await generateVoiceoverAudio());
+          }
+
+          if (voiceSourceUrl) {
+            audioElement = new Audio(voiceSourceUrl);
+            audioElement.crossOrigin = "anonymous";
+            await Promise.race([
+              new Promise<void>((res) => {
+                audioElement!.onloadedmetadata = () => res();
+                audioElement!.onerror = () => res();
+              }),
+              new Promise<void>((res) => setTimeout(res, 2500)),
+            ]);
+            if (audioElement.duration && isFinite(audioElement.duration)) {
+              durationMs = Math.min(
+                20000,
+                Math.max(8500, Math.ceil(audioElement.duration * 1000) + 400)
+              );
+            }
+            const sourceNode = audioCtx.createMediaElementSource(audioElement);
+            sourceNode.connect(destNode);
+            sourceNode.connect(audioCtx.destination);
+          }
+
+          // Schedule $0 commercial beat solo OR softly underneath voice
+          const shouldPlayBeat =
+            audioMode === "beat" ||
+            (layerBeatUnderVoice &&
+              (audioMode === "record" || audioMode === "ai"));
+          if (shouldPlayBeat) {
+            const beatVol = audioMode === "beat" ? 0.34 : 0.12;
+            scheduleCommercialBeat(audioCtx, destNode, durationMs / 1000, beatVol);
+            scheduleCommercialBeat(
+              audioCtx,
+              audioCtx.destination,
+              durationMs / 1000,
+              beatVol
             );
           }
 
-          const AudioContextCtor =
-            window.AudioContext ||
-            (window as unknown as { webkitAudioContext: typeof AudioContext })
-              .webkitAudioContext;
-          if (AudioContextCtor) {
-            audioCtx = new AudioContextCtor();
-            await audioCtx.resume();
-            const sourceNode = audioCtx.createMediaElementSource(audioElement);
-            const destNode = audioCtx.createMediaStreamDestination();
-            sourceNode.connect(destNode);
-            // Also route to speakers during render so the agent hears the commercial live
-            sourceNode.connect(audioCtx.destination);
-            audioStreamTrack = destNode.stream.getAudioTracks()[0] || null;
-          }
+          audioStreamTrack = destNode.stream.getAudioTracks()[0] || null;
         }
       }
 
@@ -578,12 +726,11 @@ export default function SocialAutoposterModal({
 
         const sceneFloat = progress * scenes.length;
         const sceneIndex = Math.min(scenes.length - 1, Math.floor(sceneFloat));
-        const sceneLocal = sceneFloat - sceneIndex; // 0 -> 1 inside current scene
+        const sceneLocal = sceneFloat - sceneIndex;
         const activeScene = scenes[sceneIndex];
 
         ctx.clearRect(0, 0, width, height);
 
-        // 1. Dynamic Car-Commercial Snap-Zoom Background
         if (heroImg) {
           const punchZoom = 1.08 + sceneLocal * 0.16 + (sceneIndex % 2) * 0.04;
           const imgRatio = heroImg.width / heroImg.height;
@@ -602,7 +749,6 @@ export default function SocialAutoposterModal({
           ctx.fillRect(0, 0, width, height);
         }
 
-        // High-contrast vignette + diagonal racing accent
         const scrim = ctx.createLinearGradient(0, 0, 0, height);
         scrim.addColorStop(0, "rgba(0,0,0,0.72)");
         scrim.addColorStop(0.35, "rgba(0,0,0,0.22)");
@@ -611,7 +757,6 @@ export default function SocialAutoposterModal({
         ctx.fillStyle = scrim;
         ctx.fillRect(0, 0, width, height);
 
-        // Diagonal animated racing stripe along top-left
         ctx.save();
         ctx.fillStyle = brandColor;
         ctx.globalAlpha = 0.85;
@@ -624,7 +769,6 @@ export default function SocialAutoposterModal({
         ctx.fill();
         ctx.restore();
 
-        // 2. Top Brokerage Compliance Bar
         ctx.fillStyle = "rgba(10, 14, 22, 0.88)";
         ctx.beginPath();
         ctx.roundRect(32, 46, width - 64, 84, 18);
@@ -659,7 +803,6 @@ export default function SocialAutoposterModal({
         ctx.font = "700 17px system-ui, sans-serif";
         ctx.fillText(`PRESENTED BY ${agentName.toUpperCase()}`, textOffsetX, 108);
 
-        // 3. Pulsing Car-Commercial Starburst Price Badge (Top-Right)
         const pulse = 1 + Math.sin(elapsed / 120) * 0.08;
         ctx.save();
         ctx.translate(width - 115, 225);
@@ -679,7 +822,6 @@ export default function SocialAutoposterModal({
         ctx.fillText(priceBurstText, 0, 20);
         ctx.restore();
 
-        // 4. Agent Headshot Spokesperson Cut-In (when uploaded)
         if (headshotImg) {
           const slideIn = Math.min(1, sceneLocal * 3.5);
           const hx = 115 - (1 - slideIn) * 60;
@@ -687,14 +829,12 @@ export default function SocialAutoposterModal({
           const radius = 72;
 
           ctx.save();
-          // Outer glowing pulse ring
           ctx.beginPath();
           ctx.arc(hx, hy, radius + 8 + Math.sin(elapsed / 150) * 3, 0, Math.PI * 2);
           ctx.strokeStyle = "#facc15";
           ctx.lineWidth = 5;
           ctx.stroke();
 
-          // Circular clipped headshot
           ctx.beginPath();
           ctx.arc(hx, hy, radius, 0, Math.PI * 2);
           ctx.closePath();
@@ -708,7 +848,6 @@ export default function SocialAutoposterModal({
           ctx.drawImage(headshotImg, hx - hw / 2, hy - hh / 2, hw, hh);
           ctx.restore();
 
-          // Spokesperson Nameplate Pill
           ctx.fillStyle = brandColor;
           ctx.beginPath();
           ctx.roundRect(hx - 82, hy + radius - 14, 164, 30, 15);
@@ -719,7 +858,6 @@ export default function SocialAutoposterModal({
           ctx.fillText(agentName.slice(0, 18).toUpperCase(), hx, hy + radius + 6);
         }
 
-        // 5. Kinetic Pop-In Commercial Headline Card with Sweeping Light Sheen
         const popScale = Math.min(1, 0.88 + sceneLocal * 0.6);
         ctx.save();
         ctx.translate(width / 2, 855);
@@ -734,7 +872,6 @@ export default function SocialAutoposterModal({
         ctx.lineWidth = 4;
         ctx.stroke();
 
-        // Animated diagonal sheen sweep across card
         const sweepX = ((elapsed % 1800) / 1800) * (width + 200) - 100;
         ctx.save();
         ctx.beginPath();
@@ -766,7 +903,6 @@ export default function SocialAutoposterModal({
         wrapCanvasText(ctx, activeScene.subtext, 60, nextY + 10, width - 120, 34);
         ctx.restore();
 
-        // 6. Bottom Address + QR + Scrolling Car-Commercial Ticker
         ctx.textAlign = "left";
         ctx.fillStyle = "#ffffff";
         ctx.font = "900 26px system-ui, sans-serif";
@@ -783,7 +919,6 @@ export default function SocialAutoposterModal({
           ctx.drawImage(qrImg, width - 152, 1020, 108, 108);
         }
 
-        // Animated scrolling CTA ticker bar
         ctx.fillStyle = brandColor;
         ctx.fillRect(0, height - 66, width, 54);
         const tickerMsg = `★ SCAN QR OR TAP LINK IN BIO ★ PRIVATE TOURS AVAILABLE ★ ${listing.address.toUpperCase()} ★ CALL ${agentName.toUpperCase()} TODAY ★   `;
@@ -794,13 +929,11 @@ export default function SocialAutoposterModal({
         ctx.fillText(tickerMsg, -offset, height - 31);
         ctx.fillText(tickerMsg, tickerW - offset, height - 31);
 
-        // Flash-cut strobe on scene change
         if (sceneLocal < 0.08 && sceneIndex > 0) {
           ctx.fillStyle = `rgba(255,255,255,${(0.08 - sceneLocal) * 6})`;
           ctx.fillRect(0, 0, width, height);
         }
 
-        // Bottom progress bar
         ctx.fillStyle = "#facc15";
         ctx.fillRect(0, height - 10, width * progress, 10);
 
@@ -868,12 +1001,12 @@ export default function SocialAutoposterModal({
       if (upRes.ok && upData.videoUrl) {
         setGeneratedVideoUrl(upData.videoUrl);
         setStatusNotice(
-          "Commercial 9:16 AI Video rendered with audio & uploaded — ready for 1-click TikTok & Reels auto-posting!"
+          "Commercial 9:16 Video rendered & uploaded — ready for 1-click TikTok & Reels auto-posting!"
         );
         return upData.videoUrl;
       }
 
-      setStatusNotice("Commercial 9:16 AI Video rendered locally for preview & download.");
+      setStatusNotice("Commercial 9:16 Video rendered locally for preview & download.");
       return null;
     } catch (err: unknown) {
       setErrorNotice(
@@ -1136,57 +1269,148 @@ export default function SocialAutoposterModal({
               />
             )}
 
-            {/* AI Voiceover Script + Live Audio Preview Player */}
-            <div className={`border rounded-xl p-3.5 space-y-2.5 ${subSurface}`}>
+            {/* 3-Option Audio Studio: Free Beat ($0) | Record My Voice ($0) | AI Voiceover | Silent */}
+            <div className={`border rounded-xl p-3.5 space-y-3 ${subSurface}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold flex items-center gap-1.5">
                   <Volume2 size={14} style={{ color: brandColor }} />
-                  <span>AI Commercial Voiceover (Preview &amp; Bake In)</span>
+                  <span>Commercial Audio Track</span>
                 </span>
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={loadingVoiceover || !voiceoverText.trim()}
-                    onClick={generateVoiceoverAudio}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-gray-500/30 hover:opacity-85 cursor-pointer disabled:opacity-50"
-                    style={{ color: brandColor }}
-                  >
-                    {loadingVoiceover ? (
-                      <Loader2 size={12} className="animate-spin" />
-                    ) : (
-                      <Play size={12} />
-                    )}
-                    <span>
-                      {loadingVoiceover ? "Generating..." : "Test Voiceover"}
-                    </span>
-                  </button>
-                  <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeVoiceover}
-                      onChange={(e) => setIncludeVoiceover(e.target.checked)}
-                      className="rounded"
-                    />
-                    <span>Include Audio</span>
-                  </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ["beat", "Free Beat ($0)"],
+                      ["record", "Record Voice ($0)"],
+                      ["ai", "AI Voice"],
+                      ["none", "Silent"],
+                    ] as const
+                  ).map(([modeKey, label]) => (
+                    <button
+                      key={modeKey}
+                      type="button"
+                      onClick={() => {
+                        setAudioMode(modeKey);
+                        setVoiceoverError("");
+                      }}
+                      style={
+                        audioMode === modeKey
+                          ? { backgroundColor: brandColor, color: "#ffffff" }
+                          : undefined
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition ${
+                        audioMode === modeKey
+                          ? "border-transparent"
+                          : "border-gray-500/30 opacity-80 hover:opacity-100"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <textarea
-                rows={3}
-                value={voiceoverText}
-                onChange={(e) => {
-                  setVoiceoverText(e.target.value);
-                  setVoiceoverPreviewUrl(null);
-                }}
-                className={`w-full border rounded-lg p-2.5 text-xs leading-relaxed outline-none ${inputSurface}`}
-              />
+              {audioMode === "beat" && (
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className={mutedText}>
+                    Upbeat 120 BPM commercial groove synthesized locally ($0 cost).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={previewCommercialBeat}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-gray-500/30 cursor-pointer"
+                    style={{ color: brandColor }}
+                  >
+                    <Music size={12} />
+                    <span>Preview Beat</span>
+                  </button>
+                </div>
+              )}
 
-              {voiceoverPreviewUrl && (
-                <audio
-                  controls
-                  src={voiceoverPreviewUrl}
-                  className="w-full h-9"
+              {audioMode === "record" && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={isRecordingMic ? stopMicRecording : startMicRecording}
+                      style={{
+                        backgroundColor: isRecordingMic ? "#dc2626" : brandColor,
+                      }}
+                      className="inline-flex items-center gap-1.5 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer"
+                    >
+                      {isRecordingMic ? <Square size={12} /> : <Mic size={12} />}
+                      <span>
+                        {isRecordingMic
+                          ? "Stop Recording"
+                          : recordedAudioUrl
+                          ? "Re-Record My Voice"
+                          : "Record My Voice (Read Script Below)"}
+                      </span>
+                    </button>
+
+                    <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={layerBeatUnderVoice}
+                        onChange={(e) => setLayerBeatUnderVoice(e.target.checked)}
+                        className="rounded"
+                      />
+                      <span>Layer Free Beat Underneath</span>
+                    </label>
+                  </div>
+
+                  {recordedAudioUrl && (
+                    <audio controls src={recordedAudioUrl} className="w-full h-9" />
+                  )}
+                </div>
+              )}
+
+              {audioMode === "ai" && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={loadingVoiceover || !voiceoverText.trim()}
+                      onClick={generateVoiceoverAudio}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-gray-500/30 hover:opacity-85 cursor-pointer disabled:opacity-50"
+                      style={{ color: brandColor }}
+                    >
+                      {loadingVoiceover ? (
+                        <Loader2 size={12} className="animate-spin" />
+                      ) : (
+                        <Play size={12} />
+                      )}
+                      <span>
+                        {loadingVoiceover ? "Generating..." : "Test AI Voiceover"}
+                      </span>
+                    </button>
+
+                    <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={layerBeatUnderVoice}
+                        onChange={(e) => setLayerBeatUnderVoice(e.target.checked)}
+                        className="rounded"
+                      />
+                      <span>Layer Free Beat Underneath</span>
+                    </label>
+                  </div>
+
+                  {voiceoverPreviewUrl && (
+                    <audio controls src={voiceoverPreviewUrl} className="w-full h-9" />
+                  )}
+                </div>
+              )}
+
+              {(audioMode === "record" || audioMode === "ai") && (
+                <textarea
+                  rows={3}
+                  value={voiceoverText}
+                  onChange={(e) => {
+                    setVoiceoverText(e.target.value);
+                    setVoiceoverPreviewUrl(null);
+                  }}
+                  placeholder="Commercial voiceover script..."
+                  className={`w-full border rounded-lg p-2.5 text-xs leading-relaxed outline-none ${inputSurface}`}
                 />
               )}
 
@@ -1348,9 +1572,7 @@ export default function SocialAutoposterModal({
             )}
           </div>
 
-          {/* Right 5 Cols: Agent Headshot Upload + 9:16 Commercial Preview + QR */}
           <div className="lg:col-span-5 space-y-4">
-            {/* Agent Headshot Spokesperson Uploader */}
             <div
               className={`border rounded-xl p-3.5 flex items-center justify-between gap-3 ${subSurface}`}
             >
