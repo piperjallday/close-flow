@@ -34,6 +34,12 @@ type ContentAngle =
   | "seller_equity";
 type CadencePreset = "daily" | "every_2_days" | "three_per_week";
 type AudioMode = "beat" | "record" | "ai" | "none";
+type BeatStyle =
+  | "commercial_hype"
+  | "luxury_hiphop"
+  | "upbeat_pop"
+  | "modern_trap"
+  | "sunset_house";
 
 interface VideoScene {
   headline: string;
@@ -47,42 +53,25 @@ interface ScheduleSlot {
   datetimeLocal: string;
 }
 
+const BEAT_OPTIONS: { key: BeatStyle; label: string; bpm: number }[] = [
+  { key: "commercial_hype", label: "Commercial Hype", bpm: 126 },
+  { key: "luxury_hiphop", label: "Luxury Hip-Hop", bpm: 94 },
+  { key: "upbeat_pop", label: "Upbeat Pop", bpm: 120 },
+  { key: "modern_trap", label: "Modern Trap", bpm: 138 },
+  { key: "sunset_house", label: "Sunset House", bpm: 116 },
+];
+
 const PLATFORMS: {
   key: PlatformKey;
   label: string;
   badge: string;
   launchUrl: string;
 }[] = [
-  {
-    key: "tiktok",
-    label: "TikTok",
-    badge: "AI Video + Direct Post",
-    launchUrl: "https://www.tiktok.com/upload",
-  },
-  {
-    key: "instagram",
-    label: "Instagram",
-    badge: "Reels & Feed",
-    launchUrl: "https://www.instagram.com/",
-  },
-  {
-    key: "facebook",
-    label: "Facebook",
-    badge: "Video & Groups",
-    launchUrl: "https://www.facebook.com/sharer/sharer.php",
-  },
-  {
-    key: "youtube",
-    label: "YouTube Shorts",
-    badge: "Vertical Short",
-    launchUrl: "https://studio.youtube.com/",
-  },
-  {
-    key: "linkedin",
-    label: "LinkedIn",
-    badge: "Market Advisory",
-    launchUrl: "https://www.linkedin.com/feed/",
-  },
+  { key: "tiktok", label: "TikTok", badge: "AI Video + Direct Post", launchUrl: "https://www.tiktok.com/upload" },
+  { key: "instagram", label: "Instagram", badge: "Reels & Feed", launchUrl: "https://www.instagram.com/" },
+  { key: "facebook", label: "Facebook", badge: "Video & Groups", launchUrl: "https://www.facebook.com/sharer/sharer.php" },
+  { key: "youtube", label: "YouTube Shorts", badge: "Vertical Short", launchUrl: "https://studio.youtube.com/" },
+  { key: "linkedin", label: "LinkedIn", badge: "Market Advisory", launchUrl: "https://www.linkedin.com/feed/" },
 ];
 
 const ANGLES: { key: ContentAngle; label: string }[] = [
@@ -100,14 +89,8 @@ function toDatetimeLocalValue(date: Date): string {
 }
 
 function buildAutoSchedule(cadence: CadencePreset): ScheduleSlot[] {
-  const stepDays =
-    cadence === "daily" ? 1 : cadence === "every_2_days" ? 2 : 3;
-  const presets: Array<{
-    angle: ContentAngle;
-    label: string;
-    hour: number;
-    minute: number;
-  }> = [
+  const stepDays = cadence === "daily" ? 1 : cadence === "every_2_days" ? 2 : 3;
+  const presets: Array<{ angle: ContentAngle; label: string; hour: number; minute: number }> = [
     { angle: "payment_breakdown", label: "Post 1 • Payment Math", hour: 18, minute: 0 },
     { angle: "hidden_gem", label: "Post 2 • Hidden Gem Tour", hour: 12, minute: 15 },
     { angle: "investor_numbers", label: "Post 3 • Investor Numbers", hour: 17, minute: 30 },
@@ -128,54 +111,87 @@ function buildAutoSchedule(cadence: CadencePreset): ScheduleSlot[] {
   });
 }
 
-// $0 Built-in Upbeat Commercial Background Beat (WebAudio Synth)
+// 5 Distinct $0 Commercial Beats (WebAudio Synth)
 function scheduleCommercialBeat(
   ctx: AudioContext,
   target: AudioNode,
   durationSec: number,
-  volume: number
+  volume: number,
+  style: BeatStyle
 ) {
   const master = ctx.createGain();
   master.gain.value = volume;
   master.connect(target);
 
-  const bpm = 120;
-  const beatSec = 60 / bpm;
+  const meta = BEAT_OPTIONS.find((b) => b.key === style) || BEAT_OPTIONS[0];
+  const beatSec = 60 / meta.bpm;
   const totalBeats = Math.ceil(durationSec / beatSec);
-  const start = ctx.currentTime + 0.05;
-  // Bright commercial chord progression (C - G - Am - F)
-  const chords = [
-    [261.63, 329.63, 392.0],
-    [196.0, 246.94, 293.66],
-    [220.0, 261.63, 329.63],
-    [174.61, 220.0, 261.63],
-  ];
+  const start = ctx.currentTime + 0.04;
+
+  const chordMap: Record<BeatStyle, number[][]> = {
+    commercial_hype: [[261.63, 329.63, 392.0], [293.66, 369.99, 440.0], [329.63, 415.3, 493.88], [349.23, 440.0, 523.25]],
+    luxury_hiphop: [[220.0, 261.63, 329.63], [174.61, 220.0, 261.63], [196.0, 246.94, 293.66], [164.81, 196.0, 246.94]],
+    upbeat_pop: [[261.63, 329.63, 392.0], [196.0, 246.94, 293.66], [220.0, 261.63, 329.63], [174.61, 220.0, 261.63]],
+    modern_trap: [[146.83, 220.0, 261.63], [146.83, 220.0, 293.66], [130.81, 196.0, 246.94], [116.54, 174.61, 220.0]],
+    sunset_house: [[246.94, 293.66, 369.99], [220.0, 277.18, 329.63], [196.0, 246.94, 293.66], [185.0, 220.0, 277.18]],
+  };
+
+  const waveMap: Record<BeatStyle, OscillatorType> = {
+    commercial_hype: "sawtooth",
+    luxury_hiphop: "sine",
+    upbeat_pop: "triangle",
+    modern_trap: "square",
+    sunset_house: "triangle",
+  };
+
+  const chords = chordMap[style];
+  const wave = waveMap[style];
 
   for (let i = 0; i < totalBeats; i++) {
     const t = start + i * beatSec;
 
-    // Punchy commercial kick on every beat
-    const kickOsc = ctx.createOscillator();
-    const kickGain = ctx.createGain();
-    kickOsc.type = "sine";
-    kickOsc.frequency.setValueAtTime(140, t);
-    kickOsc.frequency.exponentialRampToValueAtTime(42, t + 0.12);
-    kickGain.gain.setValueAtTime(0.85, t);
-    kickGain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
-    kickOsc.connect(kickGain);
-    kickGain.connect(master);
-    kickOsc.start(t);
-    kickOsc.stop(t + 0.18);
+    // Kick
+    const kickHit =
+      style === "luxury_hiphop" || style === "modern_trap"
+        ? i % 4 === 0 || i % 4 === 2
+        : true;
+    if (kickHit) {
+      const kickOsc = ctx.createOscillator();
+      const kickGain = ctx.createGain();
+      kickOsc.type = "sine";
+      kickOsc.frequency.setValueAtTime(style === "modern_trap" ? 110 : 145, t);
+      kickOsc.frequency.exponentialRampToValueAtTime(38, t + 0.14);
+      kickGain.gain.setValueAtTime(0.85, t);
+      kickGain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      kickOsc.connect(kickGain);
+      kickGain.connect(master);
+      kickOsc.start(t);
+      kickOsc.stop(t + 0.2);
+    }
 
-    // Crisp off-beat synth stab
+    // Crisp hi-hat / snare accent on off-beats
+    if (i % 2 === 1) {
+      const hatOsc = ctx.createOscillator();
+      const hatGain = ctx.createGain();
+      hatOsc.type = "square";
+      hatOsc.frequency.setValueAtTime(style === "modern_trap" ? 900 : 620, t);
+      hatGain.gain.setValueAtTime(0.08, t);
+      hatGain.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+      hatOsc.connect(hatGain);
+      hatGain.connect(master);
+      hatOsc.start(t);
+      hatOsc.stop(t + 0.07);
+    }
+
+    // Chord stab
     if (i % 2 === 0) {
       const chord = chords[Math.floor(i / 4) % chords.length];
       chord.forEach((freq) => {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
-        osc.type = "triangle";
+        osc.type = wave;
         osc.frequency.setValueAtTime(freq, t);
-        g.gain.setValueAtTime(0.18, t);
+        g.gain.setValueAtTime(wave === "sawtooth" || wave === "square" ? 0.07 : 0.16, t);
         g.gain.exponentialRampToValueAtTime(0.001, t + beatSec * 0.85);
         osc.connect(g);
         g.connect(master);
@@ -207,30 +223,67 @@ function drawStarburst(
   ctx.closePath();
 }
 
-function wrapCanvasText(
+function drawFirework(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  progress: number,
+  color: string
+) {
+  const rays = 14;
+  const maxR = 110;
+  const r = progress * maxR;
+  const alpha = Math.max(0, 1 - progress);
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = alpha;
+  ctx.lineWidth = 4;
+  for (let i = 0; i < rays; i++) {
+    const a = (i * Math.PI * 2) / rays;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * (r * 0.45), cy + Math.sin(a) * (r * 0.45));
+    ctx.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function draw3DCommercialText(
   ctx: CanvasRenderingContext2D,
   text: string,
   x: number,
   y: number,
   maxWidth: number,
-  lineHeight: number
+  lineHeight: number,
+  fill: string,
+  stroke: string
 ): number {
   const words = text.split(" ");
   let line = "";
   let currentY = y;
+  const lines: string[] = [];
 
   for (let n = 0; n < words.length; n++) {
     const testLine = `${line}${words[n]} `;
     if (ctx.measureText(testLine).width > maxWidth && n > 0) {
-      ctx.fillText(line.trim(), x, currentY);
+      lines.push(line.trim());
       line = `${words[n]} `;
-      currentY += lineHeight;
     } else {
       line = testLine;
     }
   }
-  if (line.trim()) {
-    ctx.fillText(line.trim(), x, currentY);
+  if (line.trim()) lines.push(line.trim());
+
+  for (const l of lines) {
+    // 3D drop extrusion
+    ctx.fillStyle = "#090d16";
+    ctx.fillText(l, x + 5, currentY + 6);
+    ctx.lineWidth = 10;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = stroke;
+    ctx.strokeText(l, x, currentY);
+    ctx.fillStyle = fill;
+    ctx.fillText(l, x, currentY);
     currentY += lineHeight;
   }
   return currentY;
@@ -273,14 +326,14 @@ export default function SocialAutoposterModal({
   const [videoScenes, setVideoScenes] = useState<VideoScene[]>([]);
   const [voiceoverText, setVoiceoverText] = useState("");
 
-  // 3+1 Audio Mode Selector (Defaults to $0 Commercial Beat)
   const [audioMode, setAudioMode] = useState<AudioMode>("beat");
+  const [beatStyle, setBeatStyle] = useState<BeatStyle>("commercial_hype");
   const [layerBeatUnderVoice, setLayerBeatUnderVoice] = useState(true);
   const [voiceoverPreviewUrl, setVoiceoverPreviewUrl] = useState<string | null>(null);
   const [loadingVoiceover, setLoadingVoiceover] = useState(false);
   const [voiceoverError, setVoiceoverError] = useState("");
+  const previewBeatCtxRef = useRef<AudioContext | null>(null);
 
-  // In-Browser Microphone Recorder State ($0 Option)
   const [isRecordingMic, setIsRecordingMic] = useState(false);
   const [recordedAudioUrl, setRecordedAudioUrl] = useState<string | null>(null);
   const micRecorderRef = useRef<MediaRecorder | null>(null);
@@ -341,6 +394,13 @@ export default function SocialAutoposterModal({
     if (savedHeadshot) setAgentHeadshotUrl(savedHeadshot);
   }, [isOpen]);
 
+  const stopPreviewBeat = () => {
+    if (previewBeatCtxRef.current) {
+      previewBeatCtxRef.current.close().catch(() => {});
+      previewBeatCtxRef.current = null;
+    }
+  };
+
   const stopMicRecording = () => {
     if (micRecorderRef.current && micRecorderRef.current.state !== "inactive") {
       micRecorderRef.current.stop();
@@ -354,6 +414,7 @@ export default function SocialAutoposterModal({
 
   const startMicRecording = async () => {
     setVoiceoverError("");
+    stopPreviewBeat();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       micStreamRef.current = stream;
@@ -365,8 +426,7 @@ export default function SocialAutoposterModal({
       };
       rec.onstop = () => {
         const blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
-        const url = URL.createObjectURL(blob);
-        setRecordedAudioUrl(url);
+        setRecordedAudioUrl(URL.createObjectURL(blob));
       };
       rec.start();
       setIsRecordingMic(true);
@@ -461,7 +521,7 @@ export default function SocialAutoposterModal({
       }
       setVoiceoverError(
         data?.error ||
-          "AI Voiceover requires OPENAI_API_KEY in Vercel. Switch to Free Beat or Record My Voice for $0."
+          "AI Voiceover requires OPENAI_API_KEY + active billing credits in OpenAI."
       );
       return null;
     } catch {
@@ -472,16 +532,21 @@ export default function SocialAutoposterModal({
     }
   };
 
+  // Beat ONLY plays out loud when user clicks "Preview Beat"
   const previewCommercialBeat = async () => {
+    stopPreviewBeat();
     const AudioContextCtor =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
     if (!AudioContextCtor) return;
     const ctx = new AudioContextCtor();
+    previewBeatCtxRef.current = ctx;
     await ctx.resume();
-    scheduleCommercialBeat(ctx, ctx.destination, 4, 0.3);
-    setTimeout(() => ctx.close().catch(() => {}), 4300);
+    scheduleCommercialBeat(ctx, ctx.destination, 4.5, 0.32, beatStyle);
+    setTimeout(() => {
+      if (previewBeatCtxRef.current === ctx) stopPreviewBeat();
+    }, 4800);
   };
 
   useEffect(() => {
@@ -493,7 +558,10 @@ export default function SocialAutoposterModal({
     setScheduleSlots(nextSlots);
     setScheduledFor(nextSlots[0]?.datetimeLocal || "");
     fetchGeneratedCampaign(angle);
-    return () => stopMicRecording();
+    return () => {
+      stopMicRecording();
+      stopPreviewBeat();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, listing?.id, listing?.address]);
 
@@ -551,7 +619,9 @@ export default function SocialAutoposterModal({
       img.src = url;
     });
 
+  // Broadcast Commercial Renderer — SILENT during render (routes audio strictly to MediaRecorder)
   const handleRenderAiVideo = async (): Promise<string | null> => {
+    stopPreviewBeat();
     if (audioMode === "record" && !recordedAudioUrl) {
       setVoiceoverError(
         "Click Record My Voice first (or switch to Free Beat) before rendering."
@@ -626,24 +696,24 @@ export default function SocialAutoposterModal({
                 Math.max(8500, Math.ceil(audioElement.duration * 1000) + 400)
               );
             }
+            // Connect ONLY to destNode (recorder) — NOT audioCtx.destination (speakers stay silent!)
             const sourceNode = audioCtx.createMediaElementSource(audioElement);
             sourceNode.connect(destNode);
-            sourceNode.connect(audioCtx.destination);
           }
 
-          // Schedule $0 commercial beat solo OR softly underneath voice
           const shouldPlayBeat =
             audioMode === "beat" ||
             (layerBeatUnderVoice &&
               (audioMode === "record" || audioMode === "ai"));
           if (shouldPlayBeat) {
             const beatVol = audioMode === "beat" ? 0.34 : 0.12;
-            scheduleCommercialBeat(audioCtx, destNode, durationMs / 1000, beatVol);
+            // Connect ONLY to destNode so beat is baked silently into video
             scheduleCommercialBeat(
               audioCtx,
-              audioCtx.destination,
+              destNode,
               durationMs / 1000,
-              beatVol
+              beatVol,
+              beatStyle
             );
           }
 
@@ -660,7 +730,7 @@ export default function SocialAutoposterModal({
               {
                 headline: listing.price
                   ? `ONLY $${Number(listing.price).toLocaleString()}!`
-                  : "HOT LISTING ALERT!",
+                  : "HOT LISTING!",
                 subtext: listing.address,
               },
               {
@@ -668,8 +738,8 @@ export default function SocialAutoposterModal({
                 subtext: listing.description || "Move-in ready & priced to move!",
               },
               {
-                headline: `TOUR WITH ${agentName.toUpperCase()}!`,
-                subtext: `Marketed by ${brokerageName}`,
+                headline: `BUYERS ARE LOOKING!`,
+                subtext: `Contact ${agentName} • ${brokerageName}`,
               },
             ];
 
@@ -696,7 +766,7 @@ export default function SocialAutoposterModal({
       if (typeof MediaRecorder !== "undefined") {
         recorder = new MediaRecorder(canvasStream, {
           mimeType: selectedMime,
-          videoBitsPerSecond: 3_200_000,
+          videoBitsPerSecond: 3_500_000,
         });
         recorder.ondataavailable = (ev) => {
           if (ev.data && ev.data.size > 0) chunks.push(ev.data);
@@ -728,17 +798,19 @@ export default function SocialAutoposterModal({
         const sceneIndex = Math.min(scenes.length - 1, Math.floor(sceneFloat));
         const sceneLocal = sceneFloat - sceneIndex;
         const activeScene = scenes[sceneIndex];
+        const isFinalScene = sceneIndex === scenes.length - 1;
 
         ctx.clearRect(0, 0, width, height);
 
+        // 1. Whip-pan + punch-zoom background
+        const whipOffset = sceneLocal < 0.12 ? (1 - sceneLocal / 0.12) * 140 : 0;
         if (heroImg) {
-          const punchZoom = 1.08 + sceneLocal * 0.16 + (sceneIndex % 2) * 0.04;
+          const punchZoom = 1.1 + sceneLocal * 0.16;
           const imgRatio = heroImg.width / heroImg.height;
           const canvasRatio = width / height;
           const drawH = height * punchZoom;
           const drawW = imgRatio > canvasRatio ? drawH * imgRatio : width * punchZoom;
-          const panDir = sceneIndex % 2 === 0 ? 1 : -1;
-          const panX = (width - drawW) * (0.5 + panDir * (sceneLocal - 0.5) * 0.18);
+          const panX = (width - drawW) * 0.5 + whipOffset;
           const panY = (height - drawH) * 0.42;
           ctx.drawImage(heroImg, panX, panY, drawW, drawH);
         } else {
@@ -750,89 +822,93 @@ export default function SocialAutoposterModal({
         }
 
         const scrim = ctx.createLinearGradient(0, 0, 0, height);
-        scrim.addColorStop(0, "rgba(0,0,0,0.72)");
-        scrim.addColorStop(0.35, "rgba(0,0,0,0.22)");
-        scrim.addColorStop(0.65, "rgba(0,0,0,0.58)");
-        scrim.addColorStop(1, "rgba(0,0,0,0.95)");
+        scrim.addColorStop(0, "rgba(0,0,0,0.65)");
+        scrim.addColorStop(0.45, "rgba(0,0,0,0.22)");
+        scrim.addColorStop(0.75, "rgba(0,0,0,0.65)");
+        scrim.addColorStop(1, "rgba(0,0,0,0.92)");
         ctx.fillStyle = scrim;
         ctx.fillRect(0, 0, width, height);
 
+        // 2. Animated Fireworks & Glowing Light Streaks (inspired by video_2.mp4)
+        const fw1 = (elapsed / 1200) % 1;
+        const fw2 = ((elapsed + 600) / 1200) % 1;
+        drawFirework(ctx, 130, 320, fw1, "#38bdf8");
+        drawFirework(ctx, width - 120, 360, fw2, "#facc15");
+
+        // Sweeping neon light streak behind headline
         ctx.save();
-        ctx.fillStyle = brandColor;
-        ctx.globalAlpha = 0.85;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(240, 0);
-        ctx.lineTo(180, 32);
-        ctx.lineTo(0, 32);
-        ctx.closePath();
-        ctx.fill();
+        const streakX = ((elapsed % 1400) / 1400) * (width + 400) - 200;
+        const streakGrad = ctx.createLinearGradient(streakX - 180, 0, streakX + 180, 0);
+        streakGrad.addColorStop(0, "rgba(56,189,248,0)");
+        streakGrad.addColorStop(0.5, "rgba(250,204,21,0.75)");
+        streakGrad.addColorStop(1, "rgba(244,63,94,0)");
+        ctx.fillStyle = streakGrad;
+        ctx.fillRect(0, 790, width, 10);
         ctx.restore();
 
-        ctx.fillStyle = "rgba(10, 14, 22, 0.88)";
+        // 3. Top Brokerage Compliance Bar
+        ctx.fillStyle = "rgba(10, 14, 22, 0.85)";
         ctx.beginPath();
-        ctx.roundRect(32, 46, width - 64, 84, 18);
+        ctx.roundRect(30, 42, width - 60, 80, 18);
         ctx.fill();
-        ctx.strokeStyle = "rgba(255,255,255,0.16)";
-        ctx.lineWidth = 2;
-        ctx.stroke();
 
-        let textOffsetX = 114;
+        let textOffsetX = 110;
         if (logoImg) {
-          const ratio = Math.min(104 / logoImg.width, 52 / logoImg.height);
+          const ratio = Math.min(100 / logoImg.width, 50 / logoImg.height);
           const lw = logoImg.width * ratio;
           const lh = logoImg.height * ratio;
-          ctx.drawImage(logoImg, 52, 46 + (84 - lh) / 2, lw, lh);
-          textOffsetX = 52 + lw + 16;
+          ctx.drawImage(logoImg, 48, 42 + (80 - lh) / 2, lw, lh);
+          textOffsetX = 48 + lw + 14;
         } else {
           ctx.fillStyle = brandColor;
           ctx.beginPath();
-          ctx.arc(76, 88, 22, 0, Math.PI * 2);
+          ctx.arc(72, 82, 20, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 22px system-ui, sans-serif";
+          ctx.font = "bold 20px system-ui, sans-serif";
           ctx.textAlign = "center";
-          ctx.fillText(brokerageName.charAt(0).toUpperCase(), 76, 96);
+          ctx.fillText(brokerageName.charAt(0).toUpperCase(), 72, 89);
         }
 
         ctx.textAlign = "left";
         ctx.fillStyle = "#ffffff";
-        ctx.font = "900 24px system-ui, sans-serif";
-        ctx.fillText(brokerageName.slice(0, 28), textOffsetX, 82);
+        ctx.font = "900 22px system-ui, sans-serif";
+        ctx.fillText(brokerageName.slice(0, 28), textOffsetX, 76);
         ctx.fillStyle = "#fde047";
-        ctx.font = "700 17px system-ui, sans-serif";
-        ctx.fillText(`PRESENTED BY ${agentName.toUpperCase()}`, textOffsetX, 108);
+        ctx.font = "700 16px system-ui, sans-serif";
+        ctx.fillText(`CONTACT ${agentName.toUpperCase()}`, textOffsetX, 102);
 
-        const pulse = 1 + Math.sin(elapsed / 120) * 0.08;
+        // 4. Explosive Comic Starburst Price Badge
+        const pulse = 1 + Math.sin(elapsed / 100) * 0.1;
         ctx.save();
-        ctx.translate(width - 115, 225);
+        ctx.translate(width - 115, 220);
         ctx.scale(pulse, pulse);
-        drawStarburst(ctx, 0, 0, 14, 78, 62, elapsed / 1800);
+        drawStarburst(ctx, 0, 0, 16, 86, 62, elapsed / 1400);
         ctx.fillStyle = "#facc15";
         ctx.fill();
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = brandColor;
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = "#dc2626";
         ctx.stroke();
 
         ctx.fillStyle = "#090d16";
         ctx.textAlign = "center";
         ctx.font = "900 15px system-ui, sans-serif";
         ctx.fillText("FEATURED", 0, -10);
-        ctx.font = "900 26px system-ui, sans-serif";
+        ctx.font = "900 27px system-ui, sans-serif";
         ctx.fillText(priceBurstText, 0, 20);
         ctx.restore();
 
+        // 5. Large Spotlight Agent Headshot (prominent on final CTA scene, animated cut-in earlier)
         if (headshotImg) {
-          const slideIn = Math.min(1, sceneLocal * 3.5);
-          const hx = 115 - (1 - slideIn) * 60;
-          const hy = 625;
-          const radius = 72;
+          const radius = isFinalScene ? 115 : 82;
+          const hx = isFinalScene ? width / 2 : 120;
+          const hy = isFinalScene ? 500 : 580;
 
           ctx.save();
           ctx.beginPath();
-          ctx.arc(hx, hy, radius + 8 + Math.sin(elapsed / 150) * 3, 0, Math.PI * 2);
+          ctx.arc(hx, hy, radius + 9 + Math.sin(elapsed / 120) * 4, 0, Math.PI * 2);
           ctx.strokeStyle = "#facc15";
-          ctx.lineWidth = 5;
+          ctx.lineWidth = 6;
           ctx.stroke();
 
           ctx.beginPath();
@@ -848,86 +924,75 @@ export default function SocialAutoposterModal({
           ctx.drawImage(headshotImg, hx - hw / 2, hy - hh / 2, hw, hh);
           ctx.restore();
 
-          ctx.fillStyle = brandColor;
+          ctx.fillStyle = "#dc2626";
           ctx.beginPath();
-          ctx.roundRect(hx - 82, hy + radius - 14, 164, 30, 15);
+          ctx.roundRect(hx - 105, hy + radius - 16, 210, 34, 17);
           ctx.fill();
           ctx.fillStyle = "#ffffff";
           ctx.textAlign = "center";
-          ctx.font = "800 14px system-ui, sans-serif";
-          ctx.fillText(agentName.slice(0, 18).toUpperCase(), hx, hy + radius + 6);
+          ctx.font = "900 16px system-ui, sans-serif";
+          ctx.fillText(agentName.slice(0, 20).toUpperCase(), hx, hy + radius + 7);
         }
 
-        const popScale = Math.min(1, 0.88 + sceneLocal * 0.6);
+        // 6. Bold 3D-Extruded Broadcast Typography (No Heavy Dark Box!)
+        const popScale = Math.min(1, 0.85 + sceneLocal * 0.75);
         ctx.save();
-        ctx.translate(width / 2, 855);
+        ctx.translate(width / 2, 790);
         ctx.scale(popScale, popScale);
-        ctx.translate(-width / 2, -855);
+        ctx.translate(-width / 2, -790);
 
-        ctx.fillStyle = "rgba(10, 14, 24, 0.9)";
-        ctx.beginPath();
-        ctx.roundRect(32, 730, width - 64, 250, 24);
-        ctx.fill();
-        ctx.strokeStyle = "#facc15";
-        ctx.lineWidth = 4;
-        ctx.stroke();
-
-        const sweepX = ((elapsed % 1800) / 1800) * (width + 200) - 100;
-        ctx.save();
-        ctx.beginPath();
-        ctx.roundRect(32, 730, width - 64, 250, 24);
-        ctx.clip();
-        ctx.fillStyle = "rgba(255,255,255,0.08)";
-        ctx.beginPath();
-        ctx.moveTo(sweepX, 730);
-        ctx.lineTo(sweepX + 70, 730);
-        ctx.lineTo(sweepX + 10, 980);
-        ctx.lineTo(sweepX - 60, 980);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-
-        ctx.textAlign = "left";
-        ctx.fillStyle = "#facc15";
-        ctx.font = "900 44px system-ui, sans-serif";
-        const nextY = wrapCanvasText(
+        ctx.textAlign = "center";
+        ctx.font = "900 58px system-ui, sans-serif";
+        const nextY = draw3DCommercialText(
           ctx,
           activeScene.headline.toUpperCase(),
-          60,
-          796,
-          width - 120,
-          48
+          width / 2,
+          780,
+          width - 70,
+          64,
+          "#facc15",
+          "#dc2626"
         );
-        ctx.fillStyle = "#ffffff";
-        ctx.font = "700 26px system-ui, sans-serif";
-        wrapCanvasText(ctx, activeScene.subtext, 60, nextY + 10, width - 120, 34);
+
+        ctx.font = "900 30px system-ui, sans-serif";
+        draw3DCommercialText(
+          ctx,
+          activeScene.subtext,
+          width / 2,
+          nextY + 12,
+          width - 80,
+          38,
+          "#ffffff",
+          "#0f172a"
+        );
         ctx.restore();
 
+        // 7. Bottom Address + QR + Scrolling Ticker
         ctx.textAlign = "left";
         ctx.fillStyle = "#ffffff";
         ctx.font = "900 26px system-ui, sans-serif";
-        ctx.fillText(listing.address.slice(0, 32), 36, 1052);
-        ctx.fillStyle = "#cbd5e1";
-        ctx.font = "600 18px system-ui, sans-serif";
-        ctx.fillText(`Marketed by ${agentName} • ${brokerageName}`, 36, 1086);
+        ctx.fillText(listing.address.slice(0, 32), 36, 1068);
+        ctx.fillStyle = "#fde047";
+        ctx.font = "700 18px system-ui, sans-serif";
+        ctx.fillText(`${agentName} • ${brokerageName}`, 36, 1102);
 
         if (qrImg) {
           ctx.fillStyle = "#ffffff";
           ctx.beginPath();
-          ctx.roundRect(width - 160, 1012, 124, 124, 14);
+          ctx.roundRect(width - 156, 1022, 120, 120, 14);
           ctx.fill();
-          ctx.drawImage(qrImg, width - 152, 1020, 108, 108);
+          ctx.drawImage(qrImg, width - 148, 1030, 104, 104);
         }
 
-        ctx.fillStyle = brandColor;
-        ctx.fillRect(0, height - 66, width, 54);
-        const tickerMsg = `★ SCAN QR OR TAP LINK IN BIO ★ PRIVATE TOURS AVAILABLE ★ ${listing.address.toUpperCase()} ★ CALL ${agentName.toUpperCase()} TODAY ★   `;
+        ctx.fillStyle = "#dc2626";
+        ctx.fillRect(0, height - 64, width, 54);
+        const tickerMsg = `★ SCAN QR OR TAP LINK IN BIO ★ PRIVATE TOURS AVAILABLE ★ ${listing.address.toUpperCase()} ★ CONTACT ${agentName.toUpperCase()} TODAY ★   `;
         ctx.font = "900 22px system-ui, sans-serif";
         const tickerW = ctx.measureText(tickerMsg).width;
-        const offset = (elapsed * 0.16) % tickerW;
+        const offset = (elapsed * 0.18) % tickerW;
         ctx.fillStyle = "#ffffff";
-        ctx.fillText(tickerMsg, -offset, height - 31);
-        ctx.fillText(tickerMsg, tickerW - offset, height - 31);
+        ctx.fillText(tickerMsg, -offset, height - 29);
+        ctx.fillText(tickerMsg, tickerW - offset, height - 29);
 
         if (sceneLocal < 0.08 && sceneIndex > 0) {
           ctx.fillStyle = `rgba(255,255,255,${(0.08 - sceneLocal) * 6})`;
@@ -1001,12 +1066,12 @@ export default function SocialAutoposterModal({
       if (upRes.ok && upData.videoUrl) {
         setGeneratedVideoUrl(upData.videoUrl);
         setStatusNotice(
-          "Commercial 9:16 Video rendered & uploaded — ready for 1-click TikTok & Reels auto-posting!"
+          "Commercial 9:16 Video rendered silently & uploaded — press play to preview!"
         );
         return upData.videoUrl;
       }
 
-      setStatusNotice("Commercial 9:16 Video rendered locally for preview & download.");
+      setStatusNotice("Commercial 9:16 Video rendered locally — press play to preview!");
       return null;
     } catch (err: unknown) {
       setErrorNotice(
@@ -1269,7 +1334,7 @@ export default function SocialAutoposterModal({
               />
             )}
 
-            {/* 3-Option Audio Studio: Free Beat ($0) | Record My Voice ($0) | AI Voiceover | Silent */}
+            {/* 3-Option Audio Studio + 5 Selectable Beats (Silent Render) */}
             <div className={`border rounded-xl p-3.5 space-y-3 ${subSurface}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold flex items-center gap-1.5">
@@ -1291,6 +1356,7 @@ export default function SocialAutoposterModal({
                       onClick={() => {
                         setAudioMode(modeKey);
                         setVoiceoverError("");
+                        stopPreviewBeat();
                       }}
                       style={
                         audioMode === modeKey
@@ -1309,15 +1375,33 @@ export default function SocialAutoposterModal({
                 </div>
               </div>
 
-              {audioMode === "beat" && (
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className={mutedText}>
-                    Upbeat 120 BPM commercial groove synthesized locally ($0 cost).
-                  </span>
+              {(audioMode === "beat" ||
+                (layerBeatUnderVoice &&
+                  (audioMode === "record" || audioMode === "ai"))) && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {BEAT_OPTIONS.map((b) => (
+                      <button
+                        key={b.key}
+                        type="button"
+                        onClick={() => {
+                          setBeatStyle(b.key);
+                          stopPreviewBeat();
+                        }}
+                        className={`px-2 py-1 rounded text-[11px] font-medium border cursor-pointer ${
+                          beatStyle === b.key
+                            ? "border-emerald-500 bg-emerald-500/15 text-emerald-500"
+                            : "border-gray-500/25 opacity-80 hover:opacity-100"
+                        }`}
+                      >
+                        {b.label}
+                      </button>
+                    ))}
+                  </div>
                   <button
                     type="button"
                     onClick={previewCommercialBeat}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-gray-500/30 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-gray-500/30 cursor-pointer shrink-0"
                     style={{ color: brandColor }}
                   >
                     <Music size={12} />
@@ -1354,7 +1438,7 @@ export default function SocialAutoposterModal({
                         onChange={(e) => setLayerBeatUnderVoice(e.target.checked)}
                         className="rounded"
                       />
-                      <span>Layer Free Beat Underneath</span>
+                      <span>Layer Beat Underneath</span>
                     </label>
                   </div>
 
@@ -1391,7 +1475,7 @@ export default function SocialAutoposterModal({
                         onChange={(e) => setLayerBeatUnderVoice(e.target.checked)}
                         className="rounded"
                       />
-                      <span>Layer Free Beat Underneath</span>
+                      <span>Layer Beat Underneath</span>
                     </label>
                   </div>
 
@@ -1595,7 +1679,7 @@ export default function SocialAutoposterModal({
                   </div>
                   <p className={`text-[11px] truncate ${mutedText}`}>
                     {agentHeadshotUrl
-                      ? "Included as animated host in video"
+                      ? "Included as spotlight host in commercial"
                       : "Upload headshot to appear in commercial"}
                   </p>
                 </div>
@@ -1693,7 +1777,7 @@ export default function SocialAutoposterModal({
                       </div>
                     )}
 
-                    <div className="relative z-10 mx-2.5 mb-3 p-2.5 rounded-xl bg-black/85 border border-amber-400/70 text-left space-y-1">
+                    <div className="relative z-10 mx-2.5 mb-3 p-2.5 rounded-xl bg-black/80 text-center space-y-1">
                       <div className="text-xs font-extrabold leading-tight text-amber-300">
                         {videoScenes[0]?.headline ||
                           (listing.price
@@ -1703,9 +1787,6 @@ export default function SocialAutoposterModal({
                       <p className="text-[10px] text-gray-200 line-clamp-2">
                         {videoScenes[0]?.subtext || listing.address}
                       </p>
-                      <div className="pt-1 border-t border-white/10 text-[8px] text-gray-400 truncate">
-                        Marketed by {agentName} • {brokerageName}
-                      </div>
                     </div>
                   </>
                 )}
