@@ -1,83 +1,119 @@
 import Link from "next/link";
+import { ArrowLeft, ShieldCheck } from "lucide-react";
 
 export const metadata = {
-  title: "Terms of Service | OperReach",
-  description: "Terms of Service and SMS Messaging Terms for OperReach.",
+  title: "Terms of Service — OperReach",
+  description: "Terms of Service for the OperReach Real Estate CRM & Marketing Platform.",
 };
 
 export default function TermsOfServicePage() {
   return (
-    <main className="min-h-screen bg-[#111315] text-gray-200 py-14 px-4">
-      <div className="max-w-3xl mx-auto bg-[#24282B] border border-gray-800 rounded-2xl p-8 md:p-10 space-y-6 text-sm leading-relaxed">
-        <div className="border-b border-gray-800 pb-5">
-          <Link href="/" className="text-xs text-green-400 hover:underline">
-            &larr; Back to OperReach
+    <main className="min-h-screen bg-[#0E1012] text-gray-200 py-14 px-6">
+      <div className="max-w-3xl mx-auto space-y-8">
+        <div className="flex items-center justify-between border-b border-gray-800 pb-6">
+          <Link href="/" className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-full bg-white text-[#0E1012] font-extrabold text-sm flex items-center justify-center">
+              O
+            </div>
+            <span className="font-bold text-lg text-white">OperReach</span>
           </Link>
-          <h1 className="text-2xl font-bold text-white mt-2">Terms of Service</h1>
-          <p className="text-xs text-gray-400 mt-1">
-            Effective Date: November 30, 2026
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs text-gray-400 hover:text-white transition-colors"
+          >
+            <ArrowLeft size={14} />
+            <span>Back to Home</span>
+          </Link>
+        </div>
+
+        <div className="space-y-3">
+          <div className="inline-flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-3 py-1 rounded-full">
+            <ShieldCheck size={13} />
+            <span>Legal &amp; Platform Terms</span>
+          </div>
+          <h1 className="text-3xl font-bold text-white">Terms of Service</h1>
+          <p className="text-xs text-gray-400">
+            Last Updated: December 18, 2026 • Operated by Guerrido Labs
           </p>
         </div>
 
-        <section className="space-y-2">
-          <h2 className="text-base font-semibold text-white">1. Acceptance of Terms</h2>
-          <p className="text-gray-300">
-            By accessing or using <strong>operreach.com</strong>, submitting a real estate inquiry form, or opting into SMS notifications, you agree to these Terms of Service and our{" "}
-            <Link href="/privacy" className="text-green-400 underline">
-              Privacy Policy
-            </Link>.
-          </p>
-        </section>
+        <div className="space-y-6 text-sm text-gray-300 leading-relaxed bg-[#15181C] border border-gray-800 rounded-2xl p-7">
+          <section className="space-y-2">
+            <h2 className="text-base font-semibold text-white">
+              1. Acceptance of Terms
+            </h2>
+            <p>
+              By accessing or using OperReach at{" "}
+              <span className="text-white">https://operreach.com</span>{" "}
+              (&ldquo;Service&rdquo;), operated by Guerrido Labs, you agree to
+              be bound by these Terms of Service and all applicable laws and
+              regulations governing real estate marketing and communications.
+            </p>
+          </section>
 
-        <section className="bg-[#111315] border border-green-500/30 rounded-xl p-4 space-y-2.5">
-          <h2 className="text-base font-semibold text-white">
-            2. OperReach SMS Messaging Program Terms
-          </h2>
-          <ul className="list-disc pl-5 space-y-1.5 text-gray-300">
-            <li>
-              <strong>Program Description:</strong> When you opt in via our online property capture forms or text <strong>START</strong> to an OperReach number, you consent to receive conversational real estate inquiry follow-ups, property matching alerts, home valuation snapshots, and showing scheduling coordination via SMS from OperReach.
-            </li>
-            <li>
-              <strong>Opt-Out Instructions:</strong> You can cancel the SMS service at any time. Simply text <strong>STOP</strong> to the number from which you received messages. After you send <strong>STOP</strong>, we will send you one final SMS message to confirm that you have been unsubscribed, after which you will receive no further SMS messages unless you text <strong>START</strong> to opt back in.
-            </li>
-            <li>
-              <strong>Help &amp; Support:</strong> If you experience issues with the messaging program, reply with the keyword <strong>HELP</strong> for assistance, or contact us directly at{" "}
-              <a href="mailto:support@operreach.com" className="text-green-400 underline">
-                support@operreach.com
-              </a>.
-            </li>
-            <li>
-              <strong>Carrier Disclaimer:</strong> Wireless carriers are not liable for delayed or undelivered messages.
-            </li>
-            <li>
-              <strong>Rates &amp; Frequency:</strong> Message and data rates may apply for any messages sent to you from us and to us from you. Message frequency varies based on your real estate inquiry activity and scheduled showings. Contact your wireless provider for questions about your text or data plan.
-            </li>
-          </ul>
-        </section>
+          <section className="space-y-2">
+            <h2 className="text-base font-semibold text-white">
+              2. Platform Capabilities &amp; User Responsibilities
+            </h2>
+            <p>
+              OperReach provides customer relationship management (CRM), lead
+              capture pages, AI-assisted voice and SMS lead qualification, and
+              short-form social media video creation and publishing tools for
+              real estate professionals and brokerages.
+            </p>
+            <p>
+              You are responsible for ensuring that all outbound calls, SMS
+              messages, and published marketing materials comply with applicable
+              telecommunications regulations (including TCPA and Do-Not-Call
+              rules), Fair Housing guidelines, and state real estate commission
+              advertising rules (such as displaying your licensed brokerage name
+              and logo).
+            </p>
+          </section>
 
-        <section className="space-y-2">
-          <h2 className="text-base font-semibold text-white">3. Real Estate Services Disclaimer</h2>
-          <p className="text-gray-300">
-            OperReach provides communication, qualification, and scheduling technology for licensed real estate agents and brokerages. Automated property estimates and snapshots are informational only and do not constitute a formal appraisal.
-          </p>
-        </section>
+          <section className="space-y-2">
+            <h2 className="text-base font-semibold text-white">
+              3. Third-Party Social Integrations (TikTok, Meta, LinkedIn)
+            </h2>
+            <p>
+              When you connect third-party accounts—including TikTok via TikTok
+              Login Kit and Content Posting API—you authorize OperReach to
+              upload or publish only the videos, images, and captions that you
+              explicitly create, review, or schedule within your workspace. You
+              retain ownership of your content and agree to comply with TikTok
+              Community Guidelines and Terms of Service. You may disconnect your
+              account at any time from Workspace Settings.
+            </p>
+          </section>
 
-        <section className="space-y-2">
-          <h2 className="text-base font-semibold text-white">4. Acceptable Use</h2>
-          <p className="text-gray-300">
-            Users and subscribing real estate professionals agree to comply with all applicable federal and state telecommunications laws, including the Telephone Consumer Protection Act (TCPA) and CTIA Messaging Principles, and may only send SMS communications to contacts who have provided valid consent.
-          </p>
-        </section>
+          <section className="space-y-2">
+            <h2 className="text-base font-semibold text-white">
+              4. Subscriptions, Trials &amp; Usage Billing
+            </h2>
+            <p>
+              Workspace subscriptions begin with any applicable free trial
+              period displayed at signup and renew monthly according to your
+              selected plan tier unless canceled prior to renewal. Included plan
+              voice minutes and optional wallet top-ups apply to active voice
+              sessions in your workspace.
+            </p>
+          </section>
 
-        <section className="space-y-2 border-t border-gray-800 pt-4">
-          <h2 className="text-base font-semibold text-white">5. Contact Information</h2>
-          <p className="text-gray-300">
-            For questions regarding these Terms, contact OperReach Support at{" "}
-            <a href="mailto:support@operreach.com" className="text-green-400 underline">
-              support@operreach.com
-            </a>.
-          </p>
-        </section>
+          <section className="space-y-2">
+            <h2 className="text-base font-semibold text-white">
+              5. Limitation of Liability &amp; Contact
+            </h2>
+            <p>
+              The Service is provided on an &ldquo;as is&rdquo; and &ldquo;as
+              available&rdquo; basis. For account, billing, or legal questions,
+              reach our team via the{" "}
+              <Link href="/support" className="text-emerald-400 hover:underline">
+                OperReach Support Center
+              </Link>{" "}
+              or at <span className="text-white">support@operreach.com</span>.
+            </p>
+          </section>
+        </div>
       </div>
     </main>
   );

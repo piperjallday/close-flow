@@ -2,6 +2,18 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function middleware(request: NextRequest) {
+  const pathname = request.nextUrl.pathname;
+
+  // Fast-path external webhooks & TikTok media proxy (skip auth round-trip latency)
+  if (
+    pathname.startsWith("/api/call-center/") ||
+    pathname.startsWith("/api/webhooks/") ||
+    pathname.startsWith("/api/social/tiktok/media") ||
+    pathname.startsWith("/api/cron/")
+  ) {
+    return NextResponse.next();
+  }
+
   let supabaseResponse = NextResponse.next({
     request,
   });
@@ -36,8 +48,6 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const pathname = request.nextUrl.pathname;
-
   const isPublicRoute =
     pathname === "/" ||
     pathname.startsWith("/login") ||
@@ -58,8 +68,13 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // Redirect logged-in users away from /login straight to /dashboard
-  if (user && pathname.startsWith("/login")) {
+  // Redirect logged-in users visiting /login straight to /dashboard
+  // unless the post-login welcome transition is actively running
+  if (
+    user &&
+    pathname.startsWith("/login") &&
+    !request.nextUrl.searchParams.has("welcome")
+  ) {
     const url = request.nextUrl.clone();
     url.pathname = "/dashboard";
     return NextResponse.redirect(url);
@@ -70,6 +85,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|txt|xml|mp4|webm)$).*)",
   ],
 };

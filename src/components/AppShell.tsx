@@ -59,6 +59,8 @@ export default function AppShell({
   const supabase = useMemo(() => createClient(), []);
 
   const [activeTenantId, setActiveTenantId] = useState<string>("");
+  const [agentName, setAgentName] = useState<string>("");
+  const [userRoleLabel, setUserRoleLabel] = useState<string>("Admin");
   const [themeMode, setThemeMode] = useState<"dark" | "light">("dark");
   const [brandColor, setBrandColor] = useState<string>("#22c55e");
 
@@ -84,7 +86,7 @@ export default function AppShell({
 
   const isLight = themeMode === "light";
 
-  // Listen for live theme toggles from SettingsClient
+  // Listen for live theme & agentName broadcasts from SettingsClient
   useEffect(() => {
     const savedMode = localStorage.getItem("operreach_theme_mode");
     const savedColor = localStorage.getItem("operreach_brand_color");
@@ -97,13 +99,19 @@ export default function AppShell({
       const nextColor = custom.detail?.brandColor || "#22c55e";
       setThemeMode(nextMode);
       setBrandColor(nextColor);
+      if (typeof custom.detail?.agentName === "string") {
+        setAgentName(custom.detail.agentName);
+      }
       localStorage.setItem("operreach_theme_mode", nextMode);
       localStorage.setItem("operreach_brand_color", nextColor);
     };
 
+    window.addEventListener("operreach:theme-updated", handleThemeEvent);
     window.addEventListener("closeflow:theme-updated", handleThemeEvent);
-    return () =>
+    return () => {
+      window.removeEventListener("operreach:theme-updated", handleThemeEvent);
       window.removeEventListener("closeflow:theme-updated", handleThemeEvent);
+    };
   }, []);
 
   useEffect(() => {
@@ -117,26 +125,36 @@ export default function AppShell({
 
       const { data: profile } = await supabase
         .from("users")
-        .select("tenant_id")
+        .select("tenant_id, role")
         .eq("id", user.id)
         .maybeSingle();
 
       let tenantId = profile?.tenant_id;
+      let role = profile?.role;
+
       if (!tenantId && user.email) {
         const { data: byEmail } = await supabase
           .from("users")
-          .select("tenant_id")
+          .select("tenant_id, role")
           .eq("email", user.email)
           .maybeSingle();
         tenantId = byEmail?.tenant_id;
+        role = byEmail?.role;
       }
+
+      if (role) {
+        setUserRoleLabel(
+          role.charAt(0).toUpperCase() + role.slice(1).toLowerCase()
+        );
+      }
+
       if (!tenantId) return;
       setActiveTenantId(tenantId);
 
-      // Sync saved tenant theme_mode and brand_color
+      // Sync saved tenant theme_mode, brand_color & agent_name
       const { data: tenantRow } = await supabase
         .from("tenants")
-        .select("theme_mode, brand_color")
+        .select("theme_mode, brand_color, agent_name")
         .eq("id", tenantId)
         .maybeSingle();
 
@@ -145,14 +163,15 @@ export default function AppShell({
         const dbColor = tenantRow.brand_color || "#22c55e";
         setThemeMode(dbMode);
         setBrandColor(dbColor);
+        if (typeof tenantRow.agent_name === "string") {
+          setAgentName(tenantRow.agent_name);
+        }
         localStorage.setItem("operreach_theme_mode", dbMode);
         localStorage.setItem("operreach_brand_color", dbColor);
       }
 
       const clearedAt =
-        localStorage.getItem(`operreach_alerts_cleared_${tenantId}`) ||
-        localStorage.getItem(`closeflow_alerts_cleared_${tenantId}`) ||
-        "";
+        localStorage.getItem(`operreach_alerts_cleared_${tenantId}`) || "";
 
       const { data: recentLeads } = await supabase
         .from("leads")
@@ -193,6 +212,24 @@ export default function AppShell({
 
       activeChannel = supabase
         .channel(channelName)
+        .on(
+          "postgres_changes",
+          {
+            event: "UPDATE",
+            schema: "public",
+            table: "tenants",
+            filter: `id=eq.${tenantId}`,
+          },
+          (payload) => {
+            const updatedTenant = payload.new as any;
+            if (
+              typeof updatedTenant?.agent_name === "string" ||
+              updatedTenant?.agent_name === null
+            ) {
+              setAgentName(updatedTenant.agent_name || "");
+            }
+          }
+        )
         .on(
           "postgres_changes",
           {
@@ -334,7 +371,6 @@ export default function AppShell({
     const nowIso = new Date().toISOString();
     if (activeTenantId) {
       localStorage.setItem(`operreach_alerts_cleared_${activeTenantId}`, nowIso);
-      localStorage.setItem(`closeflow_alerts_cleared_${activeTenantId}`, nowIso);
     }
     setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
   };
@@ -343,6 +379,10 @@ export default function AppShell({
     await supabase.auth.signOut();
     router.push("/login");
   };
+
+  const headerDisplayName =
+    agentName.trim() || userEmail?.split("@")[0] || "Agent";
+  const avatarInitial = headerDisplayName.charAt(0).toUpperCase();
 
   return (
     <div
@@ -590,13 +630,13 @@ export default function AppShell({
                 }}
                 className="w-8 h-8 rounded-full border flex items-center justify-center text-xs font-bold uppercase"
               >
-                {userEmail?.charAt(0) || "A"}
+                {avatarInitial}
               </div>
               <div className="hidden sm:block text-left">
                 <div className="text-xs font-medium truncate max-w-[140px]">
-                  {userEmail?.split("@")[0]}
+                  {headerDisplayName}
                 </div>
-                <div className="text-[10px] text-gray-400">Admin</div>
+                <div className="text-[10px] text-gray-400">{userRoleLabel}</div>
               </div>
             </div>
           </div>

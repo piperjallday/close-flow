@@ -1,389 +1,354 @@
 import Link from "next/link";
 import {
-  Check,
-  Sparkles,
-  Users,
-  MapPin,
-  Kanban,
-  Workflow,
-  ShieldCheck,
-  ArrowRight,
   Zap,
-  Bot,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  ArrowRight,
+  PhoneCall,
+  Video,
+  Kanban,
+  QrCode,
   Landmark,
+  Check,
 } from "lucide-react";
-import { createClient } from "../lib/supabase/server";
-
-const PRICING_TIERS = [
-  {
-    id: "solo",
-    name: "Solo Agent",
-    price: "$99",
-    bundlePrice: "$79",
-    period: "/month",
-    badge: "14-Day Free Trial",
-    description:
-      "Built for independent producing agents to capture leads, run AI qualification, and replace Listings to Leads & Homebot.",
-    highlighted: false,
-    cta: "Start 14-Day Free Trial",
-    features: [
-      "14-day free trial, then $99/mo",
-      "Up to 2 team seats",
-      "Public Property & Home Valuation Capture Pages",
-      "Autonomous AI SMS Qualifier",
-      "Interactive Google Maps Listing Inventory",
-    ],
-  },
-  {
-    id: "pro",
-    name: "Pro Team",
-    price: "$299",
-    bundlePrice: "$239",
-    period: "/month",
-    badge: "Most Popular",
-    description:
-      "Real-time multi-user pipeline sync, automated lender warm-transfer routing, and executive brokerage analytics.",
-    highlighted: true,
-    cta: "Start 14-Day Free Trial",
-    features: [
-      "14-day free trial, then $299/mo",
-      "Up to 10 team seats with role permissions",
-      "Real-Time Multi-User Pipeline Sync",
-      "Partner Lender Routing & Warm-Transfer Fallback",
-      "70% Behavioral Intent Scoring & Priority Alerts",
-    ],
-  },
-  {
-    id: "brokerage",
-    name: "White-Label Brokerage",
-    price: "$599",
-    bundlePrice: "$479",
-    period: "/month",
-    badge: "Unlimited Seats",
-    description:
-      "Full white-label workspace with custom Dark/Light mode, brand accent colors, and unlimited seats across your office.",
-    highlighted: false,
-    cta: "Start 14-Day Free Trial",
-    features: [
-      "14-day free trial, then $599/mo",
-      "Unlimited agent & admin seats",
-      "White-Label Custom Theme & Brand Accent Colors",
-      "Isolated Multi-Tenant Workspace Security",
-      "Priority Onboarding & Dedicated Support",
-    ],
-  },
-];
 
 const FEATURES = [
   {
-    icon: <Bot size={20} className="text-purple-400" />,
-    title: "Autonomous AI Lead Concierge",
+    icon: PhoneCall,
+    title: "Autonomous AI Voice & SMS ISA",
     description:
-      "Engages prospects automatically across Location, Price, Mortgage, Agent status, Motivation, and Appointment—promoting hot leads at 70%+ intent.",
+      "Instant speed-to-lead outbound qualification and 24/7 inbound receptionist that speaks your agent and brokerage name naturally.",
   },
   {
-    icon: <Kanban size={20} className="text-green-400" />,
-    title: "Real-Time Deal Kanban",
+    icon: Video,
+    title: "9:16 AI Video & TikTok Auto-Poster",
     description:
-      "Drag leads from New Leads through Property Tours and Closed Deals while every teammate sees updates instantaneously.",
+      "Generate scroll-stopping vertical property tour videos stamped with your Florida brokerage compliance logo and auto-post directly to TikTok & Reels.",
   },
   {
-    icon: <MapPin size={20} className="text-green-400" />,
-    title: "Capture Pages & Live Maps",
+    icon: QrCode,
+    title: "Property & Home Valuation Funnels",
     description:
-      "Share branded Property Showcase and Instant Home Valuation links without MLS overhead, backed by live Google Maps.",
+      "Replace third-party capture and valuation tools with instant QR flyers, seller equity pages, and live MLS drip ingestion.",
   },
   {
-    icon: <Landmark size={20} className="text-green-400" />,
-    title: "Partner Lender Routing",
+    icon: Landmark,
+    title: "Partner Lender Warm-Transfer Routing",
     description:
-      "Automatically routes unapproved buyers to your free partner lender network with warm-transfer and voicemail callback fallbacks.",
+      "Unapproved buyers warm-transfer live to your active loan officer rotation with automatic referral tracking.",
+  },
+  {
+    icon: Kanban,
+    title: "Real-Time Team Kanban & OperDeal Sync",
+    description:
+      "Track Buyers, Sellers, and Investors across stages with live multi-agent sync and 1-click Active Offer handoffs to OperDeal.",
+  },
+  {
+    icon: ShieldCheck,
+    title: "White-Label Brokerage Workspace",
+    description:
+      "Isolated multi-tenant security with custom Dark/Light mode, brand accent colors, and role-based team permissions.",
   },
 ];
 
-export default async function LandingPage() {
-  let user = null;
-  try {
-    const supabase = await createClient();
-    const { data } = await supabase.auth.getUser();
-    user = data?.user ?? null;
-  } catch {
-    user = null;
-  }
+const TIERS = [
+  {
+    name: "Solo Agent",
+    price: "$99",
+    bundle: "$79",
+    desc: "For independent producing agents automating capture, voice qualification, and social video.",
+    perks: [
+      "14-day free trial, up to 2 seats",
+      "Property & Home Valuation Capture Pages",
+      "Autonomous AI Voice & SMS Qualifier",
+      "9:16 AI Video & TikTok Auto-Poster Studio",
+    ],
+  },
+  {
+    name: "Pro Team",
+    popular: true,
+    price: "$299",
+    bundle: "$239",
+    desc: "Multi-agent pipeline sync, round-robin lead routing, and live partner lender warm transfers.",
+    perks: [
+      "14-day free trial, up to 10 team seats",
+      "Real-Time Multi-User Pipeline Sync",
+      "Partner Lender Warm-Transfer Rotation",
+      "Priority Lead Scoring & Tour Alerts",
+    ],
+  },
+  {
+    name: "White-Label Brokerage",
+    price: "$599",
+    bundle: "$479",
+    desc: "Full white-label workspace with custom branding and unlimited agent seats across your office.",
+    perks: [
+      "Unlimited agent & admin seats",
+      "Custom Dark/Light Theme & Brand Colors",
+      "Brokerage Compliance Logo Watermarking",
+      "Dedicated Onboarding & Priority Support",
+    ],
+  },
+];
 
+export default function HomePage() {
   return (
-    <div className="min-h-screen bg-[#111315] text-white font-sans selection:bg-green-500/30 selection:text-green-200">
-      {/* Top Navigation */}
-      <header className="sticky top-0 z-40 bg-[#111315]/90 backdrop-blur-md border-b border-gray-800">
-        <div className="max-w-7xl mx-auto px-6 h-20 flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-3">
-            <div className="w-9 h-9 bg-white rounded-full flex items-center justify-center text-black font-bold text-lg">
-              C
+    <div className="min-h-screen bg-[#0E1012] text-white selection:bg-emerald-500/30">
+      {/* Top Navigation — Clean single Sign In link + single Trial CTA */}
+      <header className="sticky top-0 z-40 border-b border-white/5 bg-[#0E1012]/85 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
+          <Link href="/" className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-full bg-white text-[#0E1012] font-extrabold text-sm flex items-center justify-center shadow-sm">
+              O
             </div>
-            <div className="flex items-center gap-2">
-              <span className="text-xl font-semibold tracking-wide">CloseFlow</span>
-              <span className="hidden sm:inline-block text-[10px] uppercase tracking-wider bg-[#1A1D1F] border border-gray-800 text-gray-400 px-2 py-0.5 rounded">
-                Guerrido Labs
-              </span>
-            </div>
+            <span className="font-bold text-lg tracking-tight">OperReach</span>
+            <span className="hidden sm:inline-block text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-white/5 border border-white/10 text-gray-400 font-semibold">
+              Guerrido Labs
+            </span>
           </Link>
 
-          <nav className="hidden md:flex items-center gap-8 text-sm text-gray-400">
-            <a href="#features" className="hover:text-white transition-colors">
+          <nav className="hidden md:flex items-center gap-7 text-xs font-medium text-gray-300">
+            <a href="#platform" className="hover:text-white transition-colors">
               Platform
             </a>
             <a href="#pricing" className="hover:text-white transition-colors">
               Pricing
             </a>
-            <a href="#clearclose-ai" className="hover:text-white transition-colors">
-              ClearClose AI Bundle
+            <a href="#operdeal" className="hover:text-white transition-colors">
+              OperDeal Bundle
             </a>
           </nav>
 
-          <div className="flex items-center gap-3">
-  {user ? (
-    <Link
-      href="/dashboard"
-      className="inline-flex items-center gap-2 bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-4 py-2.5 rounded-lg transition-colors"
-    >
-      <span>Open Workspace</span>
-      <ArrowRight size={16} />
-    </Link>
-  ) : (
-    <>
-      <Link
-        href="/login"
-        className="text-sm font-medium text-gray-200 hover:text-white border border-gray-700 hover:border-gray-500 px-4 py-2 rounded-lg transition-colors"
-      >
-        Login
-      </Link>
-      <Link
-        href="/login?signup=true"
-        className="bg-green-600 hover:bg-green-500 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors"
-      >
-        Sign Up for 14-Day Trial
-      </Link>
-    </>
-  )}
-</div>
+          <div className="flex items-center gap-4">
+            <Link
+              href="/login?mode=login"
+              className="text-xs font-semibold text-gray-300 hover:text-white transition-colors"
+            >
+              Sign In
+            </Link>
+            <Link
+              href="/login?mode=signup"
+              className="bg-emerald-500 hover:bg-emerald-400 text-[#08120C] text-xs font-bold px-4 py-2 rounded-lg transition-colors"
+            >
+              Start 14-Day Trial
+            </Link>
+          </div>
         </div>
       </header>
 
-      {/* Hero Section */}
-      <section className="relative overflow-hidden pt-20 pb-24 px-6 border-b border-gray-800/80">
-        <div className="max-w-5xl mx-auto text-center">
-          <div className="inline-flex items-center gap-2 bg-[#1A1D1F] border border-gray-800 text-green-400 text-xs font-medium px-3.5 py-1.5 rounded-full mb-6">
-            <Zap size={14} />
-            <span>14-Day Free Trial • Autonomous Real Estate CRM & AI Lead Concierge</span>
-          </div>
+      {/* Hero Section — Single Primary Conversion CTA (No duplicate login buttons) */}
+      <section className="max-w-5xl mx-auto px-6 pt-20 pb-24 text-center">
+        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs font-medium mb-7">
+          <Zap size={13} />
+          <span>14-Day Free Trial • Autonomous Real Estate CRM, AI Voice &amp; TikTok Studio</span>
+        </div>
 
-          <h1 className="text-4xl sm:text-6xl font-bold tracking-tight text-white leading-tight mb-6">
-            Capture, Qualify & Close Leads{" "}
-            <span className="text-green-500">On Autopilot</span>
-          </h1>
+        <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight leading-[1.1] mb-6">
+          Capture, Qualify &amp; Close Leads{" "}
+          <span className="text-emerald-400">On Autopilot</span>
+        </h1>
 
-          <p className="text-lg text-gray-400 max-w-2xl mx-auto mb-10 leading-relaxed">
-            CloseFlow combines public Property & Home Valuation capture pages, autonomous
-            AI lead qualification, partner lender routing, and real-time team Kanban sync
-            in one white-label workspace.
-          </p>
+        <p className="max-w-2xl mx-auto text-sm sm:text-base text-gray-400 leading-relaxed mb-9">
+          OperReach combines public Property &amp; Home Valuation capture pages,
+          autonomous AI voice &amp; SMS qualification, branded 9:16 TikTok video
+          auto-posting, partner lender routing, and real-time team Kanban sync in
+          one white-label workspace.
+        </p>
 
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-            <a
-              href="#pricing"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-green-600 hover:bg-green-500 text-white font-semibold px-7 py-3.5 rounded-xl transition-colors"
-            >
-              <span>Start Your 14-Day Free Trial</span>
-              <ArrowRight size={18} />
-            </a>
-            <Link
-              href={user ? "/dashboard" : "/login"}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#1A1D1F] hover:bg-[#24282B] border border-gray-700 text-gray-200 font-medium px-7 py-3.5 rounded-xl transition-colors"
-            >
-              <span>{user ? "Go to Dashboard" : "Member Sign In"}</span>
-            </Link>
-          </div>
+        <div className="flex flex-wrap items-center justify-center gap-3.5 mb-9">
+          <Link
+            href="/login?mode=signup"
+            className="inline-flex items-center gap-2 bg-emerald-500 hover:bg-emerald-400 text-[#08120C] font-bold text-sm px-6 py-3.5 rounded-xl transition-colors shadow-lg shadow-emerald-500/15"
+          >
+            <span>Start Your 14-Day Free Trial</span>
+            <ArrowRight size={16} />
+          </Link>
+          <a
+            href="#platform"
+            className="inline-flex items-center gap-2 bg-[#171A1D] hover:bg-[#1F2428] border border-gray-800 text-gray-200 font-semibold text-sm px-6 py-3.5 rounded-xl transition-colors"
+          >
+            Explore Platform
+          </a>
+        </div>
 
-          <div className="mt-10 flex flex-wrap items-center justify-center gap-6 text-xs text-gray-500">
-            <span className="flex items-center gap-1.5">
-              <ShieldCheck size={15} className="text-green-500" />
-              Isolated Multi-Tenant Security
-            </span>
-            <span className="flex items-center gap-1.5">
-              <Users size={15} className="text-green-500" />
-              Web & Android Play Store Ready
-            </span>
-            <span className="flex items-center gap-1.5">
-              <Sparkles size={15} className="text-purple-400" />
-              20% Off When Bundled With ClearClose AI
-            </span>
-          </div>
+        <div className="flex flex-wrap items-center justify-center gap-6 text-xs text-gray-400">
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck size={14} className="text-emerald-400" />
+            Isolated Multi-Tenant Security
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <Smartphone size={14} className="text-emerald-400" />
+            Web &amp; Android Play Store Ready
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <Sparkles size={14} className="text-purple-400" />
+            20% Off When Bundled With OperDeal
+          </span>
         </div>
       </section>
 
       {/* Platform Features Grid */}
-      <section id="features" className="py-20 px-6 bg-[#1A1D1F] border-b border-gray-800">
-        <div className="max-w-7xl mx-auto">
+      <section
+        id="platform"
+        className="border-t border-white/5 bg-[#121518] py-20 px-6"
+      >
+        <div className="max-w-6xl mx-auto">
           <div className="text-center max-w-2xl mx-auto mb-14">
-            <h2 className="text-3xl font-bold mb-3">
-              Replace Third-Party Lead & Valuation Tools
+            <h2 className="text-2xl sm:text-3xl font-bold mb-3">
+              Replace Disconnected Lead, Voice &amp; Social Tools
             </h2>
             <p className="text-sm text-gray-400">
-              Capture buyers and sellers directly from social links and QR codes, score intent
-              automatically, and hand off contract-ready deals to ClearClose AI.
+              Capture buyers, sellers, and investors from TikTok, Reels, and QR
+              codes, qualify them automatically by AI voice and SMS, and hand off
+              contract-ready deals to OperDeal.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-            {FEATURES.map((feat) => (
-              <div
-                key={feat.title}
-                className="bg-[#24282B] border border-gray-800 rounded-xl p-6 flex flex-col justify-between"
-              >
-                <div>
-                  <div className="w-10 h-10 rounded-lg bg-[#111315] border border-gray-800 flex items-center justify-center mb-4">
-                    {feat.icon}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {FEATURES.map((feat) => {
+              const Icon = feat.icon;
+              return (
+                <div
+                  key={feat.title}
+                  className="bg-[#181C20] border border-gray-800/90 rounded-2xl p-6 space-y-3 hover:border-emerald-500/40 transition-colors"
+                >
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+                    <Icon size={18} />
                   </div>
-                  <h3 className="text-base font-semibold text-white mb-2">{feat.title}</h3>
+                  <h3 className="font-semibold text-base text-white">
+                    {feat.title}
+                  </h3>
                   <p className="text-xs text-gray-400 leading-relaxed">
                     {feat.description}
                   </p>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </section>
 
-      {/* Commercial Pricing Section */}
-      <section id="pricing" className="py-24 px-6 bg-[#111315]">
-        <div className="max-w-7xl mx-auto">
-          <div className="text-center max-w-2xl mx-auto mb-16">
-            <span className="text-xs font-semibold uppercase tracking-wider text-green-400">
-              14-Day Free Trial • Real Estate Growth Platform
-            </span>
-            <h2 className="text-3xl sm:text-4xl font-bold mt-2 mb-4">
-              Plans Built to Scale With Your Deal Volume
+      {/* Pricing Section */}
+      <section id="pricing" className="py-20 px-6 border-t border-white/5">
+        <div className="max-w-6xl mx-auto">
+          <div className="text-center max-w-xl mx-auto mb-14">
+            <h2 className="text-2xl sm:text-3xl font-bold mb-3">
+              Transparent Plans That Scale With Your Production
             </h2>
             <p className="text-sm text-gray-400">
-              Start with full access for 14 days. Choose the workspace tier that fits your
-              team—or save 20% automatically when paired with ClearClose AI.
+              Every plan starts with a 14-day free trial. Bundle with OperDeal at
+              any time for 20% off.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-stretch">
-            {PRICING_TIERS.map((tier) => (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {TIERS.map((tier) => (
               <div
-                key={tier.id}
-                className={`rounded-2xl p-8 flex flex-col justify-between border transition-all ${
-                  tier.highlighted
-                    ? "bg-[#24282B] border-green-500 shadow-2xl shadow-green-950/20 relative"
-                    : "bg-[#1A1D1F] border-gray-800"
+                key={tier.name}
+                className={`rounded-2xl p-6 border flex flex-col justify-between ${
+                  tier.popular
+                    ? "bg-[#181C20] border-emerald-500 shadow-lg shadow-emerald-500/10"
+                    : "bg-[#14171A] border-gray-800"
                 }`}
               >
                 <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <h3 className="text-xl font-bold text-white">{tier.name}</h3>
-                    <span
-                      className={`text-xs px-3 py-1 rounded-full font-medium ${
-                        tier.highlighted
-                          ? "bg-green-500/20 text-green-400 border border-green-500/40"
-                          : "bg-[#111315] text-gray-400 border border-gray-800"
-                      }`}
-                    >
-                      {tier.badge}
-                    </span>
+                  <div className="flex items-center justify-between mb-3">
+                    <span className="font-semibold text-base">{tier.name}</span>
+                    {tier.popular && (
+                      <span className="text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                        Most Popular
+                      </span>
+                    )}
                   </div>
-
-                  <div className="flex items-baseline gap-2 mb-1">
-                    <span className="text-4xl font-bold text-white">{tier.price}</span>
-                    <span className="text-sm text-gray-400">{tier.period}</span>
+                  <div className="flex items-baseline gap-1.5 mb-1">
+                    <span className="text-3xl font-extrabold">{tier.price}</span>
+                    <span className="text-xs text-gray-400">/month</span>
                   </div>
-                  <div className="text-xs text-purple-300 font-medium mb-4">
-                    Or {tier.bundlePrice}/mo with ClearClose AI (20% Bundle Savings)
-                  </div>
-
-                  <p className="text-xs text-gray-400 leading-relaxed mb-6">
-                    {tier.description}
+                  <p className="text-xs text-emerald-400 font-medium mb-4">
+                    Or {tier.bundle}/mo with OperDeal Bundle (20% Off)
                   </p>
-
-                  <div className="h-px bg-gray-800 mb-6" />
-
-                  <ul className="space-y-3.5 text-sm text-gray-300 mb-8">
-                    {tier.features.map((feature) => (
-                      <li key={feature} className="flex items-start gap-2.5">
-                        <Check size={16} className="text-green-400 shrink-0 mt-0.5" />
-                        <span>{feature}</span>
+                  <p className="text-xs text-gray-400 leading-relaxed mb-5">
+                    {tier.desc}
+                  </p>
+                  <ul className="space-y-2.5 text-xs text-gray-300 mb-6">
+                    {tier.perks.map((p) => (
+                      <li key={p} className="flex items-start gap-2">
+                        <Check
+                          size={14}
+                          className="text-emerald-400 shrink-0 mt-0.5"
+                        />
+                        <span>{p}</span>
                       </li>
                     ))}
                   </ul>
                 </div>
 
                 <Link
-                  href={
-                    user
-                      ? `/settings?selected_plan=${tier.id}`
-                      : `/login?signup=true&plan=${tier.id}`
-                  }
-                  className={`w-full py-3 rounded-xl text-sm font-semibold text-center transition-colors block ${
-                    tier.highlighted
-                      ? "bg-green-600 hover:bg-green-500 text-white"
-                      : "bg-[#111315] hover:bg-gray-800 border border-gray-700 text-white"
+                  href="/login?mode=signup"
+                  className={`w-full py-2.5 rounded-xl text-xs font-bold text-center transition-colors ${
+                    tier.popular
+                      ? "bg-emerald-500 hover:bg-emerald-400 text-[#08120C]"
+                      : "bg-[#22272C] hover:bg-[#2B3137] text-white"
                   }`}
                 >
-                  {tier.cta}
+                  Start 14-Day Free Trial
                 </Link>
               </div>
             ))}
           </div>
-
-          {/* ClearClose AI Cross-App Bundle Banner */}
-          <div
-            id="clearclose-ai"
-            className="mt-12 bg-[#24282B] border border-purple-500/30 rounded-2xl p-8 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6"
-          >
-            <div className="space-y-2 max-w-2xl">
-              <div className="inline-flex items-center gap-2 bg-purple-500/15 border border-purple-500/30 text-purple-300 text-xs font-medium px-3 py-1 rounded-full">
-                <Sparkles size={14} />
-                <span>Separate App • Save 20% When Bundled With CloseFlow</span>
-              </div>
-              <h3 className="text-xl font-bold text-white">
-                Already Using ClearClose AI ($79/mo)? Get 20% Off Both Apps
-              </h3>
-              <p className="text-xs sm:text-sm text-gray-400 leading-relaxed">
-                CloseFlow CRM and ClearClose AI are priced separately so you only pay for
-                what you use—or link both apps in Workspace Settings to automatically unlock{" "}
-                <span className="text-green-400 font-semibold">
-                  20% off your CloseFlow subscription
-                </span>{" "}
-                plus one-click Offer-Ready transaction handoffs.
-              </p>
-            </div>
-
-            <Link
-              href={
-                user
-                  ? "/settings?bundle=clearclose_ai"
-                  : "/login?signup=true&bundle=clearclose_ai"
-              }
-              className="shrink-0 bg-purple-600 hover:bg-purple-500 text-white text-sm font-semibold px-6 py-3.5 rounded-xl transition-colors"
-            >
-              Claim 20% Bundle Discount
-            </Link>
-          </div>
         </div>
       </section>
 
-      {/* Footer */}
-      <footer className="border-t border-gray-800 bg-[#111315] py-10 px-6">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-gray-500">
-          <div className="flex items-center gap-2.5 text-gray-300 font-medium">
-            <div className="w-6 h-6 bg-white rounded-full flex items-center justify-center text-black font-bold text-xs">
-              C
+      {/* OperDeal Bundle Callout */}
+      <section
+        id="operdeal"
+        className="py-16 px-6 border-t border-white/5 bg-[#121518]"
+      >
+        <div className="max-w-5xl mx-auto bg-gradient-to-r from-purple-500/15 via-[#181C20] to-emerald-500/15 border border-purple-500/30 rounded-2xl p-8 flex flex-col md:flex-row items-center justify-between gap-6">
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-300">
+              <Sparkles size={14} />
+              <span>OperReach + OperDeal Ecosystem</span>
             </div>
-            <span>CloseFlow • A Guerrido Labs Platform</span>
+            <h3 className="text-xl font-bold">
+              From First Click to Closing Table — Save 20% Bundled
+            </h3>
+            <p className="text-xs text-gray-300 max-w-xl leading-relaxed">
+              Move a lead into Active Offers in OperReach and launch your contract
+              workflow directly inside OperDeal with zero duplicate data entry.
+            </p>
           </div>
-          <div>© {new Date().getFullYear()} Guerrido Labs. All rights reserved.</div>
+          <Link
+            href="/login?mode=signup"
+            className="shrink-0 bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold px-5 py-3 rounded-xl transition-colors"
+          >
+            Claim 20% Bundle Trial
+          </Link>
+        </div>
+      </section>
+
+      {/* Footer with Terms, Privacy & Support Links for TikTok / Carrier Compliance */}
+      <footer className="border-t border-white/5 py-10 px-6 text-xs text-gray-500">
+        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <div className="w-5 h-5 rounded-full bg-white text-[#0E1012] font-bold text-[10px] flex items-center justify-center">
+              O
+            </div>
+            <span className="text-gray-300 font-semibold">OperReach</span>
+            <span>© {new Date().getFullYear()} Guerrido Labs. All rights reserved.</span>
+          </div>
+          <div className="flex items-center gap-6 text-gray-400">
+            <Link href="/terms" className="hover:text-white transition-colors">
+              Terms of Service
+            </Link>
+            <Link href="/privacy" className="hover:text-white transition-colors">
+              Privacy Policy
+            </Link>
+            <Link href="/support" className="hover:text-white transition-colors">
+              Support
+            </Link>
+          </div>
         </div>
       </footer>
     </div>

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(request: Request) {
   try {
     const {
@@ -11,6 +13,8 @@ export async function POST(request: Request) {
       videoScript,
       captureUrl,
       mediaUrl,
+      videoUrl,
+      contentAngle,
       scheduledFor,
     } = await request.json();
 
@@ -21,67 +25,205 @@ export async function POST(request: Request) {
       );
     }
 
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-    const supabaseKey =
+    const supabase = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-    const supabase = createClient(supabaseUrl, supabaseKey);
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    );
 
     const { data: tenant } = await supabase
       .from("tenants")
-      .select("social_webhook_url, meta_page_id, meta_access_token, linkedin_access_token")
+      .select(
+        "name, brokerage, agent_name, brokerage_logo_url, social_webhook_url, meta_page_id, meta_access_token, linkedin_access_token, tiktok_access_token"
+      )
       .eq("id", tenantId)
-      .single();
+      .maybeSingle();
+
+    const brokerageName =
+      tenant?.brokerage?.trim() || tenant?.name?.trim() || "";
+    const agentName = tenant?.agent_name?.trim() || "";
+
+    // Enforce Florida FREC brokerage name disclosure on every outbound marketing caption
+    let compliantCaption = String(caption).trim();
+    if (
+      brokerageName &&
+      !compliantCaption.toLowerCase().includes(brokerageName.toLowerCase())
+    ) {
+      const stamp = agentName
+        ? `\n\nMarketed by ${agentName} • ${brokerageName}`
+        : `\n\nMarketed by ${brokerageName}`;
+      compliantCaption = `${compliantCaption}${stamp}`;
+    }
 
     let deliveryMode = "logged_ready";
-    let apiDetail = "Saved to Social Queue & copied for instant posting.";
+    let apiDetail =
+      "Saved to OperReach Social Queue & copied to clipboard for instant posting.";
 
-    // 1. Direct Facebook Page API publish if configured
+    // 1. DIRECT TIKTOK AUTO-POST (Official TikTok Content Posting API v2)
+    if (
+      platform === "tiktok" &&
+      tenant?.tiktok_access_token &&
+      videoUrl &&
+      !scheduledFor
+    ) {
+      // Query creator_info first (required by TikTok Content Posting API guidelines)
+      const creatorRes = await fetch(
+        "https://open.tiktokapis.com/v2/post/publish/creator_info/query/",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${tenant.tiktok_access_token}`,
+            "Content-Type": "application/json; charset=UTF-8",
+          },
+        }
+      ).catch(() => null);
+
+      const creatorData = creatorRes ? await creatorRes.json().catch(() => ({})) : {};
+      const privacyOptions: string[] =
+        creatorData?.data?.privacy_level_options || [];
+      const privacyLevel = privacyOptions.includes("PUBLIC_TO_EVERYONE")
+        ? "PUBLIC_TO_EVERYONE"
+        : privacyOptions[0] || "SELF_ONLY";
+
+      // Attempt Direct Live Publish first (video.publish scope)
+      const directTiktokRes = await fetch(
+        "https://open.tiktokapis.com/v2/post/publish/video/init/",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${tenant.tiktok_access_token}`,
+            "Content-Type": "application/json; charset=UTF-8",
+          },
+          body: JSON.stringify({
+            post_info: {
+              title: compliantCaption.slice(0, 2100),
+              privacy_level: privacyLevel,
+              disable_duet: false,
+              disable_comment: false,
+              disable_stitch: false,
+            },
+            source_info: {
+              source: "PULL_FROM_URL",
+              video_url: videoUrl,
+            },
+          }),
+        }
+      );
+
+      const directData = await directTiktokRes.json().catch(() => ({}));
+
+      if (directTiktokRes.ok && !directData?.error?.code?.startsWith("error")) {
+        deliveryMode = "published_tiktok_direct";
+        apiDetail =
+          privacyLevel === "SELF_ONLY"
+            ? "Auto-posted to TikTok (Sandbox Private mode until TikTok app audit is approved)!"
+            : "AI Video auto-posted directly to your TikTok profile!";
+      } else {
+        // Fallback to TikTok Inbox Draft API (video.upload scope) if app hasn't completed direct-post audit yet
+        const inboxRes = await fetch(
+          "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${tenant.tiktok_access_token}`,
+              "Content-Type": "application/json; charset=UTF-8",
+            },
+            body: JSON.stringify({
+              source_info: {
+                source: "PULL_FROM_URL",
+                video_url: videoUrl,
+              },
+            }),
+          }
+        );
+
+        if (inboxRes.ok) {
+          deliveryMode = "published_tiktok_inbox";
+          apiDetail =
+            "AI Video pushed directly to your TikTok App Inbox — tap notifications in TikTok to finish posting!";
+        } else {
+          const errMsg =
+            directData?.error?.message ||
+            "Verify TikTok token & domain verification in TikTok Developer Portal.";
+          apiDetail = `TikTok API notice: ${errMsg}`;
+        }
+      }
+    }
+
+    // 2. DIRECT FACEBOOK PAGE PUBLISH (Video Reel or Feed Post)
     if (
       platform === "facebook" &&
       tenant?.meta_page_id &&
       tenant?.meta_access_token &&
       !scheduledFor
     ) {
-      const fbRes = await fetch(
-        `https://graph.facebook.com/v20.0/${tenant.meta_page_id}/feed`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            message: caption,
-            link: captureUrl,
-            access_token: tenant.meta_access_token,
-          }),
+      if (videoUrl) {
+        const fbVidRes = await fetch(
+          `https://graph.facebook.com/v20.0/${tenant.meta_page_id}/videos`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              file_url: videoUrl,
+              description: compliantCaption,
+              access_token: tenant.meta_access_token,
+            }),
+          }
+        );
+        if (fbVidRes.ok) {
+          deliveryMode = "published_direct";
+          apiDetail = "AI Video published directly to your connected Facebook Page!";
         }
-      );
-      if (fbRes.ok) {
-        deliveryMode = "published_direct";
-        apiDetail = "Published directly to your connected Facebook Page!";
+      } else {
+        const fbRes = await fetch(
+          `https://graph.facebook.com/v20.0/${tenant.meta_page_id}/feed`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              message: compliantCaption,
+              link: captureUrl,
+              access_token: tenant.meta_access_token,
+            }),
+          }
+        );
+        if (fbRes.ok) {
+          deliveryMode = "published_direct";
+          apiDetail = "Published directly to your connected Facebook Page!";
+        }
       }
     }
 
-    // 2. Direct Instagram Business Graph API publish (requires image URL)
+    // 3. DIRECT INSTAGRAM REELS OR IMAGE PUBLISH
     if (
       platform === "instagram" &&
       tenant?.meta_page_id &&
       tenant?.meta_access_token &&
-      mediaUrl &&
+      (videoUrl || mediaUrl) &&
       !scheduledFor
     ) {
+      const containerPayload = videoUrl
+        ? {
+            media_type: "REELS",
+            video_url: videoUrl,
+            caption: compliantCaption,
+            access_token: tenant.meta_access_token,
+          }
+        : {
+            image_url: mediaUrl,
+            caption: compliantCaption,
+            access_token: tenant.meta_access_token,
+          };
+
       const containerRes = await fetch(
         `https://graph.facebook.com/v20.0/${tenant.meta_page_id}/media`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            image_url: mediaUrl,
-            caption,
-            access_token: tenant.meta_access_token,
-          }),
+          body: JSON.stringify(containerPayload),
         }
       );
-      const containerData = await containerRes.json();
+      const containerData = await containerRes.json().catch(() => ({}));
       if (containerData?.id) {
         const pubRes = await fetch(
           `https://graph.facebook.com/v20.0/${tenant.meta_page_id}/media_publish`,
@@ -96,30 +238,89 @@ export async function POST(request: Request) {
         );
         if (pubRes.ok) {
           deliveryMode = "published_direct";
-          apiDetail = "Published directly to your connected Instagram Business account!";
+          apiDetail = videoUrl
+            ? "AI Reel published directly to your connected Instagram account!"
+            : "Published directly to your connected Instagram Business account!";
         }
       }
     }
 
-    // 3. Universal Make / Zapier / Buffer Webhook Dispatch (supports FB, IG, LinkedIn, YouTube, TikTok)
-    if (tenant?.social_webhook_url) {
+    // 4. DIRECT LINKEDIN POST PUBLISH
+    if (
+      platform === "linkedin" &&
+      tenant?.linkedin_access_token &&
+      !scheduledFor
+    ) {
+      const meRes = await fetch("https://api.linkedin.com/v2/userinfo", {
+        headers: { Authorization: `Bearer ${tenant.linkedin_access_token}` },
+      }).catch(() => null);
+      const meData = meRes ? await meRes.json().catch(() => ({})) : {};
+
+      if (meData?.sub) {
+        const liRes = await fetch("https://api.linkedin.com/v2/ugcPosts", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${tenant.linkedin_access_token}`,
+            "Content-Type": "application/json",
+            "X-Restli-Protocol-Version": "2.0.0",
+          },
+          body: JSON.stringify({
+            author: `urn:li:person:${meData.sub}`,
+            lifecycleState: "PUBLISHED",
+            specificContent: {
+              "com.linkedin.ugc.ShareContent": {
+                shareCommentary: { text: compliantCaption },
+                shareMediaCategory: "ARTICLE",
+                media: [
+                  {
+                    status: "READY",
+                    originalUrl: captureUrl,
+                  },
+                ],
+              },
+            },
+            visibility: {
+              "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC",
+            },
+          }),
+        });
+        if (liRes.ok) {
+          deliveryMode = "published_direct";
+          apiDetail = "Published directly to your connected LinkedIn profile!";
+        }
+      }
+    }
+
+    // 5. UNIVERSAL MAKE / ZAPIER / BUFFER WEBHOOK DISPATCH (All platforms + scheduled posts)
+    if (
+      tenant?.social_webhook_url &&
+      (scheduledFor || !deliveryMode.startsWith("published_"))
+    ) {
       const hookRes = await fetch(tenant.social_webhook_url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           platform,
-          caption,
+          caption: compliantCaption,
           video_script: videoScript || null,
-          capture_url: captureUrl,
+          video_url: videoUrl || null,
           media_url: mediaUrl || null,
+          brokerage_name: brokerageName,
+          brokerage_logo_url: tenant?.brokerage_logo_url || null,
+          agent_name: agentName,
+          capture_url: captureUrl,
+          content_angle: contentAngle || "payment_breakdown",
           scheduled_for: scheduledFor || new Date().toISOString(),
         }),
-      });
-      if (hookRes.ok) {
+      }).catch(() => null);
+
+      if (hookRes?.ok) {
         deliveryMode = scheduledFor ? "scheduled_webhook" : "published_webhook";
         apiDetail = scheduledFor
-          ? `Scheduled for ${new Date(scheduledFor).toLocaleString()} via your Social Autoposter webhook!`
-          : `Dispatched to ${platform.toUpperCase()} via your Social Autoposter webhook!`;
+          ? `Scheduled for ${new Date(
+              scheduledFor
+            ).toLocaleString()} via your Social Autoposter webhook!`
+          : `Dispatched AI post & video to ${platform.toUpperCase()} via your Social Autoposter webhook!`;
       }
     }
 
@@ -130,16 +331,18 @@ export async function POST(request: Request) {
           tenant_id: tenantId,
           listing_id: listingId || null,
           platform,
-          caption,
+          caption: compliantCaption,
           video_script: videoScript || null,
           capture_url: captureUrl || null,
-          media_url: mediaUrl || null,
+          media_url: videoUrl || mediaUrl || null,
+          video_url: videoUrl || null,
+          content_angle: contentAngle || null,
           status: deliveryMode,
           scheduled_for: scheduledFor || null,
         },
       ])
       .select()
-      .single();
+      .maybeSingle();
 
     return NextResponse.json({
       success: true,

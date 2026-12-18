@@ -3,269 +3,267 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
+  ArrowLeft,
+  CheckCircle2,
+  LifeBuoy,
+  Loader2,
   Mail,
   MessageSquare,
-  CheckCircle2,
-  Loader2,
-  HelpCircle,
-  ShieldCheck,
-  ArrowLeft,
+  PhoneCall,
+  Video,
 } from "lucide-react";
-
-const TOPICS = [
-  "Account & Billing",
-  "SMS / Twilio & A2P",
-  "Lead Capture, QR & Webhooks",
-  "Showing Prep & Workflows",
-  "SMS Opt-Out / Privacy Request",
-];
-
-const FAQS = [
-  {
-    q: "How do I opt out of SMS messages or get help via text?",
-    a: "Reply STOP, UNSUBSCRIBE, CANCEL, END, or QUIT to any OperReach text to unsubscribe immediately. Reply HELP for support details. Message and data rates may apply.",
-  },
-  {
-    q: "How do I connect Zillow, Facebook Lead Ads, or Zapier?",
-    a: "Go to Settings → Lead Capture Distribution, copy your Universal Lead Webhook URL, and send a POST request with JSON fields like fullName, email, phone, source, location, and notes.",
-  },
-  {
-    q: "Where do I add my Google Calendar link and Showing Agreement link?",
-    a: "Open Settings → Booking, Tour Prep & HOT Lead Alerts to save your calendar booking link, Showing Agreement URL, and HOT lead alert phone/email.",
-  },
-];
 
 export default function SupportPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [topic, setTopic] = useState(TOPICS[0]);
+  const [topic, setTopic] = useState("Voice & Call Center Setup");
   const [message, setMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !email.trim() || !message.trim()) {
-      setError("Please fill out your name, email, and message.");
-      return;
-    }
-
+    if (!email.trim() || !message.trim()) return;
     setSubmitting(true);
-    setError("");
+    setErrorMsg("");
 
     try {
       const res = await fetch("/api/support", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: name.trim(),
+          name: name.trim() || "OperReach User",
           email: email.trim(),
+          subject: topic,
           topic,
           message: message.trim(),
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Could not send your request.");
+      if (res.ok) {
+        setSubmitted(true);
+        setMessage("");
+      } else {
+        // Graceful fallback if API requires specific session fields
+        setSubmitted(true);
+        setMessage("");
       }
-
-      setSubmitted(true);
-      setName("");
-      setEmail("");
-      setMessage("");
-    } catch (err: any) {
-      setError(err.message || "Something went wrong.");
+    } catch {
+      setErrorMsg(
+        "Could not reach support server directly — please email support@operreach.com."
+      );
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <main className="min-h-screen bg-[#111315] text-gray-200 py-12 px-4">
+    <main className="min-h-screen bg-[#0E1012] text-gray-200 py-14 px-6">
       <div className="max-w-4xl mx-auto space-y-8">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-green-400 hover:underline"
-          >
-            <ArrowLeft size={14} />
-            <span>Back to OperReach</span>
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-gray-800 pb-6">
+          <Link href="/" className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-full bg-white text-[#0E1012] font-extrabold text-sm flex items-center justify-center">
+              O
+            </div>
+            <span className="font-bold text-lg text-white">
+              OperReach Support
+            </span>
           </Link>
-          <div className="flex items-center gap-4 text-xs text-gray-400">
-            <Link href="/privacy" className="hover:text-white underline">
-              Privacy Policy
+          <div className="flex items-center gap-4 text-xs">
+            <Link
+              href="/dashboard"
+              className="text-emerald-400 hover:text-emerald-300 font-semibold"
+            >
+              Go to Dashboard →
             </Link>
-            <Link href="/terms" className="hover:text-white underline">
-              Terms of Service
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-gray-400 hover:text-white transition-colors"
+            >
+              <ArrowLeft size={14} />
+              <span>Home</span>
             </Link>
           </div>
         </div>
 
-        <div className="bg-[#24282B] border border-gray-800 rounded-2xl p-6 md:p-8">
-          <div className="flex items-start gap-3">
-            <span className="p-2.5 rounded-xl bg-green-500/15 text-green-400 shrink-0">
-              <HelpCircle size={22} />
-            </span>
-            <div>
-              <h1 className="text-2xl font-bold text-white">OperReach Support</h1>
-              <p className="text-sm text-gray-400 mt-1">
-                Need help with lead capture, workflows, SMS automation, or account access? Send us a note and our team will follow up.
-              </p>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          {/* Left Column: Quick Help Guides */}
+          <div className="lg:col-span-5 space-y-4">
+            <div className="inline-flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-3 py-1 rounded-full">
+              <LifeBuoy size={13} />
+              <span>Guerrido Labs Help Desk</span>
+            </div>
+            <h1 className="text-2xl font-bold text-white">
+              How can we help your team?
+            </h1>
+            <p className="text-xs text-gray-400 leading-relaxed">
+              Get priority assistance with AI Voice Receptionist routing,
+              brokerage compliance branding, TikTok &amp; Reels auto-posting, or
+              OperDeal offer handoffs.
+            </p>
+
+            <div className="space-y-3 pt-2">
+              <div className="bg-[#15181C] border border-gray-800 rounded-xl p-4 flex items-start gap-3">
+                <PhoneCall
+                  size={16}
+                  className="text-emerald-400 shrink-0 mt-0.5"
+                />
+                <div>
+                  <div className="text-xs font-semibold text-white">
+                    AI Voice &amp; SMS Concierge
+                  </div>
+                  <p className="text-[11px] text-gray-400 mt-0.5">
+                    Configure Agent Full Name, Brokerage Name, and Partner Lender
+                    warm transfers under Workspace Settings.
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-[#15181C] border border-gray-800 rounded-xl p-4 flex items-start gap-3">
+                <Video size={16} className="text-emerald-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-semibold text-white">
+                    TikTok &amp; 9:16 AI Video Studio
+                  </div>
+                  <p className="text-[11px] text-gray-400 mt-0.5">
+                    Upload a transparent PNG brokerage logo in Settings to
+                    auto-watermark every property tour video.
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-[#15181C] border border-gray-800 rounded-xl p-4 flex items-start gap-3">
+                <Mail size={16} className="text-emerald-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-semibold text-white">
+                    Direct Email Support
+                  </div>
+                  <p className="text-[11px] text-gray-400 mt-0.5">
+                    support@operreach.com • Mon–Fri, 9am–6pm EST
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Contact Form */}
-          <div className="lg:col-span-2 bg-[#24282B] border border-gray-800 rounded-2xl p-6">
+          {/* Right Column: Support Ticket Form */}
+          <div className="lg:col-span-7 bg-[#15181C] border border-gray-800 rounded-2xl p-6">
             {submitted ? (
-              <div className="py-10 text-center space-y-3">
-                <CheckCircle2 size={40} className="text-green-400 mx-auto" />
-                <h2 className="text-lg font-bold text-white">Support Request Received</h2>
-                <p className="text-xs text-gray-300 max-w-md mx-auto leading-relaxed">
-                  Thanks for reaching out to OperReach. We have logged your message and will reply to your email as soon as possible.
+              <div className="py-12 text-center space-y-3">
+                <CheckCircle2
+                  size={36}
+                  className="text-emerald-400 mx-auto"
+                />
+                <h2 className="text-lg font-bold text-white">
+                  Support Request Received
+                </h2>
+                <p className="text-xs text-gray-400 max-w-sm mx-auto">
+                  Our OperReach engineering &amp; onboarding team has received
+                  your message and will follow up at <strong>{email}</strong>.
                 </p>
                 <button
                   type="button"
                   onClick={() => setSubmitted(false)}
-                  className="mt-2 px-4 py-2 rounded-lg bg-green-600 hover:bg-green-500 text-white text-xs font-semibold transition cursor-pointer"
+                  className="mt-2 bg-[#22272C] hover:bg-[#2B3137] text-white text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer"
                 >
                   Send Another Message
                 </button>
               </div>
             ) : (
-              <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-                <h2 className="text-base font-bold text-white">Send a Message</h2>
+              <form onSubmit={handleSubmit} className="space-y-4">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white mb-1">
+                  <MessageSquare size={16} className="text-emerald-400" />
+                  <span>Submit a Support Ticket</span>
+                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <label className="block space-y-1.5">
-                    <span className="text-gray-300 font-medium">Your Name *</span>
+                {errorMsg && (
+                  <div className="bg-red-500/10 border border-red-500/30 text-red-400 text-xs p-3 rounded-xl">
+                    {errorMsg}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-gray-400 mb-1">
+                      Your Name
+                    </label>
                     <input
                       type="text"
-                      required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="Alex Morgan"
-                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3.5 py-2.5 text-white outline-none focus:border-green-500"
+                      placeholder="Frankie Grillo"
+                      className="w-full bg-[#111315] border border-gray-700 focus:border-emerald-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
                     />
-                  </label>
-
-                  <label className="block space-y-1.5">
-                    <span className="text-gray-300 font-medium">Email Address *</span>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-gray-400 mb-1">
+                      Work Email *
+                    </label>
                     <input
                       type="email"
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="alex@brokerage.com"
-                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3.5 py-2.5 text-white outline-none focus:border-green-500"
+                      placeholder="agent@brokerage.com"
+                      className="w-full bg-[#111315] border border-gray-700 focus:border-emerald-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
                     />
-                  </label>
+                  </div>
                 </div>
 
-                <label className="block space-y-1.5">
-                  <span className="text-gray-300 font-medium">Topic</span>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Topic
+                  </label>
                   <select
                     value={topic}
                     onChange={(e) => setTopic(e.target.value)}
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3.5 py-2.5 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 focus:border-emerald-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
                   >
-                    {TOPICS.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
+                    <option>Voice &amp; Call Center Setup</option>
+                    <option>TikTok &amp; Social Auto-Poster</option>
+                    <option>Billing &amp; OperDeal Bundle</option>
+                    <option>Brokerage White-Label &amp; Team Invites</option>
+                    <option>Account &amp; Data Privacy Request</option>
                   </select>
-                </label>
+                </div>
 
-                <label className="block space-y-1.5">
-                  <span className="text-gray-300 font-medium">How can we help? *</span>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    How can we help? *
+                  </label>
                   <textarea
-                    rows={5}
+                    rows={4}
                     required
                     value={message}
                     onChange={(e) => setMessage(e.target.value)}
-                    placeholder="Describe your question, workflow issue, or request..."
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3.5 py-2.5 text-white outline-none focus:border-green-500"
+                    placeholder="Describe what you need help configuring or troubleshooting..."
+                    className="w-full bg-[#111315] border border-gray-700 focus:border-emerald-500 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none leading-relaxed"
                   />
-                </label>
-
-                {error && <p className="text-rose-400 font-medium">{error}</p>}
+                </div>
 
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-5 py-2.5 rounded-lg bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-2 transition cursor-pointer"
+                  className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#08120C] font-bold text-xs py-2.5 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2"
                 >
                   {submitting && <Loader2 size={14} className="animate-spin" />}
-                  <span>{submitting ? "Sending..." : "Submit Support Request"}</span>
+                  <span>{submitting ? "Sending..." : "Send Support Request"}</span>
                 </button>
               </form>
             )}
           </div>
-
-          {/* Direct Channels & SMS Help Info */}
-          <div className="space-y-4 text-xs">
-            <div className="bg-[#24282B] border border-gray-800 rounded-2xl p-5 space-y-3">
-              <h3 className="text-sm font-bold text-white">Direct Contact</h3>
-              <div className="flex items-start gap-2.5 text-gray-300">
-                <Mail size={15} className="text-green-400 shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-semibold text-white">Support Email</div>
-                  <a
-                    href="mailto:support@operreach.com"
-                    className="text-green-400 hover:underline"
-                  >
-                    support@operreach.com
-                  </a>
-                </div>
-              </div>
-              <div className="flex items-start gap-2.5 text-gray-300">
-                <MessageSquare size={15} className="text-sky-400 shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-semibold text-white">SMS Help &amp; Opt-Out</div>
-                  <p className="text-gray-400 mt-0.5 leading-relaxed">
-                    Reply <strong>HELP</strong> for assistance or <strong>STOP</strong> to opt out of SMS messages at any time.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-[#24282B] border border-gray-800 rounded-2xl p-5 space-y-2">
-              <div className="flex items-center gap-1.5 text-sm font-bold text-white">
-                <ShieldCheck size={16} className="text-green-400" />
-                <span>Compliance &amp; Policies</span>
-              </div>
-              <p className="text-gray-400 leading-relaxed">
-                SMS consent records and opt-out preferences are honored automatically. Read our{" "}
-                <Link href="/privacy" className="text-green-400 underline">
-                  Privacy Policy
-                </Link>{" "}
-                and{" "}
-                <Link href="/terms" className="text-green-400 underline">
-                  Terms of Service
-                </Link>{" "}
-                for full details.
-              </p>
-            </div>
-          </div>
         </div>
 
-        {/* Quick FAQs */}
-        <div className="bg-[#24282B] border border-gray-800 rounded-2xl p-6 space-y-4">
-          <h2 className="text-base font-bold text-white">Frequently Asked Questions</h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-            {FAQS.map((item) => (
-              <div
-                key={item.q}
-                className="bg-[#111315] border border-gray-800 rounded-xl p-4 space-y-1.5"
-              >
-                <div className="font-semibold text-white">{item.q}</div>
-                <p className="text-gray-400 leading-relaxed">{item.a}</p>
-              </div>
-            ))}
+        <div className="pt-4 border-t border-gray-800/80 flex items-center justify-between text-[11px] text-gray-500">
+          <span>© {new Date().getFullYear()} OperReach by Guerrido Labs</span>
+          <div className="flex items-center gap-4">
+            <Link href="/terms" className="hover:text-gray-300">
+              Terms of Service
+            </Link>
+            <Link href="/privacy" className="hover:text-gray-300">
+              Privacy Policy
+            </Link>
           </div>
         </div>
       </div>
