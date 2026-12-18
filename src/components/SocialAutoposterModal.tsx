@@ -18,6 +18,9 @@ import {
   Loader2,
   Layers,
   Clock,
+  Upload,
+  Play,
+  UserCircle2,
 } from "lucide-react";
 
 type PlatformKey = "tiktok" | "instagram" | "facebook" | "youtube" | "linkedin";
@@ -121,22 +124,25 @@ function buildAutoSchedule(cadence: CadencePreset): ScheduleSlot[] {
   });
 }
 
-interface SocialAutoposterModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  tenantId: string;
-  brokerageName?: string;
-  listing: {
-    id?: string;
-    address: string;
-    price?: number;
-    beds?: number;
-    baths?: number;
-    sqft?: number;
-    tag?: string;
-    description?: string;
-    image_url?: string;
-  } | null;
+function drawStarburst(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  spikes: number,
+  outerRadius: number,
+  innerRadius: number,
+  rotation: number
+) {
+  ctx.beginPath();
+  for (let i = 0; i < spikes * 2; i++) {
+    const r = i % 2 === 0 ? outerRadius : innerRadius;
+    const angle = (i * Math.PI) / spikes + rotation;
+    const x = cx + Math.cos(angle) * r;
+    const y = cy + Math.sin(angle) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
 }
 
 function wrapCanvasText(
@@ -168,6 +174,24 @@ function wrapCanvasText(
   return currentY;
 }
 
+interface SocialAutoposterModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  tenantId: string;
+  brokerageName?: string;
+  listing: {
+    id?: string;
+    address: string;
+    price?: number;
+    beds?: number;
+    baths?: number;
+    sqft?: number;
+    tag?: string;
+    description?: string;
+    image_url?: string;
+  } | null;
+}
+
 export default function SocialAutoposterModal({
   isOpen,
   onClose,
@@ -187,12 +211,16 @@ export default function SocialAutoposterModal({
   const [videoScenes, setVideoScenes] = useState<VideoScene[]>([]);
   const [voiceoverText, setVoiceoverText] = useState("");
   const [includeVoiceover, setIncludeVoiceover] = useState(true);
+  const [voiceoverPreviewUrl, setVoiceoverPreviewUrl] = useState<string | null>(null);
+  const [loadingVoiceover, setLoadingVoiceover] = useState(false);
+  const [voiceoverError, setVoiceoverError] = useState("");
 
   const [agentName, setAgentName] = useState("Local Specialist");
   const [brokerageName, setBrokerageName] = useState(fallbackBrokerage);
   const [brokerageLogoUrl, setBrokerageLogoUrl] = useState("");
+  const [agentHeadshotUrl, setAgentHeadshotUrl] = useState("");
   const [themeMode, setThemeMode] = useState<"dark" | "light">("dark");
-  const [brandColor, setBrandColor] = useState("#22c55e");
+  const [brandColor, setBrandColor] = useState("#E25112");
   const [connections, setConnections] = useState({
     hasTiktokDirect: false,
     hasMetaDirect: false,
@@ -236,15 +264,37 @@ export default function SocialAutoposterModal({
     if (typeof window === "undefined") return;
     const savedMode = localStorage.getItem("operreach_theme_mode");
     const savedColor = localStorage.getItem("operreach_brand_color");
+    const savedHeadshot = localStorage.getItem("operreach_agent_headshot");
     if (savedMode === "light" || savedMode === "dark") setThemeMode(savedMode);
     if (savedColor) setBrandColor(savedColor);
+    if (savedHeadshot) setAgentHeadshotUrl(savedHeadshot);
   }, [isOpen]);
+
+  const handleHeadshotUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (dataUrl) {
+        setAgentHeadshotUrl(dataUrl);
+        try {
+          localStorage.setItem("operreach_agent_headshot", dataUrl);
+        } catch {
+          // Ignore storage quota errors for large images
+        }
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const fetchGeneratedCampaign = async (selectedAngle: ContentAngle) => {
     if (!listing) return;
     setGenerating(true);
     setStatusNotice("");
     setErrorNotice("");
+    setVoiceoverPreviewUrl(null);
+    setVoiceoverError("");
     try {
       const res = await fetch("/api/social/generate", {
         method: "POST",
@@ -284,6 +334,34 @@ export default function SocialAutoposterModal({
       setErrorNotice("Could not generate AI campaign copy.");
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const generateVoiceoverAudio = async (): Promise<string | null> => {
+    if (!voiceoverText.trim()) return null;
+    setLoadingVoiceover(true);
+    setVoiceoverError("");
+    try {
+      const res = await fetch("/api/social/voiceover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: voiceoverText }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.audioDataUrl) {
+        setVoiceoverPreviewUrl(data.audioDataUrl);
+        return data.audioDataUrl;
+      }
+      setVoiceoverError(
+        data?.error ||
+          "Voiceover API did not return audio. Check OPENAI_API_KEY in Vercel."
+      );
+      return null;
+    } catch {
+      setVoiceoverError("Network error generating voiceover audio.");
+      return null;
+    } finally {
+      setLoadingVoiceover(false);
     }
   };
 
@@ -341,7 +419,7 @@ export default function SocialAutoposterModal({
       if (!url) return resolve(null);
       const timer = setTimeout(() => resolve(null), 3500);
       const img = new Image();
-      img.crossOrigin = "anonymous";
+      if (!url.startsWith("data:")) img.crossOrigin = "anonymous";
       img.onload = () => {
         clearTimeout(timer);
         resolve(img);
@@ -353,6 +431,7 @@ export default function SocialAutoposterModal({
       img.src = url;
     });
 
+  // High-Energy Car-Sales Commercial 9:16 Video Renderer + Agent Headshot + Audible Voiceover
   const handleRenderAiVideo = async (): Promise<string | null> => {
     setRenderingVideo(true);
     setRenderProgress(8);
@@ -375,56 +454,52 @@ export default function SocialAutoposterModal({
       const ctx = canvas.getContext("2d");
       if (!ctx) throw new Error("Canvas unavailable in this browser.");
 
-      const [heroImg, logoImg, qrImg] = await Promise.all([
+      const [heroImg, logoImg, qrImg, headshotImg] = await Promise.all([
         loadCorsImage(listing.image_url || ""),
         loadCorsImage(brokerageLogoUrl),
         loadCorsImage(qrImageUrl),
+        loadCorsImage(agentHeadshotUrl),
       ]);
       setRenderProgress(22);
 
       let audioStreamTrack: MediaStreamTrack | null = null;
-      let durationMs = 9000;
+      let durationMs = 10000;
 
       if (includeVoiceover && voiceoverText.trim()) {
-        try {
-          const controller = new AbortController();
-          const voTimeout = setTimeout(() => controller.abort(), 5000);
-          const voRes = await fetch("/api/social/voiceover", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text: voiceoverText }),
-            signal: controller.signal,
-          });
-          clearTimeout(voTimeout);
-          const voData = voRes.ok ? await voRes.json().catch(() => ({})) : {};
+        const audioDataUrl =
+          voiceoverPreviewUrl || (await generateVoiceoverAudio());
 
-          if (voData?.audioDataUrl) {
-            audioElement = new Audio(voData.audioDataUrl);
-            await Promise.race([
-              new Promise<void>((res) => {
-                audioElement!.onloadedmetadata = () => res();
-                audioElement!.onerror = () => res();
-              }),
-              new Promise<void>((res) => setTimeout(res, 2500)),
-            ]);
-            if (audioElement.duration && isFinite(audioElement.duration)) {
-              durationMs = Math.min(
-                18000,
-                Math.max(8000, Math.ceil(audioElement.duration * 1000) + 500)
-              );
-            }
-            const AudioContextCtor =
-              window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-            if (AudioContextCtor) {
-              audioCtx = new AudioContextCtor();
-              const sourceNode = audioCtx.createMediaElementSource(audioElement);
-              const destNode = audioCtx.createMediaStreamDestination();
-              sourceNode.connect(destNode);
-              audioStreamTrack = destNode.stream.getAudioTracks()[0] || null;
-            }
+        if (audioDataUrl) {
+          audioElement = new Audio(audioDataUrl);
+          audioElement.crossOrigin = "anonymous";
+          await Promise.race([
+            new Promise<void>((res) => {
+              audioElement!.onloadedmetadata = () => res();
+              audioElement!.onerror = () => res();
+            }),
+            new Promise<void>((res) => setTimeout(res, 2500)),
+          ]);
+          if (audioElement.duration && isFinite(audioElement.duration)) {
+            durationMs = Math.min(
+              20000,
+              Math.max(8500, Math.ceil(audioElement.duration * 1000) + 400)
+            );
           }
-        } catch {
-          // Continue silent video render if voiceover service times out
+
+          const AudioContextCtor =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext })
+              .webkitAudioContext;
+          if (AudioContextCtor) {
+            audioCtx = new AudioContextCtor();
+            await audioCtx.resume();
+            const sourceNode = audioCtx.createMediaElementSource(audioElement);
+            const destNode = audioCtx.createMediaStreamDestination();
+            sourceNode.connect(destNode);
+            // Also route to speakers during render so the agent hears the commercial live
+            sourceNode.connect(audioCtx.destination);
+            audioStreamTrack = destNode.stream.getAudioTracks()[0] || null;
+          }
         }
       }
 
@@ -436,21 +511,21 @@ export default function SocialAutoposterModal({
           : [
               {
                 headline: listing.price
-                  ? `$${Number(listing.price).toLocaleString()}`
-                  : "Market Spotlight",
+                  ? `ONLY $${Number(listing.price).toLocaleString()}!`
+                  : "HOT LISTING ALERT!",
                 subtext: listing.address,
               },
               {
                 headline: `${listing.beds || 3} BD • ${listing.baths || 2} BA`,
-                subtext: listing.description || "Prime local opportunity",
+                subtext: listing.description || "Move-in ready & priced to move!",
               },
               {
-                headline: `Tour With ${agentName}`,
+                headline: `TOUR WITH ${agentName.toUpperCase()}!`,
                 subtext: `Marketed by ${brokerageName}`,
               },
             ];
 
-      const canvasStream = canvas.captureStream(24);
+      const canvasStream = canvas.captureStream(30);
       if (audioStreamTrack) canvasStream.addTrack(audioStreamTrack);
 
       const mimeCandidates = [
@@ -473,7 +548,7 @@ export default function SocialAutoposterModal({
       if (typeof MediaRecorder !== "undefined") {
         recorder = new MediaRecorder(canvasStream, {
           mimeType: selectedMime,
-          videoBitsPerSecond: 2_500_000,
+          videoBitsPerSecond: 3_200_000,
         });
         recorder.ondataavailable = (ev) => {
           if (ev.data && ev.data.size > 0) chunks.push(ev.data);
@@ -483,122 +558,252 @@ export default function SocialAutoposterModal({
             resolve(new Blob(chunks, { type: selectedMime }));
           recorder!.onerror = () => resolve(null);
         });
-        recorder.start(250);
+        recorder.start(200);
       }
 
       if (audioElement) {
-        audioElement.play().catch(() => {});
+        await audioElement.play().catch(() => {});
       }
 
       const startTime = performance.now();
       let settled = false;
+      const priceBurstText = listing.price
+        ? `$${Math.round(Number(listing.price) / 1000)}K!`
+        : "HOT DEAL!";
 
       const renderFrame = () => {
         const elapsed = performance.now() - startTime;
         const progress = Math.min(1, elapsed / durationMs);
         setRenderProgress(38 + Math.round(progress * 47));
 
+        const sceneFloat = progress * scenes.length;
+        const sceneIndex = Math.min(scenes.length - 1, Math.floor(sceneFloat));
+        const sceneLocal = sceneFloat - sceneIndex; // 0 -> 1 inside current scene
+        const activeScene = scenes[sceneIndex];
+
         ctx.clearRect(0, 0, width, height);
+
+        // 1. Dynamic Car-Commercial Snap-Zoom Background
         if (heroImg) {
-          const scale = 1.04 + progress * 0.12;
+          const punchZoom = 1.08 + sceneLocal * 0.16 + (sceneIndex % 2) * 0.04;
           const imgRatio = heroImg.width / heroImg.height;
           const canvasRatio = width / height;
-          const drawH = height * scale;
-          const drawW = imgRatio > canvasRatio ? drawH * imgRatio : width * scale;
-          const panX = (width - drawW) * (0.5 - progress * 0.1);
-          const panY = (height - drawH) * 0.45;
+          const drawH = height * punchZoom;
+          const drawW = imgRatio > canvasRatio ? drawH * imgRatio : width * punchZoom;
+          const panDir = sceneIndex % 2 === 0 ? 1 : -1;
+          const panX = (width - drawW) * (0.5 + panDir * (sceneLocal - 0.5) * 0.18);
+          const panY = (height - drawH) * 0.42;
           ctx.drawImage(heroImg, panX, panY, drawW, drawH);
         } else {
           const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-          bgGrad.addColorStop(0, "#0f172a");
-          bgGrad.addColorStop(1, "#090d16");
+          bgGrad.addColorStop(0, "#0b1120");
+          bgGrad.addColorStop(1, "#1e1b4b");
           ctx.fillStyle = bgGrad;
           ctx.fillRect(0, 0, width, height);
         }
 
+        // High-contrast vignette + diagonal racing accent
         const scrim = ctx.createLinearGradient(0, 0, 0, height);
-        scrim.addColorStop(0, "rgba(0,0,0,0.68)");
-        scrim.addColorStop(0.55, "rgba(0,0,0,0.4)");
-        scrim.addColorStop(1, "rgba(0,0,0,0.92)");
+        scrim.addColorStop(0, "rgba(0,0,0,0.72)");
+        scrim.addColorStop(0.35, "rgba(0,0,0,0.22)");
+        scrim.addColorStop(0.65, "rgba(0,0,0,0.58)");
+        scrim.addColorStop(1, "rgba(0,0,0,0.95)");
         ctx.fillStyle = scrim;
         ctx.fillRect(0, 0, width, height);
 
-        ctx.fillStyle = "rgba(15, 18, 22, 0.82)";
+        // Diagonal animated racing stripe along top-left
+        ctx.save();
+        ctx.fillStyle = brandColor;
+        ctx.globalAlpha = 0.85;
         ctx.beginPath();
-        ctx.roundRect(36, 44, width - 72, 86, 20);
+        ctx.moveTo(0, 0);
+        ctx.lineTo(240, 0);
+        ctx.lineTo(180, 32);
+        ctx.lineTo(0, 32);
+        ctx.closePath();
         ctx.fill();
+        ctx.restore();
 
-        let textOffsetX = 118;
+        // 2. Top Brokerage Compliance Bar
+        ctx.fillStyle = "rgba(10, 14, 22, 0.88)";
+        ctx.beginPath();
+        ctx.roundRect(32, 46, width - 64, 84, 18);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.16)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        let textOffsetX = 114;
         if (logoImg) {
-          const ratio = Math.min(110 / logoImg.width, 54 / logoImg.height);
+          const ratio = Math.min(104 / logoImg.width, 52 / logoImg.height);
           const lw = logoImg.width * ratio;
           const lh = logoImg.height * ratio;
-          ctx.drawImage(logoImg, 56, 44 + (86 - lh) / 2, lw, lh);
-          textOffsetX = 56 + lw + 18;
+          ctx.drawImage(logoImg, 52, 46 + (84 - lh) / 2, lw, lh);
+          textOffsetX = 52 + lw + 16;
         } else {
           ctx.fillStyle = brandColor;
           ctx.beginPath();
-          ctx.arc(80, 87, 22, 0, Math.PI * 2);
+          ctx.arc(76, 88, 22, 0, Math.PI * 2);
           ctx.fill();
           ctx.fillStyle = "#ffffff";
           ctx.font = "bold 22px system-ui, sans-serif";
           ctx.textAlign = "center";
-          ctx.fillText(brokerageName.charAt(0).toUpperCase(), 80, 95);
+          ctx.fillText(brokerageName.charAt(0).toUpperCase(), 76, 96);
         }
 
         ctx.textAlign = "left";
         ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 24px system-ui, sans-serif";
-        ctx.fillText(brokerageName.slice(0, 30), textOffsetX, 82);
-        ctx.fillStyle = "#cbd5e1";
-        ctx.font = "500 18px system-ui, sans-serif";
-        ctx.fillText(`Presented by ${agentName}`, textOffsetX, 109);
+        ctx.font = "900 24px system-ui, sans-serif";
+        ctx.fillText(brokerageName.slice(0, 28), textOffsetX, 82);
+        ctx.fillStyle = "#fde047";
+        ctx.font = "700 17px system-ui, sans-serif";
+        ctx.fillText(`PRESENTED BY ${agentName.toUpperCase()}`, textOffsetX, 108);
 
-        const sceneIndex = Math.min(
-          scenes.length - 1,
-          Math.floor(progress * scenes.length)
-        );
-        const activeScene = scenes[sceneIndex];
-
-        ctx.fillStyle = "rgba(15, 18, 22, 0.8)";
-        ctx.beginPath();
-        ctx.roundRect(36, 760, width - 72, 240, 26);
+        // 3. Pulsing Car-Commercial Starburst Price Badge (Top-Right)
+        const pulse = 1 + Math.sin(elapsed / 120) * 0.08;
+        ctx.save();
+        ctx.translate(width - 115, 225);
+        ctx.scale(pulse, pulse);
+        drawStarburst(ctx, 0, 0, 14, 78, 62, elapsed / 1800);
+        ctx.fillStyle = "#facc15";
         ctx.fill();
+        ctx.lineWidth = 4;
         ctx.strokeStyle = brandColor;
-        ctx.lineWidth = 3;
         ctx.stroke();
 
-        ctx.fillStyle = brandColor;
-        ctx.font = "bold 42px system-ui, sans-serif";
+        ctx.fillStyle = "#090d16";
+        ctx.textAlign = "center";
+        ctx.font = "900 15px system-ui, sans-serif";
+        ctx.fillText("FEATURED", 0, -10);
+        ctx.font = "900 26px system-ui, sans-serif";
+        ctx.fillText(priceBurstText, 0, 20);
+        ctx.restore();
+
+        // 4. Agent Headshot Spokesperson Cut-In (when uploaded)
+        if (headshotImg) {
+          const slideIn = Math.min(1, sceneLocal * 3.5);
+          const hx = 115 - (1 - slideIn) * 60;
+          const hy = 625;
+          const radius = 72;
+
+          ctx.save();
+          // Outer glowing pulse ring
+          ctx.beginPath();
+          ctx.arc(hx, hy, radius + 8 + Math.sin(elapsed / 150) * 3, 0, Math.PI * 2);
+          ctx.strokeStyle = "#facc15";
+          ctx.lineWidth = 5;
+          ctx.stroke();
+
+          // Circular clipped headshot
+          ctx.beginPath();
+          ctx.arc(hx, hy, radius, 0, Math.PI * 2);
+          ctx.closePath();
+          ctx.clip();
+          const hScale = Math.max(
+            (radius * 2) / headshotImg.width,
+            (radius * 2) / headshotImg.height
+          );
+          const hw = headshotImg.width * hScale;
+          const hh = headshotImg.height * hScale;
+          ctx.drawImage(headshotImg, hx - hw / 2, hy - hh / 2, hw, hh);
+          ctx.restore();
+
+          // Spokesperson Nameplate Pill
+          ctx.fillStyle = brandColor;
+          ctx.beginPath();
+          ctx.roundRect(hx - 82, hy + radius - 14, 164, 30, 15);
+          ctx.fill();
+          ctx.fillStyle = "#ffffff";
+          ctx.textAlign = "center";
+          ctx.font = "800 14px system-ui, sans-serif";
+          ctx.fillText(agentName.slice(0, 18).toUpperCase(), hx, hy + radius + 6);
+        }
+
+        // 5. Kinetic Pop-In Commercial Headline Card with Sweeping Light Sheen
+        const popScale = Math.min(1, 0.88 + sceneLocal * 0.6);
+        ctx.save();
+        ctx.translate(width / 2, 855);
+        ctx.scale(popScale, popScale);
+        ctx.translate(-width / 2, -855);
+
+        ctx.fillStyle = "rgba(10, 14, 24, 0.9)";
+        ctx.beginPath();
+        ctx.roundRect(32, 730, width - 64, 250, 24);
+        ctx.fill();
+        ctx.strokeStyle = "#facc15";
+        ctx.lineWidth = 4;
+        ctx.stroke();
+
+        // Animated diagonal sheen sweep across card
+        const sweepX = ((elapsed % 1800) / 1800) * (width + 200) - 100;
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(32, 730, width - 64, 250, 24);
+        ctx.clip();
+        ctx.fillStyle = "rgba(255,255,255,0.08)";
+        ctx.beginPath();
+        ctx.moveTo(sweepX, 730);
+        ctx.lineTo(sweepX + 70, 730);
+        ctx.lineTo(sweepX + 10, 980);
+        ctx.lineTo(sweepX - 60, 980);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#facc15";
+        ctx.font = "900 44px system-ui, sans-serif";
         const nextY = wrapCanvasText(
           ctx,
-          activeScene.headline,
-          64,
-          826,
-          width - 128,
+          activeScene.headline.toUpperCase(),
+          60,
+          796,
+          width - 120,
           48
         );
-        ctx.fillStyle = "#f8fafc";
-        ctx.font = "500 26px system-ui, sans-serif";
-        wrapCanvasText(ctx, activeScene.subtext, 64, nextY + 12, width - 128, 34);
-
         ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 26px system-ui, sans-serif";
-        ctx.fillText(listing.address.slice(0, 34), 40, 1088);
-        ctx.fillStyle = "#94a3b8";
-        ctx.font = "500 18px system-ui, sans-serif";
-        ctx.fillText(`Marketed by ${agentName} • ${brokerageName}`, 40, 1140);
+        ctx.font = "700 26px system-ui, sans-serif";
+        wrapCanvasText(ctx, activeScene.subtext, 60, nextY + 10, width - 120, 34);
+        ctx.restore();
+
+        // 6. Bottom Address + QR + Scrolling Car-Commercial Ticker
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "900 26px system-ui, sans-serif";
+        ctx.fillText(listing.address.slice(0, 32), 36, 1052);
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "600 18px system-ui, sans-serif";
+        ctx.fillText(`Marketed by ${agentName} • ${brokerageName}`, 36, 1086);
 
         if (qrImg) {
           ctx.fillStyle = "#ffffff";
           ctx.beginPath();
-          ctx.roundRect(width - 166, 1054, 126, 126, 16);
+          ctx.roundRect(width - 160, 1012, 124, 124, 14);
           ctx.fill();
-          ctx.drawImage(qrImg, width - 158, 1062, 110, 110);
+          ctx.drawImage(qrImg, width - 152, 1020, 108, 108);
         }
 
+        // Animated scrolling CTA ticker bar
         ctx.fillStyle = brandColor;
+        ctx.fillRect(0, height - 66, width, 54);
+        const tickerMsg = `★ SCAN QR OR TAP LINK IN BIO ★ PRIVATE TOURS AVAILABLE ★ ${listing.address.toUpperCase()} ★ CALL ${agentName.toUpperCase()} TODAY ★   `;
+        ctx.font = "900 22px system-ui, sans-serif";
+        const tickerW = ctx.measureText(tickerMsg).width;
+        const offset = (elapsed * 0.16) % tickerW;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillText(tickerMsg, -offset, height - 31);
+        ctx.fillText(tickerMsg, tickerW - offset, height - 31);
+
+        // Flash-cut strobe on scene change
+        if (sceneLocal < 0.08 && sceneIndex > 0) {
+          ctx.fillStyle = `rgba(255,255,255,${(0.08 - sceneLocal) * 6})`;
+          ctx.fillRect(0, 0, width, height);
+        }
+
+        // Bottom progress bar
+        ctx.fillStyle = "#facc15";
         ctx.fillRect(0, height - 10, width * progress, 10);
+
         return progress >= 1;
       };
 
@@ -618,7 +823,6 @@ export default function SocialAutoposterModal({
         };
 
         rafId = requestAnimationFrame(tick);
-        // Fallback tick ensures progress never stalls in backgrounded tabs
         intervalId = setInterval(() => {
           if (renderFrame()) finish();
         }, 250);
@@ -648,7 +852,9 @@ export default function SocialAutoposterModal({
       const formData = new FormData();
       formData.append(
         "file",
-        new File([videoBlob], `operreach-tour.${fileExt}`, { type: selectedMime })
+        new File([videoBlob], `operreach-commercial.${fileExt}`, {
+          type: selectedMime,
+        })
       );
       formData.append("tenantId", tenantId);
 
@@ -662,14 +868,12 @@ export default function SocialAutoposterModal({
       if (upRes.ok && upData.videoUrl) {
         setGeneratedVideoUrl(upData.videoUrl);
         setStatusNotice(
-          "9:16 AI Video rendered & uploaded — ready for 1-click TikTok & Reels auto-posting!"
+          "Commercial 9:16 AI Video rendered with audio & uploaded — ready for 1-click TikTok & Reels auto-posting!"
         );
         return upData.videoUrl;
       }
 
-      setStatusNotice(
-        "9:16 AI Video rendered locally for preview & download."
-      );
+      setStatusNotice("Commercial 9:16 AI Video rendered locally for preview & download.");
       return null;
     } catch (err: unknown) {
       setErrorNotice(
@@ -789,7 +993,7 @@ export default function SocialAutoposterModal({
             <div className="flex flex-wrap items-center gap-2.5">
               <Sparkles size={18} style={{ color: brandColor }} />
               <h2 className="text-lg font-semibold">
-                OperReach AI Video &amp; TikTok Auto-Poster Studio
+                OperReach Commercial AI Video &amp; TikTok Auto-Poster Studio
               </h2>
               <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-500 font-medium">
                 <ShieldCheck size={12} />
@@ -797,7 +1001,7 @@ export default function SocialAutoposterModal({
               </span>
             </div>
             <p className={`text-xs mt-1 ${mutedText}`}>
-              Create non-generic 9:16 AI videos &amp; auto-publish{" "}
+              High-energy commercial 9:16 videos &amp; auto-publishing for{" "}
               <strong>{listing.address}</strong> as{" "}
               <strong>
                 {agentName} • {brokerageName}
@@ -913,14 +1117,14 @@ export default function SocialAutoposterModal({
 
             {generating ? (
               <div
-                className={`h-44 border rounded-xl flex items-center justify-center gap-2 text-xs ${subSurface}`}
+                className={`h-40 border rounded-xl flex items-center justify-center gap-2 text-xs ${subSurface}`}
               >
                 <Loader2 size={15} className="animate-spin" />
-                <span>Writing {activeMeta.label} hooks &amp; 9:16 video scenes...</span>
+                <span>Writing {activeMeta.label} hooks &amp; commercial scenes...</span>
               </div>
             ) : (
               <textarea
-                rows={6}
+                rows={5}
                 value={currentCaption}
                 onChange={(e) =>
                   setPosts((prev) => ({
@@ -932,28 +1136,63 @@ export default function SocialAutoposterModal({
               />
             )}
 
-            <div className={`border rounded-xl p-3.5 space-y-2 ${subSurface}`}>
-              <div className="flex items-center justify-between">
+            {/* AI Voiceover Script + Live Audio Preview Player */}
+            <div className={`border rounded-xl p-3.5 space-y-2.5 ${subSurface}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold flex items-center gap-1.5">
                   <Volume2 size={14} style={{ color: brandColor }} />
-                  <span>AI Video Voiceover Script (9:16 TikTok &amp; Reels)</span>
+                  <span>AI Commercial Voiceover (Preview &amp; Bake In)</span>
                 </span>
-                <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeVoiceover}
-                    onChange={(e) => setIncludeVoiceover(e.target.checked)}
-                    className="rounded"
-                  />
-                  <span>Include AI Voiceover</span>
-                </label>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={loadingVoiceover || !voiceoverText.trim()}
+                    onClick={generateVoiceoverAudio}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-gray-500/30 hover:opacity-85 cursor-pointer disabled:opacity-50"
+                    style={{ color: brandColor }}
+                  >
+                    {loadingVoiceover ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Play size={12} />
+                    )}
+                    <span>
+                      {loadingVoiceover ? "Generating..." : "Test Voiceover"}
+                    </span>
+                  </button>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeVoiceover}
+                      onChange={(e) => setIncludeVoiceover(e.target.checked)}
+                      className="rounded"
+                    />
+                    <span>Include Audio</span>
+                  </label>
+                </div>
               </div>
+
               <textarea
                 rows={3}
                 value={voiceoverText}
-                onChange={(e) => setVoiceoverText(e.target.value)}
+                onChange={(e) => {
+                  setVoiceoverText(e.target.value);
+                  setVoiceoverPreviewUrl(null);
+                }}
                 className={`w-full border rounded-lg p-2.5 text-xs leading-relaxed outline-none ${inputSurface}`}
               />
+
+              {voiceoverPreviewUrl && (
+                <audio
+                  controls
+                  src={voiceoverPreviewUrl}
+                  className="w-full h-9"
+                />
+              )}
+
+              {voiceoverError && (
+                <p className="text-[11px] text-red-500">{voiceoverError}</p>
+              )}
             </div>
 
             {/* Auto-Generated Editable Campaign Schedule */}
@@ -1016,7 +1255,8 @@ export default function SocialAutoposterModal({
 
               <div className="flex items-center justify-between pt-1">
                 <span className={`text-[11px] ${mutedText}`}>
-                  Selected slot: {scheduledFor ? scheduledFor.replace("T", " ") : "Immediate"}
+                  Selected slot:{" "}
+                  {scheduledFor ? scheduledFor.replace("T", " ") : "Immediate"}
                 </span>
                 <button
                   type="button"
@@ -1068,13 +1308,13 @@ export default function SocialAutoposterModal({
                   )}
                   <span>
                     {renderingVideo
-                      ? `Rendering AI Video (${renderProgress}%)...`
+                      ? `Rendering Commercial (${renderProgress}%)...`
                       : publishing
                       ? `Publishing to ${activeMeta.label}...`
                       : scheduledFor
                       ? `Schedule ${activeMeta.label} Auto-Post`
                       : activePlatform === "tiktok"
-                      ? "Auto-Generate Video & Post to TikTok"
+                      ? "Auto-Generate Commercial & Post to TikTok"
                       : `Auto-Post to ${activeMeta.label} Now`}
                   </span>
                 </button>
@@ -1108,12 +1348,56 @@ export default function SocialAutoposterModal({
             )}
           </div>
 
+          {/* Right 5 Cols: Agent Headshot Upload + 9:16 Commercial Preview + QR */}
           <div className="lg:col-span-5 space-y-4">
+            {/* Agent Headshot Spokesperson Uploader */}
+            <div
+              className={`border rounded-xl p-3.5 flex items-center justify-between gap-3 ${subSurface}`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                {agentHeadshotUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={agentHeadshotUrl}
+                    alt="Agent Headshot"
+                    className="w-11 h-11 rounded-full object-cover border-2 border-amber-400 shrink-0"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-full bg-slate-200/20 border border-gray-500/30 flex items-center justify-center shrink-0">
+                    <UserCircle2 size={22} className={mutedText} />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold">
+                    Agent Spokesperson Headshot
+                  </div>
+                  <p className={`text-[11px] truncate ${mutedText}`}>
+                    {agentHeadshotUrl
+                      ? "Included as animated host in video"
+                      : "Upload headshot to appear in commercial"}
+                  </p>
+                </div>
+              </div>
+              <label
+                style={{ backgroundColor: brandColor }}
+                className="shrink-0 inline-flex items-center gap-1.5 text-white text-xs font-semibold px-3 py-1.5 rounded-lg cursor-pointer hover:opacity-90"
+              >
+                <Upload size={12} />
+                <span>{agentHeadshotUrl ? "Change" : "Upload"}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleHeadshotUpload}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
             <div className={`border rounded-xl p-4 space-y-3 ${subSurface}`}>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold flex items-center gap-1.5">
                   <Video size={14} style={{ color: brandColor }} />
-                  <span>9:16 Vertical AI Video Studio</span>
+                  <span>9:16 Commercial Video Studio</span>
                 </span>
                 <button
                   type="button"
@@ -1125,8 +1409,8 @@ export default function SocialAutoposterModal({
                   {renderingVideo
                     ? `Rendering ${renderProgress}%...`
                     : localVideoPreviewUrl
-                    ? "Re-Render Video"
-                    : "Generate 9:16 Video"}
+                    ? "Re-Render Commercial"
+                    : "Generate Commercial"}
                 </button>
               </div>
 
@@ -1170,21 +1454,29 @@ export default function SocialAutoposterModal({
                         <div className="text-[10px] font-bold text-white truncate">
                           {brokerageName}
                         </div>
-                        <div className="text-[9px] text-gray-300 truncate">
+                        <div className="text-[9px] text-amber-300 truncate">
                           {agentName}
                         </div>
                       </div>
                     </div>
 
-                    <div className="relative z-10 mx-2.5 mb-3 p-2.5 rounded-xl bg-black/80 border border-white/15 text-left space-y-1">
-                      <div
-                        style={{ color: brandColor }}
-                        className="text-xs font-extrabold leading-tight"
-                      >
+                    {agentHeadshotUrl && (
+                      <div className="relative z-10 mx-2.5 my-auto flex items-center gap-2">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={agentHeadshotUrl}
+                          alt={agentName}
+                          className="w-12 h-12 rounded-full object-cover border-2 border-amber-400 shadow-lg"
+                        />
+                      </div>
+                    )}
+
+                    <div className="relative z-10 mx-2.5 mb-3 p-2.5 rounded-xl bg-black/85 border border-amber-400/70 text-left space-y-1">
+                      <div className="text-xs font-extrabold leading-tight text-amber-300">
                         {videoScenes[0]?.headline ||
                           (listing.price
-                            ? `$${Number(listing.price).toLocaleString()}`
-                            : "Market Report")}
+                            ? `ONLY $${Number(listing.price).toLocaleString()}!`
+                            : "HOT LISTING!")}
                       </div>
                       <p className="text-[10px] text-gray-200 line-clamp-2">
                         {videoScenes[0]?.subtext || listing.address}
@@ -1209,14 +1501,14 @@ export default function SocialAutoposterModal({
                   <span>
                     {renderingVideo
                       ? `Rendering (${renderProgress}%)...`
-                      : "Create AI TikTok Video"}
+                      : "Create Commercial Video"}
                   </span>
                 </button>
 
                 {localVideoPreviewUrl && (
                   <a
                     href={localVideoPreviewUrl}
-                    download={`operreach-tiktok-${listing.id || "video"}.mp4`}
+                    download={`operreach-commercial-${listing.id || "video"}.mp4`}
                     className={`inline-flex items-center justify-center gap-1 border text-xs font-medium px-3 py-2 rounded-lg ${inputSurface}`}
                   >
                     <Download size={13} />
