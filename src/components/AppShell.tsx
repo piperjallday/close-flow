@@ -392,103 +392,119 @@ export default function AppShell({
         isLight ? "bg-slate-50 text-slate-900" : "bg-[#111315] text-white"
       }`}
     >
-      {/* Left Sidebar */}
+      {/* Left Sidebar (Sticky h-screen with Support, Settings & Sign Out directly below Reports) */}
       <aside
-        className={`w-60 shrink-0 border-r flex flex-col justify-between transition-colors ${
+        className={`w-60 shrink-0 border-r sticky top-0 h-screen overflow-y-auto flex flex-col transition-colors ${
           isLight
             ? "bg-white border-slate-200"
             : "bg-[#14171A] border-gray-800"
         }`}
       >
-        <div>
-          <div
-            className={`h-14 px-4 flex items-center border-b ${
-              isLight ? "border-slate-200" : "border-gray-800"
-            }`}
-          >
-            <Link href="/dashboard" className="truncate">
-              <OperReachLogo size="sm" showSubtext={false} />
-            </Link>
-          </div>
-
-          <nav className="p-2.5 space-y-0.5">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const isActive =
-                pathname === item.href || pathname.startsWith(`${item.href}/`);
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  style={
-                    isActive
-                      ? {
-                          backgroundColor: `${brandColor}1f`,
-                          color: brandColor,
-                          borderColor: `${brandColor}4d`,
-                        }
-                      : undefined
-                  }
-                  className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
-                    isActive
-                      ? "border-current"
-                      : isLight
-                      ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                      : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
-                  }`}
-                >
-                  <Icon size={16} />
-                  <span>{item.label}</span>
-                </Link>
-              );
-            })}
-          </nav>
-        </div>
-
         <div
-          className={`p-2.5 border-t space-y-0.5 ${
+          className={`h-14 px-4 flex items-center border-b shrink-0 ${
             isLight ? "border-slate-200" : "border-gray-800"
           }`}
         >
-          <Link
-            href="/support"
-            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-              pathname === "/support"
-                ? "bg-emerald-500/15 text-emerald-600 border border-emerald-500/30"
-                : isLight
-                ? "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                : "text-gray-400 hover:text-white hover:bg-white/5"
-            }`}
-          >
-            <Sparkles size={16} />
-            <span>Support</span>
+          <Link href="/dashboard" className="truncate">
+            <OperReachLogo size="sm" showSubtext={false} />
           </Link>
-          <Link
-            href="/settings"
-            className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-              pathname === "/settings"
-                ? "bg-emerald-500/15 text-emerald-600 border border-emerald-500/30"
-                : isLight
-                ? "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                : "text-gray-400 hover:text-white hover:bg-white/5"
-            }`}
-          >
-            <Settings size={16} />
-            <span>Settings</span>
-          </Link>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-              isLight
-                ? "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                : "text-gray-400 hover:text-white hover:bg-white/5"
-            }`}
-          >
-            <LogOut size={16} />
-            <span>Sign Out</span>
-          </button>
         </div>
+
+        <nav className="p-2.5 space-y-0.5">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive =
+              pathname === item.href || pathname.startsWith(`${item.href}/`);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                style={
+                  isActive
+                    ? {
+                        backgroundColor: `${brandColor}1f`,
+                        color: brandColor,
+                        borderColor: `${brandColor}4d`,
+                      }
+                    : undefined
+                }
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                  isActive
+                    ? "border-current"
+                    : isLight
+                    ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                    : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+                }`}
+              >
+                <Icon size={16} />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+
+          <div
+            className={`pt-2.5 mt-2.5 border-t space-y-0.5 ${
+              isLight ? "border-slate-200" : "border-gray-800"
+            }`}
+          >
+            <Link
+              href="/support"
+              style={
+                pathname === "/support"
+                  ? {
+                      backgroundColor: `${brandColor}1f`,
+                      color: brandColor,
+                      borderColor: `${brandColor}4d`,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                pathname === "/support"
+                  ? "border-current"
+                  : isLight
+                  ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <Sparkles size={16} />
+              <span>Support</span>
+            </Link>
+            <Link
+              href="/settings"
+              style={
+                pathname === "/settings"
+                  ? {
+                      backgroundColor: `${brandColor}1f`,
+                      color: brandColor,
+                      borderColor: `${brandColor}4d`,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                pathname === "/settings"
+                  ? "border-current"
+                  : isLight
+                  ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <Settings size={16} />
+              <span>Settings</span>
+            </Link>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                isLight
+                  ? "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <LogOut size={16} />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </nav>
       </aside>
 
       {/* Main Content Area */}

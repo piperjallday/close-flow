@@ -76,6 +76,9 @@ export default function LeadsClient({
       l.status === "Fav Offers" ? { ...l, status: "Active Offers" } : l
     )
   );
+  const [tenantId, setTenantId] = useState<string>(
+    initialLeads?.[0]?.tenant_id || ""
+  );
   const [teamMembers, setTeamMembers] = useState<Array<{ email: string }>>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [stageFilter, setStageFilter] = useState("All");
@@ -84,6 +87,7 @@ export default function LeadsClient({
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [operDealLead, setOperDealLead] = useState<any | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [addError, setAddError] = useState("");
 
   // Edit & Assign Lead Modal state
   const [editingLead, setEditingLead] = useState<any | null>(null);
@@ -124,9 +128,32 @@ export default function LeadsClient({
     assigned_agent_email: userEmail || "",
   });
 
-  // Load workspace teammates so leads can be assigned/reassigned to any member
+  // Load workspace tenant_id & teammates so new leads always attach to the right tenant
   useEffect(() => {
-    async function loadTeammates() {
+    async function loadWorkspaceContext() {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (user) {
+        const { data: profile } = await supabase
+          .from("users")
+          .select("tenant_id")
+          .eq("id", user.id)
+          .maybeSingle();
+
+        let resolvedTenantId = profile?.tenant_id;
+        if (!resolvedTenantId && user.email) {
+          const { data: byEmail } = await supabase
+            .from("users")
+            .select("tenant_id")
+            .eq("email", user.email)
+            .maybeSingle();
+          resolvedTenantId = byEmail?.tenant_id;
+        }
+        if (resolvedTenantId) setTenantId(resolvedTenantId);
+      }
+
       const { data } = await supabase.from("users").select("email");
       if (data && data.length > 0) {
         setTeamMembers(data.filter((u) => Boolean(u.email)));
@@ -134,7 +161,7 @@ export default function LeadsClient({
         setTeamMembers([{ email: userEmail }]);
       }
     }
-    loadTeammates();
+    loadWorkspaceContext();
   }, [supabase, userEmail]);
 
   const refreshLeads = async () => {
@@ -488,38 +515,76 @@ export default function LeadsClient({
 
   const handleAddLead = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newLead.full_name.trim()) return;
+    setAddError("");
+    if (!newLead.full_name.trim()) {
+      setAddError("Full Name is required.");
+      return;
+    }
+
     const rawPhone = newLead.phone.trim();
     const formattedPhone = rawPhone ? formatE164(rawPhone) : null;
     if (rawPhone && !formattedPhone) {
-      alert("Please enter a valid 10-digit phone number.");
+      setAddError("Please enter a valid 10-digit phone number.");
       return;
     }
 
     setIsSaving(true);
 
-    const assignee = newLead.assigned_agent_email.trim() || null;
+    try {
+      // Ensure we have the workspace tenant_id before inserting
+      let activeTenantId = tenantId;
+      if (!activeTenantId) {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (user) {
+          const { data: profile } = await supabase
+            .from("users")
+            .select("tenant_id")
+            .eq("id", user.id)
+            .maybeSingle();
+          activeTenantId = profile?.tenant_id || "";
+          if (!activeTenantId && user.email) {
+            const { data: byEmail } = await supabase
+              .from("users")
+              .select("tenant_id")
+              .eq("email", user.email)
+              .maybeSingle();
+            activeTenantId = byEmail?.tenant_id || "";
+          }
+          if (activeTenantId) setTenantId(activeTenantId);
+        }
+      }
 
-    const { data, error } = await supabase
-      .from("leads")
-      .insert([
-        {
-          full_name: newLead.full_name.trim(),
-          email: newLead.email.trim() || null,
-          phone: formattedPhone,
-          location: newLead.location.trim() || null,
-          estimated_value: Number(newLead.estimated_value) || 0,
-          status: newLead.status,
-          tag: newLead.tag.trim() || "New",
-          assigned_agent_email: assignee,
-          claimed_at: assignee ? new Date().toISOString() : null,
-        },
-      ])
-      .select()
-      .single();
+      const assignee = newLead.assigned_agent_email.trim() || null;
 
-    setIsSaving(false);
-    if (!error && data) {
+      const payload: Record<string, any> = {
+        full_name: newLead.full_name.trim(),
+        email: newLead.email.trim() || null,
+        phone: formattedPhone,
+        location: newLead.location.trim() || null,
+        estimated_value: Number(newLead.estimated_value) || 0,
+        status: newLead.status,
+        tag: newLead.tag.trim() || "New",
+        source: "Manual Entry",
+        assigned_agent_email: assignee,
+        claimed_at: assignee ? new Date().toISOString() : null,
+      };
+      if (activeTenantId) {
+        payload.tenant_id = activeTenantId;
+      }
+
+      const { data, error } = await supabase
+        .from("leads")
+        .insert([payload])
+        .select()
+        .single();
+
+      if (error || !data) {
+        setAddError(error?.message || "Could not save lead. Please try again.");
+        return;
+      }
+
       setLeads((prev) => [data, ...prev]);
       setNewLead({
         full_name: "",
@@ -532,6 +597,10 @@ export default function LeadsClient({
         assigned_agent_email: userEmail || "",
       });
       setIsModalOpen(false);
+    } catch (err: any) {
+      setAddError(err?.message || "Unexpected error while saving lead.");
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -635,7 +704,10 @@ export default function LeadsClient({
             <span>Test Capture Widget</span>
           </button>
           <button
-            onClick={() => setIsModalOpen(true)}
+            onClick={() => {
+              setAddError("");
+              setIsModalOpen(true);
+            }}
             className="flex items-center gap-2 bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
           >
             <Plus size={16} />
@@ -662,7 +734,7 @@ export default function LeadsClient({
         }}
       />
 
-      {/* Stage Filter Pills ("Fav Offers" -> "Active Offers") */}
+      {/* Stage Filter Pills */}
       <div className="flex gap-2 mb-6 overflow-x-auto pb-1">
         {STAGES.map((stage) => (
           <button
@@ -1201,6 +1273,13 @@ export default function LeadsClient({
                   ))}
                 </select>
               </div>
+
+              {addError && (
+                <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
+                  {addError}
+                </p>
+              )}
+
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
@@ -1506,7 +1585,7 @@ export default function LeadsClient({
           </div>
         </div>
       )}
-      
+
       <OperDealHandoffModal
         lead={operDealLead}
         hasBothApps={hasOperDealSubscription}

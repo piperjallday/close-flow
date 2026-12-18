@@ -18,11 +18,83 @@ export async function POST(request: Request) {
     );
 
     const meta = call.metadata || {};
-    const callLogId = meta.callLogId;
-    const sessionId = meta.sessionId;
-    const leadId = meta.leadId;
-    const tenantId = meta.tenantId;
-    const partnerLenderId = meta.partnerLenderId;
+    let callLogId: string | null = meta.callLogId || null;
+    const sessionId: string | null = meta.sessionId || null;
+    let leadId: string | null = meta.leadId || null;
+    let tenantId: string | null = meta.tenantId || null;
+    const partnerLenderId: string | null = meta.partnerLenderId || null;
+
+    const isInbound =
+      call.direction === "inbound" || (!meta.leadId && Boolean(call.from_number));
+    const callerPhone = formatE164(
+      isInbound ? call.from_number : call.to_number
+    );
+    const dialedLinePhone = formatE164(
+      isInbound ? call.to_number : call.from_number
+    );
+
+    // Resolve tenant for inbound calls when call.metadata.tenantId is absent
+    let tenant: any = null;
+    if (tenantId) {
+      const { data } = await supabase
+        .from("tenants")
+        .select("*")
+        .eq("id", tenantId)
+        .maybeSingle();
+      tenant = data;
+    }
+
+    if (!tenant && dialedLinePhone) {
+      const { data } = await supabase
+        .from("tenants")
+        .select("*")
+        .or(
+          `retell_phone_number.eq.${dialedLinePhone},twilio_phone_number.eq.${dialedLinePhone}`
+        )
+        .limit(1)
+        .maybeSingle();
+      if (data) {
+        tenant = data;
+        tenantId = data.id;
+      }
+    }
+
+    if (!tenant && call.agent_id) {
+      const { data } = await supabase
+        .from("tenants")
+        .select("*")
+        .or(
+          `retell_inbound_agent_id.eq.${call.agent_id},retell_agent_id.eq.${call.agent_id}`
+        )
+        .limit(1)
+        .maybeSingle();
+      if (data) {
+        tenant = data;
+        tenantId = data.id;
+      }
+    }
+
+    // Check if a call_logs row already exists by retell_call_id (handles inbound events)
+    let existingLog: any = null;
+    if (callLogId) {
+      const { data } = await supabase
+        .from("call_logs")
+        .select("id, status, outcome, lead_id")
+        .eq("id", callLogId)
+        .maybeSingle();
+      existingLog = data;
+    } else if (call.call_id) {
+      const { data } = await supabase
+        .from("call_logs")
+        .select("id, status, outcome, lead_id")
+        .eq("retell_call_id", call.call_id)
+        .maybeSingle();
+      if (data) {
+        existingLog = data;
+        callLogId = data.id;
+        if (!leadId && data.lead_id) leadId = data.lead_id;
+      }
+    }
 
     // 1. Live state: Call Connected / In Progress
     if (event === "call_started") {
@@ -31,11 +103,25 @@ export async function POST(request: Request) {
           .from("call_logs")
           .update({
             status: "in_progress",
-            summary: "Connected — AI ISA qualifying live...",
+            summary: isInbound
+              ? "Inbound call connected — AI Receptionist live..."
+              : "Connected — AI ISA qualifying live...",
             updated_at: new Date().toISOString(),
           })
           .eq("id", callLogId);
+      } else if (tenantId && call.call_id) {
+        await supabase.from("call_logs").insert([
+          {
+            tenant_id: tenantId,
+            lead_id: leadId || null,
+            retell_call_id: call.call_id,
+            phone_dialed: callerPhone || call.from_number || "Inbound Caller",
+            status: "in_progress",
+            summary: "Inbound call connected — AI Receptionist live...",
+          },
+        ]);
       }
+
       if (leadId) {
         await supabase
           .from("leads")
@@ -63,24 +149,6 @@ export async function POST(request: Request) {
         return NextResponse.json({ received: true, state: "analyzing" });
       }
 
-      // Check existing callLog so we don't double-bill or double-count lender referrals
-      const [{ data: tenant }, { data: lead }, { data: existingLog }] =
-        await Promise.all([
-          tenantId
-            ? supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle()
-            : Promise.resolve({ data: null }),
-          leadId
-            ? supabase.from("leads").select("*").eq("id", leadId).maybeSingle()
-            : Promise.resolve({ data: null }),
-          callLogId
-            ? supabase
-                .from("call_logs")
-                .select("id, status, outcome")
-                .eq("id", callLogId)
-                .maybeSingle()
-            : Promise.resolve({ data: null }),
-        ]);
-
       const alreadyProcessed = Boolean(
         existingLog &&
           ["completed", "voicemail", "transferred"].includes(existingLog.status)
@@ -97,6 +165,8 @@ export async function POST(request: Request) {
         analysis.call_summary ||
         (inVoicemail
           ? "Reached voicemail — queued instant SMS follow-up."
+          : isInbound
+          ? "Inbound AI receptionist call completed."
           : "AI qualification call completed.");
 
       const wasTransferredToLender =
@@ -115,7 +185,9 @@ export async function POST(request: Request) {
             ? "Voicemail + SMS"
             : /offer/i.test(summary)
             ? "Offer Ready"
-            : /tour|saturday|sunday|appointment|booked|call back/i.test(summary)
+            : /tour|saturday|sunday|appointment|booked|call back|showing/i.test(
+                summary
+              )
             ? "Hot Appointment"
             : "Nurture Drip");
 
@@ -125,11 +197,69 @@ export async function POST(request: Request) {
         ? "transferred"
         : "completed";
 
-      // Update call_logs row
+      // Resolve existing lead OR auto-create one for Inbound Callers
+      let lead: any = null;
+      if (leadId) {
+        const { data } = await supabase
+          .from("leads")
+          .select("*")
+          .eq("id", leadId)
+          .maybeSingle();
+        lead = data;
+      }
+
+      if (!lead && tenantId && callerPhone) {
+        const digits10 = callerPhone.replace(/\D/g, "").slice(-10);
+        const { data: matchedLeads } = await supabase
+          .from("leads")
+          .select("*")
+          .eq("tenant_id", tenantId)
+          .or(`phone.eq.${callerPhone},phone.ilike.%${digits10}`)
+          .order("created_at", { ascending: false })
+          .limit(1);
+
+        if (matchedLeads && matchedLeads.length > 0) {
+          lead = matchedLeads[0];
+          leadId = lead.id;
+        }
+      }
+
+      if (!lead && tenantId && isInbound) {
+        const extractedName =
+          custom.caller_name ||
+          custom.full_name ||
+          custom.name ||
+          (callerPhone ? `Inbound Caller (${callerPhone})` : "Inbound Caller");
+
+        const { data: createdLead } = await supabase
+          .from("leads")
+          .insert([
+            {
+              tenant_id: tenantId,
+              full_name: String(extractedName).trim(),
+              phone: callerPhone || null,
+              email: custom.email || null,
+              location: custom.location || null,
+              source: "AI Inbound Call",
+              status: "New Leads",
+              tag: "Inbound Call",
+            },
+          ])
+          .select()
+          .single();
+
+        if (createdLead) {
+          lead = createdLead;
+          leadId = createdLead.id;
+        }
+      }
+
+      // Upsert / update call_logs row so inbound & outbound calls always appear in Call Center
       if (callLogId) {
         await supabase
           .from("call_logs")
           .update({
+            lead_id: leadId || existingLog?.lead_id || null,
             retell_call_id: call.call_id || null,
             status: finalCallStatus,
             outcome,
@@ -141,6 +271,27 @@ export async function POST(request: Request) {
             updated_at: new Date().toISOString(),
           })
           .eq("id", callLogId);
+      } else if (tenantId) {
+        const { data: insertedLog } = await supabase
+          .from("call_logs")
+          .insert([
+            {
+              tenant_id: tenantId,
+              lead_id: leadId || null,
+              retell_call_id: call.call_id || null,
+              phone_dialed: callerPhone || call.from_number || "Inbound Caller",
+              status: finalCallStatus,
+              outcome,
+              duration_seconds: durationSec,
+              transcript,
+              summary,
+              recording_url: call.recording_url || null,
+              extracted_data: custom,
+            },
+          ])
+          .select("id")
+          .single();
+        if (insertedLog?.id) callLogId = insertedLog.id;
       }
 
       // Increment Partner Lender referrals_count (once per transferred call)
@@ -258,6 +409,8 @@ export async function POST(request: Request) {
           ? lead.conversation_history
           : [];
 
+        const callLabel = isInbound ? "Inbound AI Call" : "AI Call";
+
         await supabase
           .from("leads")
           .update({
@@ -269,19 +422,19 @@ export async function POST(request: Request) {
             last_call_summary: summary,
             last_called_at: new Date().toISOString(),
             last_contacted_at: new Date().toISOString(),
-            notes: `[AI Call • ${outcome}] ${summary}`,
+            notes: `[${callLabel} • ${outcome}] ${summary}`,
             conversation_history: [
               ...prevHistory,
               {
                 role: "assistant",
-                content: `📞 [AI Voice Call — ${outcome}] ${summary}`,
+                content: `📞 [${callLabel} — ${outcome}] ${summary}`,
                 timestamp: new Date().toISOString(),
               },
             ],
           })
           .eq("id", leadId);
 
-        // A) Voicemail Auto-SMS Fallback
+        // A) Voicemail Auto-SMS Fallback (Outbound calls only)
         const fromPhone =
           formatE164(
             tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
@@ -297,6 +450,7 @@ export async function POST(request: Request) {
 
         if (
           !alreadyProcessed &&
+          !isInbound &&
           inVoicemail &&
           !payload.simulated &&
           toLeadPhone &&
@@ -352,11 +506,15 @@ export async function POST(request: Request) {
                 title:
                   outcome === "Offer Ready"
                     ? `OperDeal Offer Package: ${lead.full_name || "Lead"} — ${summary.slice(0, 80)}`
-                    : `AI Call Hot Handoff: ${lead.full_name || "Lead"} — ${summary.slice(0, 80)}`,
+                    : `${callLabel} Hot Handoff: ${lead.full_name || "Lead"} — ${summary.slice(0, 80)}`,
                 task_type: taskType,
                 priority: "High",
                 due_date: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
-                assigned_to_email: meta.userEmail || lead.assigned_agent_email || null,
+                assigned_to_email:
+                  meta.userEmail ||
+                  lead.assigned_agent_email ||
+                  tenant?.agent_alert_email ||
+                  null,
                 created_by_email: "ai-call-center@operreach.com",
                 is_clearclose_handoff: outcome === "Offer Ready",
                 completed: false,
@@ -366,7 +524,7 @@ export async function POST(request: Request) {
         }
       }
 
-      // 3. Roll up Session Progress
+      // 3. Roll up Session Progress (Outbound Dialer Sessions)
       if (sessionId) {
         const { data: allLogs } = await supabase
           .from("call_logs")
@@ -450,7 +608,7 @@ export async function POST(request: Request) {
         }
       }
 
-      return NextResponse.json({ received: true, outcome });
+      return NextResponse.json({ received: true, outcome, leadId, callLogId });
     }
 
     return NextResponse.json({ received: true });
