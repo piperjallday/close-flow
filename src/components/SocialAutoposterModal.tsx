@@ -35,11 +35,16 @@ type ContentAngle =
 type CadencePreset = "daily" | "every_2_days" | "three_per_week";
 type AudioMode = "beat" | "record" | "ai" | "none";
 type BeatStyle =
-  | "commercial_hype"
-  | "luxury_hiphop"
-  | "upbeat_pop"
-  | "modern_trap"
-  | "sunset_house";
+  | "miami_sunset"
+  | "luxury_penthouse"
+  | "coastal_breeze"
+  | "modern_architecture"
+  | "golden_hour_lofi"
+  | "executive_advisory"
+  | "highrise_trap"
+  | "open_house_pop"
+  | "midnight_lounge"
+  | "cinematic_rise";
 
 interface VideoScene {
   headline: string;
@@ -54,11 +59,16 @@ interface ScheduleSlot {
 }
 
 const BEAT_OPTIONS: { key: BeatStyle; label: string; bpm: number }[] = [
-  { key: "luxury_hiphop", label: "Luxury Lounge", bpm: 94 },
-  { key: "sunset_house", label: "Sunset House", bpm: 116 },
-  { key: "commercial_hype", label: "Commercial Hype", bpm: 126 },
-  { key: "upbeat_pop", label: "Upbeat Pop", bpm: 120 },
-  { key: "modern_trap", label: "Modern Trap", bpm: 138 },
+  { key: "miami_sunset", label: "Miami Sunset", bpm: 108 },
+  { key: "luxury_penthouse", label: "Luxury Penthouse", bpm: 92 },
+  { key: "coastal_breeze", label: "Coastal Breeze", bpm: 116 },
+  { key: "modern_architecture", label: "Modern Architecture", bpm: 100 },
+  { key: "golden_hour_lofi", label: "Golden Hour Lo-Fi", bpm: 84 },
+  { key: "executive_advisory", label: "Executive Advisory", bpm: 96 },
+  { key: "highrise_trap", label: "High-Rise Trap", bpm: 132 },
+  { key: "open_house_pop", label: "Open House Pop", bpm: 122 },
+  { key: "midnight_lounge", label: "Midnight Lounge", bpm: 88 },
+  { key: "cinematic_rise", label: "Cinematic Rise", bpm: 78 },
 ];
 
 const PLATFORMS: {
@@ -111,7 +121,7 @@ function buildAutoSchedule(cadence: CadencePreset): ScheduleSlot[] {
   });
 }
 
-// 5 Distinct $0 Commercial Beats (WebAudio Synth)
+// 10 Warm, Low-Pass Filtered $0 Studio Beats (Rhodes Chords, Sub-Bass & Noise Percussion)
 function scheduleCommercialBeat(
   ctx: AudioContext,
   target: AudioNode,
@@ -121,79 +131,199 @@ function scheduleCommercialBeat(
 ) {
   const master = ctx.createGain();
   master.gain.value = volume;
-  master.connect(target);
+
+  // Warm low-pass filter removes harsh digital buzz
+  const warmthFilter = ctx.createBiquadFilter();
+  warmthFilter.type = "lowpass";
+  warmthFilter.frequency.value =
+    style === "golden_hour_lofi" || style === "midnight_lounge"
+      ? 1400
+      : style === "highrise_trap" || style === "open_house_pop"
+      ? 3200
+      : 2200;
+  warmthFilter.Q.value = 0.7;
+
+  master.connect(warmthFilter);
+  warmthFilter.connect(target);
+
+  // Reusable white-noise buffer for crisp, natural hi-hats & snares
+  const noiseLen = Math.floor(ctx.sampleRate * 0.25);
+  const noiseBuffer = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+  const noiseData = noiseBuffer.getChannelData(0);
+  for (let i = 0; i < noiseLen; i++) {
+    noiseData[i] = Math.random() * 2 - 1;
+  }
+
+  const triggerNoise = (
+    t: number,
+    dur: number,
+    hpFreq: number,
+    gainPeak: number
+  ) => {
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuffer;
+    const hp = ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = hpFreq;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(gainPeak, t);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(master);
+    src.start(t);
+    src.stop(t + dur + 0.02);
+  };
+
+  const triggerKick = (t: number, startHz: number, gainPeak: number) => {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(startHz, t);
+    osc.frequency.exponentialRampToValueAtTime(36, t + 0.14);
+    g.gain.setValueAtTime(gainPeak, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+    osc.connect(g);
+    g.connect(master);
+    osc.start(t);
+    osc.stop(t + 0.24);
+  };
 
   const meta = BEAT_OPTIONS.find((b) => b.key === style) || BEAT_OPTIONS[0];
   const beatSec = 60 / meta.bpm;
   const totalBeats = Math.ceil(durationSec / beatSec);
   const start = ctx.currentTime + 0.04;
 
-  const chordMap: Record<BeatStyle, number[][]> = {
-    commercial_hype: [[261.63, 329.63, 392.0], [293.66, 369.99, 440.0], [329.63, 415.3, 493.88], [349.23, 440.0, 523.25]],
-    luxury_hiphop: [[220.0, 261.63, 329.63], [174.61, 220.0, 261.63], [196.0, 246.94, 293.66], [164.81, 196.0, 246.94]],
-    upbeat_pop: [[261.63, 329.63, 392.0], [196.0, 246.94, 293.66], [220.0, 261.63, 329.63], [174.61, 220.0, 261.63]],
-    modern_trap: [[146.83, 220.0, 261.63], [146.83, 220.0, 293.66], [130.81, 196.0, 246.94], [116.54, 174.61, 220.0]],
-    sunset_house: [[246.94, 293.66, 369.99], [220.0, 277.18, 329.63], [196.0, 246.94, 293.66], [185.0, 220.0, 277.18]],
+  // Lush 7th / 9th chord progressions (Hz)
+  const progressions: Record<BeatStyle, number[][]> = {
+    miami_sunset: [
+      [220.0, 261.63, 329.63, 392.0],
+      [174.61, 220.0, 261.63, 329.63],
+      [196.0, 246.94, 293.66, 349.23],
+      [164.81, 196.0, 246.94, 293.66],
+    ],
+    luxury_penthouse: [
+      [196.0, 233.08, 293.66, 349.23],
+      [155.56, 196.0, 233.08, 293.66],
+      [174.61, 207.65, 261.63, 311.13],
+      [146.83, 174.61, 220.0, 261.63],
+    ],
+    coastal_breeze: [
+      [261.63, 329.63, 392.0, 493.88],
+      [220.0, 261.63, 329.63, 392.0],
+      [174.61, 220.0, 261.63, 329.63],
+      [196.0, 246.94, 293.66, 392.0],
+    ],
+    modern_architecture: [
+      [220.0, 329.63, 440.0],
+      [196.0, 293.66, 392.0],
+      [174.61, 261.63, 349.23],
+      [164.81, 246.94, 329.63],
+    ],
+    golden_hour_lofi: [
+      [174.61, 220.0, 261.63, 329.63],
+      [164.81, 196.0, 246.94, 293.66],
+      [146.83, 174.61, 220.0, 261.63],
+      [196.0, 246.94, 293.66, 329.63],
+    ],
+    executive_advisory: [
+      [261.63, 329.63, 392.0],
+      [196.0, 246.94, 392.0],
+      [220.0, 261.63, 329.63],
+      [174.61, 220.0, 349.23],
+    ],
+    highrise_trap: [
+      [146.83, 220.0, 261.63],
+      [146.83, 220.0, 293.66],
+      [130.81, 196.0, 246.94],
+      [116.54, 174.61, 220.0],
+    ],
+    open_house_pop: [
+      [293.66, 369.99, 440.0],
+      [220.0, 277.18, 329.63],
+      [246.94, 293.66, 369.99],
+      [196.0, 246.94, 293.66],
+    ],
+    midnight_lounge: [
+      [164.81, 196.0, 246.94, 311.13],
+      [130.81, 164.81, 196.0, 246.94],
+      [146.83, 174.61, 220.0, 261.63],
+      [123.47, 146.83, 196.0, 246.94],
+    ],
+    cinematic_rise: [
+      [130.81, 196.0, 261.63, 329.63],
+      [146.83, 220.0, 293.66, 349.23],
+      [164.81, 246.94, 329.63, 392.0],
+      [174.61, 261.63, 349.23, 440.0],
+    ],
   };
 
-  const waveMap: Record<BeatStyle, OscillatorType> = {
-    commercial_hype: "sawtooth",
-    luxury_hiphop: "sine",
-    upbeat_pop: "triangle",
-    modern_trap: "square",
-    sunset_house: "triangle",
-  };
-
-  const chords = chordMap[style];
-  const wave = waveMap[style];
+  const chords = progressions[style];
+  const isFourOnFloor =
+    style === "coastal_breeze" ||
+    style === "open_house_pop" ||
+    style === "miami_sunset";
+  const isAmbient =
+    style === "cinematic_rise" || style === "modern_architecture";
 
   for (let i = 0; i < totalBeats; i++) {
     const t = start + i * beatSec;
+    const barStep = i % 4;
+    const chord = chords[Math.floor(i / 4) % chords.length];
 
-    const kickHit =
-      style === "luxury_hiphop" || style === "modern_trap"
-        ? i % 4 === 0 || i % 4 === 2
-        : true;
-    if (kickHit) {
-      const kickOsc = ctx.createOscillator();
-      const kickGain = ctx.createGain();
-      kickOsc.type = "sine";
-      kickOsc.frequency.setValueAtTime(style === "modern_trap" ? 110 : 145, t);
-      kickOsc.frequency.exponentialRampToValueAtTime(38, t + 0.14);
-      kickGain.gain.setValueAtTime(0.85, t);
-      kickGain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
-      kickOsc.connect(kickGain);
-      kickGain.connect(master);
-      kickOsc.start(t);
-      kickOsc.stop(t + 0.2);
+    // 1. Kick drum
+    if (isFourOnFloor) {
+      triggerKick(t, 128, 0.72);
+    } else if (!isAmbient && (barStep === 0 || (barStep === 2 && style !== "golden_hour_lofi"))) {
+      triggerKick(t, style === "highrise_trap" ? 105 : 122, 0.78);
+    } else if (style === "golden_hour_lofi" && (barStep === 0 || barStep === 2)) {
+      triggerKick(t, 110, 0.62);
     }
 
-    if (i % 2 === 1) {
-      const hatOsc = ctx.createOscillator();
-      const hatGain = ctx.createGain();
-      hatOsc.type = "square";
-      hatOsc.frequency.setValueAtTime(style === "modern_trap" ? 900 : 620, t);
-      hatGain.gain.setValueAtTime(0.08, t);
-      hatGain.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
-      hatOsc.connect(hatGain);
-      hatGain.connect(master);
-      hatOsc.start(t);
-      hatOsc.stop(t + 0.07);
+    // 2. Soft Snare / Clap on beats 2 & 4
+    if (!isAmbient && (barStep === 1 || barStep === 3)) {
+      triggerNoise(t, 0.11, 1200, 0.18);
     }
 
-    if (i % 2 === 0) {
-      const chord = chords[Math.floor(i / 4) % chords.length];
+    // 3. Crisp Hi-Hat groove
+    if (!isAmbient) {
+      triggerNoise(t, 0.035, 6500, 0.06);
+      triggerNoise(t + beatSec * 0.5, 0.03, 7200, 0.045);
+      if (style === "highrise_trap" && barStep === 3) {
+        triggerNoise(t + beatSec * 0.25, 0.025, 7800, 0.04);
+        triggerNoise(t + beatSec * 0.75, 0.025, 7800, 0.04);
+      }
+    }
+
+    // 4. Warm Rhodes / Pad Chord + Sub-Bass on downbeat of each bar
+    if (barStep === 0) {
+      const chordDur = beatSec * 3.85;
+      // Deep Sub-Bass
+      const bassOsc = ctx.createOscillator();
+      const bassGain = ctx.createGain();
+      bassOsc.type = "sine";
+      bassOsc.frequency.setValueAtTime(chord[0] * 0.5, t);
+      bassGain.gain.setValueAtTime(0.001, t);
+      bassGain.gain.linearRampToValueAtTime(0.32, t + 0.04);
+      bassGain.gain.exponentialRampToValueAtTime(0.001, t + chordDur);
+      bassOsc.connect(bassGain);
+      bassGain.connect(master);
+      bassOsc.start(t);
+      bassOsc.stop(t + chordDur + 0.05);
+
+      // Warm Electric Piano / Pad voices
       chord.forEach((freq) => {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
-        osc.type = wave;
+        osc.type = isAmbient ? "sine" : "triangle";
         osc.frequency.setValueAtTime(freq, t);
-        g.gain.setValueAtTime(wave === "sawtooth" || wave === "square" ? 0.07 : 0.16, t);
-        g.gain.exponentialRampToValueAtTime(0.001, t + beatSec * 0.85);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.11, t + (isAmbient ? 0.35 : 0.03));
+        g.gain.exponentialRampToValueAtTime(0.001, t + chordDur);
         osc.connect(g);
         g.connect(master);
         osc.start(t);
-        osc.stop(t + beatSec * 0.9);
+        osc.stop(t + chordDur + 0.05);
       });
     }
   }
@@ -278,7 +408,7 @@ export default function SocialAutoposterModal({
   const [voiceoverText, setVoiceoverText] = useState("");
 
   const [audioMode, setAudioMode] = useState<AudioMode>("beat");
-  const [beatStyle, setBeatStyle] = useState<BeatStyle>("luxury_hiphop");
+  const [beatStyle, setBeatStyle] = useState<BeatStyle>("miami_sunset");
   const [layerBeatUnderVoice, setLayerBeatUnderVoice] = useState(true);
   const [voiceoverPreviewUrl, setVoiceoverPreviewUrl] = useState<string | null>(null);
   const [loadingVoiceover, setLoadingVoiceover] = useState(false);
@@ -309,7 +439,6 @@ export default function SocialAutoposterModal({
   const [generatedVideoUrl, setGeneratedVideoUrl] = useState<string | null>(null);
   const [localVideoPreviewUrl, setLocalVideoPreviewUrl] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
-  // Default to empty ("") so Post Now triggers live TikTok API immediately
   const [scheduledFor, setScheduledFor] = useState("");
   const [cadence, setCadence] = useState<CadencePreset>("every_2_days");
   const [scheduleSlots, setScheduleSlots] = useState<ScheduleSlot[]>(() =>
@@ -461,7 +590,6 @@ export default function SocialAutoposterModal({
     setLoadingVoiceover(true);
     setVoiceoverError("");
     try {
-      // Pronunciation sanitizer for spoken audio only (keeps written text compliant)
       const spokenScript = voiceoverText
         .replace(/RE\/MAX/gi, "Reemax")
         .replace(/\bREMAX\b/g, "Reemax");
@@ -499,10 +627,10 @@ export default function SocialAutoposterModal({
     const ctx = new AudioContextCtor();
     previewBeatCtxRef.current = ctx;
     await ctx.resume();
-    scheduleCommercialBeat(ctx, ctx.destination, 4.5, 0.32, beatStyle);
+    scheduleCommercialBeat(ctx, ctx.destination, 5.0, 0.42, beatStyle);
     setTimeout(() => {
       if (previewBeatCtxRef.current === ctx) stopPreviewBeat();
-    }, 4800);
+    }, 5200);
   };
 
   useEffect(() => {
@@ -512,7 +640,6 @@ export default function SocialAutoposterModal({
     setRenderProgress(0);
     const nextSlots = buildAutoSchedule(cadence);
     setScheduleSlots(nextSlots);
-    // Keep scheduledFor empty on open so Post Now publishes immediately
     setScheduledFor("");
     fetchGeneratedCampaign(angle);
     return () => {
@@ -574,7 +701,7 @@ export default function SocialAutoposterModal({
       img.src = url;
     });
 
-  // Luxury Editorial 9:16 Video Renderer — SILENT during render, up to 60s voiceover support
+  // Luxury Editorial 9:16 Video Renderer + Direct-to-Supabase Signed Upload (No 4.5MB Vercel limit!)
   const handleRenderAiVideo = async (): Promise<string | null> => {
     stopPreviewBeat();
     if (audioMode === "record" && !recordedAudioUrl) {
@@ -646,7 +773,6 @@ export default function SocialAutoposterModal({
               new Promise<void>((res) => setTimeout(res, 3000)),
             ]);
             if (audioElement.duration && isFinite(audioElement.duration)) {
-              // Up to 60 seconds so full voiceovers never clip
               durationMs = Math.min(
                 60000,
                 Math.max(9000, Math.ceil(audioElement.duration * 1000) + 600)
@@ -661,7 +787,7 @@ export default function SocialAutoposterModal({
             (layerBeatUnderVoice &&
               (audioMode === "record" || audioMode === "ai"));
           if (shouldPlayBeat) {
-            const beatVol = audioMode === "beat" ? 0.28 : 0.1;
+            const beatVol = audioMode === "beat" ? 0.36 : 0.14;
             scheduleCommercialBeat(
               audioCtx,
               destNode,
@@ -720,7 +846,7 @@ export default function SocialAutoposterModal({
       if (typeof MediaRecorder !== "undefined") {
         recorder = new MediaRecorder(canvasStream, {
           mimeType: selectedMime,
-          videoBitsPerSecond: 3_800_000,
+          videoBitsPerSecond: 2_400_000,
         });
         recorder.ondataavailable = (ev) => {
           if (ev.data && ev.data.size > 0) chunks.push(ev.data);
@@ -824,7 +950,7 @@ export default function SocialAutoposterModal({
         ctx.font = "500 13px system-ui, -apple-system, sans-serif";
         ctx.fillText(`PRESENTED BY ${agentName.toUpperCase()}`, textOffsetX, 102);
 
-        // 4. Minimalist Editorial Price Pill (Top Right below header)
+        // 4. Minimalist Editorial Price Pill
         ctx.fillStyle = "rgba(12, 15, 20, 0.82)";
         ctx.beginPath();
         ctx.roundRect(width - 246, 144, 206, 46, 23);
@@ -837,14 +963,13 @@ export default function SocialAutoposterModal({
         ctx.font = "700 21px Georgia, serif";
         ctx.fillText(priceLabel, width - 143, 174);
 
-        // 5. Scene Editorial Typography (Smooth Fade + Gentle Slide-Up)
+        // 5. Scene Editorial Typography
         const fadeAlpha = Math.min(1, sceneLocal * 4.5);
         const slideY = (1 - fadeAlpha) * 24;
 
         ctx.save();
         ctx.globalAlpha = fadeAlpha;
 
-        // Champagne-gold accent bar above headline
         ctx.fillStyle = gold;
         ctx.fillRect(width / 2 - 36, 728 + slideY, 72, 2.5);
 
@@ -872,7 +997,7 @@ export default function SocialAutoposterModal({
         );
         ctx.restore();
 
-        // 6. Refined Architectural Footer Card (Address + Headshot + QR)
+        // 6. Refined Architectural Footer Card
         ctx.fillStyle = "rgba(12, 15, 20, 0.84)";
         ctx.beginPath();
         ctx.roundRect(40, 1030, width - 80, 172, 18);
@@ -995,34 +1120,45 @@ export default function SocialAutoposterModal({
 
       const localUrl = URL.createObjectURL(videoBlob);
       setLocalVideoPreviewUrl(localUrl);
-      setRenderProgress(92);
+      setRenderProgress(90);
 
-      const formData = new FormData();
-      formData.append(
-        "file",
-        new File([videoBlob], `operreach-editorial.${fileExt}`, {
-          type: selectedMime,
-        })
-      );
-      formData.append("tenantId", tenantId);
-
-      const upRes = await fetch("/api/social/voiceover", {
+      // Step 1: Request Signed Upload URL from server (tiny JSON payload — bypasses Vercel 4.5MB limit!)
+      const signRes = await fetch("/api/social/voiceover", {
         method: "PUT",
-        body: formData,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId, ext: fileExt }),
       });
-      const upData = await upRes.json().catch(() => ({}));
+      const signData = await signRes.json().catch(() => ({}));
 
-      setRenderProgress(100);
-      if (upRes.ok && upData.videoUrl) {
-        setGeneratedVideoUrl(upData.videoUrl);
-        setStatusNotice(
-          "Luxury Editorial 9:16 Video rendered & uploaded — ready to Post Now!"
-        );
-        return upData.videoUrl;
+      if (signRes.ok && signData.signedUrl && signData.videoUrl) {
+        // Step 2: Upload video blob directly from browser to Supabase Storage
+        const directUploadRes = await fetch(signData.signedUrl, {
+          method: "PUT",
+          headers: {
+            "Content-Type": selectedMime.split(";")[0] || "video/mp4",
+          },
+          body: videoBlob,
+        });
+
+        setRenderProgress(100);
+        if (directUploadRes.ok) {
+          setGeneratedVideoUrl(signData.videoUrl);
+          setStatusNotice(
+            "Luxury Editorial 9:16 Video rendered & uploaded to cloud — ready to Post Now to TikTok!"
+          );
+          return signData.videoUrl;
+        } else {
+          setErrorNotice(
+            `Cloud video upload failed (${directUploadRes.status}). Check Supabase Storage bucket permissions.`
+          );
+          return null;
+        }
       }
 
-      setStatusNotice(
-        "Luxury Editorial 9:16 Video rendered locally — press play to preview!"
+      setRenderProgress(100);
+      setErrorNotice(
+        signData?.error ||
+          "Video rendered locally, but could not obtain cloud upload URL."
       );
       return null;
     } catch (err: unknown) {
@@ -1286,12 +1422,12 @@ export default function SocialAutoposterModal({
               />
             )}
 
-            {/* Audio Studio */}
+            {/* Audio Studio — 10 Warm Low-Pass Filtered Beats */}
             <div className={`border rounded-xl p-3.5 space-y-3 ${subSurface}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold flex items-center gap-1.5">
                   <Volume2 size={14} style={{ color: brandColor }} />
-                  <span>Video Audio Track</span>
+                  <span>Video Audio Track (10 Studio Grooves)</span>
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(
@@ -1330,7 +1466,7 @@ export default function SocialAutoposterModal({
               {(audioMode === "beat" ||
                 (layerBeatUnderVoice &&
                   (audioMode === "record" || audioMode === "ai"))) && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     {BEAT_OPTIONS.map((b) => (
                       <button
@@ -1350,15 +1486,17 @@ export default function SocialAutoposterModal({
                       </button>
                     ))}
                   </div>
-                  <button
-                    type="button"
-                    onClick={previewCommercialBeat}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-gray-500/30 cursor-pointer shrink-0"
-                    style={{ color: brandColor }}
-                  >
-                    <Music size={12} />
-                    <span>Preview Beat</span>
-                  </button>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={previewCommercialBeat}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-gray-500/30 cursor-pointer shrink-0"
+                      style={{ color: brandColor }}
+                    >
+                      <Music size={12} />
+                      <span>Preview Selected Beat</span>
+                    </button>
+                  </div>
                 </div>
               )}
 

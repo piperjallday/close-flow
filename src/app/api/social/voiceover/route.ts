@@ -50,9 +50,48 @@ export async function POST(request: Request) {
   }
 }
 
-// Upload rendered AI video to Supabase Storage so TikTok & IG Reels can pull from URL
+// Upload rendered AI video to Supabase Storage (supports Signed Direct Upload to bypass Vercel 4.5MB limit)
 export async function PUT(request: Request) {
   try {
+    const supabase = getAdminSupabase();
+    const contentType = request.headers.get("content-type") || "";
+
+    // Ensure social-media bucket exists and is public
+    await supabase.storage
+      .createBucket("social-media", { public: true })
+      .catch(() => null);
+
+    // 1. Preferred: Return a Signed Upload URL so browser uploads directly to Supabase Storage
+    if (contentType.includes("application/json")) {
+      const { tenantId = "public", ext = "mp4" } = await request.json();
+      const cleanTenant = String(tenantId || "public").trim();
+      const cleanExt = String(ext || "mp4").replace(/[^a-z0-9]/gi, "").toLowerCase() || "mp4";
+      const filePath = `${cleanTenant}/ai-video-${Date.now()}.${cleanExt}`;
+
+      const { data: signed, error: signErr } = await supabase.storage
+        .from("social-media")
+        .createSignedUploadUrl(filePath);
+
+      if (signErr || !signed?.signedUrl) {
+        return NextResponse.json(
+          { error: signErr?.message || "Could not create signed upload URL." },
+          { status: 400 }
+        );
+      }
+
+      const { data: pub } = supabase.storage
+        .from("social-media")
+        .getPublicUrl(filePath);
+
+      return NextResponse.json({
+        success: true,
+        signedUrl: signed.signedUrl,
+        path: filePath,
+        videoUrl: pub.publicUrl,
+      });
+    }
+
+    // 2. Fallback: Direct FormData upload (for small files < 4MB)
     const formData = await request.formData();
     const file = formData.get("file") as File | null;
     const tenantId = String(formData.get("tenantId") || "public").trim();
@@ -64,7 +103,6 @@ export async function PUT(request: Request) {
       );
     }
 
-    const supabase = getAdminSupabase();
     const ext = file.name.split(".").pop()?.toLowerCase() || "mp4";
     const filePath = `${tenantId}/ai-video-${Date.now()}.${ext}`;
     const buffer = Buffer.from(await file.arrayBuffer());
