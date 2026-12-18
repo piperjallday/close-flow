@@ -25,6 +25,8 @@ export async function POST(request: Request) {
       );
     }
 
+    const normalizedPlatform = String(platform).toLowerCase().trim();
+
     const supabase = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
@@ -61,9 +63,10 @@ export async function POST(request: Request) {
 
     // 1. DIRECT TIKTOK AUTO-POST (Official TikTok Content Posting API v2)
     if (
-      platform === "tiktok" &&
+      normalizedPlatform === "tiktok" &&
       tenant?.tiktok_access_token &&
       videoUrl &&
+      !String(videoUrl).startsWith("blob:") &&
       !scheduledFor
     ) {
       const token = String(tenant.tiktok_access_token).trim();
@@ -175,11 +178,19 @@ export async function POST(request: Request) {
           apiDetail = `TikTok API notice (${errCode}): ${errMsg}`;
         }
       }
+    } else if (normalizedPlatform === "tiktok") {
+      const reasons: string[] = [];
+      if (!tenant?.tiktok_access_token) reasons.push("missing TikTok token");
+      if (!videoUrl || String(videoUrl).startsWith("blob:")) {
+        reasons.push("missing public videoUrl (still local blob or empty)");
+      }
+      if (scheduledFor) reasons.push("scheduledFor is set");
+      apiDetail = `Saved to Social Queue (TikTok API skipped: ${reasons.join(", ")}).`;
     }
 
     // 2. DIRECT FACEBOOK PAGE PUBLISH (Video Reel or Feed Post)
     if (
-      platform === "facebook" &&
+      normalizedPlatform === "facebook" &&
       tenant?.meta_page_id &&
       tenant?.meta_access_token &&
       !scheduledFor
@@ -224,7 +235,7 @@ export async function POST(request: Request) {
 
     // 3. DIRECT INSTAGRAM REELS OR IMAGE PUBLISH
     if (
-      platform === "instagram" &&
+      normalizedPlatform === "instagram" &&
       tenant?.meta_page_id &&
       tenant?.meta_access_token &&
       (videoUrl || mediaUrl) &&
@@ -275,7 +286,7 @@ export async function POST(request: Request) {
 
     // 4. DIRECT LINKEDIN POST PUBLISH
     if (
-      platform === "linkedin" &&
+      normalizedPlatform === "linkedin" &&
       tenant?.linkedin_access_token &&
       !scheduledFor
     ) {
@@ -328,7 +339,7 @@ export async function POST(request: Request) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          platform,
+          platform: normalizedPlatform,
           caption: compliantCaption,
           video_script: videoScript || null,
           video_url: videoUrl || null,
@@ -348,7 +359,7 @@ export async function POST(request: Request) {
           ? `Scheduled for ${new Date(
               scheduledFor
             ).toLocaleString()} via your Social Autoposter webhook!`
-          : `Dispatched AI post & video to ${platform.toUpperCase()} via your Social Autoposter webhook!`;
+          : `Dispatched AI post & video to ${normalizedPlatform.toUpperCase()} via your Social Autoposter webhook!`;
       }
     }
 
@@ -358,7 +369,7 @@ export async function POST(request: Request) {
         {
           tenant_id: tenantId,
           listing_id: listingId || null,
-          platform,
+          platform: normalizedPlatform,
           caption: compliantCaption,
           video_script: videoScript || null,
           capture_url: captureUrl || null,
