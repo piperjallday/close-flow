@@ -43,12 +43,8 @@ export async function GET(request: Request) {
     );
   }
 
-  // Only request scopes enabled by default (user.info.basic + video.upload);
-  // pass ?direct=1 once Direct Post (video.publish) is toggled ON in Sandbox
-  const scopes =
-    searchParams.get("direct") === "1"
-      ? "user.info.basic,video.upload,video.publish"
-      : "user.info.basic,video.upload";
+  // Request all 3 scopes by default so Direct Post (video.publish) works immediately
+  const scopes = "user.info.basic,video.upload,video.publish";
 
   const csrfState = `${tenantId}:${Math.random().toString(36).slice(2)}`;
 
