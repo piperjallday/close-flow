@@ -2,7 +2,20 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function middleware(request: NextRequest) {
+  const host = request.headers.get("host") || "";
   const pathname = request.nextUrl.pathname;
+
+  // 0. Canonical Domain Redirect: Force *.vercel.app (close-flow-smoky.vercel.app) -> operreach.com
+  if (
+    host.endsWith(".vercel.app") &&
+    process.env.NODE_ENV === "production"
+  ) {
+    const canonicalUrl = new URL(
+      pathname + request.nextUrl.search,
+      "https://operreach.com"
+    );
+    return NextResponse.redirect(canonicalUrl, 308);
+  }
 
   // Fast-path external webhooks & TikTok media proxy
   if (
@@ -68,8 +81,7 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(url);
   }
 
-  // 2. Authenticated users hitting root "/" go straight to their Leads Dashboard
-  //    (unless they explicitly clicked "Back to Home" with ?home=1)
+  // 2. Authenticated users hitting root "/" go straight to /dashboard (unless ?home=1)
   if (user && pathname === "/" && !request.nextUrl.searchParams.has("home")) {
     const url = request.nextUrl.clone();
     url.pathname = "/dashboard";

@@ -1,50 +1,73 @@
 import Link from "next/link";
 import { ArrowLeft, ShieldCheck } from "lucide-react";
+import OperReachLogo from "../../components/OperReachLogo";
 
 export const metadata = {
   title: "Terms of Service — OperReach",
-  description: "Terms of Service for the OperReach Real Estate CRM & Marketing Platform.",
+  description:
+    "Terms of Service for the OperReach Real Estate CRM & Marketing Platform.",
 };
 
 export default function TermsOfServicePage() {
   return (
-    <main className="min-h-screen bg-[#0E1012] text-gray-200 py-14 px-6">
+    <main
+      data-theme="dark"
+      style={{ backgroundColor: "#050914", color: "#E2E8F0" }}
+      className="min-h-screen py-14 px-6"
+    >
       <div className="max-w-3xl mx-auto space-y-8">
-        <div className="flex items-center justify-between border-b border-gray-800 pb-6">
-          <Link href="/" className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-white text-[#0E1012] font-extrabold text-sm flex items-center justify-center">
-              O
-            </div>
-            <span className="font-bold text-lg text-white">OperReach</span>
+        <div
+          style={{ borderColor: "rgba(255,255,255,0.08)" }}
+          className="flex items-center justify-between border-b pb-6"
+        >
+          <Link href="/?home=1">
+            <OperReachLogo size="sm" forceWhiteText />
           </Link>
           <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 text-xs text-gray-400 hover:text-white transition-colors"
+            href="/?home=1"
+            style={{ color: "#94A3B8" }}
+            className="inline-flex items-center gap-1.5 text-xs hover:opacity-100 transition-opacity"
           >
             <ArrowLeft size={14} />
-            <span>Back to Home</span>
+            <span>Back to Overview</span>
           </Link>
         </div>
 
         <div className="space-y-3">
-          <div className="inline-flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/25 px-3 py-1 rounded-full">
+          <div
+            style={{
+              backgroundColor: "rgba(244, 63, 94, 0.12)",
+              borderColor: "rgba(244, 63, 94, 0.32)",
+              color: "#FDA4AF",
+            }}
+            className="inline-flex items-center gap-1.5 text-xs border px-3 py-1 rounded-full font-medium"
+          >
             <ShieldCheck size={13} />
             <span>Legal &amp; Platform Terms</span>
           </div>
-          <h1 className="text-3xl font-bold text-white">Terms of Service</h1>
-          <p className="text-xs text-gray-400">
+          <h1 style={{ color: "#FFFFFF" }} className="text-3xl font-bold">
+            Terms of Service
+          </h1>
+          <p style={{ color: "#94A3B8" }} className="text-xs">
             Last Updated: December 18, 2026 • Operated by Guerrido Labs
           </p>
         </div>
 
-        <div className="space-y-6 text-sm text-gray-300 leading-relaxed bg-[#15181C] border border-gray-800 rounded-2xl p-7">
+        <div
+          style={{
+            backgroundColor: "#0C1326",
+            borderColor: "rgba(255,255,255,0.09)",
+            color: "#CBD5E1",
+          }}
+          className="space-y-6 text-sm leading-relaxed border rounded-2xl p-7"
+        >
           <section className="space-y-2">
-            <h2 className="text-base font-semibold text-white">
+            <h2 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
               1. Acceptance of Terms
             </h2>
             <p>
               By accessing or using OperReach at{" "}
-              <span className="text-white">https://operreach.com</span>{" "}
+              <strong style={{ color: "#FFFFFF" }}>https://operreach.com</strong>{" "}
               (&ldquo;Service&rdquo;), operated by Guerrido Labs, you agree to
               be bound by these Terms of Service and all applicable laws and
               regulations governing real estate marketing and communications.
@@ -52,7 +75,7 @@ export default function TermsOfServicePage() {
           </section>
 
           <section className="space-y-2">
-            <h2 className="text-base font-semibold text-white">
+            <h2 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
               2. Platform Capabilities &amp; User Responsibilities
             </h2>
             <p>
@@ -72,7 +95,7 @@ export default function TermsOfServicePage() {
           </section>
 
           <section className="space-y-2">
-            <h2 className="text-base font-semibold text-white">
+            <h2 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
               3. Third-Party Social Integrations (TikTok, Meta, LinkedIn)
             </h2>
             <p>
@@ -87,7 +110,7 @@ export default function TermsOfServicePage() {
           </section>
 
           <section className="space-y-2">
-            <h2 className="text-base font-semibold text-white">
+            <h2 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
               4. Subscriptions, Trials &amp; Usage Billing
             </h2>
             <p>
@@ -100,17 +123,22 @@ export default function TermsOfServicePage() {
           </section>
 
           <section className="space-y-2">
-            <h2 className="text-base font-semibold text-white">
+            <h2 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
               5. Limitation of Liability &amp; Contact
             </h2>
             <p>
               The Service is provided on an &ldquo;as is&rdquo; and &ldquo;as
               available&rdquo; basis. For account, billing, or legal questions,
               reach our team via the{" "}
-              <Link href="/support" className="text-emerald-400 hover:underline">
+              <Link
+                href="/support"
+                style={{ color: "#FB7185" }}
+                className="hover:underline font-medium"
+              >
                 OperReach Support Center
               </Link>{" "}
-              or at <span className="text-white">support@operreach.com</span>.
+              or at{" "}
+              <strong style={{ color: "#FFFFFF" }}>support@operreach.com</strong>.
             </p>
           </section>
         </div>
