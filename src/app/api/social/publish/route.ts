@@ -166,8 +166,12 @@ export async function POST(request: Request) {
 
         if (inboxOk) {
           deliveryMode = "published_tiktok_inbox";
-          apiDetail =
-            "AI Video pushed directly to your TikTok App Inbox — open TikTok notifications to view & post!";
+          const directReason = directData?.error?.code
+            ? ` (Direct Post skipped: ${directData.error.code}${
+                directData.error.message ? ` — ${directData.error.message}` : ""
+              })`
+            : "";
+          apiDetail = `AI Video pushed to your TikTok App Inbox!${directReason}`;
         } else {
           const errCode =
             inboxData?.error?.code || directData?.error?.code || "tiktok_error";
