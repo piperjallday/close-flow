@@ -16,22 +16,33 @@ export async function GET(request: Request) {
     );
   }
 
-  const clientKey = process.env.TIKTOK_CLIENT_KEY || "";
-  const clientSecret = process.env.TIKTOK_CLIENT_SECRET || "";
-  const redirectUri =
-    process.env.TIKTOK_REDIRECT_URI || `${origin}/api/social/tiktok/callback`;
+  const clientKey = (process.env.TIKTOK_CLIENT_KEY || "")
+    .trim()
+    .replace(/^["']|["']$/g, "");
+  const clientSecret = (process.env.TIKTOK_CLIENT_SECRET || "")
+    .trim()
+    .replace(/^["']|["']$/g, "");
+  const redirectUri = (
+    process.env.TIKTOK_REDIRECT_URI || `${origin}/api/social/tiktok/callback`
+  )
+    .trim()
+    .replace(/^["']|["']$/g, "");
 
   try {
+    const body = new URLSearchParams();
+    body.set("client_key", clientKey);
+    body.set("client_secret", clientSecret);
+    body.set("code", code);
+    body.set("grant_type", "authorization_code");
+    body.set("redirect_uri", redirectUri);
+
     const tokenRes = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_key: clientKey,
-        client_secret: clientSecret,
-        code,
-        grant_type: "authorization_code",
-        redirect_uri: redirectUri,
-      }),
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Cache-Control": "no-cache",
+      },
+      body: body.toString(),
     });
 
     const tokenData = await tokenRes.json();
@@ -39,9 +50,13 @@ export async function GET(request: Request) {
 
     if (!tokenRes.ok || !accessToken) {
       const msg =
-        tokenData?.error_description || tokenData?.error || "token_exchange_failed";
+        tokenData?.error_description ||
+        tokenData?.message ||
+        tokenData?.error ||
+        "token_exchange_failed";
+      const keyHint = clientKey ? ` [key:${clientKey.slice(0, 4)}..${clientKey.slice(-3)} len:${clientSecret.length}]` : " [missing_key]";
       return NextResponse.redirect(
-        `${origin}/settings?tiktok_error=${encodeURIComponent(msg)}`
+        `${origin}/settings?tiktok_error=${encodeURIComponent(msg + keyHint)}`
       );
     }
 
