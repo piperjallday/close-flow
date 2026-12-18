@@ -1076,9 +1076,27 @@ export default function SettingsClient({
 
           {/* Social Auto-Post API Connections */}
           <div className={`border rounded-xl p-4 space-y-4 ${subSurface}`}>
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <Share2 size={15} style={{ color: brandColor }} />
-              <span>OperReach Social &amp; TikTok Auto-Post Integrations</span>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <Share2 size={15} style={{ color: brandColor }} />
+                <span>OperReach Social &amp; TikTok Auto-Post Integrations</span>
+                {tiktokAccessToken && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                    TikTok Connected
+                  </span>
+                )}
+              </div>
+
+              {isAdmin && (
+                <a
+                  href="/api/social/tiktok/connect"
+                  className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-black hover:bg-gray-900 text-white border border-gray-700 transition-colors"
+                >
+                  <span>
+                    {tiktokAccessToken ? "Reconnect TikTok" : "Connect TikTok"}
+                  </span>
+                </a>
+              )}
             </div>
             <p className="text-[11px] text-gray-400">
               Connect direct publishing tokens for TikTok Video Auto-Posting, Instagram Reels, Facebook, LinkedIn, and Make/Zapier webhooks.
