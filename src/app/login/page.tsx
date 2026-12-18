@@ -4,6 +4,7 @@ import { Suspense, useState, useEffect, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowLeft, CheckCircle2, Loader2, ShieldCheck } from "lucide-react";
+import OperReachLogo from "../../components/OperReachLogo";
 import { createClient } from "../../lib/supabase/client";
 
 function LoginContent() {
@@ -14,7 +15,13 @@ function LoginContent() {
   const initialMode =
     searchParams.get("mode") === "signup" ? "signup" : "login";
   const inviteEmail = searchParams.get("invite") || "";
-  const nextTarget = searchParams.get("next") || "/dashboard";
+
+  // Always default post-login destination to /dashboard (never "/")
+  const rawNext = searchParams.get("next");
+  const nextTarget =
+    rawNext && rawNext.startsWith("/") && rawNext !== "/" && !rawNext.startsWith("//")
+      ? rawNext
+      : "/dashboard";
 
   const [mode, setMode] = useState<"login" | "signup">(
     inviteEmail ? "signup" : initialMode
@@ -32,12 +39,15 @@ function LoginContent() {
   const [transitionStep, setTransitionStep] = useState(0);
   const hasStartedTransition = useRef(false);
 
-  const triggerWorkspaceTransition = (destination = nextTarget) => {
+  const triggerWorkspaceTransition = (destination = "/dashboard") => {
     if (hasStartedTransition.current) return;
     hasStartedTransition.current = true;
 
-    const safeDestination =
-      destination && destination.startsWith("/") && !destination.startsWith("//")
+    const target =
+      destination &&
+      destination.startsWith("/") &&
+      destination !== "/" &&
+      !destination.startsWith("//")
         ? destination
         : "/dashboard";
 
@@ -46,21 +56,20 @@ function LoginContent() {
       window.history.replaceState(
         null,
         "",
-        `/login?welcome=1&next=${encodeURIComponent(safeDestination)}`
+        `/login?welcome=1&next=${encodeURIComponent(target)}`
       );
     }
 
-    setTimeout(() => setTransitionStep(1), 450);
-    setTimeout(() => setTransitionStep(2), 950);
+    setTimeout(() => setTransitionStep(1), 500);
+    setTimeout(() => setTransitionStep(2), 1050);
     setTimeout(() => {
-      router.replace(safeDestination);
-      router.refresh();
-    }, 1500);
+      window.location.replace(target);
+    }, 1650);
   };
 
   useEffect(() => {
     if (searchParams.get("welcome") === "1") {
-      triggerWorkspaceTransition(searchParams.get("next") || "/dashboard");
+      triggerWorkspaceTransition(nextTarget);
       return;
     }
 
@@ -93,15 +102,13 @@ function LoginContent() {
           setLoading(false);
           return;
         }
-        triggerWorkspaceTransition();
+        triggerWorkspaceTransition("/dashboard");
       } else {
         const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(
-              nextTarget
-            )}`,
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
           },
         });
         if (error) {
@@ -110,7 +117,7 @@ function LoginContent() {
           return;
         }
         if (data.session) {
-          triggerWorkspaceTransition();
+          triggerWorkspaceTransition("/dashboard");
         } else {
           setInfoMsg(
             "Check your inbox to confirm your email and activate your 14-day OperReach trial!"
@@ -130,9 +137,7 @@ function LoginContent() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(
-          nextTarget
-        )}`,
+        redirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
       },
     });
     if (error) {
@@ -141,34 +146,47 @@ function LoginContent() {
     }
   };
 
-  // Full-Screen OperReach Workspace Transition Screen
+  // Full-Screen OperReach Workspace Transition Screen -> /dashboard
   if (isTransitioning) {
     const steps = [
-      "Authenticating OperReach workspace session...",
-      "Syncing live Kanban pipeline & AI Voice Receptionist...",
-      "Opening your OperReach Home Dashboard...",
+      "Authenticating your OperReach session...",
+      "Syncing live Leads Kanban, AI Voice Receptionist & Social Studio...",
+      "Launching your OperReach Dashboard...",
     ];
 
     return (
-      <div className="min-h-screen bg-[#0E1012] text-white flex flex-col items-center justify-center p-6">
-        <div className="w-full max-w-sm bg-[#16191D] border border-gray-800 rounded-2xl p-8 text-center shadow-2xl space-y-6">
-          <div className="relative mx-auto w-16 h-16 flex items-center justify-center">
-            <div className="absolute inset-0 rounded-full border-2 border-emerald-500/30 animate-ping" />
-            <div className="w-14 h-14 rounded-full bg-emerald-500 text-[#08120C] font-extrabold text-2xl flex items-center justify-center shadow-lg shadow-emerald-500/25">
-              O
-            </div>
+      <div
+        data-theme="dark"
+        style={{ backgroundColor: "#050914", color: "#FFFFFF" }}
+        className="min-h-screen flex flex-col items-center justify-center p-6"
+      >
+        <div
+          style={{
+            backgroundColor: "#0C1326",
+            borderColor: "rgba(255,255,255,0.1)",
+          }}
+          className="w-full max-w-md border rounded-2xl p-8 text-center shadow-2xl space-y-6"
+        >
+          <div className="relative mx-auto w-fit">
+            <OperReachLogo size="hero" forceWhiteText />
           </div>
 
           <div>
-            <h1 className="text-lg font-bold text-white">
+            <h1 style={{ color: "#FFFFFF" }} className="text-xl font-bold">
               Welcome to OperReach
             </h1>
-            <p className="text-xs text-gray-400 mt-1">
-              Preparing your real estate command center
+            <p style={{ color: "#94A3B8" }} className="text-xs mt-1">
+              Loading your leads, pipeline &amp; AI command center...
             </p>
           </div>
 
-          <div className="space-y-2.5 text-left bg-[#111315] border border-gray-800/80 rounded-xl p-4">
+          <div
+            style={{
+              backgroundColor: "#070C18",
+              borderColor: "rgba(255,255,255,0.08)",
+            }}
+            className="space-y-3 text-left border rounded-xl p-4"
+          >
             {steps.map((label, idx) => {
               const done = transitionStep > idx;
               const active = transitionStep === idx;
@@ -181,18 +199,18 @@ function LoginContent() {
                 >
                   {done ? (
                     <CheckCircle2
-                      size={14}
-                      className="text-emerald-400 shrink-0"
+                      size={15}
+                      style={{ color: "#22C55E" }}
+                      className="shrink-0"
                     />
                   ) : (
                     <Loader2
-                      size={14}
-                      className={`text-emerald-400 shrink-0 ${
-                        active ? "animate-spin" : ""
-                      }`}
+                      size={15}
+                      style={{ color: "#F43F5E" }}
+                      className={`shrink-0 ${active ? "animate-spin" : ""}`}
                     />
                   )}
-                  <span className={done ? "text-gray-300" : "text-white"}>
+                  <span style={{ color: done ? "#CBD5E1" : "#FFFFFF" }}>
                     {label}
                   </span>
                 </div>
@@ -200,7 +218,10 @@ function LoginContent() {
             })}
           </div>
 
-          <div className="w-full h-1.5 bg-gray-800 rounded-full overflow-hidden">
+          <div
+            style={{ backgroundColor: "#1E293B" }}
+            className="w-full h-1.5 rounded-full overflow-hidden"
+          >
             <div
               style={{
                 width:
@@ -209,8 +230,10 @@ function LoginContent() {
                     : transitionStep === 1
                     ? "72%"
                     : "100%",
+                background:
+                  "linear-gradient(90deg, #F43F5E 0%, #FB923C 100%)",
               }}
-              className="h-full bg-emerald-500 transition-all duration-500 rounded-full"
+              className="h-full transition-all duration-500 rounded-full"
             />
           </div>
         </div>
@@ -219,18 +242,36 @@ function LoginContent() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0E1012] text-white flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#181B1F] border border-gray-800 rounded-2xl p-7 shadow-2xl">
-        {/* OperReach Brand Header */}
-        <div className="flex items-center justify-center gap-2.5 mb-6">
-          <div className="w-9 h-9 rounded-full bg-white text-[#0E1012] font-extrabold text-base flex items-center justify-center">
-            O
-          </div>
-          <span className="text-xl font-bold tracking-tight">OperReach</span>
+    <div
+      data-theme="dark"
+      style={{
+        backgroundColor: "#050914",
+        backgroundImage:
+          "radial-gradient(circle at 50% 15%, rgba(244, 63, 94, 0.12), transparent 55%)",
+        color: "#FFFFFF",
+      }}
+      className="min-h-screen flex items-center justify-center p-4"
+    >
+      <div
+        style={{
+          backgroundColor: "#0C1326",
+          borderColor: "rgba(255,255,255,0.1)",
+        }}
+        className="w-full max-w-md border rounded-2xl p-7 shadow-2xl"
+      >
+        {/* OperReach Brand Header Matching OperDeal */}
+        <div className="flex items-center justify-center mb-6">
+          <OperReachLogo size="lg" showSubtext forceWhiteText />
         </div>
 
         {/* Mode Switcher */}
-        <div className="grid grid-cols-2 gap-1 bg-[#111315] border border-gray-800 p-1 rounded-xl mb-6">
+        <div
+          style={{
+            backgroundColor: "#070B16",
+            borderColor: "rgba(255,255,255,0.08)",
+          }}
+          className="grid grid-cols-2 gap-1 border p-1 rounded-xl mb-6"
+        >
           <button
             type="button"
             onClick={() => {
@@ -238,11 +279,16 @@ function LoginContent() {
               setErrorMsg("");
               setInfoMsg("");
             }}
-            className={`py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            style={
               mode === "login"
-                ? "bg-emerald-500 text-[#08120C]"
-                : "text-gray-400 hover:text-white"
-            }`}
+                ? {
+                    background:
+                      "linear-gradient(135deg, #F43F5E 0%, #E11D48 100%)",
+                    color: "#FFFFFF",
+                  }
+                : { color: "#94A3B8" }
+            }
+            className="py-2 rounded-lg text-xs font-bold transition-opacity cursor-pointer"
           >
             Sign In
           </button>
@@ -253,25 +299,30 @@ function LoginContent() {
               setErrorMsg("");
               setInfoMsg("");
             }}
-            className={`py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            style={
               mode === "signup"
-                ? "bg-emerald-500 text-[#08120C]"
-                : "text-gray-400 hover:text-white"
-            }`}
+                ? {
+                    background:
+                      "linear-gradient(135deg, #F43F5E 0%, #E11D48 100%)",
+                    color: "#FFFFFF",
+                  }
+                : { color: "#94A3B8" }
+            }
+            className="py-2 rounded-lg text-xs font-bold transition-opacity cursor-pointer"
           >
             14-Day Free Trial
           </button>
         </div>
 
         <div className="text-center mb-5">
-          <h1 className="text-base font-semibold">
+          <h1 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
             {mode === "login"
               ? "Sign in to your OperReach workspace"
               : "Start your 14-day free trial"}
           </h1>
-          <p className="text-xs text-gray-400 mt-1">
+          <p style={{ color: "#94A3B8" }} className="text-xs mt-1">
             {mode === "login"
-              ? "Access your live pipeline, AI voice receptionist & social studio."
+              ? "Access your live leads pipeline, AI voice receptionist & social studio."
               : "Full workspace access for 14 days. Cancel anytime."}
           </p>
         </div>
@@ -281,7 +332,8 @@ function LoginContent() {
           type="button"
           disabled={loading}
           onClick={handleGoogleAuth}
-          className="w-full bg-white hover:bg-gray-100 text-gray-900 font-semibold text-xs py-2.5 px-4 rounded-xl flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60"
+          style={{ backgroundColor: "#FFFFFF", color: "#0F172A" }}
+          className="w-full hover:opacity-95 font-semibold text-xs py-2.5 px-4 rounded-xl flex items-center justify-center gap-2.5 transition-opacity cursor-pointer disabled:opacity-60"
         >
           <svg className="w-4 h-4" viewBox="0 0 24 24">
             <path
@@ -305,28 +357,40 @@ function LoginContent() {
         </button>
 
         <div className="flex items-center gap-3 my-5">
-          <div className="h-px bg-gray-800 flex-1" />
-          <span className="text-[10px] uppercase tracking-wider text-gray-500">
+          <div
+            style={{ backgroundColor: "rgba(255,255,255,0.08)" }}
+            className="h-px flex-1"
+          />
+          <span
+            style={{ color: "#64748B" }}
+            className="text-[10px] uppercase tracking-wider"
+          >
             Or continue with email
           </span>
-          <div className="h-px bg-gray-800 flex-1" />
+          <div
+            style={{ backgroundColor: "rgba(255,255,255,0.08)" }}
+            className="h-px flex-1"
+          />
         </div>
 
         {errorMsg && (
-          <div className="mb-4 bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3.5 py-2.5 rounded-xl">
+          <div className="mb-4 bg-red-500/15 border border-red-500/35 text-red-300 text-xs px-3.5 py-2.5 rounded-xl">
             {errorMsg}
           </div>
         )}
 
         {infoMsg && (
-          <div className="mb-4 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs px-3.5 py-2.5 rounded-xl">
+          <div className="mb-4 bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-xs px-3.5 py-2.5 rounded-xl">
             {infoMsg}
           </div>
         )}
 
         <form onSubmit={handleEmailAuth} className="space-y-4">
           <div>
-            <label className="block text-xs text-gray-400 mb-1.5">
+            <label
+              style={{ color: "#CBD5E1" }}
+              className="block text-xs mb-1.5"
+            >
               Work Email
             </label>
             <input
@@ -335,12 +399,20 @@ function LoginContent() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="agent@brokerage.com"
-              className="w-full bg-[#111315] border border-gray-700 focus:border-emerald-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+              style={{
+                backgroundColor: "#070B16",
+                color: "#FFFFFF",
+                borderColor: "rgba(255,255,255,0.14)",
+              }}
+              className="w-full border focus:border-rose-500 rounded-xl px-3.5 py-2.5 text-sm outline-none placeholder:text-slate-500"
             />
           </div>
 
           <div>
-            <label className="block text-xs text-gray-400 mb-1.5">
+            <label
+              style={{ color: "#CBD5E1" }}
+              className="block text-xs mb-1.5"
+            >
               Password
             </label>
             <input
@@ -350,14 +422,23 @@ function LoginContent() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="w-full bg-[#111315] border border-gray-700 focus:border-emerald-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+              style={{
+                backgroundColor: "#070B16",
+                color: "#FFFFFF",
+                borderColor: "rgba(255,255,255,0.14)",
+              }}
+              className="w-full border focus:border-rose-500 rounded-xl px-3.5 py-2.5 text-sm outline-none placeholder:text-slate-500"
             />
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-[#08120C] font-bold text-xs py-3 rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-2"
+            style={{
+              background: "linear-gradient(135deg, #F43F5E 0%, #E11D48 100%)",
+              color: "#FFFFFF",
+            }}
+            className="w-full hover:opacity-95 disabled:opacity-50 font-bold text-xs py-3 rounded-xl transition-opacity cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-rose-500/20"
           >
             {loading && <Loader2 size={14} className="animate-spin" />}
             <span>
@@ -368,28 +449,35 @@ function LoginContent() {
           </button>
         </form>
 
-        {/* Working Back to Home Link + Legal Footer */}
-        <div className="mt-6 pt-4 border-t border-gray-800/80 flex flex-col items-center gap-3">
+        {/* Back to Public Marketing Overview + Legal Links */}
+        <div
+          style={{ borderColor: "rgba(255,255,255,0.08)" }}
+          className="mt-6 pt-4 border-t flex flex-col items-center gap-3"
+        >
           <Link
             href="/?home=1"
-            className="inline-flex items-center gap-1.5 text-xs text-gray-400 hover:text-white transition-colors"
+            style={{ color: "#94A3B8" }}
+            className="inline-flex items-center gap-1.5 text-xs hover:opacity-100 transition-opacity"
           >
             <ArrowLeft size={13} />
-            <span>Back to Home</span>
+            <span>Back to Overview</span>
           </Link>
 
-          <div className="flex items-center gap-4 text-[11px] text-gray-500">
-            <Link href="/terms" className="hover:text-gray-300">
+          <div
+            style={{ color: "#64748B" }}
+            className="flex items-center gap-4 text-[11px]"
+          >
+            <Link href="/terms" className="hover:text-slate-300">
               Terms
             </Link>
             <span>•</span>
-            <Link href="/privacy" className="hover:text-gray-300">
+            <Link href="/privacy" className="hover:text-slate-300">
               Privacy
             </Link>
             <span>•</span>
             <span className="inline-flex items-center gap-1">
-              <ShieldCheck size={11} className="text-emerald-500" />
-              OperReach Security
+              <ShieldCheck size={11} style={{ color: "#F43F5E" }} />
+              Guerrido Labs Security
             </span>
           </div>
         </div>
@@ -402,7 +490,10 @@ export default function LoginPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-[#0E1012] flex items-center justify-center text-gray-400 text-xs">
+        <div
+          style={{ backgroundColor: "#050914", color: "#94A3B8" }}
+          className="min-h-screen flex items-center justify-center text-xs"
+        >
           Loading OperReach...
         </div>
       }

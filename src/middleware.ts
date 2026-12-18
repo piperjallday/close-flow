@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 export async function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
 
-  // Fast-path external webhooks & TikTok media proxy (skip auth round-trip latency)
+  // Fast-path external webhooks & TikTok media proxy
   if (
     pathname.startsWith("/api/call-center/") ||
     pathname.startsWith("/api/webhooks/") ||
@@ -61,22 +61,31 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/support") ||
     pathname.startsWith("/api");
 
-  // Protect authenticated routes (/dashboard, /settings, /leads, etc.)
+  // 1. Unauthenticated visitors trying to access workspace pages -> /login
   if (!user && !isPublicRoute) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     return NextResponse.redirect(url);
   }
 
-  // Redirect logged-in users visiting /login straight to /dashboard
-  // unless the post-login welcome transition is actively running
+  // 2. Authenticated users hitting root "/" go straight to their Leads Dashboard
+  //    (unless they explicitly clicked "Back to Home" with ?home=1)
+  if (user && pathname === "/" && !request.nextUrl.searchParams.has("home")) {
+    const url = request.nextUrl.clone();
+    url.pathname = "/dashboard";
+    return NextResponse.redirect(url);
+  }
+
+  // 3. Authenticated users clicking Sign In (/login) play the Welcome Transition -> /dashboard
   if (
     user &&
     pathname.startsWith("/login") &&
     !request.nextUrl.searchParams.has("welcome")
   ) {
     const url = request.nextUrl.clone();
-    url.pathname = "/dashboard";
+    url.pathname = "/login";
+    url.searchParams.set("welcome", "1");
+    url.searchParams.set("next", "/dashboard");
     return NextResponse.redirect(url);
   }
 
