@@ -66,32 +66,48 @@ export async function POST(request: Request) {
       videoUrl &&
       !scheduledFor
     ) {
+      const token = String(tenant.tiktok_access_token).trim();
+
+      // Route video through verified operreach.com domain proxy so TikTok PULL_FROM_URL passes ownership check
+      const reqOrigin = new URL(request.url).origin;
+      const publicOrigin = reqOrigin.includes("localhost")
+        ? "https://operreach.com"
+        : reqOrigin;
+      const verifiedTiktokVideoUrl = videoUrl.startsWith(publicOrigin)
+        ? videoUrl
+        : `${publicOrigin}/api/social/tiktok/media?src=${encodeURIComponent(
+            videoUrl
+          )}`;
+
       // Query creator_info first (required by TikTok Content Posting API guidelines)
       const creatorRes = await fetch(
         "https://open.tiktokapis.com/v2/post/publish/creator_info/query/",
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${tenant.tiktok_access_token}`,
+            Authorization: `Bearer ${token}`,
             "Content-Type": "application/json; charset=UTF-8",
           },
         }
       ).catch(() => null);
 
-      const creatorData = creatorRes ? await creatorRes.json().catch(() => ({})) : {};
+      const creatorData = creatorRes
+        ? await creatorRes.json().catch(() => ({}))
+        : {};
       const privacyOptions: string[] =
         creatorData?.data?.privacy_level_options || [];
-      const privacyLevel = privacyOptions.includes("PUBLIC_TO_EVERYONE")
-        ? "PUBLIC_TO_EVERYONE"
+      // Unaudited / Sandbox apps require SELF_ONLY until Production audit is approved
+      const privacyLevel = privacyOptions.includes("SELF_ONLY")
+        ? "SELF_ONLY"
         : privacyOptions[0] || "SELF_ONLY";
 
-      // Attempt Direct Live Publish first (video.publish scope)
+      // Attempt Direct Live Publish first (if video.publish scope is active)
       const directTiktokRes = await fetch(
         "https://open.tiktokapis.com/v2/post/publish/video/init/",
         {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${tenant.tiktok_access_token}`,
+            Authorization: `Bearer ${token}`,
             "Content-Type": "application/json; charset=UTF-8",
           },
           body: JSON.stringify({
@@ -104,48 +120,59 @@ export async function POST(request: Request) {
             },
             source_info: {
               source: "PULL_FROM_URL",
-              video_url: videoUrl,
+              video_url: verifiedTiktokVideoUrl,
             },
           }),
         }
       );
 
       const directData = await directTiktokRes.json().catch(() => ({}));
+      const directOk =
+        directTiktokRes.ok &&
+        (!directData?.error?.code || directData.error.code === "ok");
 
-      if (directTiktokRes.ok && !directData?.error?.code?.startsWith("error")) {
+      if (directOk) {
         deliveryMode = "published_tiktok_direct";
         apiDetail =
           privacyLevel === "SELF_ONLY"
-            ? "Auto-posted to TikTok (Sandbox Private mode until TikTok app audit is approved)!"
+            ? "AI Video auto-posted directly to your TikTok profile (Sandbox Private mode)!"
             : "AI Video auto-posted directly to your TikTok profile!";
       } else {
-        // Fallback to TikTok Inbox Draft API (video.upload scope) if app hasn't completed direct-post audit yet
+        // Fallback to TikTok Inbox Draft API (video.upload scope)
         const inboxRes = await fetch(
           "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
           {
             method: "POST",
             headers: {
-              Authorization: `Bearer ${tenant.tiktok_access_token}`,
+              Authorization: `Bearer ${token}`,
               "Content-Type": "application/json; charset=UTF-8",
             },
             body: JSON.stringify({
               source_info: {
                 source: "PULL_FROM_URL",
-                video_url: videoUrl,
+                video_url: verifiedTiktokVideoUrl,
               },
             }),
           }
         );
 
-        if (inboxRes.ok) {
+        const inboxData = await inboxRes.json().catch(() => ({}));
+        const inboxOk =
+          inboxRes.ok &&
+          (!inboxData?.error?.code || inboxData.error.code === "ok");
+
+        if (inboxOk) {
           deliveryMode = "published_tiktok_inbox";
           apiDetail =
-            "AI Video pushed directly to your TikTok App Inbox — tap notifications in TikTok to finish posting!";
+            "AI Video pushed directly to your TikTok App Inbox — open TikTok notifications to view & post!";
         } else {
+          const errCode =
+            inboxData?.error?.code || directData?.error?.code || "tiktok_error";
           const errMsg =
+            inboxData?.error?.message ||
             directData?.error?.message ||
-            "Verify TikTok token & domain verification in TikTok Developer Portal.";
-          apiDetail = `TikTok API notice: ${errMsg}`;
+            "Verify TikTok token & URL property verification in TikTok Developer Portal.";
+          apiDetail = `TikTok API notice (${errCode}): ${errMsg}`;
         }
       }
     }
@@ -172,7 +199,8 @@ export async function POST(request: Request) {
         );
         if (fbVidRes.ok) {
           deliveryMode = "published_direct";
-          apiDetail = "AI Video published directly to your connected Facebook Page!";
+          apiDetail =
+            "AI Video published directly to your connected Facebook Page!";
         }
       } else {
         const fbRes = await fetch(
