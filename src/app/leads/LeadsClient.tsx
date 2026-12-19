@@ -19,6 +19,7 @@ import {
   Send,
   FileSignature,
   FileCheck2,
+  CheckCircle2,
   Mic,
   MicOff,
   Loader2,
@@ -88,6 +89,7 @@ export default function LeadsClient({
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [operDealLead, setOperDealLead] = useState<any | null>(null);
   const [agreementLead, setAgreementLead] = useState<any | null>(null);
+  const [signedAlertBanner, setSignedAlertBanner] = useState<string>("");
   const [isSaving, setIsSaving] = useState(false);
   const [addError, setAddError] = useState("");
 
@@ -171,11 +173,37 @@ export default function LeadsClient({
       .select("*")
       .order("created_at", { ascending: false });
     if (data) {
-      setLeads(
-        data.map((l) =>
+      setLeads((prev) => {
+        // Detect if any lead flipped to agreement_signed during poll/realtime refresh
+        const prevMap = new Map(prev.map((item) => [item.id, item]));
+        for (const row of data) {
+          const oldRow = prevMap.get(row.id);
+          if (oldRow) {
+            const wasSigned = Boolean(
+              oldRow.agreement_signed ||
+                oldRow.qualification_data?.buyer_agreement?.signedAt
+            );
+            const nowSigned = Boolean(
+              row.agreement_signed ||
+                row.qualification_data?.buyer_agreement?.signedAt
+            );
+            if (!wasSigned && nowSigned) {
+              const signer =
+                row.qualification_data?.buyer_agreement?.signedName ||
+                row.full_name ||
+                "Buyer";
+              setSignedAlertBanner(
+                `Buyer's Agreement signed by ${signer} — they are cleared to tour!`
+              );
+              setTimeout(() => setSignedAlertBanner(""), 10000);
+            }
+          }
+        }
+
+        return data.map((l) =>
           l.status === "Fav Offers" ? { ...l, status: "Active Offers" } : l
-        )
-      );
+        );
+      });
     }
 
     const openSmsId = smsLeadIdRef.current;
@@ -292,7 +320,6 @@ export default function LeadsClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not place AI call.");
 
-      // Stamp last_contacted_at immediately in DB + UI so "51h ago" resets right away
       const nowIso = new Date().toISOString();
       await supabase
         .from("leads")
@@ -810,6 +837,22 @@ export default function LeadsClient({
           </button>
         </div>
       </div>
+
+      {signedAlertBanner && (
+        <div className="mb-5 bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-semibold px-4 py-3 rounded-xl flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
+            <span>{signedAlertBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSignedAlertBanner("")}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
 
       <WhoToCallCard
         leads={leads}

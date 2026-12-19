@@ -1,7 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { FileSignature, Upload, X, Send, CheckCircle2, Loader2 } from "lucide-react";
+import {
+  FileSignature,
+  Upload,
+  X,
+  Send,
+  CheckCircle2,
+  AlertTriangle,
+  Loader2,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
 interface BuyerAgreementModalProps {
@@ -28,7 +36,10 @@ export default function BuyerAgreementModal({
   const [confirmedPrompt, setConfirmedPrompt] = useState(false);
   const [buyerName, setBuyerName] = useState(
     existingAgr.buyerName ||
-      String(lead.full_name || lead.name || "").replace(/\s*\(SMS Lead\)/i, "") ||
+      String(lead.full_name || lead.name || "").replace(
+        /\s*\(SMS Lead\)/i,
+        ""
+      ) ||
       ""
   );
   const [buyerEmail, setBuyerEmail] = useState(
@@ -55,9 +66,12 @@ export default function BuyerAgreementModal({
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [copiedLink, setCopiedLink] = useState(false);
   const [sentResult, setSentResult] = useState<{
     signingUrl: string;
     emailed: boolean;
+    emailError?: string | null;
+    smsSent?: boolean;
   } | null>(null);
 
   const handleUploadCustomPdf = async (
@@ -70,7 +84,9 @@ export default function BuyerAgreementModal({
 
     try {
       const ext = file.name.split(".").pop() || "pdf";
-      const filePath = `agreements/${lead.tenant_id || "workspace"}/${Date.now()}_buyer_agreement.${ext}`;
+      const filePath = `agreements/${
+        lead.tenant_id || "workspace"
+      }/${Date.now()}_buyer_agreement.${ext}`;
       const { error: upErr } = await supabase.storage
         .from("branding")
         .upload(filePath, file, { upsert: true });
@@ -96,7 +112,9 @@ export default function BuyerAgreementModal({
   const handleSendForSignature = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!buyerName.trim() || !buyerEmail.trim()) {
-      setError("Buyer's full legal name and verified email address are required.");
+      setError(
+        "Buyer's full legal name and verified email address are required."
+      );
       return;
     }
 
@@ -120,11 +138,14 @@ export default function BuyerAgreementModal({
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to send Buyer's Agreement.");
+      if (!res.ok)
+        throw new Error(data.error || "Failed to send Buyer's Agreement.");
 
       setSentResult({
         signingUrl: data.signingUrl,
         emailed: Boolean(data.emailed),
+        emailError: data.emailError || null,
+        smsSent: Boolean(data.smsSent),
       });
       onSent(data.lead);
     } catch (err: any) {
@@ -152,7 +173,7 @@ export default function BuyerAgreementModal({
                 Buyer&apos;s Touring &amp; Representation Agreement
               </h3>
               <p className="text-xs text-gray-400">
-                NAR-compliant timestamped e-signature packet (Florida template or custom PDF)
+                Timestamped e-signature packet (Florida template or custom PDF)
               </p>
             </div>
           </div>
@@ -167,22 +188,46 @@ export default function BuyerAgreementModal({
 
         {sentResult ? (
           <div className="space-y-4 py-2">
-            <div className="bg-emerald-500/15 border border-emerald-500/30 rounded-xl p-4 flex items-start gap-3">
-              <CheckCircle2 className="text-emerald-400 shrink-0 mt-0.5" size={20} />
-              <div className="space-y-1 text-xs">
-                <div className="text-sm font-semibold text-white">
-                  Buyer&apos;s Agreement Prepared &amp; Sent!
+            {sentResult.emailed ? (
+              <div className="bg-emerald-500/15 border border-emerald-500/30 rounded-xl p-4 flex items-start gap-3">
+                <CheckCircle2
+                  className="text-emerald-400 shrink-0 mt-0.5"
+                  size={20}
+                />
+                <div className="space-y-1 text-xs">
+                  <div className="text-sm font-semibold text-white">
+                    Buyer&apos;s Agreement Emailed{sentResult.smsSent ? " & Texted" : ""}!
+                  </div>
+                  <p className="text-gray-300">
+                    Delivered to <strong>{buyerEmail}</strong>
+                    {sentResult.smsSent ? " and texted to their mobile number" : ""}.
+                    You and your team will get an instant email &amp; in-app alert
+                    as soon as they sign.
+                  </p>
                 </div>
-                <p className="text-gray-300">
-                  {sentResult.emailed
-                    ? `Emailed directly to ${buyerEmail} for electronic signature.`
-                    : `Prepared for ${buyerEmail}. Copy the direct signing link below if needed:`}
-                </p>
               </div>
-            </div>
+            ) : (
+              <div className="bg-amber-500/15 border border-amber-500/30 rounded-xl p-4 flex items-start gap-3">
+                <AlertTriangle
+                  className="text-amber-400 shrink-0 mt-0.5"
+                  size={20}
+                />
+                <div className="space-y-1 text-xs">
+                  <div className="text-sm font-semibold text-white">
+                    Agreement Ready{sentResult.smsSent ? " (Sent via SMS!)" : ""} — Email Provider Notice
+                  </div>
+                  <p className="text-amber-200">
+                    {sentResult.emailError ||
+                      "Resend could not deliver the email. Verify operreach.com under Resend -> Domains, or share the direct link below."}
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 text-xs space-y-1.5">
-              <div className="text-gray-400 font-medium">Direct E-Signature Link:</div>
+              <div className="text-gray-400 font-medium">
+                Direct E-Signature Link:
+              </div>
               <div className="flex items-center gap-2">
                 <input
                   readOnly
@@ -191,11 +236,23 @@ export default function BuyerAgreementModal({
                 />
                 <button
                   type="button"
-                  onClick={() => navigator.clipboard.writeText(sentResult.signingUrl)}
+                  onClick={() => {
+                    navigator.clipboard.writeText(sentResult.signingUrl);
+                    setCopiedLink(true);
+                    setTimeout(() => setCopiedLink(false), 2000);
+                  }}
                   className="px-2.5 py-1 rounded bg-gray-800 hover:bg-gray-700 text-white text-[11px] cursor-pointer"
                 >
-                  Copy Link
+                  {copiedLink ? "✓ Copied" : "Copy Link"}
                 </button>
+                <a
+                  href={sentResult.signingUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold"
+                >
+                  Preview
+                </a>
               </div>
             </div>
 
@@ -220,9 +277,9 @@ export default function BuyerAgreementModal({
                 for electronic signature?
               </p>
               <p className="text-xs text-gray-400 leading-relaxed">
-                On the next step you&apos;ll verify their email address, confirm the
-                agreement timeframe and property scope, and optionally attach your
-                own uploaded Florida / brokerage PDF before sending.
+                On the next step you&apos;ll verify their email address, confirm
+                the agreement timeframe and property scope, and optionally
+                attach your own uploaded Florida / brokerage PDF before sending.
               </p>
               {lead.qualification_data?.buyer_agreement?.signedAt && (
                 <p className="text-xs text-emerald-400 font-medium pt-1">
@@ -253,7 +310,10 @@ export default function BuyerAgreementModal({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleSendForSignature} className="space-y-3.5 text-xs">
+          <form
+            onSubmit={handleSendForSignature}
+            className="space-y-3.5 text-xs"
+          >
             {error && (
               <div className="bg-red-500/10 border border-red-500/30 text-red-400 p-3 rounded-lg">
                 {error}
@@ -291,7 +351,9 @@ export default function BuyerAgreementModal({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-gray-400 mb-1">Agreement Type</label>
+                <label className="block text-gray-400 mb-1">
+                  Agreement Type
+                </label>
                 <select
                   value={agreementType}
                   onChange={(e) => setAgreementType(e.target.value)}
@@ -410,7 +472,9 @@ export default function BuyerAgreementModal({
                   <Send size={13} />
                 )}
                 <span>
-                  {sending ? "Sending Agreement..." : "Send Agreement for E-Signature"}
+                  {sending
+                    ? "Sending Agreement..."
+                    : "Send Agreement for E-Signature"}
                 </span>
               </button>
             </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import dynamic from "next/dynamic";
 import {
   Plus,
@@ -12,6 +12,8 @@ import {
   Power,
   Megaphone,
   MapPin,
+  Send,
+  CheckCircle2,
   X,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
@@ -35,7 +37,7 @@ export default function ListingsClient({
   initialListings: any[];
 }) {
   const supabase = useMemo(() => createClient(), []);
-  const [listings, setListings] = useState(initialListings);
+  const [listings, setListings] = useState<any[]>(initialListings || []);
   const [tenantId, setTenantId] = useState<string>(
     initialListings?.[0]?.tenant_id || ""
   );
@@ -43,7 +45,7 @@ export default function ListingsClient({
   const [defaultRepostCount, setDefaultRepostCount] = useState<string>("3");
 
   const [selectedListingId, setSelectedListingId] = useState<string | null>(
-    initialListings[0]?.id || null
+    initialListings?.[0]?.id || null
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -51,6 +53,7 @@ export default function ListingsClient({
   const [isUploading, setIsUploading] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
   const [toast, setToast] = useState("");
+  const [signedAlertBanner, setSignedAlertBanner] = useState("");
   const [socialListing, setSocialListing] = useState<any | null>(null);
   const [adKitModal, setAdKitModal] = useState<any | null>(null);
   const [prospectingId, setProspectingId] = useState<string | null>(null);
@@ -65,30 +68,46 @@ export default function ListingsClient({
     tag: "New",
     description: "",
     imageUrls: "",
-    autoPostSocial: true, // Default ON so new listings auto-market immediately
+    autoPostSocial: true,
     repostCount: "3",
     campaignType: "organic_plus_ads",
   });
 
+  // Resolve workspace tenantId & persisted automation settings
   useEffect(() => {
     async function loadWorkspace() {
       const { data: userData } = await supabase.auth.getUser();
       if (!userData.user) return;
-      const { data: profile } = await supabase
-        .from("users")
-        .select("tenant_id")
-        .eq("id", userData.user.id)
-        .maybeSingle();
 
-      const resolvedId = profile?.tenant_id || tenantId;
+      let resolvedId = tenantId;
+      if (!resolvedId) {
+        const { data: profile } = await supabase
+          .from("users")
+          .select("tenant_id")
+          .eq("id", userData.user.id)
+          .maybeSingle();
+        resolvedId = profile?.tenant_id || "";
+
+        if (!resolvedId && userData.user.email) {
+          const { data: byEmail } = await supabase
+            .from("users")
+            .select("tenant_id")
+            .eq("email", userData.user.email)
+            .maybeSingle();
+          resolvedId = byEmail?.tenant_id || "";
+        }
+      }
+
       if (resolvedId) {
-        setTenantId(resolvedId);
+        if (resolvedId !== tenantId) setTenantId(resolvedId);
+
         const savedAuto = localStorage.getItem(
           `operreach_automation_${resolvedId}`
         );
         if (savedAuto !== null) {
           setAutomationEnabled(savedAuto !== "false");
         }
+
         const savedReposts = localStorage.getItem(
           `operreach_reposts_${resolvedId}`
         );
@@ -96,10 +115,94 @@ export default function ListingsClient({
           setDefaultRepostCount(savedReposts);
           setNewListing((prev) => ({ ...prev, repostCount: savedReposts }));
         }
+
+        const { data: tenantRow } = await supabase
+          .from("tenants")
+          .select("*")
+          .eq("id", resolvedId)
+          .maybeSingle();
+
+        if (tenantRow && typeof tenantRow.automation_enabled === "boolean") {
+          setAutomationEnabled(tenantRow.automation_enabled);
+        }
       }
     }
     loadWorkspace();
   }, [supabase, tenantId]);
+
+  const refreshListings = useCallback(async () => {
+    const query = supabase
+      .from("listings")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    const { data } = tenantId
+      ? await query.eq("tenant_id", tenantId)
+      : await query;
+
+    if (data) {
+      setListings(data);
+      setSelectedListingId((curr) =>
+        curr && data.some((item) => item.id === curr)
+          ? curr
+          : data[0]?.id || null
+      );
+    }
+  }, [supabase, tenantId]);
+
+  // Live Realtime sync for Listings + In-App Alert if a Buyer e-signs while agent is on Listings page
+  useEffect(() => {
+    const channel = supabase
+      .channel("operreach-listings-live")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "listings" },
+        () => {
+          refreshListings();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "leads" },
+        (payload) => {
+          const oldSigned = Boolean(
+            (payload.old as any)?.agreement_signed ||
+              (payload.old as any)?.qualification_data?.buyer_agreement?.signedAt
+          );
+          const newSigned = Boolean(
+            (payload.new as any)?.agreement_signed ||
+              (payload.new as any)?.qualification_data?.buyer_agreement?.signedAt
+          );
+          if (!oldSigned && newSigned) {
+            const signer =
+              (payload.new as any)?.qualification_data?.buyer_agreement
+                ?.signedName ||
+              (payload.new as any)?.full_name ||
+              "Buyer";
+            setSignedAlertBanner(
+              `Buyer's Agreement signed by ${signer} — they are cleared to tour!`
+            );
+            setTimeout(() => setSignedAlertBanner(""), 10000);
+          }
+        }
+      )
+      .subscribe();
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshListings();
+      }
+    }, 15000);
+
+    const onFocus = () => refreshListings();
+    window.addEventListener("focus", onFocus);
+
+    return () => {
+      supabase.removeChannel(channel);
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [supabase, refreshListings]);
 
   const handleToggleAutomation = async () => {
     const next = !automationEnabled;
@@ -113,8 +216,8 @@ export default function ListingsClient({
     }
     setToast(
       next
-        ? "Listing Auto-Marketing ON — New listings will auto-post & text matched buyers."
-        : "Listing Auto-Marketing OFF — Automated posts & buyer blasts paused."
+        ? "Listing Auto-Marketing ON — New listings auto-post on your rotation schedule & text matched buyers."
+        : "Listing Auto-Marketing OFF — Automated posts & buyer blasts are paused."
     );
     setTimeout(() => setToast(""), 4000);
   };
@@ -194,6 +297,9 @@ export default function ListingsClient({
       const data = await res.json();
       if (mode === "fb_ig_ad_kit" && data.adKit) {
         setAdKitModal({ listing: listingObj, adKit: data.adKit });
+      } else if (data.skippedReason) {
+        setToast(data.skippedReason);
+        setTimeout(() => setToast(""), 4500);
       } else if (data.success) {
         setToast(
           `Prospecting launched for ${listingObj.address}: ${
@@ -236,37 +342,66 @@ export default function ListingsClient({
       }
 
       const offset = (listings.length + 1) * 0.012;
-      const { data: savedListing, error } = await supabase
+      const fullPayload: Record<string, any> = {
+        ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
+        address: newListing.address.trim(),
+        price: Number(newListing.price) || 0,
+        beds: Number(newListing.beds) || 0,
+        baths: Number(newListing.baths) || 0,
+        sqft: Number(newListing.sqft) || 0,
+        status: newListing.status,
+        tag: newListing.tag.trim() || "New",
+        description: newListing.description.trim() || null,
+        image_url: primaryPhoto,
+        image_urls: parsedPhotos,
+        latitude: 30.3322 + offset,
+        longitude: -81.6557 - offset,
+      };
+
+      let { data: savedListing, error } = await supabase
         .from("listings")
-        .insert([
-          {
-            tenant_id: activeTenantId,
-            address: newListing.address.trim(),
-            price: Number(newListing.price) || 0,
-            beds: Number(newListing.beds) || 0,
-            baths: Number(newListing.baths) || 0,
-            sqft: Number(newListing.sqft) || 0,
-            status: newListing.status,
-            tag: newListing.tag.trim() || "New",
-            description: newListing.description.trim() || null,
-            image_url: primaryPhoto,
-            image_urls: parsedPhotos,
-            latitude: 30.3322 + offset,
-            longitude: -81.6557 - offset,
-          },
-        ])
+        .insert([fullPayload])
         .select()
         .single();
 
-      if (error) throw error;
+      // Fallback insert if optional array/coordinate columns aren't on listings table
+      if (error && !savedListing) {
+        const fallbackRes = await supabase
+          .from("listings")
+          .insert([
+            {
+              ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
+              address: newListing.address.trim(),
+              price: Number(newListing.price) || 0,
+              beds: Number(newListing.beds) || 0,
+              baths: Number(newListing.baths) || 0,
+              sqft: Number(newListing.sqft) || 0,
+              status: newListing.status,
+              tag: newListing.tag.trim() || "New",
+              description: newListing.description.trim() || null,
+              image_url: primaryPhoto,
+            },
+          ])
+          .select()
+          .single();
+        if (fallbackRes.error) throw fallbackRes.error;
+        savedListing = fallbackRes.data;
+      }
 
-      setListings((prev) => [savedListing, ...prev]);
-      setSelectedListingId(savedListing.id);
+      if (savedListing) {
+        setListings((prev) =>
+          prev.some((item) => item.id === savedListing.id)
+            ? prev
+            : [savedListing, ...prev]
+        );
+        setSelectedListingId(savedListing.id);
+      }
       setIsModalOpen(false);
 
       // Automatically trigger social posts + matched buyer alerts + optional FB/IG Ad Kit
       if (automationEnabled && newListing.autoPostSocial && savedListing) {
         const cycles = Number(newListing.repostCount) || 3;
+        setSaveStatus("Launching social rotation & buyer alerts...");
         await runListingProspecting(
           savedListing,
           "organic_and_matched_buyers",
@@ -352,7 +487,7 @@ export default function ListingsClient({
             <select
               value={defaultRepostCount}
               onChange={(e) => handleRepostSettingChange(e.target.value)}
-              className="bg-[#111315] border border-gray-700 rounded px-1.5 py-0.5 text-white outline-none"
+              className="bg-[#111315] border border-gray-700 rounded px-1.5 py-0.5 text-white outline-none cursor-pointer"
             >
               <option value="1">1x</option>
               <option value="3">3x</option>
@@ -385,6 +520,22 @@ export default function ListingsClient({
           </button>
         </div>
       </div>
+
+      {signedAlertBanner && (
+        <div className="mb-4 bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-semibold px-4 py-3 rounded-xl flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
+            <span>{signedAlertBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSignedAlertBanner("")}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {toast && (
         <div className="mb-5 bg-green-500/15 border border-green-500/30 text-green-300 text-xs px-4 py-3 rounded-xl flex items-center justify-between">
@@ -421,7 +572,7 @@ export default function ListingsClient({
                   Number(defaultRepostCount) || 3
                 )
               }
-              className="px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-300 font-medium cursor-pointer"
+              className="px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-300 font-medium cursor-pointer disabled:opacity-50"
             >
               {prospectingId === selectedListing.id
                 ? "Running..."
@@ -440,7 +591,9 @@ export default function ListingsClient({
             <button
               type="button"
               onClick={() => {
-                const url = `${window.location.origin}/valuation/${tenantId}?area=${encodeURIComponent(
+                const url = `${
+                  window.location.origin
+                }/valuation/${tenantId}?area=${encodeURIComponent(
                   selectedListing.address
                 )}`;
                 navigator.clipboard.writeText(url);
@@ -517,7 +670,7 @@ export default function ListingsClient({
                 <span>{item.beds} Beds</span>
                 <span>•</span>
                 <span>{item.baths} Baths</span>
-                {item.sqft && (
+                {Number(item.sqft) > 0 && (
                   <>
                     <span>•</span>
                     <span>{Number(item.sqft).toLocaleString()} SqFt</span>
@@ -547,6 +700,24 @@ export default function ListingsClient({
                 >
                   <Megaphone size={11} />
                   <span>FB &amp; IG Ads</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={prospectingId === item.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    runListingProspecting(
+                      item,
+                      "buyer_blast_only",
+                      Number(defaultRepostCount) || 3
+                    );
+                  }}
+                  className="text-[11px] px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  <Send size={10} />
+                  <span>
+                    {prospectingId === item.id ? "Texting..." : "Blast Buyers"}
+                  </span>
                 </button>
               </div>
 
@@ -867,6 +1038,9 @@ export default function ListingsClient({
                   }
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-[11px] text-white outline-none focus:border-green-500 leading-relaxed font-mono"
                 />
+                <p className="text-[10px] text-gray-500 mt-1">
+                  Photo #1 displays publicly; additional photos unlock when a buyer submits your property capture form.
+                </p>
               </div>
 
               {/* Automatic Social Rotation + Self-Run vs FB/IG Ads */}
@@ -919,7 +1093,7 @@ export default function ListingsClient({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-[11px] text-gray-400 mb-1">
+                      <label className="block text-xs text-gray-400 mb-1">
                         Repost Rotation Count
                       </label>
                       <select
