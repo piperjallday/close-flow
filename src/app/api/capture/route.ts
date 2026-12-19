@@ -81,7 +81,6 @@ export async function POST(request: Request) {
       const { data: primaryTenant } = await supabase
         .from("tenants")
         .select("id")
-        .order("is_unlimited", { ascending: false })
         .order("created_at", { ascending: true })
         .limit(1)
         .maybeSingle();
@@ -92,9 +91,7 @@ export async function POST(request: Request) {
 
     const { data: tenant } = await supabase
       .from("tenants")
-      .select(
-        "id, name, brokerage, agent_name, twilio_phone_number, retell_phone_number, retell_from_number, retell_agent_id, retell_api_key, booking_url, agent_alert_phone, agent_alert_email, agent_transfer_phone"
-      )
+      .select("*")
       .eq("id", resolvedTenantId)
       .maybeSingle();
 

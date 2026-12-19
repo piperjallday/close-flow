@@ -46,23 +46,23 @@ export async function POST(request: Request) {
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
     );
 
-    // 1. Resolve tenant by Twilio or Retell phone number (uses real column names)
+    // 1. Resolve tenant by Twilio number (exact or last 10 digits), then fallback to first workspace
+    const toDigits10 = toPhone.replace(/\D/g, "").slice(-10);
     let { data: tenant } = await supabase
       .from("tenants")
-      .select(
-        "id, name, brokerage, agent_name, twilio_phone_number, retell_phone_number, booking_url, agent_alert_phone, agent_alert_email, agent_transfer_phone"
+      .select("*")
+      .or(
+        toDigits10
+          ? `twilio_phone_number.eq.${toPhone},twilio_phone_number.ilike.%${toDigits10}`
+          : `twilio_phone_number.eq.${toPhone}`
       )
-      .or(`twilio_phone_number.eq.${toPhone},retell_phone_number.eq.${toPhone}`)
       .limit(1)
       .maybeSingle();
 
     if (!tenant) {
       const { data: defaultTenant } = await supabase
         .from("tenants")
-        .select(
-          "id, name, brokerage, agent_name, twilio_phone_number, retell_phone_number, booking_url, agent_alert_phone, agent_alert_email, agent_transfer_phone"
-        )
-        .order("is_unlimited", { ascending: false })
+        .select("*")
         .order("created_at", { ascending: true })
         .limit(1)
         .maybeSingle();
