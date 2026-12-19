@@ -29,6 +29,7 @@ import {
   Brain,
   UserCheck,
   UserX,
+  Clock,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -55,6 +56,8 @@ const EDIT_STAGES = [
   "Active Offers",
   "Closed Deals",
 ];
+const ROLE_FILTERS = ["All", "Buyer", "Seller", "Investor"] as const;
+const LEAD_ROLES = ["Buyer", "Seller", "Investor"] as const;
 
 interface LeadMessage {
   id: string;
@@ -62,6 +65,36 @@ interface LeadMessage {
   lead_id: string;
   direction: "INBOUND" | "OUTBOUND";
   body: string;
+}
+
+function resolveLeadRole(lead: any): "Buyer" | "Seller" | "Investor" {
+  const raw = String(
+    lead?.lead_role ||
+      lead?.qualification_data?.asset_type ||
+      lead?.tag ||
+      ""
+  ).toLowerCase();
+  if (raw.includes("seller") || raw.includes("listing")) return "Seller";
+  if (raw.includes("invest")) return "Investor";
+  return "Buyer";
+}
+
+function formatRelativeTime(iso?: string | null): string {
+  if (!iso) return "No activity yet";
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return "No activity yet";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "Just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return new Date(ts).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+  });
 }
 
 export default function LeadsClient({
@@ -85,6 +118,7 @@ export default function LeadsClient({
   const [teamMembers, setTeamMembers] = useState<Array<{ email: string }>>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [stageFilter, setStageFilter] = useState("All");
+  const [roleFilter, setRoleFilter] = useState<string>("All");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [showCaptureModal, setShowCaptureModal] = useState(false);
   const [showCsvModal, setShowCsvModal] = useState(false);
@@ -128,6 +162,7 @@ export default function LeadsClient({
     phone: "",
     location: "",
     estimated_value: "",
+    lead_role: "Buyer",
     status: "New Leads",
     tag: "New",
     assigned_agent_email: userEmail || "",
@@ -267,6 +302,7 @@ export default function LeadsClient({
       phone: lead.phone || "",
       location: lead.location || lead.qualification_data?.location || "",
       estimated_value: lead.estimated_value || "",
+      lead_role: resolveLeadRole(lead),
       status:
         lead.status === "Fav Offers"
           ? "Active Offers"
@@ -323,7 +359,11 @@ export default function LeadsClient({
       const nowIso = new Date().toISOString();
       await supabase
         .from("leads")
-        .update({ last_contacted_at: nowIso })
+        .update({
+          last_contacted_at: nowIso,
+          last_activity_label: "AI Call Placed",
+          last_activity_at: nowIso,
+        })
         .eq("id", lead.id);
 
       setLeads((prev) =>
@@ -333,6 +373,8 @@ export default function LeadsClient({
                 ...l,
                 last_call_status: "Ringing...",
                 last_contacted_at: nowIso,
+                last_activity_label: "AI Call Placed",
+                last_activity_at: nowIso,
               }
             : l
         )
@@ -365,8 +407,18 @@ export default function LeadsClient({
         return;
       }
 
+      // Ensure lead_role is persisted directly even if /api/leads/update doesn't map it yet
+      await supabase
+        .from("leads")
+        .update({ lead_role: editingLead.lead_role })
+        .eq("id", editingLead.id);
+
       setLeads((prev) =>
-        prev.map((l) => (l.id === editingLead.id ? { ...l, ...data.lead } : l))
+        prev.map((l) =>
+          l.id === editingLead.id
+            ? { ...l, ...data.lead, lead_role: editingLead.lead_role }
+            : l
+        )
       );
       setEditingLead(null);
     } catch {
@@ -473,9 +525,25 @@ export default function LeadsClient({
         );
       }
       const nowIso = new Date().toISOString();
+      await supabase
+        .from("leads")
+        .update({
+          last_contacted_at: nowIso,
+          last_activity_label: "SMS Sent",
+          last_activity_at: nowIso,
+        })
+        .eq("id", smsLead.id);
+
       setLeads((prev) =>
         prev.map((l) =>
-          l.id === smsLead.id ? { ...l, last_contacted_at: nowIso } : l
+          l.id === smsLead.id
+            ? {
+                ...l,
+                last_contacted_at: nowIso,
+                last_activity_label: "SMS Sent",
+                last_activity_at: nowIso,
+              }
+            : l
         )
       );
       setSmsDraft("");
@@ -596,13 +664,24 @@ export default function LeadsClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save note.");
 
+      const nowIso = data.last_contacted_at || new Date().toISOString();
+      await supabase
+        .from("leads")
+        .update({
+          last_activity_label: "Call / Note Logged",
+          last_activity_at: nowIso,
+        })
+        .eq("id", targetId);
+
       setLeads((prev) =>
         prev.map((l) =>
           l.id === targetId
             ? {
                 ...l,
                 notes: data.notes,
-                last_contacted_at: data.last_contacted_at,
+                last_contacted_at: nowIso,
+                last_activity_label: "Call / Note Logged",
+                last_activity_at: nowIso,
               }
             : l
         )
@@ -677,6 +756,7 @@ export default function LeadsClient({
       }
 
       const assignee = newLead.assigned_agent_email.trim() || null;
+      const nowIso = new Date().toISOString();
 
       const payload: Record<string, any> = {
         full_name: newLead.full_name.trim(),
@@ -684,11 +764,15 @@ export default function LeadsClient({
         phone: formattedPhone,
         location: newLead.location.trim() || null,
         estimated_value: Number(newLead.estimated_value) || 0,
+        lead_role: newLead.lead_role || "Buyer",
         status: newLead.status,
         tag: newLead.tag.trim() || "New",
         source: "Manual Entry",
+        added_via: "Manual Entry",
+        last_activity_label: "Lead Created",
+        last_activity_at: nowIso,
         assigned_agent_email: assignee,
-        claimed_at: assignee ? new Date().toISOString() : null,
+        claimed_at: assignee ? nowIso : null,
       };
       if (activeTenantId) {
         payload.tenant_id = activeTenantId;
@@ -714,6 +798,7 @@ export default function LeadsClient({
         phone: "",
         location: "",
         estimated_value: "",
+        lead_role: "Buyer",
         status: "New Leads",
         tag: "New",
         assigned_agent_email: userEmail || "",
@@ -727,20 +812,50 @@ export default function LeadsClient({
   };
 
   const handleStageChange = async (id: string, status: string) => {
+    const nowIso = new Date().toISOString();
     const closedPatch =
-      status === "Closed Deals" ? { closed_at: new Date().toISOString() } : {};
+      status === "Closed Deals" ? { closed_at: nowIso } : {};
+    const activityPatch = {
+      last_activity_label: `Moved to ${status}`,
+      last_activity_at: nowIso,
+    };
     setLeads((prev) =>
-      prev.map((l) => (l.id === id ? { ...l, status, ...closedPatch } : l))
+      prev.map((l) =>
+        l.id === id ? { ...l, status, ...closedPatch, ...activityPatch } : l
+      )
     );
     await supabase
       .from("leads")
-      .update({ status, ...closedPatch })
+      .update({ status, ...closedPatch, ...activityPatch })
       .eq("id", id);
   };
 
   const handleDelete = async (id: string) => {
     setLeads((prev) => prev.filter((l) => l.id !== id));
     await supabase.from("leads").delete().eq("id", id);
+  };
+
+  const renderRoleBadge = (lead: any) => {
+    const role = resolveLeadRole(lead);
+    if (role === "Seller") {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+          Seller
+        </span>
+      );
+    }
+    if (role === "Investor") {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+          Investor
+        </span>
+      );
+    }
+    return (
+      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+        Buyer
+      </span>
+    );
   };
 
   const renderTierBadge = (lead: any) => {
@@ -782,6 +897,15 @@ export default function LeadsClient({
     );
   };
 
+  const roleCounts = useMemo(() => {
+    const counts = { All: leads.length, Buyer: 0, Seller: 0, Investor: 0 };
+    for (const l of leads) {
+      const r = resolveLeadRole(l);
+      counts[r] += 1;
+    }
+    return counts;
+  }, [leads]);
+
   const filtered = leads.filter((l) => {
     const displayName = (l.full_name || l.name || "").toLowerCase();
     const q = searchQuery.toLowerCase();
@@ -791,9 +915,14 @@ export default function LeadsClient({
       l.phone?.toLowerCase().includes(q) ||
       l.tag?.toLowerCase().includes(q) ||
       l.location?.toLowerCase().includes(q) ||
+      l.added_via?.toLowerCase().includes(q) ||
+      l.source?.toLowerCase().includes(q) ||
+      l.last_activity_label?.toLowerCase().includes(q) ||
       l.notes?.toLowerCase().includes(q);
     const matchesStage = stageFilter === "All" || l.status === stageFilter;
-    return matchesSearch && matchesStage;
+    const matchesRole =
+      roleFilter === "All" || resolveLeadRole(l) === roleFilter;
+    return matchesSearch && matchesStage && matchesRole;
   });
 
   return (
@@ -801,13 +930,13 @@ export default function LeadsClient({
       userEmail={userEmail}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
-      searchPlaceholder="Search leads by name, phone, email, area, notes, or tag..."
+      searchPlaceholder="Search leads by name, phone, email, area, source, activity, or notes..."
     >
       <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-semibold">Leads Directory</h1>
           <p className="text-sm text-gray-400">
-            Instant intent scoring, editable contact profiles, agent assignment, AI-drafted SMS, and E-Signed Buyer&apos;s Agreements
+            Buyer/Seller/Investor segmentation, last-activity tracking, intent scoring, AI-drafted SMS, and E-Signed Buyer&apos;s Agreements
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -874,21 +1003,42 @@ export default function LeadsClient({
         }}
       />
 
-      {/* Stage Filter Pills */}
-      <div className="flex gap-2 mb-6 overflow-x-auto pb-1">
-        {STAGES.map((stage) => (
-          <button
-            key={stage}
-            onClick={() => setStageFilter(stage)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-              stageFilter === stage
-                ? "bg-green-600 text-white"
-                : "bg-[#24282B] text-gray-400 hover:text-white border border-gray-800"
-            }`}
-          >
-            {stage}
-          </button>
-        ))}
+      {/* Role + Stage Filter Pills */}
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {ROLE_FILTERS.map((role) => (
+            <button
+              key={role}
+              onClick={() => setRoleFilter(role)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                roleFilter === role
+                  ? "bg-indigo-600 text-white"
+                  : "bg-[#24282B] text-gray-300 hover:text-white border border-gray-800"
+              }`}
+            >
+              <span>{role}</span>
+              <span className="text-[10px] opacity-75">
+                ({roleCounts[role as keyof typeof roleCounts]})
+              </span>
+            </button>
+          ))}
+        </div>
+
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {STAGES.map((stage) => (
+            <button
+              key={stage}
+              onClick={() => setStageFilter(stage)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                stageFilter === stage
+                  ? "bg-green-600 text-white"
+                  : "bg-[#24282B] text-gray-400 hover:text-white border border-gray-800"
+              }`}
+            >
+              {stage}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Leads Table */}
@@ -898,6 +1048,7 @@ export default function LeadsClient({
             <tr className="border-b border-gray-800 text-xs text-gray-400 uppercase">
               <th className="py-3.5 px-6">Lead &amp; Assignment</th>
               <th className="py-3.5 px-6">Contact</th>
+              <th className="py-3.5 px-6">Last Activity &amp; Source</th>
               <th className="py-3.5 px-6">Intent Score</th>
               <th className="py-3.5 px-6">Est. Value</th>
               <th className="py-3.5 px-6">Pipeline Stage</th>
@@ -907,7 +1058,7 @@ export default function LeadsClient({
           <tbody className="divide-y divide-gray-800 text-sm">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-8 text-center text-gray-500">
+                <td colSpan={7} className="py-8 text-center text-gray-500">
                   No leads match your current filter.
                 </td>
               </tr>
@@ -926,6 +1077,17 @@ export default function LeadsClient({
                   lead.tour_prep_sent_at ||
                     lead.qualification_data?.buyer_agreement?.sentAt
                 );
+                const activityTs =
+                  lead.last_activity_at ||
+                  lead.last_contacted_at ||
+                  lead.created_at;
+                const activityLabel =
+                  lead.last_activity_label ||
+                  (lead.last_call_status
+                    ? `Call: ${lead.last_call_status}`
+                    : "Lead Created");
+                const addedViaLabel =
+                  lead.added_via || lead.source || "Direct Entry";
 
                 return (
                   <tr
@@ -933,10 +1095,11 @@ export default function LeadsClient({
                     className="hover:bg-[#2A2E32]/60 transition-colors"
                   >
                     <td className="py-4 px-6">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-medium text-white">
                           {displayName}
                         </span>
+                        {renderRoleBadge(lead)}
                         <button
                           type="button"
                           onClick={() => handleOpenEdit(lead)}
@@ -1010,6 +1173,18 @@ export default function LeadsClient({
                           + Add phone / email
                         </button>
                       )}
+                    </td>
+                    <td className="py-4 px-6 text-xs space-y-1">
+                      <div className="text-gray-200 font-medium">
+                        {activityLabel}
+                      </div>
+                      <div className="flex items-center gap-1 text-[11px] text-gray-400">
+                        <Clock size={11} className="shrink-0" />
+                        <span>{formatRelativeTime(activityTs)}</span>
+                      </div>
+                      <div className="text-[10px] text-gray-500 truncate max-w-[180px]">
+                        Via: {addedViaLabel}
+                      </div>
                     </td>
                     <td className="py-4 px-6">{renderTierBadge(lead)}</td>
                     <td className="py-4 px-6 text-green-400 font-medium">
@@ -1170,22 +1345,45 @@ export default function LeadsClient({
             </div>
 
             <form onSubmit={handleSaveEdit} className="space-y-3.5 text-sm">
-              <div>
-                <label className="block text-xs text-gray-400 mb-1">
-                  Full Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingLead.full_name}
-                  onChange={(e) =>
-                    setEditingLead({
-                      ...editingLead,
-                      full_name: e.target.value,
-                    })
-                  }
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
-                />
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-2">
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Full Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingLead.full_name}
+                    onChange={(e) =>
+                      setEditingLead({
+                        ...editingLead,
+                        full_name: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Lead Role
+                  </label>
+                  <select
+                    value={editingLead.lead_role || "Buyer"}
+                    onChange={(e) =>
+                      setEditingLead({
+                        ...editingLead,
+                        lead_role: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500 cursor-pointer"
+                  >
+                    {LEAD_ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1361,16 +1559,31 @@ export default function LeadsClient({
               </button>
             </div>
             <form onSubmit={handleAddLead} className="space-y-4">
-              <input
-                type="text"
-                required
-                placeholder="Full Name *"
-                value={newLead.full_name}
-                onChange={(e) =>
-                  setNewLead({ ...newLead, full_name: e.target.value })
-                }
-                className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
-              />
+              <div className="grid grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Full Name *"
+                  value={newLead.full_name}
+                  onChange={(e) =>
+                    setNewLead({ ...newLead, full_name: e.target.value })
+                  }
+                  className="col-span-2 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                />
+                <select
+                  value={newLead.lead_role}
+                  onChange={(e) =>
+                    setNewLead({ ...newLead, lead_role: e.target.value })
+                  }
+                  className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-sm text-white outline-none focus:border-green-500"
+                >
+                  {LEAD_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <input
                   type="email"
