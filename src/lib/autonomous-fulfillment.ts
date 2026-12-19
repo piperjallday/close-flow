@@ -144,12 +144,11 @@ export async function runAutonomousFulfillment(params: {
   messageText: string;
 }): Promise<FulfillmentResult> {
   const { supabase, tenant, lead, messageText } = params;
-  const firstName =
-    String(lead?.full_name || lead?.name || "there")
-      .trim()
-      .split(" ")[0] || "there";
+  const rawName = String(lead?.full_name || lead?.name || "").trim();
+  const isGenericName = /^(sms lead|inbound caller|new inquiry|prospect)/i.test(rawName);
+  const firstName = !rawName || isGenericName ? "there" : rawName.split(" ")[0];
   const brokerageName =
-    tenant?.brokerage?.trim() || tenant?.name?.trim() || "OperReach Real Estate";
+    tenant?.brokerage?.trim() || tenant?.name?.trim() || "our real estate team";
   const tenantId = tenant?.id || lead?.tenant_id;
 
   const { intent, appointmentDetail } = detectFulfillmentIntent(messageText);
@@ -169,7 +168,7 @@ export async function runAutonomousFulfillment(params: {
       handledAutonomously: true,
       criteria,
       shouldEscalateAgent: false,
-      reply: `Understood, ${firstName} — you've been unsubscribed and we won't send any further automated messages.`,
+      reply: `Understood, ${firstName} - you have been unsubscribed and we won't send any further messages.`,
     };
   }
 
@@ -180,9 +179,9 @@ export async function runAutonomousFulfillment(params: {
       criteria,
       shouldEscalateAgent: true,
       escalationReason: "HUMAN_REQUESTED",
-      reply: `Of course, ${firstName}. I've paused automated messages and notified ${
+      reply: `Of course, ${firstName}. I've let ${
         tenant?.agent_name || "our lead agent"
-      } with ${brokerageName} right now with your details so a real person can reach out directly.`,
+      } with ${brokerageName} know right away with your details so they can reach out to you directly.`,
     };
   }
 
@@ -211,16 +210,16 @@ export async function runAutonomousFulfillment(params: {
       : `${SITE_URL}`;
 
     let compSnippet = "";
-    if (tenantId) {
+    if (tenantId && (criteria.zipCode || criteria.city)) {
       const { data: localListings } = await supabase
         .from("listings")
         .select("address, price, beds, baths, sqft, status")
         .eq("tenant_id", tenantId)
         .order("created_at", { ascending: false })
-        .limit(20);
+        .limit(40);
 
+      // Only quote a price range when listings actually match the lead's zip or city
       const matched = (localListings || []).filter((l) => {
-        if (!fallbackArea) return true;
         const addr = String(l.address || "").toLowerCase();
         return (
           (criteria.zipCode && addr.includes(criteria.zipCode)) ||
@@ -228,8 +227,7 @@ export async function runAutonomousFulfillment(params: {
         );
       });
 
-      const sample = matched.length > 0 ? matched : (localListings || []).slice(0, 3);
-      const prices = sample
+      const prices = matched
         .map((l) => Number(l.price || 0))
         .filter((p) => p > 50_000);
 
@@ -237,7 +235,7 @@ export async function runAutonomousFulfillment(params: {
         const avg = Math.round(prices.reduce((a, b) => a + b, 0) / prices.length);
         const low = Math.round(avg * 0.94);
         const high = Math.round(avg * 1.06);
-        compSnippet = ` Nearby comparable activity is tracking around $${low.toLocaleString()}–$${high.toLocaleString()}.`;
+        compSnippet = ` Nearby comparable activity is tracking around $${low.toLocaleString()}-$${high.toLocaleString()}.`;
       }
     }
 
@@ -248,8 +246,8 @@ export async function runAutonomousFulfillment(params: {
       : "";
 
     const reply = criteria.address
-      ? `Happy to help, ${firstName}! I've started your automated home value & comparable sales breakdown${addressNote}.${compSnippet} View or refine your instant estimate here: ${valuationUrl} — reply anytime if you'd like recent sold comps or a quick pricing call.`
-      : `Happy to pull an instant home value estimate for you, ${firstName}!${compSnippet} Reply with your street address (or enter it here: ${valuationUrl}) and I'll generate your comparable sales & net-proceeds snapshot automatically.`;
+      ? `Happy to help, ${firstName}! I'm putting together a home value & recent comparable sales breakdown${addressNote} with ${brokerageName}.${compSnippet} You can view or refine your estimate here: ${valuationUrl} - reply anytime if you'd like recent sold comps or a quick pricing call.`
+      : `Happy to pull a home value estimate for you, ${firstName}!${compSnippet} Reply with your street address (or enter it here: ${valuationUrl}) and I'll put together your comparable sales & net-proceeds breakdown.`;
 
     return {
       intent,
@@ -304,7 +302,7 @@ export async function runAutonomousFulfillment(params: {
           .filter(Boolean)
           .join("/");
         const link = wantSold ? "" : ` ${SITE_URL}/p/${l.id}`;
-        return `• ${l.address} — ${priceStr}${specs ? ` (${specs})` : ""}${link}`;
+        return `- ${l.address} - ${priceStr}${specs ? ` (${specs})` : ""}${link}`;
       });
 
       const header = wantSold
@@ -312,8 +310,8 @@ export async function runAutonomousFulfillment(params: {
         : `Here are active homes matching ${areaLabel}, ${firstName}:`;
 
       const footer = wantSold
-        ? `I've saved ${areaLabel} so you'll get new sold updates automatically. Reply with a day/time if you want to review what this means for your home.`
-        : `I've saved your search criteria so new matches text to you automatically. Reply with a property or day/time to set up a tour!`;
+        ? `I've saved ${areaLabel} so I can text you new sold updates as they close. Reply with a day/time if you want to review what this means for your home.`
+        : `I've saved your search criteria so I can text you new matches as they come up. Reply with a property or day/time to set up a tour!`;
 
       return {
         intent,
@@ -324,12 +322,12 @@ export async function runAutonomousFulfillment(params: {
       };
     }
 
-    // No exact DB rows yet -> save criteria for automated drip & fulfill gracefully
+    // No exact DB rows yet -> save criteria for recurring alerts & fulfill gracefully
     const savedReply = wantSold
-      ? `Got it, ${firstName} — I've enrolled you for automated recently sold property alerts in ${areaLabel}${
+      ? `Got it, ${firstName} - I've set up recently sold property alerts for ${areaLabel}${
           criteria.maxPrice ? ` under $${criteria.maxPrice.toLocaleString()}` : ""
-        }. As soon as new MLS sold comps sync for ${areaLabel}, I'll text them straight to you. Want a quick value estimate on a specific address in the meantime?`
-      : `Got it, ${firstName} — I've saved your buyer alert for ${areaLabel}${
+        }. As new sold comps come in for ${areaLabel}, I'll text them straight to you. Want a quick value estimate on a specific address in the meantime?`
+      : `Got it, ${firstName} - I've saved your home search for ${areaLabel}${
           criteria.minBeds ? ` (${criteria.minBeds}+ beds` : ""
         }${
           criteria.maxPrice
@@ -337,7 +335,7 @@ export async function runAutonomousFulfillment(params: {
             : criteria.minBeds
             ? ")"
             : ""
-        }. I'll text you matching homes automatically as they hit the market. Any must-haves I should add (pool, garage, no HOA)?`;
+        }. I'll text you matching homes as they hit the market. Any must-haves I should add (pool, garage, no HOA)?`;
 
     return {
       intent,
@@ -452,8 +450,8 @@ export async function escalateToAgentOnlyWhenNeeded(params: {
         lead_id: lead.id,
         title:
           reason === "APPOINTMENT_SET"
-            ? `Appointment Set (${channel}): ${leadName} — ${detail.slice(0, 90)}`
-            : `Human Requested (${channel}): ${leadName} — ${detail.slice(0, 90)}`,
+            ? `Appointment Set (${channel}): ${leadName} - ${detail.slice(0, 90)}`
+            : `Human Requested (${channel}): ${leadName} - ${detail.slice(0, 90)}`,
         task_type: taskType,
         priority: "High",
         due_date: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
@@ -466,7 +464,7 @@ export async function escalateToAgentOnlyWhenNeeded(params: {
 
   // 3. Instant SMS Alert to Agent
   const badge = reason === "APPOINTMENT_SET" ? "APPOINTMENT SET" : "HUMAN REQUESTED";
-  const smsAlert = `[${workspaceName} • ${badge}] ${leadName} (${leadPhone}) via ${channel}: "${detail.slice(0, 140)}"`;
+  const smsAlert = `[${workspaceName} - ${badge}] ${leadName} (${leadPhone}) via ${channel}: "${detail.slice(0, 140)}"`;
 
   if (agentPhone && twilioFrom) {
     await sendTwilioSms({ to: agentPhone, from: twilioFrom, body: smsAlert });
@@ -487,7 +485,7 @@ export async function escalateToAgentOnlyWhenNeeded(params: {
         to: [agentEmail],
         subject: `${badge}: ${leadName} (${channel})`,
         html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;">
-          <h2 style="margin:0 0 12px;color:#ea580c;">${badge} — Action Needed</h2>
+          <h2 style="margin:0 0 12px;color:#ea580c;">${badge} - Action Needed</h2>
           <p><strong>Lead:</strong> ${leadName}</p>
           <p><strong>Phone:</strong> <a href="tel:${leadPhone}">${leadPhone}</a></p>
           <p><strong>Channel:</strong> ${channel}</p>
