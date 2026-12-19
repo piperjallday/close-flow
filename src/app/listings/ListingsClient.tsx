@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import SocialAutoposterModal from "../../components/SocialAutoposterModal";
+import MetaAdLauncherModal from "../../components/MetaAdLauncherModal";
 import { createClient } from "../../lib/supabase/client";
 
 const ListingsMap = dynamic(() => import("../../components/ListingsMap"), {
@@ -73,7 +74,6 @@ export default function ListingsClient({
     campaignType: "organic_plus_ads",
   });
 
-  // Resolve workspace tenantId & persisted automation settings
   useEffect(() => {
     async function loadWorkspace() {
       const { data: userData } = await supabase.auth.getUser();
@@ -150,7 +150,6 @@ export default function ListingsClient({
     }
   }, [supabase, tenantId]);
 
-  // Live Realtime sync for Listings + In-App Alert if a Buyer e-signs while agent is on Listings page
   useEffect(() => {
     const channel = supabase
       .channel("operreach-listings-live")
@@ -364,7 +363,6 @@ export default function ListingsClient({
         .select()
         .single();
 
-      // Fallback insert if optional array/coordinate columns aren't on listings table
       if (error && !savedListing) {
         const fallbackRes = await supabase
           .from("listings")
@@ -398,7 +396,6 @@ export default function ListingsClient({
       }
       setIsModalOpen(false);
 
-      // Automatically trigger social posts + matched buyer alerts + optional FB/IG Ad Kit
       if (automationEnabled && newListing.autoPostSocial && savedListing) {
         const cycles = Number(newListing.repostCount) || 3;
         setSaveStatus("Launching social rotation & buyer alerts...");
@@ -477,7 +474,7 @@ export default function ListingsClient({
             Property Listings &amp; Auto-Prospecting
           </h1>
           <p className="text-sm text-gray-400">
-            Adding a listing automatically launches social rotation, matched-buyer SMS alerts, and FB/IG ad kits
+            Adding a listing automatically launches social rotation, matched-buyer SMS alerts, and 1-click Meta FB/IG ads
           </p>
         </div>
 
@@ -586,7 +583,7 @@ export default function ListingsClient({
               className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 font-medium inline-flex items-center gap-1 cursor-pointer"
             >
               <Megaphone size={12} />
-              <span>FB &amp; IG Paid Ad Kit</span>
+              <span>Launch FB &amp; IG Ad</span>
             </button>
             <button
               type="button"
@@ -793,83 +790,14 @@ export default function ListingsClient({
         listing={socialListing}
       />
 
-      {/* Facebook & Instagram Paid Ad Kit Modal */}
-      {adKitModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setAdKitModal(null);
-          }}
-        >
-          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl w-full max-w-lg p-6 text-white space-y-4">
-            <div className="flex justify-between items-center border-b border-gray-800 pb-3">
-              <div>
-                <h3 className="text-base font-semibold">
-                  Facebook &amp; Instagram Ad Launcher —{" "}
-                  {adKitModal.listing.address}
-                </h3>
-                <p className="text-xs text-gray-400">
-                  Run as a self-managed organic campaign or launch directly in Meta Ads Manager
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAdKitModal(null)}
-                className="text-gray-400 hover:text-white cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 space-y-1">
-                <div className="text-gray-400 font-semibold">
-                  Buyer Capture Ad Copy:
-                </div>
-                <p className="text-gray-200 leading-relaxed">
-                  {adKitModal.adKit.primaryText}
-                </p>
-                <div className="text-green-400 pt-1 truncate">
-                  Lead Capture URL: {adKitModal.adKit.destinationUrl}
-                </div>
-              </div>
-
-              <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 space-y-1">
-                <div className="text-gray-400 font-semibold">
-                  Neighborhood Seller Valuation Ad Copy:
-                </div>
-                <p className="text-gray-200 leading-relaxed">
-                  {adKitModal.adKit.sellerNeighborHook}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex justify-between items-center pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(
-                    `${adKitModal.adKit.headline}\n\n${adKitModal.adKit.primaryText}\n\n${adKitModal.adKit.destinationUrl}`
-                  );
-                  setToast("Copied Ad Copy & Capture Link!");
-                  setTimeout(() => setToast(""), 3000);
-                }}
-                className="px-3.5 py-2 rounded-lg bg-gray-800 hover:bg-gray-700 text-xs font-medium cursor-pointer"
-              >
-                Copy Copy &amp; URL
-              </button>
-              <a
-                href="https://adsmanager.facebook.com/"
-                target="_blank"
-                rel="noreferrer"
-                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
-              >
-                Open Facebook / IG Ads Manager &rarr;
-              </a>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Embedded Direct Meta Marketing API Ad Launcher Modal */}
+      <MetaAdLauncherModal
+        isOpen={Boolean(adKitModal)}
+        onClose={() => setAdKitModal(null)}
+        tenantId={tenantId}
+        listing={adKitModal?.listing || null}
+        adKit={adKitModal?.adKit || null}
+      />
 
       {/* Add New Listing Modal */}
       {isModalOpen && (
@@ -1088,7 +1016,7 @@ export default function ListingsClient({
                           Self-Run Organic Social Only
                         </option>
                         <option value="organic_plus_ads">
-                          Organic + Prepare FB &amp; IG Ad Kit
+                          Organic + Launch FB &amp; IG Ad
                         </option>
                       </select>
                     </div>

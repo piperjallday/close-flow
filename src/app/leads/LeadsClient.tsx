@@ -19,6 +19,7 @@ import {
   Send,
   FileSignature,
   FileCheck2,
+  Download,
   CheckCircle2,
   Mic,
   MicOff,
@@ -174,7 +175,6 @@ export default function LeadsClient({
       .order("created_at", { ascending: false });
     if (data) {
       setLeads((prev) => {
-        // Detect if any lead flipped to agreement_signed during poll/realtime refresh
         const prevMap = new Map(prev.map((item) => [item.id, item]));
         for (const row of data) {
           const oldRow = prevMap.get(row.id);
@@ -1097,18 +1097,29 @@ export default function LeadsClient({
                           </span>
                         </button>
 
-                        <button
-                          onClick={() => handleToggleAgreement(lead)}
-                          title="Agreement signature status (updates automatically when buyer e-signs)"
-                          className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
-                            isSigned
-                              ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-400"
-                              : "bg-[#111315] border-gray-700 text-gray-400 hover:text-white"
-                          }`}
-                        >
-                          <FileCheck2 size={13} />
-                          <span>{isSigned ? "Signed ✓" : "Unsigned"}</span>
-                        </button>
+                        {isSigned ? (
+                          <a
+                            href={`/api/leads/tour-prep?leadId=${encodeURIComponent(
+                              lead.id
+                            )}&download=1`}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="View, print, or save PDF of the buyer's signed & timestamped agreement"
+                            className="px-2.5 py-1.5 rounded-lg border bg-emerald-600/20 hover:bg-emerald-600/30 border-emerald-500/40 text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer"
+                          >
+                            <Download size={13} />
+                            <span>Download Signed Agr.</span>
+                          </a>
+                        ) : (
+                          <button
+                            onClick={() => handleToggleAgreement(lead)}
+                            title="Click to mark manually signed, or wait for buyer e-signature"
+                            className="px-2.5 py-1.5 rounded-lg border bg-[#111315] border-gray-700 text-gray-400 hover:text-white text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
+                          >
+                            <FileCheck2 size={13} />
+                            <span>Unsigned</span>
+                          </button>
+                        )}
 
                         <button
                           onClick={() => handleDelete(lead.id)}

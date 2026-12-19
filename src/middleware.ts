@@ -17,10 +17,11 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(canonicalUrl, 308);
   }
 
-  // Fast-path external webhooks & TikTok media proxy
+  // Fast-path external webhooks, public e-sign API, & TikTok media proxy
   if (
     pathname.startsWith("/api/call-center/") ||
     pathname.startsWith("/api/webhooks/") ||
+    pathname.startsWith("/api/leads/tour-prep") ||
     pathname.startsWith("/api/social/tiktok/media") ||
     pathname.startsWith("/api/cron/")
   ) {
@@ -67,6 +68,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/auth") ||
     pathname.startsWith("/p") ||
     pathname.startsWith("/valuation") ||
+    pathname.startsWith("/agreements") ||
     pathname.startsWith("/capture") ||
     pathname.startsWith("/embed") ||
     pathname.startsWith("/privacy") ||
