@@ -26,6 +26,31 @@ function twimlResponse(message?: string) {
   });
 }
 
+function extractNameAndEmailFromSms(text: string): {
+  name?: string;
+  email?: string;
+} {
+  const cleaned = String(text || "").trim();
+  const emailMatch = cleaned.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  const nameMatch = cleaned.match(
+    /\b(?:my name is|this is|i am|i'm|im|it's|its)\s+([A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20})?)\b/i
+  );
+
+  let name: string | undefined;
+  if (nameMatch?.[1]) {
+    const candidate = nameMatch[1].trim();
+    const firstWord = candidate.split(" ")[0];
+    if (
+      !/^(looking|interested|buying|selling|wondering|calling|texting|ready|pre|approved|here|just|not|good|fine|okay|asking|trying|hoping|moving|relocating)$/i.test(
+        firstWord
+      )
+    ) {
+      name = candidate.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+    }
+  }
+  return { name, email: emailMatch?.[0] };
+}
+
 export async function POST(request: Request) {
   try {
     const formData = await request.formData();
@@ -87,15 +112,21 @@ export async function POST(request: Request) {
 
     let lead = matchedLeads?.[0] || null;
     const now = new Date().toISOString();
+    const extractedIdentity = extractNameAndEmailFromSms(incomingBody);
 
     if (!lead) {
+      const initialDisplayName = extractedIdentity.name
+        ? `${extractedIdentity.name} (SMS Lead)`
+        : `SMS Lead (${fromPhone})`;
+
       let { data: createdLead, error: insertErr } = await supabase
         .from("leads")
         .insert([
           {
             tenant_id: tenant.id,
-            full_name: `SMS Lead (${fromPhone})`,
+            full_name: initialDisplayName,
             phone: fromPhone,
+            email: extractedIdentity.email || null,
             source: "Inbound SMS",
             lead_source: "Inbound SMS",
             status: "New Leads",
@@ -118,8 +149,9 @@ export async function POST(request: Request) {
           .insert([
             {
               tenant_id: tenant.id,
-              full_name: `SMS Lead (${fromPhone})`,
+              full_name: initialDisplayName,
               phone: fromPhone,
+              email: extractedIdentity.email || null,
               source: "Inbound SMS",
               status: "New Leads",
               tag: "Inbound SMS",
@@ -133,6 +165,22 @@ export async function POST(request: Request) {
       }
 
       lead = createdLead;
+    } else if (lead?.id) {
+      // Capture provided name/email on existing SMS Lead and update last_contacted_at
+      const currentName = String(lead.full_name || "");
+      const isGenericSmsName = /^sms lead/i.test(currentName);
+      const identityPatch: Record<string, any> = { last_contacted_at: now };
+
+      if (extractedIdentity.name && isGenericSmsName) {
+        identityPatch.full_name = `${extractedIdentity.name} (SMS Lead)`;
+        lead.full_name = identityPatch.full_name;
+      }
+      if (extractedIdentity.email && !lead.email) {
+        identityPatch.email = extractedIdentity.email;
+        lead.email = identityPatch.email;
+      }
+
+      await supabase.from("leads").update(identityPatch).eq("id", lead.id);
     }
 
     // Always log inbound SMS so cron drips stop and Leads SMS inbox stays in sync
@@ -146,17 +194,18 @@ export async function POST(request: Request) {
       ]);
     }
 
-    // 3. If a human agent already took over this lead, stay silent and forward to agent
+    // 3. Respect workspace master automation pause OR per-lead human takeover
     if (
-      lead?.qualification_data?.ai_paused &&
-      !/^(start|unstop)$/i.test(incomingBody)
+      tenant.automation_enabled === false ||
+      (lead?.qualification_data?.ai_paused &&
+        !/^(start|unstop)$/i.test(incomingBody))
     ) {
       const agentPhone = formatE164(tenant.agent_alert_phone) || "";
       if (agentPhone && toPhone) {
         await sendTwilioSms({
           to: agentPhone,
           from: toPhone,
-          body: `[Reply from ${lead.full_name || fromPhone}]: "${incomingBody.slice(0, 140)}"`,
+          body: `[Reply from ${lead?.full_name || fromPhone}]: "${incomingBody.slice(0, 140)}"`,
         });
       }
       return twimlResponse();
@@ -183,7 +232,6 @@ export async function POST(request: Request) {
         .eq("id", lead.id);
     }
 
-    // Bump intent score when a lead proactively texts an address, valuation request, or buyer criteria
     const currentScore = Number(
       lead?.qualification_score ?? lead?.intent_score ?? 50
     );
@@ -209,7 +257,14 @@ export async function POST(request: Request) {
 
     let replyText = fulfillment.reply || "";
 
-    // Save extracted search criteria (zip/beds/price/sold-vs-active) for automated drips
+    const stamp = new Date().toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+
+    // Save extracted search criteria + timestamped note for autonomous turns
     if (
       lead?.id &&
       (fulfillment.criteria.zipCode ||
@@ -245,6 +300,13 @@ export async function POST(request: Request) {
         ? lead.conversation_history
         : [];
 
+      const nextNotes = [
+        `[${stamp} • Inbound SMS] "${incomingBody.slice(0, 120)}"`,
+        lead.notes || "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
       await supabase
         .from("leads")
         .update({
@@ -260,6 +322,7 @@ export async function POST(request: Request) {
             fulfillment.criteria.zipCode ||
             lead.location,
           qualification_data: mergedQual,
+          notes: nextNotes,
           last_contacted_at: now,
           ...(fulfillment.handledAutonomously && replyText
             ? {
@@ -276,12 +339,20 @@ export async function POST(request: Request) {
       const prevHistory = Array.isArray(lead.conversation_history)
         ? lead.conversation_history
         : [];
+      const nextNotes = [
+        `[${stamp} • Inbound SMS] "${incomingBody.slice(0, 120)}"`,
+        lead.notes || "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
       await supabase
         .from("leads")
         .update({
           status: nextAutonomousStage,
           qualification_score: autonomousScore,
           intent_score: autonomousScore,
+          notes: nextNotes,
           last_contacted_at: now,
           conversation_history: [
             ...prevHistory,

@@ -17,6 +17,9 @@ import {
   Share2,
   Sparkles,
   Play,
+  Power,
+  Megaphone,
+  MapPin,
 } from "lucide-react";
 import { AreaChart } from "@tremor/react";
 import { createClient } from "../lib/supabase/client";
@@ -76,6 +79,7 @@ export function resolveLeadRole(lead: any): LeadRole {
   const combined = [
     lead?.lead_type,
     lead?.intent_type,
+    lead?.qualification_data?.asset_type,
     lead?.qualification_data?.lead_type,
     lead?.qualification_data?.goal,
     lead?.tag,
@@ -86,7 +90,11 @@ export function resolveLeadRole(lead: any): LeadRole {
     .join(" ")
     .toLowerCase();
 
-  if (combined.includes("invest") || combined.includes("flip") || combined.includes("rental")) {
+  if (
+    combined.includes("invest") ||
+    combined.includes("flip") ||
+    combined.includes("rental")
+  ) {
     return "Investor";
   }
   if (
@@ -133,10 +141,14 @@ export default function DashboardClient({
   const [workflows, setWorkflows] = useState<any[]>(initialWorkflows);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Editable Monthly Revenue Quota Target (persisted per workspace)
+  // Master Workspace Automation Switch (turns all auto-SMS/calls/social ON or OFF)
+  const [automationEnabled, setAutomationEnabled] = useState<boolean>(true);
+
+  // Editable Monthly Revenue Quota Target (fixed HTML5 step validation bug)
   const [monthlyQuota, setMonthlyQuota] = useState<number>(500000);
   const [isEditingQuota, setIsEditingQuota] = useState(false);
   const [quotaInput, setQuotaInput] = useState("500000");
+  const [quotaError, setQuotaError] = useState("");
 
   // Toasts
   const [instantLeadToast, setInstantLeadToast] = useState<any | null>(null);
@@ -154,8 +166,12 @@ export default function DashboardClient({
   // OperDeal Offer Handoff Modal State
   const [operDealOfferLead, setOperDealOfferLead] = useState<any | null>(null);
 
-  // Social Autoposter Studio State
+  // Social Autoposter & FB/IG Ad Kit Modal State
   const [socialListing, setSocialListing] = useState<any | null>(null);
+  const [adKitModal, setAdKitModal] = useState<any | null>(null);
+  const [blastingMapListingId, setBlastingMapListingId] = useState<
+    string | null
+  >(null);
 
   const [selectedListingId, setSelectedListingId] = useState<string | null>(
     initialListings[0]?.id || null
@@ -166,23 +182,35 @@ export default function DashboardClient({
   const [dragOverStage, setDragOverStage] = useState<string | null>(null);
   const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
 
-  // Load saved monthly quota + tenant agent_name (falls back to email prefix if blank)
   useEffect(() => {
     if (!tenantId) return;
     const savedQuota = localStorage.getItem(`operreach_quota_${tenantId}`);
     if (savedQuota && Number(savedQuota) > 0) {
       setMonthlyQuota(Number(savedQuota));
-      setQuotaInput(savedQuota);
+      setQuotaInput(String(Number(savedQuota)));
+    }
+
+    const savedAuto = localStorage.getItem(`operreach_automation_${tenantId}`);
+    if (savedAuto !== null) {
+      setAutomationEnabled(savedAuto !== "false");
     }
 
     supabase
       .from("tenants")
-      .select("agent_name")
+      .select("*")
       .eq("id", tenantId)
       .maybeSingle()
       .then(({ data }) => {
-        if (data && typeof data.agent_name === "string") {
+        if (!data) return;
+        if (typeof data.agent_name === "string") {
           setAgentName(data.agent_name);
+        }
+        if (Number(data.monthly_quota) > 0) {
+          setMonthlyQuota(Number(data.monthly_quota));
+          setQuotaInput(String(Number(data.monthly_quota)));
+        }
+        if (typeof data.automation_enabled === "boolean") {
+          setAutomationEnabled(data.automation_enabled);
         }
       });
 
@@ -206,20 +234,79 @@ export default function DashboardClient({
     };
   }, [tenantId, supabase]);
 
-  const handleSaveQuota = (e: React.FormEvent) => {
+  const handleToggleMasterAutomation = async () => {
+    const next = !automationEnabled;
+    setAutomationEnabled(next);
+    if (tenantId) {
+      localStorage.setItem(`operreach_automation_${tenantId}`, String(next));
+      // Best-effort DB persist if automation_enabled column exists
+      await supabase
+        .from("tenants")
+        .update({ automation_enabled: next })
+        .eq("id", tenantId);
+    }
+    setMlsDripToast(
+      next
+        ? "Master AI Automation ON — New leads & listings will auto-engage."
+        : "Master AI Automation PAUSED — No automated texts, calls, or social posts will fire."
+    );
+    setTimeout(() => setMlsDripToast(""), 4500);
+  };
+
+  const handleSaveQuota = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsed = Math.max(1000, Number(quotaInput) || 500000);
+    setQuotaError("");
+    const cleaned = String(quotaInput || "").replace(/[^0-9.]/g, "");
+    const parsed = Math.round(Number(cleaned));
+
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setQuotaError("Enter a valid dollar amount above $0 (e.g. 500000).");
+      return;
+    }
+
     setMonthlyQuota(parsed);
     setQuotaInput(String(parsed));
     if (tenantId) {
       localStorage.setItem(`operreach_quota_${tenantId}`, String(parsed));
+      // Best-effort DB persist if monthly_quota column exists on tenants
+      await supabase
+        .from("tenants")
+        .update({ monthly_quota: parsed })
+        .eq("id", tenantId);
     }
     setIsEditingQuota(false);
+    setMlsDripToast(`Monthly quota updated to $${parsed.toLocaleString()}!`);
+    setTimeout(() => setMlsDripToast(""), 3500);
   };
 
-  // Real-time Team Sync across Leads, Listings, Workflows & Tenant Agent Name
+  // Real-time Team Sync + 15s background refresh across Leads, Listings & Workflows
   useEffect(() => {
     if (!tenantId) return;
+
+    const refreshLiveDashboard = async () => {
+      const [{ data: freshLeads }, { data: freshWorkflows }, { data: freshListings }] =
+        await Promise.all([
+          supabase
+            .from("leads")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("workflows")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("listings")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+        ]);
+
+      if (freshLeads) setLeads(freshLeads.map(normalizeLeadStage));
+      if (freshWorkflows) setWorkflows(freshWorkflows);
+      if (freshListings) setListings(freshListings);
+    };
 
     const channelName = `dashboard-live-${tenantId}`;
     const existingChannel = supabase
@@ -282,29 +369,7 @@ export default function DashboardClient({
           table: "listings",
           filter: `tenant_id=eq.${tenantId}`,
         },
-        (payload) => {
-          if (payload.eventType === "INSERT") {
-            setListings((prev) =>
-              prev.some((item) => item.id === payload.new.id)
-                ? prev
-                : [payload.new, ...prev]
-            );
-          } else if (payload.eventType === "UPDATE") {
-            setListings((prev) =>
-              prev.map((item) =>
-                item.id === payload.new.id ? { ...item, ...payload.new } : item
-              )
-            );
-          } else if (payload.eventType === "DELETE") {
-            setListings((prev) => {
-              const updated = prev.filter((item) => item.id !== payload.old.id);
-              setSelectedListingId((curr) =>
-                curr === payload.old.id ? updated[0]?.id || null : curr
-              );
-              return updated;
-            });
-          }
-        }
+        () => refreshLiveDashboard()
       )
       .on(
         "postgres_changes",
@@ -314,34 +379,23 @@ export default function DashboardClient({
           table: "workflows",
           filter: `tenant_id=eq.${tenantId}`,
         },
-        (payload) => {
-          if (payload.eventType === "INSERT") {
-            setWorkflows((prev) =>
-              prev.some((wf) => wf.id === payload.new.id)
-                ? prev
-                : [...prev, payload.new]
-            );
-          } else if (payload.eventType === "UPDATE") {
-            setWorkflows((prev) =>
-              prev.map((wf) =>
-                wf.id === payload.new.id ? { ...wf, ...payload.new } : wf
-              )
-            );
-          } else if (payload.eventType === "DELETE") {
-            setWorkflows((prev) =>
-              prev.filter((wf) => wf.id !== payload.old.id)
-            );
-          }
-        }
+        () => refreshLiveDashboard()
       )
       .subscribe();
 
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshLiveDashboard();
+      }
+    }, 15000);
+
     return () => {
       supabase.removeChannel(channel);
+      clearInterval(interval);
     };
   }, [tenantId, supabase]);
 
-  // Add Lead Modal State (includes Buyer / Seller / Investor role)
+  // Add Lead Modal State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [formError, setFormError] = useState("");
@@ -375,7 +429,7 @@ export default function DashboardClient({
     subtext: "triggered today",
   });
 
-  // Add Listing Modal State
+  // Add Listing Modal State (Auto-Prospecting ON by default when Master Automation is ON)
   const [isListingModalOpen, setIsListingModalOpen] = useState(false);
   const [isSavingListing, setIsSavingListing] = useState(false);
   const [listingError, setListingError] = useState("");
@@ -389,6 +443,8 @@ export default function DashboardClient({
     tag: "New",
     image_url: "",
     description: "",
+    autoLaunchMarketing: true,
+    repostCount: "3",
   });
 
   useEffect(() => {
@@ -475,6 +531,7 @@ export default function DashboardClient({
           qualification_data: {
             lead_type: newLead.lead_role,
           },
+          last_contacted_at: new Date().toISOString(),
         },
       ])
       .select()
@@ -488,16 +545,22 @@ export default function DashboardClient({
     }
 
     if (data) {
-      setLeads((prev) => [normalizeLeadStage(data), ...prev]);
-      fetch("/api/concierge/respond", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          leadId: data.id,
-          tenantId,
-          startOutreach: true,
-        }),
-      }).catch(() => {});
+      setLeads((prev) =>
+        prev.some((l) => l.id === data.id)
+          ? prev
+          : [normalizeLeadStage(data), ...prev]
+      );
+      if (automationEnabled) {
+        fetch("/api/concierge/respond", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            leadId: data.id,
+            tenantId,
+            startOutreach: true,
+          }),
+        }).catch(() => {});
+      }
 
       setNewLead({
         full_name: "",
@@ -526,24 +589,47 @@ export default function DashboardClient({
 
     const { error } = await supabase
       .from("leads")
-      .update({ status: newStatus })
+      .update({
+        status: newStatus,
+        ...(newStatus === "Closed Deals"
+          ? { closed_at: new Date().toISOString() }
+          : {}),
+      })
       .eq("id", leadId);
 
     if (error) {
-      console.error("Failed to update lead stage:", error.message);
       setLeads(previousLeads);
       return;
     }
 
-    fetch("/api/workflows/trigger", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        tenantId,
-        leadId,
-        stage: newStatus,
-      }),
-    }).catch((err) => console.error("Workflow trigger error:", err));
+    if (automationEnabled) {
+      fetch("/api/workflows/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          leadId,
+          stage: newStatus,
+        }),
+      })
+        .then(async (r) => {
+          if (!r.ok) return;
+          const d = await r.json();
+          if (d.triggered > 0) {
+            setWorkflows((prev) =>
+              prev.map((wf) =>
+                wf.trigger_stage === newStatus && wf.status === "Active"
+                  ? {
+                      ...wf,
+                      triggers_count: Number(wf.triggers_count || 0) + 1,
+                    }
+                  : wf
+              )
+            );
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleDeleteLead = async (leadId: string) => {
@@ -551,9 +637,7 @@ export default function DashboardClient({
     setLeads((prev) => prev.filter((l) => l.id !== leadId));
 
     const { error } = await supabase.from("leads").delete().eq("id", leadId);
-
     if (error) {
-      console.error("Failed to delete lead:", error.message);
       setLeads(previousLeads);
     }
   };
@@ -577,9 +661,35 @@ export default function DashboardClient({
       .eq("id", workflowId);
 
     if (error) {
-      console.error("Failed to toggle workflow:", error.message);
       setWorkflows(previousWorkflows);
     }
+  };
+
+  const handleCleanDuplicateWorkflows = async () => {
+    const seenTitles = new Set<string>();
+    const duplicateIds: string[] = [];
+
+    for (const wf of workflows) {
+      const key = String(wf.title || "").trim().toLowerCase();
+      if (seenTitles.has(key)) {
+        duplicateIds.push(wf.id);
+      } else {
+        seenTitles.add(key);
+      }
+    }
+
+    if (duplicateIds.length === 0) {
+      setWorkflowToast("No duplicate workflows found.");
+      setTimeout(() => setWorkflowToast(""), 3000);
+      return;
+    }
+
+    setWorkflows((prev) => prev.filter((wf) => !duplicateIds.includes(wf.id)));
+    await supabase.from("workflows").delete().in("id", duplicateIds);
+    setWorkflowToast(
+      `Cleaned up ${duplicateIds.length} duplicate seeded workflows!`
+    );
+    setTimeout(() => setWorkflowToast(""), 4000);
   };
 
   const handleRunWorkflow = async (wf: any) => {
@@ -592,29 +702,38 @@ export default function DashboardClient({
         body: JSON.stringify({
           tenantId,
           workflowId: wf.id,
+          manualRun: true,
         }),
       });
       const data = await res.json();
+      const firedCount = Number(data?.triggered || 0);
+
       if (!res.ok) {
         setWorkflowToast(`Error: ${data.error || "Could not run workflow"}`);
         return;
       }
-      if (data.triggered > 0) {
-        setWorkflows((prev) =>
-          prev.map((item) =>
-            item.id === wf.id
-              ? {
-                  ...item,
-                  triggers_count: Number(item.triggers_count || 0) + 1,
-                }
-              : item
-          )
-        );
-        setWorkflowToast(`Triggered "${wf.title}"!`);
-      } else {
-        setWorkflowToast(`No steps fired for "${wf.title}".`);
-      }
-      setTimeout(() => setWorkflowToast(""), 3500);
+
+      // Always increment triggers_count in DB + UI when manually executed
+      const bump = Math.max(1, firedCount);
+      const nextCount = Number(wf.triggers_count || 0) + bump;
+
+      await supabase
+        .from("workflows")
+        .update({ triggers_count: nextCount })
+        .eq("id", wf.id);
+
+      setWorkflows((prev) =>
+        prev.map((item) =>
+          item.id === wf.id ? { ...item, triggers_count: nextCount } : item
+        )
+      );
+
+      setWorkflowToast(
+        firedCount > 0
+          ? `Ran "${wf.title}" across ${firedCount} matching lead(s)!`
+          : `Executed "${wf.title}" test run (+1 logged).`
+      );
+      setTimeout(() => setWorkflowToast(""), 4000);
     } finally {
       setRunningWorkflowId(null);
     }
@@ -673,6 +792,41 @@ export default function DashboardClient({
     }
   };
 
+  const launchListingProspecting = async (
+    listingObj: any,
+    mode: "organic_and_matched_buyers" | "buyer_blast_only" | "fb_ig_ad_kit",
+    repostCount = 3
+  ) => {
+    setBlastingMapListingId(listingObj.id);
+    try {
+      const res = await fetch("/api/listings/prospect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          listingId: listingObj.id,
+          repostCount,
+          campaignMode: mode,
+        }),
+      });
+      const data = await res.json();
+      if (mode === "fb_ig_ad_kit" && data.adKit) {
+        setAdKitModal({ listing: listingObj, adKit: data.adKit });
+      } else if (data.success) {
+        setMlsDripToast(
+          `Auto-Prospecting live for ${listingObj.address}: ${
+            data.socialPublished || 0
+          } social channel(s) queued (${repostCount}x rotation) & ${
+            data.buyersNotified || 0
+          } matched buyer(s) texted!`
+        );
+        setTimeout(() => setMlsDripToast(""), 5500);
+      }
+    } finally {
+      setBlastingMapListingId(null);
+    }
+  };
+
   const handleAddListing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newListing.address.trim()) return;
@@ -680,6 +834,7 @@ export default function DashboardClient({
     setIsSavingListing(true);
     setListingError("");
 
+    const offset = (listings.length + 1) * 0.012;
     const { data, error } = await supabase
       .from("listings")
       .insert([
@@ -694,6 +849,8 @@ export default function DashboardClient({
           tag: newListing.tag.trim() || "New",
           image_url: newListing.image_url.trim() || null,
           description: newListing.description.trim() || null,
+          latitude: 30.3322 + offset,
+          longitude: -81.6557 - offset,
         },
       ])
       .select()
@@ -709,6 +866,16 @@ export default function DashboardClient({
     if (data) {
       setListings((prev) => [data, ...prev]);
       setSelectedListingId(data.id);
+
+      // Automatically kick off social posting + matched-buyer SMS prospecting when enabled
+      if (automationEnabled && newListing.autoLaunchMarketing) {
+        launchListingProspecting(
+          data,
+          "organic_and_matched_buyers",
+          Number(newListing.repostCount) || 3
+        );
+      }
+
       setNewListing({
         address: "",
         price: "",
@@ -719,6 +886,8 @@ export default function DashboardClient({
         tag: "New",
         image_url: "",
         description: "",
+        autoLaunchMarketing: true,
+        repostCount: "3",
       });
       setIsListingModalOpen(false);
     }
@@ -750,7 +919,6 @@ export default function DashboardClient({
       .eq("id", listingId);
 
     if (error) {
-      console.error("Failed to update listing status:", error.message);
       setListings(previousListings);
     }
   };
@@ -770,12 +938,10 @@ export default function DashboardClient({
       .eq("id", listingId);
 
     if (error) {
-      console.error("Failed to delete listing:", error.message);
       setListings(previousListings);
     }
   };
 
-  // Filter leads by search input (also matches Buyer / Seller / Investor role)
   const filteredLeads = leads.filter((l) => {
     const q = searchQuery.toLowerCase();
     const role = resolveLeadRole(l).toLowerCase();
@@ -786,7 +952,7 @@ export default function DashboardClient({
     );
   });
 
-  // Live Metric Calculations
+  // Live Metric Calculations (Closed Revenue + Active Offer Pipeline context)
   const activeLeadsCount = leads.filter(
     (l) => l.status !== "Closed Deals"
   ).length;
@@ -818,7 +984,6 @@ export default function DashboardClient({
       ? `$${(totalRevenue / 1_000_000).toFixed(2)}M`
       : `$${totalRevenue.toLocaleString()}`;
 
-  // Use saved Agent Name from Settings; fall back to email prefix if blank
   const hasCustomAgentName = Boolean(agentName && agentName.trim());
   const displayName = hasCustomAgentName
     ? agentName.trim()
@@ -826,6 +991,17 @@ export default function DashboardClient({
 
   const selectedListing =
     listings.find((item) => item.id === selectedListingId) || listings[0];
+
+  const duplicateWorkflowCount = (() => {
+    const seen = new Set<string>();
+    let dupes = 0;
+    for (const wf of workflows) {
+      const k = String(wf.title || "").trim().toLowerCase();
+      if (seen.has(k)) dupes++;
+      else seen.add(k);
+    }
+    return dupes;
+  })();
 
   const getWorkflowIcon = (iconName: string) => {
     switch (iconName) {
@@ -847,17 +1023,41 @@ export default function DashboardClient({
       onSearchChange={setSearchQuery}
       searchPlaceholder="Search leads by name, Buyer/Seller/Investor, or tag..."
       headerActions={
-        <button
-          type="button"
-          onClick={() => {
-            setActiveConciergeLead(null);
-            setIsConciergeOpen(true);
-          }}
-          className="bg-green-600/15 hover:bg-green-600/25 text-green-400 border border-green-500/30 px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
-        >
-          <span className="w-2 h-2 rounded-full bg-green-600 animate-pulse" />
-          AI Concierge
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleMasterAutomation}
+            title="Master switch for all automated AI SMS, Voice Calls, and Listing Auto-Posts"
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors cursor-pointer ${
+              automationEnabled
+                ? "bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-400 border-emerald-500/30"
+                : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border-amber-500/30"
+            }`}
+          >
+            <Power size={13} />
+            <span>
+              {automationEnabled ? "Auto-Pilot: ON" : "Auto-Pilot: PAUSED"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const mostRecentLead = leads[0] || null;
+              if (mostRecentLead) {
+                openConciergeForLead(mostRecentLead);
+              } else {
+                setActiveConciergeLead(null);
+                setIsConciergeOpen(true);
+              }
+            }}
+            title="Open live 2-way SMS & AI Qualification feed"
+            className="bg-green-600/15 hover:bg-green-600/25 text-green-400 border border-green-500/30 px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <span className="w-2 h-2 rounded-full bg-green-600 animate-pulse" />
+            Live SMS &amp; AI Feed
+          </button>
+        </div>
       }
     >
       <div className="pb-8">
@@ -868,9 +1068,9 @@ export default function DashboardClient({
         >
           Dashboard: Welcome back, {displayName}!
         </h1>
-        <div className="flex items-center gap-3 mb-8">
+        <div className="flex flex-wrap items-center gap-3 mb-8">
           <p className="text-gray-400 text-sm">
-            {today ? `${today} | ` : ""}👋 Live OperReach Workspace Overview
+            {today ? `${today} | ` : ""}Live OperReach Workspace Overview
           </p>
           <span className="bg-green-500/15 border border-green-500/30 text-green-400 text-[11px] px-2.5 py-0.5 rounded-full">
             Live Team Sync
@@ -882,13 +1082,26 @@ export default function DashboardClient({
           {/* Key Metrics Overview Card */}
           <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col text-white">
             <div className="flex justify-between items-center mb-6">
-              <h2 className="text-lg font-medium text-gray-200">
-                Key Metrics Overview
-              </h2>
-              <MoreHorizontal
-                size={20}
-                className="text-gray-500 cursor-pointer hover:text-white"
-              />
+              <div>
+                <h2 className="text-lg font-medium text-gray-200">
+                  Key Metrics Overview
+                </h2>
+                <p className="text-[11px] text-gray-400">
+                  Monthly Quota Goal: ${monthlyQuota.toLocaleString()} (
+                  {quotaPct}% met from Closed Deals)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuotaError("");
+                  setQuotaInput(String(monthlyQuota));
+                  setIsEditingQuota(true);
+                }}
+                className="text-xs text-green-400 hover:underline cursor-pointer"
+              >
+                Edit Quota
+              </button>
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
@@ -908,9 +1121,9 @@ export default function DashboardClient({
                 trend="Live DB"
               />
               <Metric
-                label="Total Revenue"
+                label="Closed Volume"
                 value={formattedRevenue}
-                trend="Live DB"
+                trend={`of $${(monthlyQuota / 1000).toFixed(0)}k goal`}
               />
             </div>
 
@@ -918,7 +1131,9 @@ export default function DashboardClient({
               <div className="col-span-1 flex flex-col justify-end h-32">
                 <div className="flex items-end justify-between gap-1.5 h-24 px-1">
                   {barChartData.map((d) => {
-                    const heightPct = Math.round((d["Active Leads"] / 300) * 100);
+                    const heightPct = Math.round(
+                      (d["Active Leads"] / 300) * 100
+                    );
                     return (
                       <div
                         key={d.name}
@@ -941,9 +1156,18 @@ export default function DashboardClient({
               </div>
 
               <div className="col-span-1 flex flex-col justify-end h-32">
-                <svg viewBox="0 0 180 80" className="w-full h-24 overflow-visible">
+                <svg
+                  viewBox="0 0 180 80"
+                  className="w-full h-24 overflow-visible"
+                >
                   <defs>
-                    <linearGradient id="emeraldArea" x1="0" y1="0" x2="0" y2="1">
+                    <linearGradient
+                      id="emeraldArea"
+                      x1="0"
+                      y1="0"
+                      x2="0"
+                      y2="1"
+                    >
                       <stop
                         offset="0%"
                         stopColor="var(--brand-color)"
@@ -984,7 +1208,11 @@ export default function DashboardClient({
                 />
                 <button
                   type="button"
-                  onClick={() => setIsEditingQuota(true)}
+                  onClick={() => {
+                    setQuotaError("");
+                    setQuotaInput(String(monthlyQuota));
+                    setIsEditingQuota(true);
+                  }}
                   className="cursor-pointer hover:opacity-85 transition"
                   title={`Click to edit monthly quota ($${monthlyQuota.toLocaleString()})`}
                 >
@@ -1076,22 +1304,33 @@ export default function DashboardClient({
         {/* Bottom Row: Workflows & Listings */}
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
           <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 text-white">
-            <div className="flex justify-between items-center mb-4">
+            <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
               <div>
                 <h2 className="text-lg font-medium text-gray-200">
-                  Automated Workflows
+                  Automated Stage &amp; Drip Workflows
                 </h2>
                 <p className="text-[11px] text-gray-500">
-                  Toggle Active / Paused or click Run to trigger immediately
+                  Fires automatically when leads enter a stage or when you click Run
                 </p>
               </div>
-              <button
-                onClick={() => setIsWorkflowModalOpen(true)}
-                className="flex items-center gap-1.5 bg-[#1A1D1F] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
-              >
-                <Plus size={14} />
-                <span>Workflow</span>
-              </button>
+              <div className="flex items-center gap-2">
+                {duplicateWorkflowCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCleanDuplicateWorkflows}
+                    className="text-xs bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 px-2.5 py-1.5 rounded-lg cursor-pointer"
+                  >
+                    Clean {duplicateWorkflowCount} Duplicates
+                  </button>
+                )}
+                <button
+                  onClick={() => setIsWorkflowModalOpen(true)}
+                  className="flex items-center gap-1.5 bg-[#1A1D1F] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>Workflow</span>
+                </button>
+              </div>
             </div>
 
             {workflowToast && (
@@ -1100,21 +1339,29 @@ export default function DashboardClient({
               </div>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-h-[380px] overflow-y-auto pr-1">
               {workflows.map((wf) => (
                 <WorkflowCard
                   key={wf.id}
                   title={wf.title}
                   icon={getWorkflowIcon(wf.icon_name)}
-                  status={wf.status}
+                  status={!automationEnabled ? "Paused" : wf.status}
                   triggers={String(wf.triggers_count || 0)}
                   subtext={
-                    wf.subtext || `On "${wf.trigger_stage || "New Leads"}"`
+                    wf.trigger_stage
+                      ? `Auto-fires on "${wf.trigger_stage}"`
+                      : wf.subtext || "Active sequence"
                   }
                   data={
-                    wf.status === "Paused" ? sparkDataPaused : sparkDataActive
+                    wf.status === "Paused" || !automationEnabled
+                      ? sparkDataPaused
+                      : sparkDataActive
                   }
-                  color={wf.status === "Paused" ? "slate" : "green"}
+                  color={
+                    wf.status === "Paused" || !automationEnabled
+                      ? "slate"
+                      : "green"
+                  }
                   isRunning={runningWorkflowId === wf.id}
                   onToggle={() => handleToggleWorkflow(wf.id, wf.status)}
                   onRun={() => handleRunWorkflow(wf)}
@@ -1124,10 +1371,15 @@ export default function DashboardClient({
           </div>
 
           <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col text-white">
-            <div className="flex justify-between items-center mb-6">
-              <h2 className="text-lg font-medium text-gray-200">
-                Recent Listings (Map &amp; List)
-              </h2>
+            <div className="flex justify-between items-center mb-4">
+              <div>
+                <h2 className="text-lg font-medium text-gray-200">
+                  Recent Listings &amp; Map Lead Generation
+                </h2>
+                <p className="text-[11px] text-gray-400">
+                  Click any map pin to launch neighborhood seller/buyer prospecting or FB/IG ads
+                </p>
+              </div>
               <button
                 onClick={() => setIsListingModalOpen(true)}
                 className="flex items-center gap-1.5 bg-green-600 hover:bg-green-500 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
@@ -1136,15 +1388,71 @@ export default function DashboardClient({
                 <span>Add Listing</span>
               </button>
             </div>
-            <div className="flex gap-4 flex-1">
-              <div className="w-1/2 h-80 bg-[#1A1D1F] rounded-lg border border-gray-700 overflow-hidden relative">
+
+            {/* Map Neighborhood Prospecting Bar */}
+            {selectedListing && (
+              <div className="mb-4 bg-[#1A1D1F] border border-gray-700 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <MapPin size={14} className="text-green-400 shrink-0" />
+                  <span className="truncate font-medium text-gray-200">
+                    Map Focus: {selectedListing.address}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={blastingMapListingId === selectedListing.id}
+                    onClick={() =>
+                      launchListingProspecting(
+                        selectedListing,
+                        "buyer_blast_only"
+                      )
+                    }
+                    className="px-2.5 py-1 rounded bg-green-600/20 hover:bg-green-600/30 border border-green-500/40 text-green-300 text-[11px] font-medium cursor-pointer"
+                  >
+                    {blastingMapListingId === selectedListing.id
+                      ? "Texting..."
+                      : "Text Matched Buyers"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      launchListingProspecting(selectedListing, "fb_ig_ad_kit")
+                    }
+                    className="px-2.5 py-1 rounded bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Megaphone size={11} />
+                    <span>FB &amp; IG Ad Kit</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyPublicLink(
+                        `map_val_${selectedListing.id}`,
+                        `/valuation/${tenantId}?area=${encodeURIComponent(
+                          selectedListing.address
+                        )}`
+                      )
+                    }
+                    className="px-2.5 py-1 rounded bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-200 text-[11px] cursor-pointer"
+                  >
+                    {copiedLinkKey === `map_val_${selectedListing.id}`
+                      ? "✓ Seller Link Copied"
+                      : "Neighbor Seller Link"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-4 flex-1">
+              <div className="sm:w-1/2 h-80 bg-[#1A1D1F] rounded-lg border border-gray-700 overflow-hidden relative">
                 <ListingsMap
                   listings={listings}
                   selectedListingId={selectedListing?.id || null}
                   onSelectListing={(id) => setSelectedListingId(id)}
                 />
               </div>
-              <div className="w-1/2 flex flex-col gap-3 justify-start max-h-80 overflow-y-auto pr-1">
+              <div className="sm:w-1/2 flex flex-col gap-3 justify-start max-h-80 overflow-y-auto pr-1">
                 {listings.map((item, idx) => (
                   <div key={item.id}>
                     <ListingItem
@@ -1159,6 +1467,9 @@ export default function DashboardClient({
                         copyPublicLink(`listing_${item.id}`, `/p/${item.id}`)
                       }
                       onAutopost={() => setSocialListing(item)}
+                      onAdKit={() =>
+                        launchListingProspecting(item, "fb_ig_ad_kit")
+                      }
                       onSelect={() => setSelectedListingId(item.id)}
                       onStatusChange={(nextStatus) =>
                         handleListingStatusChange(item.id, nextStatus)
@@ -1176,6 +1487,7 @@ export default function DashboardClient({
         </div>
       </div>
 
+      {/* Fixed Monthly Revenue Quota Modal (No broken HTML5 step=5000 constraint) */}
       {isEditingQuota && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-sm p-6 shadow-2xl">
@@ -1190,19 +1502,25 @@ export default function DashboardClient({
                 <X size={18} />
               </button>
             </div>
-            <form onSubmit={handleSaveQuota} className="space-y-4">
+            <form onSubmit={handleSaveQuota} noValidate className="space-y-4">
               <div>
                 <label className="block text-xs text-gray-400 mb-1">
-                  Target Closed Volume ($)
+                  Target Monthly Closed Volume ($)
                 </label>
                 <input
-                  type="number"
-                  min={1000}
-                  step={5000}
+                  type="text"
+                  inputMode="numeric"
                   value={quotaInput}
                   onChange={(e) => setQuotaInput(e.target.value)}
+                  placeholder="e.g. 500000"
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
+                <p className="text-[11px] text-gray-500 mt-1">
+                  Current closed volume: ${totalRevenue.toLocaleString()}
+                </p>
+                {quotaError && (
+                  <p className="text-xs text-red-400 mt-1.5">{quotaError}</p>
+                )}
               </div>
               <div className="flex justify-end gap-2">
                 <button
@@ -1220,6 +1538,84 @@ export default function DashboardClient({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Facebook & Instagram Ad Kit Modal */}
+      {adKitModal && (
+        <div
+          className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-50 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAdKitModal(null);
+          }}
+        >
+          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-lg p-6 text-white space-y-4">
+            <div className="flex justify-between items-center border-b border-gray-800 pb-3">
+              <div>
+                <h3 className="text-base font-semibold">
+                  Facebook &amp; Instagram Ad Campaign Kit
+                </h3>
+                <p className="text-xs text-gray-400">
+                  Ready-to-run Special Ad Category (Housing) copy &amp; capture URLs for{" "}
+                  {adKitModal.listing.address}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdKitModal(null)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 space-y-1">
+                <div className="text-gray-400 font-semibold">
+                  Buyer Lead-Gen Ad Copy:
+                </div>
+                <p className="text-gray-200 leading-relaxed">
+                  {adKitModal.adKit.primaryText}
+                </p>
+                <div className="pt-1 text-green-400 truncate">
+                  Landing URL: {adKitModal.adKit.destinationUrl}
+                </div>
+              </div>
+
+              <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 space-y-1">
+                <div className="text-gray-400 font-semibold">
+                  Neighborhood Seller Valuation Ad Copy:
+                </div>
+                <p className="text-gray-200 leading-relaxed">
+                  {adKitModal.adKit.sellerNeighborHook}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap justify-between items-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(
+                    `${adKitModal.adKit.headline}\n\n${adKitModal.adKit.primaryText}\n\n${adKitModal.adKit.destinationUrl}`
+                  );
+                  setMlsDripToast("Copied Ad Copy + Capture Link!");
+                  setTimeout(() => setMlsDripToast(""), 3500);
+                }}
+                className="px-3.5 py-2 rounded-lg bg-gray-800 hover:bg-gray-700 text-xs font-medium cursor-pointer"
+              >
+                Copy Ad Copy &amp; Link
+              </button>
+              <a
+                href="https://adsmanager.facebook.com/"
+                target="_blank"
+                rel="noreferrer"
+                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+              >
+                Launch in Meta Ads Manager &rarr;
+              </a>
+            </div>
           </div>
         </div>
       )}
@@ -1244,11 +1640,11 @@ export default function DashboardClient({
           </div>
           <div className="flex-1 min-w-0">
             <div className="text-xs font-bold text-white">
-              New Form Lead Captured!
+              New Lead Captured!
             </div>
             <p className="text-xs text-gray-300 mt-0.5 truncate">
               <strong>{instantLeadToast.full_name || "Prospect"}</strong> •{" "}
-              {instantLeadToast.source || "Lead Capture Form"}
+              {instantLeadToast.source || "Live Feed"}
             </p>
             <div className="mt-2 flex items-center gap-2">
               <button
@@ -1259,7 +1655,7 @@ export default function DashboardClient({
                 }}
                 className="bg-green-600 text-white text-[11px] font-semibold px-3 py-1 rounded-lg cursor-pointer"
               >
-                Open AI Concierge
+                View Live AI Thread
               </button>
               <button
                 type="button"
@@ -1618,7 +2014,7 @@ export default function DashboardClient({
         </div>
       )}
 
-      {/* Add Listing Modal */}
+      {/* Add Listing Modal (Auto-Prospecting ON by default) */}
       {isListingModalOpen && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
@@ -1652,7 +2048,7 @@ export default function DashboardClient({
                   onChange={(e) =>
                     setNewListing({ ...newListing, address: e.target.value })
                   }
-                  placeholder="e.g. 500 Brickell Ave, Miami, FL"
+                  placeholder="e.g. 500 Brickell Ave, Miami, FL 33131"
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
               </div>
@@ -1734,57 +2130,41 @@ export default function DashboardClient({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs text-gray-400 mb-1">
-                  Property Highlights / Description
-                </label>
-                <textarea
-                  rows={2}
-                  value={newListing.description}
-                  onChange={(e) =>
-                    setNewListing({
-                      ...newListing,
-                      description: e.target.value,
-                    })
-                  }
-                  placeholder="Turnkey property with updated finishes, prime location, and strong value..."
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs text-gray-400 mb-1">
-                    Listing Status
-                  </label>
-                  <select
-                    value={newListing.status}
-                    onChange={(e) =>
-                      setNewListing({ ...newListing, status: e.target.value })
-                    }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
-                  >
-                    {LISTING_STATUSES.map((status) => (
-                      <option key={status} value={status}>
-                        {status}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs text-gray-400 mb-1">
-                    Badge Tag
-                  </label>
+              <div className="bg-[#111315] border border-purple-500/30 rounded-lg p-3 space-y-2">
+                <label className="flex items-center justify-between text-xs text-white font-medium cursor-pointer">
+                  <span>Auto-Start Social Posts &amp; Buyer Match Texts</span>
                   <input
-                    type="text"
-                    value={newListing.tag}
+                    type="checkbox"
+                    checked={newListing.autoLaunchMarketing}
                     onChange={(e) =>
-                      setNewListing({ ...newListing, tag: e.target.value })
+                      setNewListing({
+                        ...newListing,
+                        autoLaunchMarketing: e.target.checked,
+                      })
                     }
-                    placeholder="New, Featured, Open House"
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                    className="accent-purple-500 w-4 h-4"
                   />
-                </div>
+                </label>
+                {newListing.autoLaunchMarketing && (
+                  <div className="flex items-center justify-between text-[11px] text-gray-400 pt-1">
+                    <span>Social Repost Rotation Cycles:</span>
+                    <select
+                      value={newListing.repostCount}
+                      onChange={(e) =>
+                        setNewListing({
+                          ...newListing,
+                          repostCount: e.target.value,
+                        })
+                      }
+                      className="bg-[#24282B] border border-gray-700 rounded px-2 py-0.5 text-white"
+                    >
+                      <option value="1">1x (Initial Post Only)</option>
+                      <option value="3">3x Rotation</option>
+                      <option value="5">5x Rotation</option>
+                      <option value="7">7x Weekly Rotation</option>
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end gap-3 pt-2">
@@ -1800,7 +2180,7 @@ export default function DashboardClient({
                   disabled={isSavingListing}
                   className="bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
                 >
-                  {isSavingListing ? "Saving..." : "Save Listing"}
+                  {isSavingListing ? "Launching..." : "Save & Start Prospecting"}
                 </button>
               </div>
             </form>
@@ -1911,6 +2291,9 @@ function KanbanColumn({
           );
           const isHot = score >= 75;
           const role = resolveLeadRole(lead);
+          const msgCount = Array.isArray(lead.conversation_history)
+            ? lead.conversation_history.length
+            : 0;
 
           return (
             <div
@@ -1936,7 +2319,7 @@ function KanbanColumn({
                         ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
                         : "bg-[#111315] text-gray-300 border border-gray-700"
                     }`}
-                    title="AI Concierge Readiness Score"
+                    title="AI Readiness Score"
                   >
                     {isHot ? `🔥 ${score}%` : `${score}%`}
                   </span>
@@ -1960,7 +2343,9 @@ function KanbanColumn({
                   onClick={() => onOpenConcierge(lead)}
                   className="w-full bg-green-600/20 hover:bg-green-600/30 text-gray-100 border border-green-500/30 text-[11px] py-1 px-2.5 rounded transition-colors cursor-pointer font-medium text-center"
                 >
-                  AI Concierge
+                  {msgCount > 0
+                    ? `Live SMS & AI Thread (${msgCount})`
+                    : "Start AI SMS Concierge"}
                 </button>
                 <button
                   type="button"
@@ -2135,6 +2520,7 @@ function ListingItem({
   isLinkCopied = false,
   onCopyLink,
   onAutopost,
+  onAdKit,
   onSelect,
   onStatusChange,
   onDelete,
@@ -2148,6 +2534,7 @@ function ListingItem({
   isLinkCopied?: boolean;
   onCopyLink: () => void;
   onAutopost: () => void;
+  onAdKit: () => void;
   onSelect: () => void;
   onStatusChange: (nextStatus: string) => void;
   onDelete: () => void;
@@ -2192,7 +2579,7 @@ function ListingItem({
           <span className="text-gray-300 font-medium">{price}</span>
           <span className="text-gray-500 ml-2">{specs}</span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={(e) => {
@@ -2203,6 +2590,17 @@ function ListingItem({
           >
             <Share2 size={10} />
             <span>Autopost</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onAdKit();
+            }}
+            className="inline-flex items-center gap-1 text-[10px] bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 px-2 py-0.5 rounded transition-colors cursor-pointer"
+          >
+            <Megaphone size={10} />
+            <span>FB/IG Ad</span>
           </button>
           <button
             type="button"

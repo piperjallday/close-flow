@@ -30,15 +30,16 @@ export async function POST(request: Request) {
     const partnerLenderId: string | null = meta.partnerLenderId || null;
 
     const isInbound =
-      call.direction === "inbound" || (!meta.leadId && Boolean(call.from_number));
-    const callerPhone = formatE164(
+      call.direction === "inbound" ||
+      (!meta.leadId && call.direction !== "outbound" && Boolean(call.from_number));
+    const leadPhoneOnCall = formatE164(
       isInbound ? call.from_number : call.to_number
     );
     const dialedLinePhone = formatE164(
       isInbound ? call.to_number : call.from_number
     );
 
-    // Resolve tenant safely in JS via select("*") so missing optional columns never fail the query
+    // Resolve tenant safely in JS via select("*")
     let tenant: any = null;
     if (tenantId) {
       const { data } = await supabase
@@ -81,7 +82,6 @@ export async function POST(request: Request) {
           ) || null;
       }
 
-      // Fallback to primary workspace so inbound calls are not dropped
       if (!tenant && list.length > 0) {
         tenant = list[0];
       }
@@ -100,6 +100,7 @@ export async function POST(request: Request) {
         .eq("id", callLogId)
         .maybeSingle();
       existingLog = data;
+      if (!leadId && data?.lead_id) leadId = data.lead_id;
     } else if (call.call_id) {
       const { data } = await supabase
         .from("call_logs")
@@ -115,6 +116,7 @@ export async function POST(request: Request) {
 
     // 1. Live state: Call Connected / In Progress
     if (event === "call_started") {
+      const nowIso = new Date().toISOString();
       if (callLogId) {
         await supabase
           .from("call_logs")
@@ -123,7 +125,7 @@ export async function POST(request: Request) {
             summary: isInbound
               ? "Inbound call connected — AI Receptionist live..."
               : "Connected — AI ISA qualifying live...",
-            updated_at: new Date().toISOString(),
+            updated_at: nowIso,
           })
           .eq("id", callLogId);
       } else if (tenantId && call.call_id) {
@@ -132,9 +134,11 @@ export async function POST(request: Request) {
             tenant_id: tenantId,
             lead_id: leadId || null,
             retell_call_id: call.call_id,
-            phone_dialed: callerPhone || call.from_number || "Inbound Caller",
+            phone_dialed: leadPhoneOnCall || call.from_number || "Caller",
             status: "in_progress",
-            summary: "Inbound call connected — AI Receptionist live...",
+            summary: isInbound
+              ? "Inbound call connected — AI Receptionist live..."
+              : "Connected — AI ISA qualifying live...",
           },
         ]);
       }
@@ -142,7 +146,10 @@ export async function POST(request: Request) {
       if (leadId) {
         await supabase
           .from("leads")
-          .update({ last_call_status: "Live on Call" })
+          .update({
+            last_call_status: "Live on Call",
+            last_contacted_at: nowIso,
+          })
           .eq("id", leadId);
       }
       return NextResponse.json({ received: true, state: "in_progress" });
@@ -151,6 +158,7 @@ export async function POST(request: Request) {
     // 2. Post-Call Completion & Analysis
     if (event === "call_analyzed" || event === "call_ended") {
       if (event === "call_ended" && !call.call_analysis && !payload.simulated) {
+        const nowIso = new Date().toISOString();
         if (callLogId) {
           await supabase
             .from("call_logs")
@@ -159,9 +167,15 @@ export async function POST(request: Request) {
               recording_url: call.recording_url || null,
               transcript: call.transcript || null,
               summary: "Call ended — generating AI qualification summary...",
-              updated_at: new Date().toISOString(),
+              updated_at: nowIso,
             })
             .eq("id", callLogId);
+        }
+        if (leadId) {
+          await supabase
+            .from("leads")
+            .update({ last_contacted_at: nowIso })
+            .eq("id", leadId);
         }
         return NextResponse.json({ received: true, state: "analyzing" });
       }
@@ -212,7 +226,7 @@ export async function POST(request: Request) {
         ? "transferred"
         : "completed";
 
-      // Resolve existing lead OR auto-create one for Inbound Callers
+      // Resolve existing lead by metadata.leadId OR by phone number (both inbound & outbound)
       let lead: any = null;
       if (leadId) {
         const { data } = await supabase
@@ -223,13 +237,13 @@ export async function POST(request: Request) {
         lead = data;
       }
 
-      if (!lead && tenantId && callerPhone) {
-        const digits10 = callerPhone.replace(/\D/g, "").slice(-10);
+      if (!lead && tenantId && leadPhoneOnCall) {
+        const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
         const { data: matchedLeads } = await supabase
           .from("leads")
           .select("*")
           .eq("tenant_id", tenantId)
-          .or(`phone.eq.${callerPhone},phone.ilike.%${digits10}`)
+          .or(`phone.eq.${leadPhoneOnCall},phone.ilike.%${digits10}`)
           .order("created_at", { ascending: false })
           .limit(1);
 
@@ -244,7 +258,9 @@ export async function POST(request: Request) {
           custom.caller_name ||
           custom.full_name ||
           custom.name ||
-          (callerPhone ? `Inbound Caller (${callerPhone})` : "Inbound Caller");
+          (leadPhoneOnCall
+            ? `Inbound Caller (${leadPhoneOnCall})`
+            : "Inbound Caller");
 
         const parsedBudget =
           Number(String(custom.budget || "").replace(/[^0-9]/g, "")) || 0;
@@ -263,11 +279,10 @@ export async function POST(request: Request) {
             ? "Property Tours"
             : "Contacted";
 
-        // Match exact proven schema used by LeadsClient handleAddLead
         const baseLeadPayload: Record<string, any> = {
           tenant_id: tenantId,
           full_name: String(extractedName).trim(),
-          phone: callerPhone || null,
+          phone: leadPhoneOnCall || null,
           email: custom.email || null,
           location: custom.location || null,
           estimated_value: parsedBudget,
@@ -276,6 +291,7 @@ export async function POST(request: Request) {
           source: "AI Inbound Call",
           qualification_score: initialScore,
           intent_score: initialScore,
+          last_contacted_at: new Date().toISOString(),
         };
 
         let { data: createdLead, error: createErr } = await supabase
@@ -285,14 +301,13 @@ export async function POST(request: Request) {
           .single();
 
         if (createErr && !createdLead) {
-          console.error("Inbound lead primary insert error:", createErr.message);
           const minimalRetry = await supabase
             .from("leads")
             .insert([
               {
                 tenant_id: tenantId,
                 full_name: String(extractedName).trim(),
-                phone: callerPhone || null,
+                phone: leadPhoneOnCall || null,
                 status: initialStage,
                 tag: "Inbound Call",
               },
@@ -333,7 +348,7 @@ export async function POST(request: Request) {
               tenant_id: tenantId,
               lead_id: leadId || null,
               retell_call_id: call.call_id || null,
-              phone_dialed: callerPhone || call.from_number || "Inbound Caller",
+              phone_dialed: leadPhoneOnCall || call.from_number || "Caller",
               status: finalCallStatus,
               outcome,
               duration_seconds: durationSec,
@@ -414,7 +429,7 @@ export async function POST(request: Request) {
           .eq("id", tenant.id);
       }
 
-      // Update Lead Profile, Run Autonomous Post-Call Fulfillment & Strict Escalation
+      // Update Lead Profile, Prepend Timestamped Call Note & Reset Last Touch
       if (lead && leadId) {
         const nowIso = new Date().toISOString();
         const fromPhone =
@@ -429,12 +444,23 @@ export async function POST(request: Request) {
           ? `${agentName}'s team at ${brokerageName}`
           : brokerageName;
         const rawLeadName = String(lead.full_name || lead.name || "").trim();
+        const isGenericLeadName = /^(sms lead|inbound caller)/i.test(rawLeadName);
+        const extractedCallerName = cleanName(
+          custom.caller_name || custom.full_name || custom.name
+        );
+        const updatedFullName =
+          isGenericLeadName && extractedCallerName
+            ? `${extractedCallerName} (${isGenericLeadName ? "Phone/SMS" : ""})`.replace(
+                /\(\)$/,
+                ""
+              )
+            : lead.full_name;
+
         const firstName =
-          !rawLeadName || /^(sms lead|inbound caller)/i.test(rawLeadName)
-            ? "there"
+          !rawLeadName || isGenericLeadName
+            ? extractedCallerName?.split(" ")[0] || "there"
             : rawLeadName.split(" ")[0];
 
-        // Run autonomous fulfillment against what the caller asked for on the call
         const callTextForFulfillment = `${summary}\n${transcript}`;
         const fulfillment =
           !inVoicemail && !alreadyProcessed
@@ -527,6 +553,7 @@ export async function POST(request: Request) {
         if (
           !alreadyProcessed &&
           !payload.simulated &&
+          tenant?.automation_enabled !== false &&
           fulfillment?.handledAutonomously &&
           fulfillment.reply &&
           ["VALUATION", "SOLD_COMPS", "ACTIVE_LISTINGS"].includes(
@@ -571,7 +598,20 @@ export async function POST(request: Request) {
           lead.estimated_value ||
           0;
 
+        // Prepend timestamped call note so prior notes are preserved and newest call appears at top
+        const stamp = new Date().toLocaleString("en-US", {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        });
+        const newCallNoteLine = `[${stamp} • ${callLabel} (${outcome})] ${summary}`;
+        const combinedNotes = [newCallNoteLine, lead.notes || ""]
+          .filter(Boolean)
+          .join("\n");
+
         const leadUpdatePayload: Record<string, any> = {
+          full_name: updatedFullName,
           status: nextStage,
           location: resolvedLocation,
           ...(parsedBudget ? { estimated_value: parsedBudget } : {}),
@@ -582,7 +622,7 @@ export async function POST(request: Request) {
           last_call_summary: summary,
           last_called_at: nowIso,
           last_contacted_at: nowIso,
-          notes: `[${callLabel} • ${outcome}] ${summary}`,
+          notes: combinedNotes,
           conversation_history: nextHistory,
         };
 
@@ -592,19 +632,30 @@ export async function POST(request: Request) {
           .eq("id", leadId);
 
         if (leadUpdateErr) {
-          await supabase
+          const { error: retryErr } = await supabase
             .from("leads")
             .update({
+              full_name: updatedFullName,
               status: nextStage,
               location: resolvedLocation,
               ...(parsedBudget ? { estimated_value: parsedBudget } : {}),
               qualification_score: nextScore,
               qualification_data: nextQual,
-              notes: `[${callLabel} • ${outcome}] ${summary}`,
+              notes: combinedNotes,
               conversation_history: nextHistory,
               last_contacted_at: nowIso,
             })
             .eq("id", leadId);
+
+          if (retryErr) {
+            await supabase
+              .from("leads")
+              .update({
+                notes: combinedNotes,
+                last_contacted_at: nowIso,
+              })
+              .eq("id", leadId);
+          }
         }
 
         // B) Voicemail Auto-SMS Fallback (Outbound calls only)
@@ -613,6 +664,7 @@ export async function POST(request: Request) {
           !isInbound &&
           inVoicemail &&
           !payload.simulated &&
+          tenant?.automation_enabled !== false &&
           !lead.sms_opted_out &&
           toLeadPhone &&
           fromPhone
@@ -666,7 +718,7 @@ export async function POST(request: Request) {
                 {
                   tenant_id: tenantId,
                   lead_id: leadId,
-                  title: `OperDeal Offer Package: ${lead.full_name || "Lead"} - ${summary.slice(0, 80)}`,
+                  title: `OperDeal Offer Package: ${updatedFullName || "Lead"} - ${summary.slice(0, 80)}`,
                   task_type: "OperDeal Handoff",
                   priority: "High",
                   due_date: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
@@ -783,4 +835,10 @@ export async function POST(request: Request) {
     const msg = err instanceof Error ? err.message : "Call webhook error";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
+}
+
+function cleanName(val: unknown): string {
+  const s = typeof val === "string" ? val.trim() : "";
+  if (!s || /^(unknown|caller|n\/a|none|prospect)$/i.test(s)) return "";
+  return s;
 }

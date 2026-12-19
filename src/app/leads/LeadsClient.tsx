@@ -17,7 +17,7 @@ import {
   Lock,
   Sparkles,
   Send,
-  CalendarCheck,
+  FileSignature,
   FileCheck2,
   Mic,
   MicOff,
@@ -35,6 +35,7 @@ import WhoToCallCard from "@/components/WhoToCallCard";
 import LeadSourceRoiCard from "@/components/LeadSourceRoiCard";
 import CsvImportModal from "@/components/CsvImportModal";
 import OperDealHandoffModal from "@/components/OperDealHandoffModal";
+import BuyerAgreementModal from "@/components/BuyerAgreementModal";
 import { formatE164 } from "@/lib/formatE164";
 
 const STAGES = [
@@ -86,6 +87,7 @@ export default function LeadsClient({
   const [showCaptureModal, setShowCaptureModal] = useState(false);
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [operDealLead, setOperDealLead] = useState<any | null>(null);
+  const [agreementLead, setAgreementLead] = useState<any | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [addError, setAddError] = useState("");
 
@@ -114,10 +116,7 @@ export default function LeadsClient({
   const [voiceError, setVoiceError] = useState("");
   const recognitionRef = useRef<any>(null);
 
-  // Tour Prep + Instant AI Call state
-  const [sendingTourPrepId, setSendingTourPrepId] = useState<string | null>(
-    null
-  );
+  // Instant AI Call state
   const [dialingLeadId, setDialingLeadId] = useState<string | null>(null);
 
   const [newLead, setNewLead] = useState({
@@ -131,7 +130,6 @@ export default function LeadsClient({
     assigned_agent_email: userEmail || "",
   });
 
-  // Load workspace tenant_id & teammates so new leads always attach to the right tenant
   useEffect(() => {
     async function loadWorkspaceContext() {
       const {
@@ -180,7 +178,6 @@ export default function LeadsClient({
       );
     }
 
-    // Keep open SMS modal synced if an inbound text or AI reply just arrived
     const openSmsId = smsLeadIdRef.current;
     if (openSmsId) {
       const { data: msgs } = await supabase
@@ -192,7 +189,6 @@ export default function LeadsClient({
     }
   }, [supabase]);
 
-  // Live Realtime subscription + 15-second background sync + tab-focus refresh
   useEffect(() => {
     const channel = supabase
       .channel("operreach-leads-live")
@@ -296,7 +292,13 @@ export default function LeadsClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not place AI call.");
 
+      // Stamp last_contacted_at immediately in DB + UI so "51h ago" resets right away
       const nowIso = new Date().toISOString();
+      await supabase
+        .from("leads")
+        .update({ last_contacted_at: nowIso })
+        .eq("id", lead.id);
+
       setLeads((prev) =>
         prev.map((l) =>
           l.id === lead.id
@@ -588,41 +590,11 @@ export default function LeadsClient({
     }
   };
 
-  const handleSendTourPrep = async (lead: any) => {
-    setSendingTourPrepId(lead.id);
-    try {
-      const res = await fetch("/api/leads/tour-prep", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ leadId: lead.id }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to send Showing Prep");
-      setLeads((prev: any[]) =>
-        prev.map((l) =>
-          l.id === lead.id
-            ? {
-                ...l,
-                status: "Property Tours",
-                tour_prep_sent_at: data.tour_prep_sent_at,
-              }
-            : l
-        )
-      );
-      alert(
-        `Showing Prep & Agreement sent via ${
-          data.sentChannels?.join(" & ") || "log"
-        }!`
-      );
-    } catch (err: any) {
-      alert(err.message || "Could not send Showing Prep.");
-    } finally {
-      setSendingTourPrepId(null);
-    }
-  };
-
   const handleToggleAgreement = async (lead: any) => {
-    const nextVal = !Boolean(lead.agreement_signed);
+    const isCurrentlySigned = Boolean(
+      lead.agreement_signed || lead.qualification_data?.buyer_agreement?.signedAt
+    );
+    const nextVal = !isCurrentlySigned;
     setLeads((prev: any[]) =>
       prev.map((l) =>
         l.id === lead.id ? { ...l, agreement_signed: nextVal } : l
@@ -808,7 +780,7 @@ export default function LeadsClient({
         <div>
           <h1 className="text-2xl font-semibold">Leads Directory</h1>
           <p className="text-sm text-gray-400">
-            Instant intent scoring, editable contact profiles, agent assignment, AI-drafted SMS, and Showing Agreements
+            Instant intent scoring, editable contact profiles, agent assignment, AI-drafted SMS, and E-Signed Buyer&apos;s Agreements
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -903,6 +875,14 @@ export default function LeadsClient({
                 const valueDisplay = lead.price_range
                   ? lead.price_range
                   : `$${Number(lead.estimated_value || 0).toLocaleString()}`;
+                const isSigned = Boolean(
+                  lead.agreement_signed ||
+                    lead.qualification_data?.buyer_agreement?.signedAt
+                );
+                const wasSent = Boolean(
+                  lead.tour_prep_sent_at ||
+                    lead.qualification_data?.buyer_agreement?.sentAt
+                );
 
                 return (
                   <tr
@@ -1062,34 +1042,29 @@ export default function LeadsClient({
                         </button>
 
                         <button
-                          onClick={() => handleSendTourPrep(lead)}
-                          disabled={sendingTourPrepId === lead.id}
-                          title="Text/email Showing Logistics + Buyer Touring Agreement link ahead of tour"
-                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-400 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                          onClick={() => setAgreementLead(lead)}
+                          title="Prepare & send Buyer's Agreement for timestamped e-signature"
+                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-400 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
                         >
-                          <CalendarCheck size={13} />
+                          <FileSignature size={13} />
                           <span>
-                            {sendingTourPrepId === lead.id
-                              ? "Sending..."
-                              : lead.tour_prep_sent_at
-                              ? "Resend Prep"
-                              : "Showing Prep"}
+                            {wasSent
+                              ? "Resend Buyer's Agr."
+                              : "Buyer's Agreement"}
                           </span>
                         </button>
 
                         <button
                           onClick={() => handleToggleAgreement(lead)}
-                          title="Mark Written Buyer Showing Agreement as signed before touring"
+                          title="Agreement signature status (updates automatically when buyer e-signs)"
                           className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
-                            lead.agreement_signed
+                            isSigned
                               ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-400"
                               : "bg-[#111315] border-gray-700 text-gray-400 hover:text-white"
                           }`}
                         >
                           <FileCheck2 size={13} />
-                          <span>
-                            {lead.agreement_signed ? "Signed" : "Showing Agr."}
-                          </span>
+                          <span>{isSigned ? "Signed ✓" : "Unsigned"}</span>
                         </button>
 
                         <button
@@ -1108,6 +1083,21 @@ export default function LeadsClient({
           </tbody>
         </table>
       </div>
+
+      {/* Embedded Buyer's Agreement E-Signature Modal */}
+      {agreementLead && (
+        <BuyerAgreementModal
+          lead={agreementLead}
+          onClose={() => setAgreementLead(null)}
+          onSent={(updatedLead) => {
+            setLeads((prev) =>
+              prev.map((l) =>
+                l.id === updatedLead.id ? { ...l, ...updatedLead } : l
+              )
+            );
+          }}
+        />
+      )}
 
       {/* Edit Lead & Assign/Unassign Modal */}
       {editingLead && (

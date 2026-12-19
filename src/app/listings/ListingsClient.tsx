@@ -1,9 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useMemo } from "react";
 import dynamic from "next/dynamic";
-import { Plus, Trash2, Share2, Image as ImageIcon, Sparkles, UploadCloud } from "lucide-react";
+import {
+  Plus,
+  Trash2,
+  Share2,
+  Image as ImageIcon,
+  Sparkles,
+  UploadCloud,
+  Power,
+  Megaphone,
+  MapPin,
+  X,
+} from "lucide-react";
 import AppShell from "../../components/AppShell";
+import SocialAutoposterModal from "../../components/SocialAutoposterModal";
 import { createClient } from "../../lib/supabase/client";
 
 const ListingsMap = dynamic(() => import("../../components/ListingsMap"), {
@@ -22,8 +34,14 @@ export default function ListingsClient({
   userEmail: string;
   initialListings: any[];
 }) {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const [listings, setListings] = useState(initialListings);
+  const [tenantId, setTenantId] = useState<string>(
+    initialListings?.[0]?.tenant_id || ""
+  );
+  const [automationEnabled, setAutomationEnabled] = useState<boolean>(true);
+  const [defaultRepostCount, setDefaultRepostCount] = useState<string>("3");
+
   const [selectedListingId, setSelectedListingId] = useState<string | null>(
     initialListings[0]?.id || null
   );
@@ -32,6 +50,10 @@ export default function ListingsClient({
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
+  const [toast, setToast] = useState("");
+  const [socialListing, setSocialListing] = useState<any | null>(null);
+  const [adKitModal, setAdKitModal] = useState<any | null>(null);
+  const [prospectingId, setProspectingId] = useState<string | null>(null);
 
   const [newListing, setNewListing] = useState({
     address: "",
@@ -42,11 +64,69 @@ export default function ListingsClient({
     status: "For Sale",
     tag: "New",
     description: "",
-    imageUrls: "", 
-    autoPostSocial: false, 
+    imageUrls: "",
+    autoPostSocial: true, // Default ON so new listings auto-market immediately
+    repostCount: "3",
+    campaignType: "organic_plus_ads",
   });
 
-  // Handle Local Photo Uploads to Supabase Storage
+  useEffect(() => {
+    async function loadWorkspace() {
+      const { data: userData } = await supabase.auth.getUser();
+      if (!userData.user) return;
+      const { data: profile } = await supabase
+        .from("users")
+        .select("tenant_id")
+        .eq("id", userData.user.id)
+        .maybeSingle();
+
+      const resolvedId = profile?.tenant_id || tenantId;
+      if (resolvedId) {
+        setTenantId(resolvedId);
+        const savedAuto = localStorage.getItem(
+          `operreach_automation_${resolvedId}`
+        );
+        if (savedAuto !== null) {
+          setAutomationEnabled(savedAuto !== "false");
+        }
+        const savedReposts = localStorage.getItem(
+          `operreach_reposts_${resolvedId}`
+        );
+        if (savedReposts) {
+          setDefaultRepostCount(savedReposts);
+          setNewListing((prev) => ({ ...prev, repostCount: savedReposts }));
+        }
+      }
+    }
+    loadWorkspace();
+  }, [supabase, tenantId]);
+
+  const handleToggleAutomation = async () => {
+    const next = !automationEnabled;
+    setAutomationEnabled(next);
+    if (tenantId) {
+      localStorage.setItem(`operreach_automation_${tenantId}`, String(next));
+      await supabase
+        .from("tenants")
+        .update({ automation_enabled: next })
+        .eq("id", tenantId);
+    }
+    setToast(
+      next
+        ? "Listing Auto-Marketing ON — New listings will auto-post & text matched buyers."
+        : "Listing Auto-Marketing OFF — Automated posts & buyer blasts paused."
+    );
+    setTimeout(() => setToast(""), 4000);
+  };
+
+  const handleRepostSettingChange = (val: string) => {
+    setDefaultRepostCount(val);
+    setNewListing((prev) => ({ ...prev, repostCount: val }));
+    if (tenantId) {
+      localStorage.setItem(`operreach_reposts_${tenantId}`, val);
+    }
+  };
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -57,18 +137,18 @@ export default function ListingsClient({
     try {
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        const fileExt = file.name.split('.').pop();
-        const fileName = `${Math.random().toString(36).substring(2, 15)}_${Date.now()}.${fileExt}`;
+        const fileExt = file.name.split(".").pop();
+        const fileName = `${Math.random()
+          .toString(36)
+          .substring(2, 15)}_${Date.now()}.${fileExt}`;
         const filePath = `uploads/${fileName}`;
 
-        // Upload to the public 'property-photos' bucket
         const { error } = await supabase.storage
           .from("property-photos")
           .upload(filePath, file);
 
         if (error) throw error;
 
-        // Get the public URL
         const { data: publicUrlData } = supabase.storage
           .from("property-photos")
           .getPublicUrl(filePath);
@@ -78,20 +158,54 @@ export default function ListingsClient({
         }
       }
 
-      // Append new URLs to the existing text box content
       setNewListing((prev) => ({
         ...prev,
-        imageUrls: prev.imageUrls 
-          ? `${prev.imageUrls}\n${uploadedUrls.join("\n")}` 
-          : uploadedUrls.join("\n")
+        imageUrls: prev.imageUrls
+          ? `${prev.imageUrls}\n${uploadedUrls.join("\n")}`
+          : uploadedUrls.join("\n"),
       }));
-    } catch (err) {
-      console.error("Upload error:", err);
-      alert("Failed to upload photos. Please ensure your 'property-photos' bucket exists and is public.");
+    } catch {
+      alert(
+        "Failed to upload photos. Ensure your 'property-photos' bucket exists and is public."
+      );
     } finally {
       setIsUploading(false);
-      // Clear the file input so they can upload the same files again if needed
-      e.target.value = ""; 
+      e.target.value = "";
+    }
+  };
+
+  const runListingProspecting = async (
+    listingObj: any,
+    mode: "organic_and_matched_buyers" | "buyer_blast_only" | "fb_ig_ad_kit",
+    reposts = 3
+  ) => {
+    setProspectingId(listingObj.id);
+    try {
+      const res = await fetch("/api/listings/prospect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: listingObj.tenant_id || tenantId,
+          listingId: listingObj.id,
+          repostCount: reposts,
+          campaignMode: mode,
+        }),
+      });
+      const data = await res.json();
+      if (mode === "fb_ig_ad_kit" && data.adKit) {
+        setAdKitModal({ listing: listingObj, adKit: data.adKit });
+      } else if (data.success) {
+        setToast(
+          `Prospecting launched for ${listingObj.address}: ${
+            data.socialPublished || 0
+          } social channel(s) (${reposts}x schedule) + ${
+            data.buyersNotified || 0
+          } matched buyer(s) texted!`
+        );
+        setTimeout(() => setToast(""), 5500);
+      }
+    } finally {
+      setProspectingId(null);
     }
   };
 
@@ -102,31 +216,31 @@ export default function ListingsClient({
     setSaveStatus("Saving property to database...");
 
     try {
-      // 1. Parse photo URLs
       const parsedPhotos = newListing.imageUrls
         .split("\n")
         .map((u) => u.trim())
         .filter(Boolean);
-      
+
       const primaryPhoto = parsedPhotos[0] || null;
 
-      // 2. Get user's tenant ID
-      const { data: userData } = await supabase.auth.getUser();
-      const { data: profile } = await supabase
-        .from("users")
-        .select("tenant_id")
-        .eq("id", userData.user?.id)
-        .single();
-        
-      const tenantId = profile?.tenant_id;
+      let activeTenantId = tenantId;
+      if (!activeTenantId) {
+        const { data: userData } = await supabase.auth.getUser();
+        const { data: profile } = await supabase
+          .from("users")
+          .select("tenant_id")
+          .eq("id", userData.user?.id)
+          .maybeSingle();
+        activeTenantId = profile?.tenant_id || "";
+        if (activeTenantId) setTenantId(activeTenantId);
+      }
 
-      // 3. Save Listing to Supabase
       const offset = (listings.length + 1) * 0.012;
       const { data: savedListing, error } = await supabase
         .from("listings")
         .insert([
           {
-            tenant_id: tenantId,
+            tenant_id: activeTenantId,
             address: newListing.address.trim(),
             price: Number(newListing.price) || 0,
             beds: Number(newListing.beds) || 0,
@@ -146,59 +260,23 @@ export default function ListingsClient({
 
       if (error) throw error;
 
-      // 4. Handle Auto-Post to Social Media if checked
-      if (newListing.autoPostSocial && savedListing) {
-        setSaveStatus("AI is writing social posts...");
-        const captureUrl = `${window.location.origin}/p/${savedListing.id}`;
-        
-        // Generate AI Captions
-        const genRes = await fetch("/api/social/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            address: savedListing.address,
-            price: savedListing.price,
-            beds: savedListing.beds,
-            baths: savedListing.baths,
-            sqft: savedListing.sqft,
-            tag: savedListing.tag,
-            description: savedListing.description,
-            captureUrl,
-          }),
-        });
-        
-        if (genRes.ok) {
-          const genData = await genRes.json();
-          const posts = genData.posts;
-          
-          setSaveStatus("Publishing to connected platforms...");
-          
-          // Publish to configured platforms
-          const platforms = ["facebook", "instagram", "linkedin", "tiktok"];
-          
-          for (const platform of platforms) {
-            if (posts[platform]) {
-              await fetch("/api/social/publish", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  tenantId,
-                  listingId: savedListing.id,
-                  platform,
-                  caption: posts[platform],
-                  captureUrl,
-                  mediaUrl: primaryPhoto,
-                }),
-              }).catch(console.error); // Fire and forget for speed
-            }
-          }
+      setListings((prev) => [savedListing, ...prev]);
+      setSelectedListingId(savedListing.id);
+      setIsModalOpen(false);
+
+      // Automatically trigger social posts + matched buyer alerts + optional FB/IG Ad Kit
+      if (automationEnabled && newListing.autoPostSocial && savedListing) {
+        const cycles = Number(newListing.repostCount) || 3;
+        await runListingProspecting(
+          savedListing,
+          "organic_and_matched_buyers",
+          cycles
+        );
+        if (newListing.campaignType === "organic_plus_ads") {
+          await runListingProspecting(savedListing, "fb_ig_ad_kit", cycles);
         }
       }
 
-      setListings((prev) => [savedListing, ...prev]);
-      setSelectedListingId(savedListing.id);
-      
-      // Reset Form
       setNewListing({
         address: "",
         price: "",
@@ -209,9 +287,10 @@ export default function ListingsClient({
         tag: "New",
         description: "",
         imageUrls: "",
-        autoPostSocial: false,
+        autoPostSocial: true,
+        repostCount: defaultRepostCount,
+        campaignType: "organic_plus_ads",
       });
-      setIsModalOpen(false);
     } catch (err) {
       console.error("Error saving listing:", err);
       alert("Failed to save listing. Please try again.");
@@ -247,6 +326,9 @@ export default function ListingsClient({
     item.address?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
+  const selectedListing =
+    filtered.find((item) => item.id === selectedListingId) || filtered[0];
+
   return (
     <AppShell
       userEmail={userEmail}
@@ -254,21 +336,126 @@ export default function ListingsClient({
       onSearchChange={setSearchQuery}
       searchPlaceholder="Search properties by address..."
     >
-      <div className="flex justify-between items-center mb-6">
+      <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
         <div>
-          <h1 className="text-2xl font-semibold">Property Listings</h1>
+          <h1 className="text-2xl font-semibold">
+            Property Listings &amp; Auto-Prospecting
+          </h1>
           <p className="text-sm text-gray-400">
-            Manage inventory and unlock automated social media marketing
+            Adding a listing automatically launches social rotation, matched-buyer SMS alerts, and FB/IG ad kits
           </p>
         </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="flex items-center gap-2 bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
-        >
-          <Plus size={16} />
-          <span>Add Listing</span>
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5 bg-[#24282B] border border-gray-800 rounded-lg px-2.5 py-1.5 text-xs text-gray-300">
+            <span>Repost Schedule:</span>
+            <select
+              value={defaultRepostCount}
+              onChange={(e) => handleRepostSettingChange(e.target.value)}
+              className="bg-[#111315] border border-gray-700 rounded px-1.5 py-0.5 text-white outline-none"
+            >
+              <option value="1">1x</option>
+              <option value="3">3x</option>
+              <option value="5">5x</option>
+              <option value="7">7x</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleAutomation}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+              automationEnabled
+                ? "bg-emerald-600/15 border-emerald-500/30 text-emerald-400"
+                : "bg-amber-500/15 border-amber-500/30 text-amber-400"
+            }`}
+          >
+            <Power size={14} />
+            <span>
+              {automationEnabled ? "Auto-Marketing: ON" : "Auto-Marketing: OFF"}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setIsModalOpen(true)}
+            className="flex items-center gap-2 bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
+          >
+            <Plus size={16} />
+            <span>Add Listing</span>
+          </button>
+        </div>
       </div>
+
+      {toast && (
+        <div className="mb-5 bg-green-500/15 border border-green-500/30 text-green-300 text-xs px-4 py-3 rounded-xl flex items-center justify-between">
+          <span>{toast}</span>
+          <button
+            type="button"
+            onClick={() => setToast("")}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* Map Lead-Generation Control Bar */}
+      {selectedListing && (
+        <div className="mb-3 bg-[#24282B] border border-gray-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-white">
+          <div className="flex items-center gap-2">
+            <MapPin size={15} className="text-green-400 shrink-0" />
+            <span>
+              <strong>Map Territory Prospecting:</strong>{" "}
+              {selectedListing.address} ($
+              {Number(selectedListing.price || 0).toLocaleString()})
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={prospectingId === selectedListing.id}
+              onClick={() =>
+                runListingProspecting(
+                  selectedListing,
+                  "organic_and_matched_buyers",
+                  Number(defaultRepostCount) || 3
+                )
+              }
+              className="px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-300 font-medium cursor-pointer"
+            >
+              {prospectingId === selectedListing.id
+                ? "Running..."
+                : `Auto-Post (${defaultRepostCount}x) & Text Matched Buyers`}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                runListingProspecting(selectedListing, "fb_ig_ad_kit")
+              }
+              className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 font-medium inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Megaphone size={12} />
+              <span>FB &amp; IG Paid Ad Kit</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const url = `${window.location.origin}/valuation/${tenantId}?area=${encodeURIComponent(
+                  selectedListing.address
+                )}`;
+                navigator.clipboard.writeText(url);
+                setToast(
+                  "Copied Neighborhood Seller Valuation Link for Map Drop / Ads!"
+                );
+                setTimeout(() => setToast(""), 3500);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-200 cursor-pointer"
+            >
+              Copy Neighbor Seller Funnel
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Interactive Map Banner */}
       <div className="h-96 w-full bg-[#24282B] border border-gray-800 rounded-xl overflow-hidden mb-6 relative">
@@ -315,7 +502,7 @@ export default function ListingsClient({
                 </div>
               )}
             </div>
-            
+
             <div className="p-4 space-y-3">
               <div className="flex justify-between items-start gap-2">
                 <h3 className="font-semibold text-gray-100 leading-tight">
@@ -325,7 +512,7 @@ export default function ListingsClient({
                   ${Number(item.price).toLocaleString()}
                 </span>
               </div>
-              
+
               <div className="text-xs text-gray-400 flex items-center gap-3">
                 <span>{item.beds} Beds</span>
                 <span>•</span>
@@ -338,7 +525,32 @@ export default function ListingsClient({
                 )}
               </div>
 
-              <div className="flex items-center justify-between pt-2">
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSocialListing(item);
+                  }}
+                  className="text-[11px] px-2.5 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Sparkles size={11} />
+                  <span>Self-Run Social Studio</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    runListingProspecting(item, "fb_ig_ad_kit");
+                  }}
+                  className="text-[11px] px-2.5 py-1 rounded bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Megaphone size={11} />
+                  <span>FB &amp; IG Ads</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between pt-2 border-t border-gray-800">
                 <select
                   value={item.status}
                   onChange={(e) => {
@@ -353,9 +565,15 @@ export default function ListingsClient({
                       : "bg-green-500/10 text-green-400 border-green-500/30"
                   }`}
                 >
-                  <option value="For Sale" className="bg-[#1A1D1F]">For Sale</option>
-                  <option value="Under Contract" className="bg-[#1A1D1F]">Under Contract</option>
-                  <option value="Sold" className="bg-[#1A1D1F]">Sold</option>
+                  <option value="For Sale" className="bg-[#1A1D1F]">
+                    For Sale
+                  </option>
+                  <option value="Under Contract" className="bg-[#1A1D1F]">
+                    Under Contract
+                  </option>
+                  <option value="Sold" className="bg-[#1A1D1F]">
+                    Sold
+                  </option>
                 </select>
 
                 <div className="flex items-center gap-2">
@@ -364,10 +582,13 @@ export default function ListingsClient({
                     title="Copy Capture Page Link"
                     onClick={(e) => {
                       e.stopPropagation();
-                      navigator.clipboard.writeText(`${window.location.origin}/p/${item.id}`);
-                      alert("Property Capture Link Copied!");
+                      navigator.clipboard.writeText(
+                        `${window.location.origin}/p/${item.id}`
+                      );
+                      setToast("Property Capture Link Copied!");
+                      setTimeout(() => setToast(""), 3000);
                     }}
-                    className="text-gray-400 hover:text-green-400 p-1.5 transition-colors"
+                    className="text-gray-400 hover:text-green-400 p-1.5 transition-colors cursor-pointer"
                   >
                     <Share2 size={15} />
                   </button>
@@ -378,7 +599,7 @@ export default function ListingsClient({
                       e.stopPropagation();
                       if (confirm("Delete this listing?")) handleDelete(item.id);
                     }}
-                    className="text-gray-500 hover:text-red-400 p-1.5 transition-colors"
+                    className="text-gray-500 hover:text-red-400 p-1.5 transition-colors cursor-pointer"
                   >
                     <Trash2 size={15} />
                   </button>
@@ -394,21 +615,108 @@ export default function ListingsClient({
         )}
       </div>
 
+      <SocialAutoposterModal
+        isOpen={Boolean(socialListing)}
+        onClose={() => setSocialListing(null)}
+        tenantId={tenantId}
+        listing={socialListing}
+      />
+
+      {/* Facebook & Instagram Paid Ad Kit Modal */}
+      {adKitModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setAdKitModal(null);
+          }}
+        >
+          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl w-full max-w-lg p-6 text-white space-y-4">
+            <div className="flex justify-between items-center border-b border-gray-800 pb-3">
+              <div>
+                <h3 className="text-base font-semibold">
+                  Facebook &amp; Instagram Ad Launcher —{" "}
+                  {adKitModal.listing.address}
+                </h3>
+                <p className="text-xs text-gray-400">
+                  Run as a self-managed organic campaign or launch directly in Meta Ads Manager
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdKitModal(null)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 space-y-1">
+                <div className="text-gray-400 font-semibold">
+                  Buyer Capture Ad Copy:
+                </div>
+                <p className="text-gray-200 leading-relaxed">
+                  {adKitModal.adKit.primaryText}
+                </p>
+                <div className="text-green-400 pt-1 truncate">
+                  Lead Capture URL: {adKitModal.adKit.destinationUrl}
+                </div>
+              </div>
+
+              <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 space-y-1">
+                <div className="text-gray-400 font-semibold">
+                  Neighborhood Seller Valuation Ad Copy:
+                </div>
+                <p className="text-gray-200 leading-relaxed">
+                  {adKitModal.adKit.sellerNeighborHook}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-between items-center pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(
+                    `${adKitModal.adKit.headline}\n\n${adKitModal.adKit.primaryText}\n\n${adKitModal.adKit.destinationUrl}`
+                  );
+                  setToast("Copied Ad Copy & Capture Link!");
+                  setTimeout(() => setToast(""), 3000);
+                }}
+                className="px-3.5 py-2 rounded-lg bg-gray-800 hover:bg-gray-700 text-xs font-medium cursor-pointer"
+              >
+                Copy Copy &amp; URL
+              </button>
+              <a
+                href="https://adsmanager.facebook.com/"
+                target="_blank"
+                rel="noreferrer"
+                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold"
+              >
+                Open Facebook / IG Ads Manager &rarr;
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Add New Listing Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-lg shadow-2xl overflow-y-auto max-h-[90vh]">
+          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-lg shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <h2 className="text-xl font-semibold mb-1">Add New Listing</h2>
             <p className="text-xs text-gray-400 mb-5">
-              Enter property details to unlock its capture page and photo gallery.
+              Automatically builds your photo-unlock capture page, social rotation, and buyer alerts.
             </p>
             <form onSubmit={handleAddListing} className="space-y-4">
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Street Address *</label>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Street Address *
+                </label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g., 123 Main St, Jacksonville, FL"
+                  placeholder="e.g., 123 Main St, Jacksonville, FL 32207"
                   value={newListing.address}
                   onChange={(e) =>
                     setNewListing({ ...newListing, address: e.target.value })
@@ -419,7 +727,9 @@ export default function ListingsClient({
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Price ($)</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Price ($)
+                  </label>
                   <input
                     type="number"
                     placeholder="450000"
@@ -431,7 +741,9 @@ export default function ListingsClient({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Beds</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Beds
+                  </label>
                   <input
                     type="number"
                     value={newListing.beds}
@@ -442,7 +754,9 @@ export default function ListingsClient({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Baths</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Baths
+                  </label>
                   <input
                     type="number"
                     step="0.5"
@@ -454,7 +768,9 @@ export default function ListingsClient({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">SqFt</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    SqFt
+                  </label>
                   <input
                     type="number"
                     placeholder="2200"
@@ -469,7 +785,9 @@ export default function ListingsClient({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Status</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Status
+                  </label>
                   <select
                     value={newListing.status}
                     onChange={(e) =>
@@ -483,7 +801,9 @@ export default function ListingsClient({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs text-gray-400 mb-1">Label Tag</label>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Label Tag
+                  </label>
                   <input
                     type="text"
                     placeholder="e.g. New, Featured, Price Cut"
@@ -497,34 +817,44 @@ export default function ListingsClient({
               </div>
 
               <div>
-                <label className="block text-xs text-gray-400 mb-1">Broker Notes & Description</label>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Broker Notes &amp; Description
+                </label>
                 <textarea
                   rows={2}
                   placeholder="Key features, neighborhood perks, updates..."
                   value={newListing.description}
                   onChange={(e) =>
-                    setNewListing({ ...newListing, description: e.target.value })
+                    setNewListing({
+                      ...newListing,
+                      description: e.target.value,
+                    })
                   }
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
               </div>
 
-              {/* Photo Upload and URL Text Area */}
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="block text-xs text-gray-400">
                     Photo URLs (One per line)
                   </label>
-                  <label className={`text-[10px] flex items-center gap-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 px-2.5 py-1.5 rounded cursor-pointer transition-colors ${isUploading ? "opacity-50 pointer-events-none" : ""}`}>
+                  <label
+                    className={`text-[10px] flex items-center gap-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 px-2.5 py-1.5 rounded cursor-pointer transition-colors ${
+                      isUploading ? "opacity-50 pointer-events-none" : ""
+                    }`}
+                  >
                     <UploadCloud size={12} />
-                    <span className="font-medium">{isUploading ? "Uploading..." : "Upload Images"}</span>
-                    <input 
-                      type="file" 
-                      multiple 
-                      accept="image/*" 
-                      className="hidden" 
-                      onChange={handleFileUpload} 
-                      disabled={isUploading} 
+                    <span className="font-medium">
+                      {isUploading ? "Uploading..." : "Upload Images"}
+                    </span>
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/*"
+                      className="hidden"
+                      onChange={handleFileUpload}
+                      disabled={isUploading}
                     />
                   </label>
                 </div>
@@ -537,32 +867,79 @@ export default function ListingsClient({
                   }
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-[11px] text-white outline-none focus:border-green-500 leading-relaxed font-mono"
                 />
-                <p className="text-[10px] text-gray-500 mt-1">
-                  The first photo will be public. All other photos remain locked until the buyer completes the lead capture form on your property link.
-                </p>
               </div>
 
-              {/* 1-Click Social Media Auto-Post Toggle */}
-              <div className="pt-2">
-                <label className="flex items-start gap-3 p-3 bg-[#111315] border border-purple-500/30 rounded-lg cursor-pointer hover:border-purple-500/50 transition-colors">
+              {/* Automatic Social Rotation + Self-Run vs FB/IG Ads */}
+              <div className="p-3.5 bg-[#111315] border border-purple-500/30 rounded-lg space-y-3">
+                <label className="flex items-start gap-3 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={newListing.autoPostSocial}
                     onChange={(e) =>
-                      setNewListing({ ...newListing, autoPostSocial: e.target.checked })
+                      setNewListing({
+                        ...newListing,
+                        autoPostSocial: e.target.checked,
+                      })
                     }
-                    className="mt-1 flex-shrink-0 accent-purple-500 w-4 h-4"
+                    className="mt-1 shrink-0 accent-purple-500 w-4 h-4"
                   />
                   <div>
                     <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-200">
                       <Sparkles size={14} className="text-purple-400" />
-                      Auto-Post to Connected Social Accounts
+                      Auto-Start Social Posts &amp; Matched Buyer Alerts
                     </div>
                     <p className="text-[10px] text-gray-400 mt-0.5 leading-relaxed">
-                      AI will automatically write optimized captions (Facebook, X, LinkedIn, TikTok, IG) embedding your lead-capture link, and publish them instantly to any APIs configured in Workspace Settings.
+                      Automatically writes &amp; publishes social posts on your rotation schedule and texts matching buyers in your pipeline.
                     </p>
                   </div>
                 </label>
+
+                {newListing.autoPostSocial && (
+                  <div className="grid grid-cols-2 gap-2.5 pt-1 text-xs">
+                    <div>
+                      <label className="block text-[11px] text-gray-400 mb-1">
+                        Campaign Mode
+                      </label>
+                      <select
+                        value={newListing.campaignType}
+                        onChange={(e) =>
+                          setNewListing({
+                            ...newListing,
+                            campaignType: e.target.value,
+                          })
+                        }
+                        className="w-full bg-[#1A1D1F] border border-gray-700 rounded px-2 py-1.5 text-white"
+                      >
+                        <option value="organic_only">
+                          Self-Run Organic Social Only
+                        </option>
+                        <option value="organic_plus_ads">
+                          Organic + Prepare FB &amp; IG Ad Kit
+                        </option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-gray-400 mb-1">
+                        Repost Rotation Count
+                      </label>
+                      <select
+                        value={newListing.repostCount}
+                        onChange={(e) =>
+                          setNewListing({
+                            ...newListing,
+                            repostCount: e.target.value,
+                          })
+                        }
+                        className="w-full bg-[#1A1D1F] border border-gray-700 rounded px-2 py-1.5 text-white"
+                      >
+                        <option value="1">1x Post</option>
+                        <option value="3">3x Repost Cycle</option>
+                        <option value="5">5x Repost Cycle</option>
+                        <option value="7">7x Repost Cycle</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end gap-3 pt-3 border-t border-gray-800 mt-4">
@@ -579,7 +956,9 @@ export default function ListingsClient({
                   disabled={isSaving || isUploading}
                   className="bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-5 py-2 rounded-lg cursor-pointer flex items-center gap-2 transition-colors disabled:opacity-70"
                 >
-                  {isSaving ? saveStatus || "Saving..." : "Save & Generate Links"}
+                  {isSaving
+                    ? saveStatus || "Launching..."
+                    : "Save & Auto-Start Marketing"}
                 </button>
               </div>
             </form>

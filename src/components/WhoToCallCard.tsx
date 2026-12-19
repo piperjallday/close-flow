@@ -24,7 +24,8 @@ function getPriorityScore(lead: any): number {
   const intent = Number(
     lead.qualification_score ?? lead.intent_score ?? lead.score ?? 50
   );
-  const lastTouch = lead.last_contacted_at || lead.created_at;
+  const lastTouch =
+    lead.last_contacted_at || lead.last_called_at || lead.created_at;
   const hoursSinceTouch = lastTouch
     ? (Date.now() - new Date(lastTouch).getTime()) / (1000 * 60 * 60)
     : 48;
@@ -41,7 +42,7 @@ function getSuggestedAction(lead: any): string {
     lead.qualification_score ?? lead.intent_score ?? lead.score ?? 50
   );
   if (lead.status === "Property Tours" && !lead.agreement_signed) {
-    return "Confirm tour time & get Showing Agreement signed";
+    return "Confirm tour time & send Buyer's Agreement for signature";
   }
   if (score >= 80) {
     return "HOT intent — call now to lock in a consultation or showing";
@@ -50,6 +51,18 @@ function getSuggestedAction(lead: any): string {
     return "Speed-to-lead check-in on timeline & financing";
   }
   return "Quick follow-up text or call to keep momentum warm";
+}
+
+function formatTouchAge(lastTouch?: string | null): string | null {
+  if (!lastTouch) return null;
+  const diffMin = Math.max(
+    0,
+    Math.round((Date.now() - new Date(lastTouch).getTime()) / (1000 * 60))
+  );
+  if (diffMin < 1) return "Touched just now";
+  if (diffMin < 60) return `Last touch ${diffMin}m ago`;
+  const hours = Math.round(diffMin / 60);
+  return `Last touch ${hours}h ago`;
 }
 
 export default function WhoToCallCard({
@@ -93,15 +106,9 @@ export default function WhoToCallCard({
             lead.qualification_score ?? lead.intent_score ?? lead.score ?? 50
           );
           const name = lead.full_name || lead.name || "Unnamed Lead";
-          const lastTouch = lead.last_contacted_at || lead.created_at;
-          const hoursAgo = lastTouch
-            ? Math.max(
-                0,
-                Math.round(
-                  (Date.now() - new Date(lastTouch).getTime()) / (1000 * 60 * 60)
-                )
-              )
-            : null;
+          const lastTouch =
+            lead.last_contacted_at || lead.last_called_at || lead.created_at;
+          const touchLabel = formatTouchAge(lastTouch);
           const isDialing = dialingLeadId === lead.id;
           const isLiveOrRinging =
             lead.last_call_status === "Ringing..." ||
@@ -133,58 +140,40 @@ export default function WhoToCallCard({
                   {getSuggestedAction(lead)}
                 </p>
 
-                {hoursAgo !== null && (
+                {touchLabel && (
                   <div className="flex items-center gap-1 text-[10px] text-gray-500">
                     <Clock size={10} />
-                    <span>
-                      {hoursAgo === 0
-                        ? "Touched < 1h ago"
-                        : `Last touch ${hoursAgo}h ago`}
-                    </span>
+                    <span>{touchLabel}</span>
                   </div>
                 )}
               </div>
 
               <div className="flex items-center gap-1.5 pt-2 border-t border-gray-800">
                 {lead.phone ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={isDialing || isLiveOrRinging}
-                      onClick={() =>
-                        onCallLead
-                          ? onCallLead(lead)
-                          : (window.location.href = `tel:${lead.phone}`)
-                      }
-                      title={`Dispatch AI Voice ISA to call ${lead.phone}`}
-                      className="flex-1 py-1.5 px-2 rounded-lg bg-green-600 hover:bg-green-500 disabled:opacity-70 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition cursor-pointer"
-                    >
-                      {isDialing ? (
-                        <>
-                          <Loader2 size={11} className="animate-spin" />
-                          <span>Dialing...</span>
-                        </>
-                      ) : isLiveOrRinging ? (
-                        <>
-                          <PhoneCall size={11} className="animate-pulse" />
-                          <span>{lead.last_call_status}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Phone size={11} />
-                          <span>Call</span>
-                        </>
-                      )}
-                    </button>
-
-                    <a
-                      href={`tel:${lead.phone}`}
-                      title={`Call ${lead.phone} directly from your device`}
-                      className="py-1.5 px-2 rounded-lg bg-[#24282B] hover:bg-gray-700 text-gray-300 hover:text-white text-[11px] inline-flex items-center justify-center transition"
-                    >
-                      <PhoneCall size={11} />
-                    </a>
-                  </>
+                  <button
+                    type="button"
+                    disabled={isDialing || isLiveOrRinging}
+                    onClick={() => onCallLead?.(lead)}
+                    title={`Dispatch AI Voice ISA to call ${lead.phone}`}
+                    className="flex-1 py-1.5 px-2.5 rounded-lg bg-green-600 hover:bg-green-500 disabled:opacity-70 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  >
+                    {isDialing ? (
+                      <>
+                        <Loader2 size={11} className="animate-spin" />
+                        <span>Dialing...</span>
+                      </>
+                    ) : isLiveOrRinging ? (
+                      <>
+                        <PhoneCall size={11} className="animate-pulse" />
+                        <span>{lead.last_call_status}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Phone size={11} />
+                        <span>AI Call</span>
+                      </>
+                    )}
+                  </button>
                 ) : (
                   <button
                     type="button"

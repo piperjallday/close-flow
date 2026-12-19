@@ -1,87 +1,202 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { createClient } from "@supabase/supabase-js";
+import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+import { formatE164 } from "@/lib/formatE164";
 
-export async function POST(request: Request) {
+const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://operreach.com";
+
+function getAdminSupabase() {
+  return createClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+  );
+}
+
+export async function GET(request: Request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const { searchParams } = new URL(request.url);
+    const leadId = searchParams.get("leadId") || "";
+    const token = searchParams.get("token") || "";
 
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const { leadId } = await request.json();
     if (!leadId) {
-      return NextResponse.json({ error: "leadId is required." }, { status: 400 });
+      return NextResponse.json({ error: "Missing leadId" }, { status: 400 });
     }
 
-    const { data: lead, error: leadErr } = await supabase
+    const supabase = getAdminSupabase();
+    const { data: lead } = await supabase
       .from("leads")
       .select("*")
       .eq("id", leadId)
-      .single();
+      .maybeSingle();
 
-    if (leadErr || !lead) {
+    if (!lead) {
+      return NextResponse.json({ error: "Agreement not found" }, { status: 404 });
+    }
+
+    const agr = lead.qualification_data?.buyer_agreement || {};
+    if (agr.token && token && agr.token !== token) {
+      return NextResponse.json({ error: "Invalid agreement link" }, { status: 403 });
+    }
+
+    const { data: tenant } = lead.tenant_id
+      ? await supabase
+          .from("tenants")
+          .select("name, brokerage, agent_name")
+          .eq("id", lead.tenant_id)
+          .maybeSingle()
+      : { data: null };
+
+    return NextResponse.json({
+      agreement: {
+        buyerName: agr.buyerName || lead.full_name || "Buyer",
+        buyerEmail: agr.buyerEmail || lead.email || "",
+        agreementType:
+          agr.agreementType || "Florida Pre-Tour Showing & Buyer Agreement",
+        propertyScope:
+          agr.propertyScope || lead.location || "Residential Properties",
+        startDate: agr.startDate || new Date().toISOString().slice(0, 10),
+        endDate: agr.endDate || "",
+        compensationTerms:
+          agr.compensationTerms || "As agreed in writing prior to offer.",
+        customPdfUrl: agr.customPdfUrl || null,
+        brokerageName:
+          tenant?.brokerage || tenant?.name || "Licensed Real Estate Brokerage",
+        agentName: tenant?.agent_name || "Licensed Real Estate Agent",
+        signedAt: agr.signedAt || null,
+        signedName: agr.signedName || null,
+        agreementSigned: Boolean(lead.agreement_signed || agr.signedAt),
+      },
+    });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err.message || "Could not load agreement" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const body = await request.json();
+    const {
+      leadId,
+      buyerName,
+      buyerEmail,
+      propertyScope,
+      agreementType,
+      startDate,
+      endDate,
+      compensationTerms,
+      customPdfUrl,
+    } = body;
+
+    if (!leadId || !buyerEmail) {
+      return NextResponse.json(
+        { error: "Lead ID and verified buyer email are required." },
+        { status: 400 }
+      );
+    }
+
+    const supabase = getAdminSupabase();
+    const { data: lead } = await supabase
+      .from("leads")
+      .select("*")
+      .eq("id", leadId)
+      .maybeSingle();
+
+    if (!lead) {
       return NextResponse.json({ error: "Lead not found." }, { status: 404 });
     }
 
-    // Fetch tenant settings (fallback to primary tenant if lead.tenant_id is null)
-    let tenantQuery = supabase
-      .from("tenants")
-      .select("id, name, twilio_phone_number, booking_url, touring_agreement_url");
-
     const { data: tenant } = lead.tenant_id
-      ? await tenantQuery.eq("id", lead.tenant_id).maybeSingle()
-      : await tenantQuery.order("created_at", { ascending: true }).limit(1).maybeSingle();
+      ? await supabase
+          .from("tenants")
+          .select("*")
+          .eq("id", lead.tenant_id)
+          .maybeSingle()
+      : { data: null };
 
-    const workspaceName = tenant?.name || "OperReach Real Estate";
-    const firstName = (lead.full_name || lead.name || "there").trim().split(" ")[0];
-    const bookingUrl = tenant?.booking_url || "";
-    const agreementUrl = tenant?.touring_agreement_url || "";
+    const brokerageName =
+      tenant?.brokerage || tenant?.name || "Our Real Estate Team";
+    const agentName = tenant?.agent_name || brokerageName;
+    const token = crypto.randomUUID().replace(/-/g, "");
+    const nowIso = new Date().toISOString();
+    const signingUrl = `${SITE_URL}/agreements/${leadId}?token=${token}`;
 
-    const lines = [
-      `Hi ${firstName}! Excited to get your property tour lined up with ${workspaceName}.`,
-      bookingUrl ? `1. Pick your tour time here: ${bookingUrl}` : "",
-      agreementUrl ? `2. Quick required Touring Agreement (takes 30 sec): ${agreementUrl}` : "",
-      `3. Pre-Tour Tip: Have your pre-approval letter (or proof of funds) handy so we can move fast if you love a home.`,
-      `Reply here if you have any questions!`,
-    ].filter(Boolean);
+    const agreementRecord = {
+      ...(lead.qualification_data?.buyer_agreement || {}),
+      token,
+      buyerName: buyerName || lead.full_name || "Buyer",
+      buyerEmail,
+      propertyScope,
+      agreementType,
+      startDate,
+      endDate,
+      compensationTerms,
+      customPdfUrl: customPdfUrl || null,
+      sentAt: nowIso,
+    };
 
-    const messageBody = lines.join("\n\n");
-    const sentChannels: string[] = [];
+    const nextQual = {
+      ...(lead.qualification_data || {}),
+      buyer_agreement: agreementRecord,
+    };
 
-    // 1. Send SMS via Twilio
-    const fromNumber = tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
-    if (
-      lead.phone &&
-      fromNumber &&
-      process.env.TWILIO_ACCOUNT_SID &&
-      process.env.TWILIO_AUTH_TOKEN
-    ) {
-      const sid = process.env.TWILIO_ACCOUNT_SID;
-      const token = process.env.TWILIO_AUTH_TOKEN;
-      const smsRes = await fetch(
-        `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body: new URLSearchParams({
-            To: lead.phone.trim(),
-            From: fromNumber,
-            Body: messageBody,
-          }),
-        }
-      );
-      if (smsRes.ok) sentChannels.push("SMS");
+    const stamp = new Date().toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    const nextNotes = [
+      `[${stamp} • Buyer's Agreement Sent] Sent ${agreementType} (${startDate} to ${endDate}) to ${buyerEmail} for e-signature.`,
+      lead.notes || "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const nextStatus =
+      lead.status === "Active Offers" || lead.status === "Closed Deals"
+        ? lead.status
+        : "Property Tours";
+
+    let { data: updatedLead, error: upErr } = await supabase
+      .from("leads")
+      .update({
+        full_name: buyerName || lead.full_name,
+        email: buyerEmail,
+        status: nextStatus,
+        tour_prep_sent_at: nowIso,
+        last_contacted_at: nowIso,
+        qualification_data: nextQual,
+        notes: nextNotes,
+      })
+      .eq("id", leadId)
+      .select()
+      .single();
+
+    if (upErr && !updatedLead) {
+      const retry = await supabase
+        .from("leads")
+        .update({
+          full_name: buyerName || lead.full_name,
+          email: buyerEmail,
+          status: nextStatus,
+          last_contacted_at: nowIso,
+          qualification_data: nextQual,
+          notes: nextNotes,
+        })
+        .eq("id", leadId)
+        .select()
+        .single();
+      updatedLead = retry.data;
     }
 
-    // 2. Send Email via Resend
-    if (lead.email && process.env.RESEND_API_KEY) {
+    // 1. Send Buyer's Agreement Email for E-Signature
+    let emailed = false;
+    if (process.env.RESEND_API_KEY) {
       const emailRes = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
@@ -89,82 +204,175 @@ export async function POST(request: Request) {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          from: process.env.RESEND_FROM_EMAIL || `${workspaceName} <onboarding@resend.dev>`,
-          to: [lead.email.trim()],
-          subject: `Your Property Tour Prep & Next Steps — ${workspaceName}`,
-          html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.6;">
-            <p>Hi ${firstName},</p>
-            <p>Excited to get your property tour lined up with <strong>${workspaceName}</strong>!</p>
-            ${bookingUrl ? `<p><a href="${bookingUrl}" style="display:inline-block;padding:10px 18px;background:#e11d48;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;">Pick Your Tour Time</a></p>` : ""}
-            ${agreementUrl ? `<p><strong>Required Before Touring:</strong> <a href="${agreementUrl}">Sign the quick Touring Agreement here</a> (takes ~30 seconds).</p>` : ""}
-            <p><strong>Pre-Tour Checklist:</strong> Have your pre-approval letter (or proof of funds) handy and jot down your top 3 must-haves.</p>
-            <p style="font-size:12px;color:#6b7280;margin-top:20px;">— ${workspaceName}</p>
+          from:
+            process.env.RESEND_FROM_EMAIL ||
+            `${brokerageName} <concierge@operreach.com>`,
+          to: [buyerEmail],
+          subject: `Action Required: Buyer's Touring Agreement — ${brokerageName}`,
+          html: `<div style="font-family:Arial,sans-serif;max-width:580px;margin:0 auto;padding:24px;color:#111827;line-height:1.6;border:1px solid #e5e7eb;border-radius:12px;">
+            <h2 style="margin:0 0 12px;color:#111827;">${agreementType}</h2>
+            <p>Hi ${agreementRecord.buyerName.split(" ")[0]},</p>
+            <p>Prior to touring properties together, industry rules require a brief written showing/representation agreement confirming our timeframe and terms.</p>
+            <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:14px;margin:16px 0;font-size:13px;">
+              <div><strong>Brokerage / Agent:</strong> ${brokerageName} (${agentName})</div>
+              <div><strong>Target Area / Property:</strong> ${propertyScope}</div>
+              <div><strong>Effective Dates:</strong> ${startDate} through ${endDate}</div>
+              <div><strong>Compensation Disclosure:</strong> ${compensationTerms}</div>
+            </div>
+            <p style="margin:22px 0;">
+              <a href="${signingUrl}" style="background:#4f46e5;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold;display:inline-block;">
+                Review &amp; E-Sign Buyer&apos;s Agreement &rarr;
+              </a>
+            </p>
+            ${
+              customPdfUrl
+                ? `<p style="font-size:13px;"><a href="${customPdfUrl}" style="color:#4f46e5;">View Attached Brokerage PDF Document</a></p>`
+                : ""
+            }
+            <p style="font-size:12px;color:#6b7280;margin-top:24px;">Timestamped electronic signature powered for ${brokerageName}.</p>
           </div>`,
         }),
-      });
-      if (emailRes.ok) sentChannels.push("Email");
+      }).catch(() => null);
+      emailed = Boolean(emailRes?.ok);
     }
 
-    // 3. Log in lead_messages & update lead status + tour_prep_sent_at
-    const now = new Date().toISOString();
-    await Promise.all([
-      supabase.from("lead_messages").insert([
-        {
-          lead_id: leadId,
-          direction: "OUTBOUND",
-          body: `[Tour Prep Sent] ${messageBody}`,
-        },
-      ]),
-      supabase
-        .from("leads")
-        .update({
-          status: "Property Tours",
-          tour_prep_sent_at: now,
-          last_contacted_at: now,
-        })
-        .eq("id", leadId),
-    ]);
+    // 2. Optional SMS heads-up if lead has phone & consent
+    const fromPhone =
+      formatE164(tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER) || "";
+    const toPhone = formatE164(lead.phone) || "";
+    if (toPhone && fromPhone && !lead.sms_opted_out) {
+      const smsBody = `Hi ${
+        agreementRecord.buyerName.split(" ")[0]
+      }! ${agentName} just emailed your quick Buyer Touring Agreement to ${buyerEmail} so we're cleared to tour. You can also review & e-sign straight from your phone here: ${signingUrl}`;
+      const sentSms = await sendTwilioSms({
+        to: toPhone,
+        from: fromPhone,
+        body: smsBody,
+      });
+      if (sentSms) {
+        await supabase.from("lead_messages").insert([
+          {
+            lead_id: leadId,
+            direction: "OUTBOUND",
+            body: `[Buyer's Agreement Link] ${smsBody}`,
+          },
+        ]);
+      }
+    }
 
     return NextResponse.json({
       success: true,
-      sentChannels,
-      tour_prep_sent_at: now,
-      status: "Property Tours",
+      emailed,
+      signingUrl,
+      tour_prep_sent_at: nowIso,
+      lead: updatedLead || { ...lead, email: buyerEmail, status: nextStatus },
     });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Failed to send Tour Prep";
-    return NextResponse.json({ error: msg }, { status: 500 });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err.message || "Failed to send Buyer's Agreement" },
+      { status: 500 }
+    );
   }
 }
 
 export async function PATCH(request: Request) {
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const body = await request.json();
+    const { leadId, agreementSigned, signedName, token } = body;
 
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!leadId) {
+      return NextResponse.json({ error: "Missing leadId" }, { status: 400 });
     }
 
-    const { leadId, agreementSigned } = await request.json();
-    if (!leadId || typeof agreementSigned !== "boolean") {
-      return NextResponse.json({ error: "Invalid payload." }, { status: 400 });
+    const supabase = getAdminSupabase();
+    const { data: lead } = await supabase
+      .from("leads")
+      .select("*")
+      .eq("id", leadId)
+      .maybeSingle();
+
+    if (!lead) {
+      return NextResponse.json({ error: "Lead not found" }, { status: 404 });
     }
+
+    const existingAgr = lead.qualification_data?.buyer_agreement || {};
+    if (signedName && existingAgr.token && token && existingAgr.token !== token) {
+      return NextResponse.json({ error: "Invalid signing token" }, { status: 403 });
+    }
+
+    const nowIso = new Date().toISOString();
+    const ip =
+      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "verified-web";
+
+    const isSigned = signedName ? true : Boolean(agreementSigned);
+    const updatedAgr = {
+      ...existingAgr,
+      ...(isSigned
+        ? {
+            signedAt: nowIso,
+            signedName: signedName || existingAgr.buyerName || lead.full_name || "Agent Verified",
+            signerIp: ip,
+          }
+        : {
+            signedAt: null,
+            signedName: null,
+          }),
+    };
+
+    const stamp = new Date().toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+
+    const nextNotes = signedName
+      ? [
+          `[${stamp} • Buyer's Agreement E-Signed] Signed electronically by "${signedName}" (Timestamp: ${nowIso}, IP: ${ip}).`,
+          lead.notes || "",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : lead.notes;
 
     const { error } = await supabase
       .from("leads")
-      .update({ agreement_signed: agreementSigned })
+      .update({
+        agreement_signed: isSigned,
+        last_contacted_at: nowIso,
+        qualification_data: {
+          ...(lead.qualification_data || {}),
+          buyer_agreement: updatedAgr,
+        },
+        ...(signedName ? { notes: nextNotes } : {}),
+      })
       .eq("id", leadId);
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 400 });
+      // Fallback if agreement_signed column is only stored in qualification_data
+      await supabase
+        .from("leads")
+        .update({
+          last_contacted_at: nowIso,
+          qualification_data: {
+            ...(lead.qualification_data || {}),
+            agreement_signed: isSigned,
+            buyer_agreement: updatedAgr,
+          },
+          ...(signedName ? { notes: nextNotes } : {}),
+        })
+        .eq("id", leadId);
     }
 
-    return NextResponse.json({ success: true, agreement_signed: agreementSigned });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Failed to update agreement status";
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return NextResponse.json({
+      success: true,
+      agreementSigned: isSigned,
+      signedAt: updatedAgr.signedAt,
+    });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err.message || "Failed to update signature" },
+      { status: 500 }
+    );
   }
 }
