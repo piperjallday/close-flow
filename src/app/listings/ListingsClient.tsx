@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import dynamic from "next/dynamic";
 import {
   Plus,
+  Pencil,
   Trash2,
   Share2,
   Image as ImageIcon,
@@ -14,6 +15,7 @@ import {
   MapPin,
   Send,
   CheckCircle2,
+  Wrench,
   X,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
@@ -59,15 +61,27 @@ export default function ListingsClient({
   const [adKitModal, setAdKitModal] = useState<any | null>(null);
   const [prospectingId, setProspectingId] = useState<string | null>(null);
 
+  // Edit Listing + 4-Point Mechanics Modal
+  const [editingListing, setEditingListing] = useState<any | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
   const [newListing, setNewListing] = useState({
     address: "",
     price: "",
     beds: "3",
     baths: "2",
     sqft: "",
+    year_built: "",
     status: "For Sale",
     tag: "New",
     description: "",
+    roof_age: "",
+    hvac_age: "",
+    water_heater_age: "",
+    electrical_panel: "",
+    plumbing_type: "",
+    hoa_cdd_notes: "",
+    showing_instructions: "",
     imageUrls: "",
     autoPostSocial: true,
     repostCount: "3",
@@ -348,9 +362,19 @@ export default function ListingsClient({
         beds: Number(newListing.beds) || 0,
         baths: Number(newListing.baths) || 0,
         sqft: Number(newListing.sqft) || 0,
+        year_built: newListing.year_built
+          ? Number(newListing.year_built)
+          : null,
         status: newListing.status,
         tag: newListing.tag.trim() || "New",
         description: newListing.description.trim() || null,
+        roof_age: newListing.roof_age.trim() || null,
+        hvac_age: newListing.hvac_age.trim() || null,
+        water_heater_age: newListing.water_heater_age.trim() || null,
+        electrical_panel: newListing.electrical_panel.trim() || null,
+        plumbing_type: newListing.plumbing_type.trim() || null,
+        hoa_cdd_notes: newListing.hoa_cdd_notes.trim() || null,
+        showing_instructions: newListing.showing_instructions.trim() || null,
         image_url: primaryPhoto,
         image_urls: parsedPhotos,
         latitude: 30.3322 + offset,
@@ -415,9 +439,17 @@ export default function ListingsClient({
         beds: "3",
         baths: "2",
         sqft: "",
+        year_built: "",
         status: "For Sale",
         tag: "New",
         description: "",
+        roof_age: "",
+        hvac_age: "",
+        water_heater_age: "",
+        electrical_panel: "",
+        plumbing_type: "",
+        hoa_cdd_notes: "",
+        showing_instructions: "",
         imageUrls: "",
         autoPostSocial: true,
         repostCount: defaultRepostCount,
@@ -429,6 +461,79 @@ export default function ListingsClient({
     } finally {
       setIsSaving(false);
       setSaveStatus("");
+    }
+  };
+
+  const handleOpenEdit = (item: any) => {
+    setEditingListing({
+      id: item.id,
+      address: item.address || "",
+      price: item.price ?? "",
+      beds: item.beds ?? "",
+      baths: item.baths ?? "",
+      sqft: item.sqft ?? "",
+      year_built: item.year_built ?? "",
+      status: item.status || "For Sale",
+      tag: item.tag || "New",
+      description: item.description || "",
+      roof_age: item.roof_age || "",
+      hvac_age: item.hvac_age || "",
+      water_heater_age: item.water_heater_age || "",
+      electrical_panel: item.electrical_panel || "",
+      plumbing_type: item.plumbing_type || "",
+      hoa_cdd_notes: item.hoa_cdd_notes || "",
+      showing_instructions: item.showing_instructions || "",
+    });
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingListing) return;
+    setSavingEdit(true);
+    try {
+      const updates = {
+        address: editingListing.address.trim(),
+        price: Number(editingListing.price) || 0,
+        beds: Number(editingListing.beds) || 0,
+        baths: Number(editingListing.baths) || 0,
+        sqft: Number(editingListing.sqft) || 0,
+        year_built: editingListing.year_built
+          ? Number(editingListing.year_built)
+          : null,
+        status: editingListing.status,
+        tag: editingListing.tag.trim() || "New",
+        description: editingListing.description.trim() || null,
+        roof_age: editingListing.roof_age.trim() || null,
+        hvac_age: editingListing.hvac_age.trim() || null,
+        water_heater_age: editingListing.water_heater_age.trim() || null,
+        electrical_panel: editingListing.electrical_panel.trim() || null,
+        plumbing_type: editingListing.plumbing_type.trim() || null,
+        hoa_cdd_notes: editingListing.hoa_cdd_notes.trim() || null,
+        showing_instructions:
+          editingListing.showing_instructions.trim() || null,
+      };
+
+      const { data, error } = await supabase
+        .from("listings")
+        .update(updates)
+        .eq("id", editingListing.id)
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      setListings((prev) =>
+        prev.map((item) =>
+          item.id === editingListing.id ? { ...item, ...(data || updates) } : item
+        )
+      );
+      setEditingListing(null);
+      setToast("Listing & 4-Point Mechanics updated — live for AI Receptionist!");
+      setTimeout(() => setToast(""), 3500);
+    } catch (err: any) {
+      alert(err?.message || "Could not update listing.");
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -474,7 +579,7 @@ export default function ListingsClient({
             Property Listings &amp; Auto-Prospecting
           </h1>
           <p className="text-sm text-gray-400">
-            Adding a listing automatically launches social rotation, matched-buyer SMS alerts, and 1-click Meta FB/IG ads
+            Includes 4-Point Mechanics for AI Receptionist Q&amp;A, social rotation, matched-buyer SMS alerts, and 1-click Meta ads
           </p>
         </div>
 
@@ -618,164 +723,230 @@ export default function ListingsClient({
 
       {/* Listings Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {filtered.map((item) => (
-          <div
-            key={item.id}
-            onClick={() => setSelectedListingId(item.id)}
-            className={`bg-[#24282B] border rounded-xl overflow-hidden cursor-pointer transition-all ${
-              selectedListingId === item.id
-                ? "border-green-500 ring-1 ring-green-500 shadow-[0_0_15px_rgba(34,197,94,0.1)]"
-                : "border-gray-800 hover:border-gray-600"
-            }`}
-          >
-            <div className="h-48 bg-[#1A1D1F] relative">
-              {item.image_url ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={item.image_url}
-                  alt={item.address}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-600">
-                  <ImageIcon size={32} className="mb-2" />
-                  <span className="text-xs">No Photo Available</span>
-                </div>
-              )}
-              <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700">
-                {item.tag || "New"}
-              </div>
-              {Array.isArray(item.image_urls) && item.image_urls.length > 1 && (
-                <div className="absolute bottom-3 right-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700 flex items-center gap-1">
-                  <ImageIcon size={12} />
-                  {item.image_urls.length} Photos
-                </div>
-              )}
-            </div>
+        {filtered.map((item) => {
+          const hasMechanics = Boolean(
+            item.roof_age ||
+              item.hvac_age ||
+              item.water_heater_age ||
+              item.electrical_panel ||
+              item.plumbing_type
+          );
 
-            <div className="p-4 space-y-3">
-              <div className="flex justify-between items-start gap-2">
-                <h3 className="font-semibold text-gray-100 leading-tight">
-                  {item.address}
-                </h3>
-                <span className="text-green-400 font-bold whitespace-nowrap">
-                  ${Number(item.price).toLocaleString()}
-                </span>
-              </div>
-
-              <div className="text-xs text-gray-400 flex items-center gap-3">
-                <span>{item.beds} Beds</span>
-                <span>•</span>
-                <span>{item.baths} Baths</span>
-                {Number(item.sqft) > 0 && (
-                  <>
-                    <span>•</span>
-                    <span>{Number(item.sqft).toLocaleString()} SqFt</span>
-                  </>
+          return (
+            <div
+              key={item.id}
+              onClick={() => setSelectedListingId(item.id)}
+              className={`bg-[#24282B] border rounded-xl overflow-hidden cursor-pointer transition-all ${
+                selectedListingId === item.id
+                  ? "border-green-500 ring-1 ring-green-500 shadow-[0_0_15px_rgba(34,197,94,0.1)]"
+                  : "border-gray-800 hover:border-gray-600"
+              }`}
+            >
+              <div className="h-48 bg-[#1A1D1F] relative">
+                {item.image_url ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={item.image_url}
+                    alt={item.address}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-600">
+                    <ImageIcon size={32} className="mb-2" />
+                    <span className="text-xs">No Photo Available</span>
+                  </div>
+                )}
+                <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700">
+                  {item.tag || "New"}
+                </div>
+                {Array.isArray(item.image_urls) && item.image_urls.length > 1 && (
+                  <div className="absolute bottom-3 right-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700 flex items-center gap-1">
+                    <ImageIcon size={12} />
+                    {item.image_urls.length} Photos
+                  </div>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSocialListing(item);
-                  }}
-                  className="text-[11px] px-2.5 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Sparkles size={11} />
-                  <span>Self-Run Social Studio</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    runListingProspecting(item, "fb_ig_ad_kit");
-                  }}
-                  className="text-[11px] px-2.5 py-1 rounded bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Megaphone size={11} />
-                  <span>FB &amp; IG Ads</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={prospectingId === item.id}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    runListingProspecting(
-                      item,
-                      "buyer_blast_only",
-                      Number(defaultRepostCount) || 3
-                    );
-                  }}
-                  className="text-[11px] px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  <Send size={10} />
-                  <span>
-                    {prospectingId === item.id ? "Texting..." : "Blast Buyers"}
+              <div className="p-4 space-y-3">
+                <div className="flex justify-between items-start gap-2">
+                  <h3 className="font-semibold text-gray-100 leading-tight">
+                    {item.address}
+                  </h3>
+                  <span className="text-green-400 font-bold whitespace-nowrap">
+                    ${Number(item.price).toLocaleString()}
                   </span>
-                </button>
-              </div>
+                </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-gray-800">
-                <select
-                  value={item.status}
-                  onChange={(e) => {
-                    e.stopPropagation();
-                    handleStatusChange(item.id, e.target.value);
-                  }}
-                  className={`text-[11px] font-medium px-2 py-1 rounded border outline-none cursor-pointer ${
-                    item.status === "Sold"
-                      ? "bg-red-500/10 text-red-400 border-red-500/30"
-                      : item.status === "Under Contract"
-                      ? "bg-yellow-500/10 text-yellow-400 border-yellow-500/30"
-                      : "bg-green-500/10 text-green-400 border-green-500/30"
-                  }`}
-                >
-                  <option value="For Sale" className="bg-[#1A1D1F]">
-                    For Sale
-                  </option>
-                  <option value="Under Contract" className="bg-[#1A1D1F]">
-                    Under Contract
-                  </option>
-                  <option value="Sold" className="bg-[#1A1D1F]">
-                    Sold
-                  </option>
-                </select>
+                <div className="text-xs text-gray-400 flex items-center gap-3 flex-wrap">
+                  <span>{item.beds} Beds</span>
+                  <span>•</span>
+                  <span>{item.baths} Baths</span>
+                  {Number(item.sqft) > 0 && (
+                    <>
+                      <span>•</span>
+                      <span>{Number(item.sqft).toLocaleString()} SqFt</span>
+                    </>
+                  )}
+                  {item.year_built && (
+                    <>
+                      <span>•</span>
+                      <span>Built {item.year_built}</span>
+                    </>
+                  )}
+                </div>
 
-                <div className="flex items-center gap-2">
+                {/* 4-Point Mechanics Strip (Powers Mainline AI Q&A) */}
+                {hasMechanics ? (
+                  <div className="bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-2 text-[11px] text-gray-300 space-y-1">
+                    <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
+                      <Wrench size={11} />
+                      <span>4-Point Mechanics (AI Ready)</span>
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-gray-400">
+                      {item.roof_age && (
+                        <span>
+                          Roof: <strong className="text-gray-200">{item.roof_age}</strong>
+                        </span>
+                      )}
+                      {item.hvac_age && (
+                        <span>
+                          HVAC: <strong className="text-gray-200">{item.hvac_age}</strong>
+                        </span>
+                      )}
+                      {item.water_heater_age && (
+                        <span>
+                          WH: <strong className="text-gray-200">{item.water_heater_age}</strong>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    title="Copy Capture Page Link"
                     onClick={(e) => {
                       e.stopPropagation();
-                      navigator.clipboard.writeText(
-                        `${window.location.origin}/p/${item.id}`
+                      handleOpenEdit(item);
+                    }}
+                    className="w-full text-left bg-[#111315] hover:bg-gray-800/80 border border-dashed border-gray-700 rounded-lg px-2.5 py-1.5 text-[11px] text-amber-400/90 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Wrench size={11} />
+                    <span>+ Add 4-Point Mechanics (Roof, HVAC, WH) for AI Calls</span>
+                  </button>
+                )}
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSocialListing(item);
+                    }}
+                    className="text-[11px] px-2.5 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Sparkles size={11} />
+                    <span>Self-Run Social Studio</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      runListingProspecting(item, "fb_ig_ad_kit");
+                    }}
+                    className="text-[11px] px-2.5 py-1 rounded bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Megaphone size={11} />
+                    <span>FB &amp; IG Ads</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={prospectingId === item.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      runListingProspecting(
+                        item,
+                        "buyer_blast_only",
+                        Number(defaultRepostCount) || 3
                       );
-                      setToast("Property Capture Link Copied!");
-                      setTimeout(() => setToast(""), 3000);
                     }}
-                    className="text-gray-400 hover:text-green-400 p-1.5 transition-colors cursor-pointer"
+                    className="text-[11px] px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
-                    <Share2 size={15} />
+                    <Send size={10} />
+                    <span>
+                      {prospectingId === item.id ? "Texting..." : "Blast Buyers"}
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    title="Delete Listing"
-                    onClick={(e) => {
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-gray-800">
+                  <select
+                    value={item.status}
+                    onChange={(e) => {
                       e.stopPropagation();
-                      if (confirm("Delete this listing?")) handleDelete(item.id);
+                      handleStatusChange(item.id, e.target.value);
                     }}
-                    className="text-gray-500 hover:text-red-400 p-1.5 transition-colors cursor-pointer"
+                    className={`text-[11px] font-medium px-2 py-1 rounded border outline-none cursor-pointer ${
+                      item.status === "Sold"
+                        ? "bg-red-500/10 text-red-400 border-red-500/30"
+                        : item.status === "Under Contract"
+                        ? "bg-yellow-500/10 text-yellow-400 border-yellow-500/30"
+                        : "bg-green-500/10 text-green-400 border-green-500/30"
+                    }`}
                   >
-                    <Trash2 size={15} />
-                  </button>
+                    <option value="For Sale" className="bg-[#1A1D1F]">
+                      For Sale
+                    </option>
+                    <option value="Under Contract" className="bg-[#1A1D1F]">
+                      Under Contract
+                    </option>
+                    <option value="Sold" className="bg-[#1A1D1F]">
+                      Sold
+                    </option>
+                  </select>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      title="Edit Listing & 4-Point Mechanics"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenEdit(item);
+                      }}
+                      className="text-gray-400 hover:text-white p-1.5 transition-colors cursor-pointer"
+                    >
+                      <Pencil size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      title="Copy Capture Page Link"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigator.clipboard.writeText(
+                          `${window.location.origin}/p/${item.id}`
+                        );
+                        setToast("Property Capture Link Copied!");
+                        setTimeout(() => setToast(""), 3000);
+                      }}
+                      className="text-gray-400 hover:text-green-400 p-1.5 transition-colors cursor-pointer"
+                    >
+                      <Share2 size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      title="Delete Listing"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (confirm("Delete this listing?")) handleDelete(item.id);
+                      }}
+                      className="text-gray-500 hover:text-red-400 p-1.5 transition-colors cursor-pointer"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         {filtered.length === 0 && (
           <div className="col-span-full py-12 text-center text-gray-500 text-sm">
             No properties found matching your search.
@@ -799,13 +970,298 @@ export default function ListingsClient({
         adKit={adKitModal?.adKit || null}
       />
 
+      {/* Edit Listing & 4-Point Mechanics Modal */}
+      {editingListing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
+          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h2 className="text-lg font-semibold">
+                  Edit Listing &amp; 4-Point Mechanics
+                </h2>
+                <p className="text-xs text-gray-400">
+                  Your AI Receptionist uses these details live when buyer&apos;s agents call in
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingListing(null)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
+              <div>
+                <label className="block text-gray-400 mb-1">
+                  Street Address *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editingListing.address}
+                  onChange={(e) =>
+                    setEditingListing({
+                      ...editingListing,
+                      address: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <div>
+                  <label className="block text-gray-400 mb-1">Price ($)</label>
+                  <input
+                    type="number"
+                    value={editingListing.price}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        price: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">Beds</label>
+                  <input
+                    type="number"
+                    value={editingListing.beds}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        beds: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">Baths</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={editingListing.baths}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        baths: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">SqFt</label>
+                  <input
+                    type="number"
+                    value={editingListing.sqft}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        sqft: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">Year Built</label>
+                  <input
+                    type="number"
+                    placeholder="1998"
+                    value={editingListing.year_built}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        year_built: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                </div>
+              </div>
+
+              {/* 4-Point Mechanics Section */}
+              <div className="bg-[#111315] border border-emerald-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
+                  <Wrench size={13} />
+                  <span>4-Point Mechanics &amp; Showing Details (AI Q&amp;A)</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-gray-400 mb-1">
+                      Roof Age / Type
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 2021 Architectural Shingle (5 yrs)"
+                      value={editingListing.roof_age}
+                      onChange={(e) =>
+                        setEditingListing({
+                          ...editingListing,
+                          roof_age: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">
+                      HVAC Age / Condition
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 2020 Carrier Central AC"
+                      value={editingListing.hvac_age}
+                      onChange={(e) =>
+                        setEditingListing({
+                          ...editingListing,
+                          hvac_age: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">
+                      Water Heater Age
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 2022 Tankless Electric"
+                      value={editingListing.water_heater_age}
+                      onChange={(e) =>
+                        setEditingListing({
+                          ...editingListing,
+                          water_heater_age: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">
+                      Electrical Panel / Wiring
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 200 Amp Square D Copper"
+                      value={editingListing.electrical_panel}
+                      onChange={(e) =>
+                        setEditingListing({
+                          ...editingListing,
+                          electrical_panel: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">
+                      Plumbing / Re-Pipe
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Full PEX Re-Pipe (2019)"
+                      value={editingListing.plumbing_type}
+                      onChange={(e) =>
+                        setEditingListing({
+                          ...editingListing,
+                          plumbing_type: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">
+                      HOA / CDD Notes
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. No HOA / No CDD"
+                      value={editingListing.hoa_cdd_notes}
+                      onChange={(e) =>
+                        setEditingListing({
+                          ...editingListing,
+                          hoa_cdd_notes: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-gray-400 mb-1">
+                    Showing Instructions / Lockbox
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Vacant on Supra — ShowingTime Go & Show"
+                    value={editingListing.showing_instructions}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        showing_instructions: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-gray-400 mb-1">
+                  Broker Notes &amp; Description
+                </label>
+                <textarea
+                  rows={2}
+                  value={editingListing.description}
+                  onChange={(e) =>
+                    setEditingListing({
+                      ...editingListing,
+                      description: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-3 pt-2 border-t border-gray-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingListing(null)}
+                  className="px-4 py-2 text-gray-400 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="bg-green-600 hover:bg-green-500 text-white font-semibold px-5 py-2 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {savingEdit ? "Saving..." : "Save Listing Updates"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Add New Listing Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-lg shadow-2xl overflow-y-auto max-h-[90vh] text-white">
+          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <h2 className="text-xl font-semibold mb-1">Add New Listing</h2>
             <p className="text-xs text-gray-400 mb-5">
-              Automatically builds your photo-unlock capture page, social rotation, and buyer alerts.
+              Automatically builds your photo-unlock capture page, AI 4-point Q&amp;A sheet, social rotation, and buyer alerts.
             </p>
             <form onSubmit={handleAddListing} className="space-y-4">
               <div>
@@ -815,7 +1271,7 @@ export default function ListingsClient({
                 <input
                   type="text"
                   required
-                  placeholder="e.g., 123 Main St, Jacksonville, FL 32207"
+                  placeholder="e.g., 2121 Flesher Ave, Jacksonville, FL 32207"
                   value={newListing.address}
                   onChange={(e) =>
                     setNewListing({ ...newListing, address: e.target.value })
@@ -824,7 +1280,7 @@ export default function ListingsClient({
                 />
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 <div>
                   <label className="block text-xs text-gray-400 mb-1">
                     Price ($)
@@ -880,6 +1336,23 @@ export default function ListingsClient({
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Year Built
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="1998"
+                    value={newListing.year_built}
+                    onChange={(e) =>
+                      setNewListing({
+                        ...newListing,
+                        year_built: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -913,6 +1386,94 @@ export default function ListingsClient({
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
+              </div>
+
+              {/* 4-Point Mechanics & Showing Details */}
+              <div className="p-3.5 bg-[#111315] border border-emerald-500/30 rounded-lg space-y-3 text-xs">
+                <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
+                  <Wrench size={13} />
+                  <span>4-Point Mechanics &amp; Showing Details (Powers AI Receptionist)</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    placeholder="Roof Age (e.g. 2021 Architectural Shingle)"
+                    value={newListing.roof_age}
+                    onChange={(e) =>
+                      setNewListing({ ...newListing, roof_age: e.target.value })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                  <input
+                    type="text"
+                    placeholder="HVAC Age (e.g. 2020 Carrier Central)"
+                    value={newListing.hvac_age}
+                    onChange={(e) =>
+                      setNewListing({ ...newListing, hvac_age: e.target.value })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Water Heater Age (e.g. 2022 Electric)"
+                    value={newListing.water_heater_age}
+                    onChange={(e) =>
+                      setNewListing({
+                        ...newListing,
+                        water_heater_age: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Electrical Panel (e.g. 200A Square D)"
+                    value={newListing.electrical_panel}
+                    onChange={(e) =>
+                      setNewListing({
+                        ...newListing,
+                        electrical_panel: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Plumbing / Re-Pipe (e.g. PEX 2019)"
+                    value={newListing.plumbing_type}
+                    onChange={(e) =>
+                      setNewListing({
+                        ...newListing,
+                        plumbing_type: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                  <input
+                    type="text"
+                    placeholder="HOA / CDD Notes (e.g. No HOA)"
+                    value={newListing.hoa_cdd_notes}
+                    onChange={(e) =>
+                      setNewListing({
+                        ...newListing,
+                        hoa_cdd_notes: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                </div>
+                <input
+                  type="text"
+                  placeholder="Showing Instructions (e.g. Supra lockbox, ShowingTime Go & Show)"
+                  value={newListing.showing_instructions}
+                  onChange={(e) =>
+                    setNewListing({
+                      ...newListing,
+                      showing_instructions: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                />
               </div>
 
               <div>
