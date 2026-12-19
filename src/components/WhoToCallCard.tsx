@@ -1,16 +1,29 @@
 "use client";
 
-import { Flame, Phone, MessageSquare, Mic, Sparkles, Clock } from "lucide-react";
+import {
+  Flame,
+  Phone,
+  PhoneCall,
+  MessageSquare,
+  Mic,
+  Sparkles,
+  Clock,
+  Loader2,
+} from "lucide-react";
 
 interface WhoToCallProps {
   leads: any[];
+  onCallLead?: (lead: any) => void;
+  dialingLeadId?: string | null;
   onOpenSms: (lead: any) => void;
   onOpenVoiceNote: (lead: any) => void;
 }
 
 function getPriorityScore(lead: any): number {
   if (lead.status === "Closed Deals") return -1;
-  const intent = Number(lead.qualification_score ?? lead.intent_score ?? lead.score ?? 50);
+  const intent = Number(
+    lead.qualification_score ?? lead.intent_score ?? lead.score ?? 50
+  );
   const lastTouch = lead.last_contacted_at || lead.created_at;
   const hoursSinceTouch = lastTouch
     ? (Date.now() - new Date(lastTouch).getTime()) / (1000 * 60 * 60)
@@ -24,7 +37,9 @@ function getPriorityScore(lead: any): number {
 }
 
 function getSuggestedAction(lead: any): string {
-  const score = Number(lead.qualification_score ?? lead.intent_score ?? lead.score ?? 50);
+  const score = Number(
+    lead.qualification_score ?? lead.intent_score ?? lead.score ?? 50
+  );
   if (lead.status === "Property Tours" && !lead.agreement_signed) {
     return "Confirm tour time & get Showing Agreement signed";
   }
@@ -39,6 +54,8 @@ function getSuggestedAction(lead: any): string {
 
 export default function WhoToCallCard({
   leads,
+  onCallLead,
+  dialingLeadId,
   onOpenSms,
   onOpenVoiceNote,
 }: WhoToCallProps) {
@@ -85,6 +102,10 @@ export default function WhoToCallCard({
                 )
               )
             : null;
+          const isDialing = dialingLeadId === lead.id;
+          const isLiveOrRinging =
+            lead.last_call_status === "Ringing..." ||
+            lead.last_call_status === "Live on Call";
 
           return (
             <div
@@ -126,17 +147,52 @@ export default function WhoToCallCard({
 
               <div className="flex items-center gap-1.5 pt-2 border-t border-gray-800">
                 {lead.phone ? (
-                  <a
-                    href={`tel:${lead.phone}`}
-                    className="flex-1 py-1.5 px-2 rounded-lg bg-green-600 hover:bg-green-500 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition"
-                  >
-                    <Phone size={11} />
-                    <span>Call</span>
-                  </a>
+                  <>
+                    <button
+                      type="button"
+                      disabled={isDialing || isLiveOrRinging}
+                      onClick={() =>
+                        onCallLead
+                          ? onCallLead(lead)
+                          : (window.location.href = `tel:${lead.phone}`)
+                      }
+                      title={`Dispatch AI Voice ISA to call ${lead.phone}`}
+                      className="flex-1 py-1.5 px-2 rounded-lg bg-green-600 hover:bg-green-500 disabled:opacity-70 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition cursor-pointer"
+                    >
+                      {isDialing ? (
+                        <>
+                          <Loader2 size={11} className="animate-spin" />
+                          <span>Dialing...</span>
+                        </>
+                      ) : isLiveOrRinging ? (
+                        <>
+                          <PhoneCall size={11} className="animate-pulse" />
+                          <span>{lead.last_call_status}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Phone size={11} />
+                          <span>Call</span>
+                        </>
+                      )}
+                    </button>
+
+                    <a
+                      href={`tel:${lead.phone}`}
+                      title={`Call ${lead.phone} directly from your device`}
+                      className="py-1.5 px-2 rounded-lg bg-[#24282B] hover:bg-gray-700 text-gray-300 hover:text-white text-[11px] inline-flex items-center justify-center transition"
+                    >
+                      <PhoneCall size={11} />
+                    </a>
+                  </>
                 ) : (
-                  <span className="flex-1 py-1.5 px-2 rounded-lg bg-[#24282B] text-gray-500 text-[11px] text-center">
-                    No Phone
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onCallLead?.(lead)}
+                    className="flex-1 py-1.5 px-2 rounded-lg bg-[#24282B] hover:bg-gray-800 text-amber-400 text-[11px] font-medium text-center cursor-pointer"
+                  >
+                    + Add Phone
+                  </button>
                 )}
 
                 <button

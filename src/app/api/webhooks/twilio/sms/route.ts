@@ -89,18 +89,19 @@ export async function POST(request: Request) {
     const now = new Date().toISOString();
 
     if (!lead) {
-      const { data: createdLead } = await supabase
+      let { data: createdLead, error: insertErr } = await supabase
         .from("leads")
         .insert([
           {
             tenant_id: tenant.id,
             full_name: `SMS Lead (${fromPhone})`,
             phone: fromPhone,
+            source: "Inbound SMS",
             lead_source: "Inbound SMS",
             status: "New Leads",
             tag: "Inbound SMS",
-            qualification_score: 25,
-            intent_score: 25,
+            qualification_score: 50,
+            intent_score: 50,
             tcpa_consent: true,
             tcpa_consent_at: now,
             sms_opted_out: false,
@@ -110,6 +111,27 @@ export async function POST(request: Request) {
         ])
         .select()
         .single();
+
+      if (insertErr && !createdLead) {
+        const retry = await supabase
+          .from("leads")
+          .insert([
+            {
+              tenant_id: tenant.id,
+              full_name: `SMS Lead (${fromPhone})`,
+              phone: fromPhone,
+              source: "Inbound SMS",
+              status: "New Leads",
+              tag: "Inbound SMS",
+              qualification_score: 50,
+              intent_score: 50,
+            },
+          ])
+          .select()
+          .single();
+        createdLead = retry.data;
+      }
+
       lead = createdLead;
     }
 
@@ -125,7 +147,10 @@ export async function POST(request: Request) {
     }
 
     // 3. If a human agent already took over this lead, stay silent and forward to agent
-    if (lead?.qualification_data?.ai_paused && !/^(start|unstop)$/i.test(incomingBody)) {
+    if (
+      lead?.qualification_data?.ai_paused &&
+      !/^(start|unstop)$/i.test(incomingBody)
+    ) {
       const agentPhone = formatE164(tenant.agent_alert_phone) || "";
       if (agentPhone && toPhone) {
         await sendTwilioSms({
@@ -158,6 +183,30 @@ export async function POST(request: Request) {
         .eq("id", lead.id);
     }
 
+    // Bump intent score when a lead proactively texts an address, valuation request, or buyer criteria
+    const currentScore = Number(
+      lead?.qualification_score ?? lead?.intent_score ?? 50
+    );
+    const autonomousScore =
+      fulfillment.intent === "APPOINTMENT_SET" ||
+      fulfillment.intent === "HUMAN_REQUESTED"
+        ? Math.max(currentScore, 90)
+        : fulfillment.intent === "VALUATION"
+        ? Math.max(currentScore, fulfillment.criteria.address ? 72 : 60)
+        : fulfillment.intent === "SOLD_COMPS" ||
+          fulfillment.intent === "ACTIVE_LISTINGS"
+        ? Math.max(currentScore, 65)
+        : Math.max(currentScore, 50);
+
+    const currentStage = lead?.status || "New Leads";
+    const nextAutonomousStage =
+      fulfillment.intent === "APPOINTMENT_SET" &&
+      (currentStage === "New Leads" || currentStage === "Contacted")
+        ? "Property Tours"
+        : currentStage === "New Leads"
+        ? "Contacted"
+        : currentStage;
+
     let replyText = fulfillment.reply || "";
 
     // Save extracted search criteria (zip/beds/price/sold-vs-active) for automated drips
@@ -171,13 +220,19 @@ export async function POST(request: Request) {
     ) {
       const mergedQual = {
         ...(lead.qualification_data || {}),
-        ...(fulfillment.criteria.address || fulfillment.criteria.city || fulfillment.criteria.zipCode
+        ...(fulfillment.criteria.address ||
+        fulfillment.criteria.city ||
+        fulfillment.criteria.zipCode
           ? {
               location:
                 fulfillment.criteria.address ||
                 fulfillment.criteria.city ||
                 fulfillment.criteria.zipCode,
             }
+          : {}),
+        ...(fulfillment.intent === "VALUATION" ? { asset_type: "Seller" } : {}),
+        ...(fulfillment.intent === "ACTIVE_LISTINGS"
+          ? { asset_type: "Buyer" }
           : {}),
         saved_search: {
           ...(lead.qualification_data?.saved_search || {}),
@@ -193,6 +248,12 @@ export async function POST(request: Request) {
       await supabase
         .from("leads")
         .update({
+          status: nextAutonomousStage,
+          qualification_score: autonomousScore,
+          intent_score: autonomousScore,
+          ...(fulfillment.criteria.maxPrice && !lead.estimated_value
+            ? { estimated_value: fulfillment.criteria.maxPrice }
+            : {}),
           location:
             fulfillment.criteria.address ||
             fulfillment.criteria.city ||
@@ -218,6 +279,9 @@ export async function POST(request: Request) {
       await supabase
         .from("leads")
         .update({
+          status: nextAutonomousStage,
+          qualification_score: autonomousScore,
+          intent_score: autonomousScore,
           last_contacted_at: now,
           conversation_history: [
             ...prevHistory,
@@ -245,7 +309,10 @@ export async function POST(request: Request) {
       if (conciergeRes?.ok) {
         const data = await conciergeRes.json();
         replyText = data.reply || "";
-        if (data.routingLane === "HUMAN_CALL_NOW" || data.routingLane === "OPERDEAL_OFFER") {
+        if (
+          data.routingLane === "HUMAN_CALL_NOW" ||
+          data.routingLane === "OPERDEAL_OFFER"
+        ) {
           conciergeEscalation =
             data.nextStep === "human" ? "HUMAN_REQUESTED" : "APPOINTMENT_SET";
         }

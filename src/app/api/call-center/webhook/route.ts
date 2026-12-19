@@ -246,44 +246,60 @@ export async function POST(request: Request) {
           custom.name ||
           (callerPhone ? `Inbound Caller (${callerPhone})` : "Inbound Caller");
 
-        const fullInsertPayload: Record<string, any> = {
+        const parsedBudget =
+          Number(String(custom.budget || "").replace(/[^0-9]/g, "")) || 0;
+
+        const initialScore =
+          outcome === "Hot Appointment" || outcome === "Offer Ready"
+            ? 90
+            : outcome === "Lender Transfer"
+            ? 78
+            : 60;
+
+        const initialStage =
+          outcome === "Offer Ready"
+            ? "Active Offers"
+            : outcome === "Hot Appointment"
+            ? "Property Tours"
+            : "Contacted";
+
+        // Match exact proven schema used by LeadsClient handleAddLead
+        const baseLeadPayload: Record<string, any> = {
           tenant_id: tenantId,
           full_name: String(extractedName).trim(),
           phone: callerPhone || null,
           email: custom.email || null,
           location: custom.location || null,
-          lead_source: "AI Inbound Call",
-          status: "New Leads",
+          estimated_value: parsedBudget,
+          status: initialStage,
           tag: "Inbound Call",
-          tcpa_consent: true,
-          tcpa_consent_at: new Date().toISOString(),
-          sms_opted_out: false,
+          source: "AI Inbound Call",
+          qualification_score: initialScore,
+          intent_score: initialScore,
         };
 
         let { data: createdLead, error: createErr } = await supabase
           .from("leads")
-          .insert([fullInsertPayload])
+          .insert([baseLeadPayload])
           .select()
           .single();
 
-        // Fallback insert with core columns if optional columns are missing
         if (createErr && !createdLead) {
-          const retry = await supabase
+          console.error("Inbound lead primary insert error:", createErr.message);
+          const minimalRetry = await supabase
             .from("leads")
             .insert([
               {
                 tenant_id: tenantId,
                 full_name: String(extractedName).trim(),
                 phone: callerPhone || null,
-                email: custom.email || null,
-                location: custom.location || null,
-                status: "New Leads",
+                status: initialStage,
                 tag: "Inbound Call",
               },
             ])
             .select()
             .single();
-          createdLead = retry.data;
+          createdLead = minimalRetry.data;
         }
 
         if (createdLead) {
@@ -470,7 +486,7 @@ export async function POST(request: Request) {
         };
 
         let nextScore = Number(
-          lead.qualification_score ?? lead.intent_score ?? 30
+          lead.qualification_score ?? lead.intent_score ?? 50
         );
         if (outcome === "Hot Appointment" || outcome === "Offer Ready") {
           nextScore = Math.max(nextScore, 90);
@@ -549,9 +565,16 @@ export async function POST(request: Request) {
           fulfillment?.criteria.zipCode ||
           lead.location;
 
+        const parsedBudget =
+          Number(String(custom.budget || "").replace(/[^0-9]/g, "")) ||
+          fulfillment?.criteria.maxPrice ||
+          lead.estimated_value ||
+          0;
+
         const leadUpdatePayload: Record<string, any> = {
           status: nextStage,
           location: resolvedLocation,
+          ...(parsedBudget ? { estimated_value: parsedBudget } : {}),
           qualification_score: nextScore,
           intent_score: nextScore,
           qualification_data: nextQual,
@@ -569,12 +592,12 @@ export async function POST(request: Request) {
           .eq("id", leadId);
 
         if (leadUpdateErr) {
-          // Retry with core fields if any optional call-tracking column is absent
           await supabase
             .from("leads")
             .update({
               status: nextStage,
               location: resolvedLocation,
+              ...(parsedBudget ? { estimated_value: parsedBudget } : {}),
               qualification_score: nextScore,
               qualification_data: nextQual,
               notes: `[${callLabel} • ${outcome}] ${summary}`,

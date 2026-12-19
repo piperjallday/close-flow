@@ -114,10 +114,11 @@ export default function LeadsClient({
   const [voiceError, setVoiceError] = useState("");
   const recognitionRef = useRef<any>(null);
 
-  // Tour Prep state
+  // Tour Prep + Instant AI Call state
   const [sendingTourPrepId, setSendingTourPrepId] = useState<string | null>(
     null
   );
+  const [dialingLeadId, setDialingLeadId] = useState<string | null>(null);
 
   const [newLead, setNewLead] = useState({
     full_name: "",
@@ -250,6 +251,68 @@ export default function LeadsClient({
       notes: lead.notes || "",
       assigned_agent_email: lead.assigned_agent_email || "",
     });
+  };
+
+  const handleAiCallLead = async (lead: any) => {
+    if (!lead?.phone) {
+      handleOpenEdit(lead);
+      return;
+    }
+
+    let activeTenant = lead.tenant_id || tenantId;
+    if (!activeTenant) {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (user) {
+        const { data: profile } = await supabase
+          .from("users")
+          .select("tenant_id")
+          .eq("id", user.id)
+          .maybeSingle();
+        activeTenant = profile?.tenant_id || "";
+        if (activeTenant) setTenantId(activeTenant);
+      }
+    }
+
+    if (!activeTenant) {
+      alert("Workspace still loading — please try again in a moment.");
+      return;
+    }
+
+    setDialingLeadId(lead.id);
+    try {
+      const res = await fetch("/api/call-center/dial", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: activeTenant,
+          leadIds: [lead.id],
+          sessionName: `Priority Call: ${lead.full_name || lead.name || lead.phone}`,
+          userEmail,
+          simulate: false,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not place AI call.");
+
+      const nowIso = new Date().toISOString();
+      setLeads((prev) =>
+        prev.map((l) =>
+          l.id === lead.id
+            ? {
+                ...l,
+                last_call_status: "Ringing...",
+                last_contacted_at: nowIso,
+              }
+            : l
+        )
+      );
+    } catch (err: any) {
+      alert(err.message || "Failed to launch AI call.");
+    } finally {
+      setDialingLeadId(null);
+    }
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -778,6 +841,8 @@ export default function LeadsClient({
 
       <WhoToCallCard
         leads={leads}
+        onCallLead={handleAiCallLead}
+        dialingLeadId={dialingLeadId}
         onOpenSms={handleOpenSms}
         onOpenVoiceNote={handleOpenVoiceNote}
       />
@@ -999,6 +1064,7 @@ export default function LeadsClient({
                         <button
                           onClick={() => handleSendTourPrep(lead)}
                           disabled={sendingTourPrepId === lead.id}
+                          title="Text/email Showing Logistics + Buyer Touring Agreement link ahead of tour"
                           className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-400 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
                         >
                           <CalendarCheck size={13} />
@@ -1013,6 +1079,7 @@ export default function LeadsClient({
 
                         <button
                           onClick={() => handleToggleAgreement(lead)}
+                          title="Mark Written Buyer Showing Agreement as signed before touring"
                           className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
                             lead.agreement_signed
                               ? "bg-emerald-600/20 border-emerald-500/40 text-emerald-400"
