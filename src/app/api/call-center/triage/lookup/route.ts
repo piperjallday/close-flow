@@ -106,45 +106,64 @@ export async function POST(request: Request) {
       knownLead = leads?.[0] || null;
     }
 
-    // 3. Listing + 4-Point Mechanics lookup for this workspace
+    // 3. Listing + 4-Point Mechanics lookup with smart fallback for misheard addresses
     let matchedListings: any[] = [];
+    let usedFallbackListings = false;
+
+    const formatListing = (item: any) => ({
+      address: item.address,
+      status: item.status,
+      price: item.price
+        ? `$${Number(item.price).toLocaleString()}`
+        : "Call for price",
+      beds: item.beds,
+      baths: item.baths,
+      sqft: item.sqft,
+      property_type: item.property_type || "Residential",
+      year_built: item.year_built || "Not specified",
+      four_point_mechanics: {
+        roof_age: item.roof_age || "Not listed — offer team callback to confirm",
+        hvac_age: item.hvac_age || "Not listed — offer team callback to confirm",
+        water_heater_age: item.water_heater_age || "Not listed",
+        electrical_panel: item.electrical_panel || "Not listed",
+        plumbing_type: item.plumbing_type || "Not listed",
+      },
+      hoa_cdd_notes: item.hoa_cdd_notes || "None noted",
+      showing_instructions:
+        item.showing_instructions ||
+        "Showings by appointment — offer live transfer or callback.",
+      highlights: item.description || "",
+    });
+
     if (tenant?.id) {
-      let query = supabase
-        .from("listings")
-        .select("*")
-        .eq("tenant_id", tenant.id)
-        .order("created_at", { ascending: false });
+      let listings: any[] = [];
 
       if (propertyQuery) {
         const streetToken = propertyQuery.split(",")[0].trim();
-        query = query.ilike("address", `%${streetToken}%`);
+        const { data: exactMatches } = await supabase
+          .from("listings")
+          .select("*")
+          .eq("tenant_id", tenant.id)
+          .ilike("address", `%${streetToken}%`)
+          .order("created_at", { ascending: false })
+          .limit(5);
+        listings = exactMatches || [];
       }
 
-      const { data: listings } = await query.limit(5);
-      matchedListings = (listings || []).map((item: any) => ({
-        address: item.address,
-        status: item.status,
-        price: item.price
-          ? `$${Number(item.price).toLocaleString()}`
-          : "Call for price",
-        beds: item.beds,
-        baths: item.baths,
-        sqft: item.sqft,
-        property_type: item.property_type || "Residential",
-        year_built: item.year_built || "Not specified",
-        four_point_mechanics: {
-          roof_age: item.roof_age || "Not listed — offer team callback to confirm",
-          hvac_age: item.hvac_age || "Not listed — offer team callback to confirm",
-          water_heater_age: item.water_heater_age || "Not listed",
-          electrical_panel: item.electrical_panel || "Not listed",
-          plumbing_type: item.plumbing_type || "Not listed",
-        },
-        hoa_cdd_notes: item.hoa_cdd_notes || "None noted",
-        showing_instructions:
-          item.showing_instructions ||
-          "Showings by appointment — offer live transfer or callback.",
-        highlights: item.description || "",
-      }));
+      // If no exact match (e.g. voice-to-text misheard "2121 Flesher" as "1221 Fletcher"),
+      // return top 10 active listings so the AI can spot the closest-sounding property.
+      if (listings.length === 0) {
+        usedFallbackListings = Boolean(propertyQuery);
+        const { data: fallbackList } = await supabase
+          .from("listings")
+          .select("*")
+          .eq("tenant_id", tenant.id)
+          .order("created_at", { ascending: false })
+          .limit(10);
+        listings = fallbackList || [];
+      }
+
+      matchedListings = listings.map(formatListing);
     }
 
     return NextResponse.json({
@@ -171,6 +190,9 @@ export async function POST(request: Request) {
         : null,
       active_team_roster: activeRoster,
       listings_on_file: matchedListings,
+      listing_match_note: usedFallbackListings
+        ? `No exact match for "${propertyQuery}". Check listings_on_file for similar-sounding street names or numbers (voice-to-text often mishears street names) and ask the caller to confirm if they meant one of those properties.`
+        : "Listings matched successfully.",
       prospecting_callback_guidance:
         "If an agent calls asking about a neighborhood voicemail left for their seller, explain warmly that our team prospects neighborhoods where we have active buyer demand, ask for the property address and price range to check buyer fit, and offer to route or log a callback with the appropriate active team member.",
     });
