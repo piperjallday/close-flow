@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
   Plus,
@@ -39,6 +40,7 @@ export default function ListingsClient({
   userEmail: string;
   initialListings: any[];
 }) {
+  const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
   const [listings, setListings] = useState<any[]>(initialListings || []);
   const [tenantId, setTenantId] = useState<string>(
@@ -50,6 +52,7 @@ export default function ListingsClient({
   const [selectedListingId, setSelectedListingId] = useState<string | null>(
     initialListings?.[0]?.id || null
   );
+  const [copiedListingId, setCopiedListingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -429,7 +432,7 @@ export default function ListingsClient({
           cycles
         );
         if (newListing.campaignType === "organic_plus_ads") {
-          await runListingProspecting(savedListing, "fb_ig_ad_kit", cycles);
+          router.push(`/ads?listingId=${savedListing.id}`);
         }
       }
 
@@ -683,7 +686,7 @@ export default function ListingsClient({
             <button
               type="button"
               onClick={() =>
-                runListingProspecting(selectedListing, "fb_ig_ad_kit")
+                router.push(`/ads?listingId=${selectedListing.id}`)
               }
               className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-300 font-medium inline-flex items-center gap-1 cursor-pointer"
             >
@@ -850,7 +853,7 @@ export default function ListingsClient({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      runListingProspecting(item, "fb_ig_ad_kit");
+                      router.push(`/ads?listingId=${item.id}`);
                     }}
                     className="text-[11px] px-2.5 py-1 rounded bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 inline-flex items-center gap-1 cursor-pointer"
                   >
@@ -923,12 +926,29 @@ export default function ListingsClient({
                         navigator.clipboard.writeText(
                           `${window.location.origin}/p/${item.id}`
                         );
+                        setCopiedListingId(item.id);
                         setToast("Property Capture Link Copied!");
+                        setTimeout(() => {
+                          setCopiedListingId((curr) =>
+                            curr === item.id ? null : curr
+                          );
+                        }, 2000);
                         setTimeout(() => setToast(""), 3000);
                       }}
-                      className="text-gray-400 hover:text-green-400 p-1.5 transition-colors cursor-pointer"
+                      className={`px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                        copiedListingId === item.id
+                          ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
+                          : "text-gray-400 hover:text-green-400"
+                      }`}
                     >
-                      <Share2 size={15} />
+                      {copiedListingId === item.id ? (
+                        <>
+                          <CheckCircle2 size={13} />
+                          <span>Copied!</span>
+                        </>
+                      ) : (
+                        <Share2 size={15} />
+                      )}
                     </button>
                     <button
                       type="button"

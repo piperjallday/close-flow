@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import {
   Wallet,
   Megaphone,
@@ -103,6 +103,23 @@ export default function AdsStudioClient({
       );
     }
   };
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const paramListingId = params.get("listingId");
+    if (paramListingId && initialListings.some((l) => l.id === paramListingId)) {
+      handleListingChange(paramListingId);
+    }
+    const topupStatus = params.get("topup");
+    const topupAmount = params.get("amount");
+    if (topupStatus === "success" && topupAmount) {
+      setBanner(
+        `Stripe payment received! $${topupAmount} is being credited to your Prepaid Ad Bank.`
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleTopUp = async (amountDollars: number, instantCredit = false) => {
     setToppingUp(amountDollars);

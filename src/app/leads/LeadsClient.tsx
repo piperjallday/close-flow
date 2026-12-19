@@ -64,14 +64,12 @@ const ROLE_FILTERS = [
   "Seller",
   "Buyer & Seller",
   "Investor",
-  "Agent",
 ] as const;
 const LEAD_ROLES = [
   "Buyer",
   "Seller",
   "Buyer & Seller",
   "Investor",
-  "Agent",
 ] as const;
 
 type LeadRole = (typeof LEAD_ROLES)[number];
@@ -99,13 +97,6 @@ function resolveLeadRole(lead: any): LeadRole {
     raw === "both"
   ) {
     return "Buyer & Seller";
-  }
-  if (
-    raw.includes("agent") ||
-    raw.includes("realtor") ||
-    raw.includes("broker")
-  ) {
-    return "Agent";
   }
   if (raw.includes("seller") || raw.includes("listing")) return "Seller";
   if (raw.includes("invest")) return "Investor";
@@ -876,13 +867,6 @@ export default function LeadsClient({
         </span>
       );
     }
-    if (role === "Agent") {
-      return (
-        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-          Agent
-        </span>
-      );
-    }
     if (role === "Seller") {
       return (
         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
@@ -950,7 +934,6 @@ export default function LeadsClient({
       Seller: 0,
       "Buyer & Seller": 0,
       Investor: 0,
-      Agent: 0,
     };
     for (const l of leads) {
       const isArchivedDnc =
@@ -1000,7 +983,7 @@ export default function LeadsClient({
         <div>
           <h1 className="text-2xl font-semibold">Leads Directory</h1>
           <p className="text-sm text-gray-400">
-            Buyer/Seller/Investor/Agent segmentation, last-activity tracking, intent scoring, AI-drafted SMS, and E-Signed Buyer&apos;s Agreements
+            Buyer/Seller/Investor segmentation, last-activity tracking, intent scoring, AI-drafted SMS, and E-Signed Buyer&apos;s Agreements
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
