@@ -48,6 +48,7 @@ const STAGES = [
   "Property Tours",
   "Active Offers",
   "Closed Deals",
+  "Archived / DNC",
 ];
 const EDIT_STAGES = [
   "New Leads",
@@ -55,6 +56,7 @@ const EDIT_STAGES = [
   "Property Tours",
   "Active Offers",
   "Closed Deals",
+  "Archived / DNC",
 ];
 const ROLE_FILTERS = [
   "All",
@@ -438,7 +440,6 @@ export default function LeadsClient({
         return;
       }
 
-      // Ensure lead_role is persisted directly even if /api/leads/update doesn't map it yet
       await supabase
         .from("leads")
         .update({ lead_role: editingLead.lead_role })
@@ -944,7 +945,7 @@ export default function LeadsClient({
 
   const roleCounts = useMemo(() => {
     const counts: Record<(typeof ROLE_FILTERS)[number], number> = {
-      All: leads.length,
+      All: 0,
       Buyer: 0,
       Seller: 0,
       "Buyer & Seller": 0,
@@ -952,6 +953,10 @@ export default function LeadsClient({
       Agent: 0,
     };
     for (const l of leads) {
+      const isArchivedDnc =
+        l.status === "Archived / DNC" || Boolean(l.opted_out || l.sms_opted_out);
+      if (isArchivedDnc) continue;
+      counts.All += 1;
       const r = resolveLeadRole(l);
       counts[r] += 1;
     }
@@ -971,7 +976,14 @@ export default function LeadsClient({
       l.source?.toLowerCase().includes(q) ||
       l.last_activity_label?.toLowerCase().includes(q) ||
       l.notes?.toLowerCase().includes(q);
-    const matchesStage = stageFilter === "All" || l.status === stageFilter;
+    const isArchivedDnc =
+      l.status === "Archived / DNC" || Boolean(l.opted_out || l.sms_opted_out);
+    const matchesStage =
+      stageFilter === "Archived / DNC"
+        ? isArchivedDnc
+        : stageFilter === "All"
+        ? !isArchivedDnc
+        : l.status === stageFilter && !isArchivedDnc;
     const matchesRole =
       roleFilter === "All" || resolveLeadRole(l) === roleFilter;
     return matchesSearch && matchesStage && matchesRole;
@@ -1083,7 +1095,9 @@ export default function LeadsClient({
               onClick={() => setStageFilter(stage)}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 stageFilter === stage
-                  ? "bg-green-600 text-white"
+                  ? stage === "Archived / DNC"
+                    ? "bg-rose-600 text-white"
+                    : "bg-green-600 text-white"
                   : "bg-[#24282B] text-gray-400 hover:text-white border border-gray-800"
               }`}
             >
@@ -1129,6 +1143,11 @@ export default function LeadsClient({
                   lead.tour_prep_sent_at ||
                     lead.qualification_data?.buyer_agreement?.sentAt
                 );
+                const isDnc = Boolean(
+                  lead.opted_out ||
+                    lead.sms_opted_out ||
+                    lead.status === "Archived / DNC"
+                );
                 const activityTs =
                   lead.last_activity_at ||
                   lead.last_contacted_at ||
@@ -1152,6 +1171,18 @@ export default function LeadsClient({
                           {displayName}
                         </span>
                         {renderRoleBadge(lead)}
+                        {isDnc && (
+                          <span
+                            title={
+                              lead.opt_out_reason ||
+                              "Lead requested to stop contact"
+                            }
+                            className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-400 border border-red-500/40"
+                          >
+                            DNC — Lead Requested Stop (
+                            {lead.opt_out_channel || "SMS/Call"})
+                          </span>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleOpenEdit(lead)}
@@ -1190,7 +1221,8 @@ export default function LeadsClient({
                             </button>
                           </>
                         ) : (
-                          lead.status !== "Closed Deals" && (
+                          lead.status !== "Closed Deals" &&
+                          !isDnc && (
                             <button
                               type="button"
                               onClick={() =>

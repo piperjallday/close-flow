@@ -194,6 +194,48 @@ export async function POST(request: Request) {
       ]);
     }
 
+    // 2b. Immediate Lead-Requested Opt-Out (DNC) — stops 8x8 / 36-Touch & archives lead
+    const OPT_OUT_REGEX =
+      /\b(stop|unsubscribe|cancel|end|quit|opt\s*out|remove\s*me|do\s*not\s*(call|text|contact)|take\s*me\s*off)\b/i;
+
+    if (lead?.id && OPT_OUT_REGEX.test(incomingBody)) {
+      const stamp = new Date().toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+      const dncNote = `[${stamp} • LEAD OPT-OUT (SMS)] Lead replied "${incomingBody.slice(0, 120)}" — marked Do Not Contact & moved to Archived / DNC.`;
+
+      await supabase
+        .from("leads")
+        .update({
+          opted_out: true,
+          sms_opted_out: true,
+          opted_out_at: now,
+          opt_out_channel: "SMS",
+          opt_out_reason: `Lead replied: "${incomingBody.slice(0, 120)}"`,
+          outreach_track: "paused",
+          status: "Archived / DNC",
+          last_activity_label: "Lead Opted Out (DNC)",
+          last_activity_at: now,
+          last_contacted_at: now,
+          notes: lead.notes ? `${dncNote}\n${lead.notes}` : dncNote,
+          qualification_data: {
+            ...(lead.qualification_data || {}),
+            opted_out: true,
+          },
+        })
+        .eq("id", lead.id);
+
+      const confirmText =
+        "You have been unsubscribed and removed from our contact list. You will not receive further messages.";
+      await supabase.from("lead_messages").insert([
+        { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
+      ]);
+      return twimlResponse(confirmText);
+    }
+
     // 3. Respect workspace master automation pause OR per-lead human takeover
     if (
       tenant.automation_enabled === false ||
@@ -223,7 +265,15 @@ export async function POST(request: Request) {
       await supabase
         .from("leads")
         .update({
+          opted_out: true,
           sms_opted_out: true,
+          opted_out_at: now,
+          opt_out_channel: "SMS",
+          opt_out_reason: `Lead replied: "${incomingBody.slice(0, 120)}"`,
+          outreach_track: "paused",
+          status: "Archived / DNC",
+          last_activity_label: "Lead Opted Out (DNC)",
+          last_activity_at: now,
           qualification_data: {
             ...(lead.qualification_data || {}),
             opted_out: true,
@@ -324,6 +374,8 @@ export async function POST(request: Request) {
           qualification_data: mergedQual,
           notes: nextNotes,
           last_contacted_at: now,
+          last_activity_label: "Inbound SMS Reply",
+          last_activity_at: now,
           ...(fulfillment.handledAutonomously && replyText
             ? {
                 conversation_history: [
@@ -354,6 +406,8 @@ export async function POST(request: Request) {
           intent_score: autonomousScore,
           notes: nextNotes,
           last_contacted_at: now,
+          last_activity_label: "Inbound SMS Reply",
+          last_activity_at: now,
           conversation_history: [
             ...prevHistory,
             { role: "user", content: incomingBody, timestamp: now },

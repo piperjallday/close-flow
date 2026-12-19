@@ -286,9 +286,13 @@ export async function POST(request: Request) {
           email: custom.email || null,
           location: custom.location || null,
           estimated_value: parsedBudget,
+          ...(custom.caller_role || custom.lead_role
+            ? { lead_role: custom.caller_role || custom.lead_role }
+            : {}),
           status: initialStage,
           tag: "Inbound Call",
           source: "AI Inbound Call",
+          added_via: "AI Inbound Call",
           qualification_score: initialScore,
           intent_score: initialScore,
           last_contacted_at: new Date().toISOString(),
@@ -450,10 +454,7 @@ export async function POST(request: Request) {
         );
         const updatedFullName =
           isGenericLeadName && extractedCallerName
-            ? `${extractedCallerName} (${isGenericLeadName ? "Phone/SMS" : ""})`.replace(
-                /\(\)$/,
-                ""
-              )
+            ? extractedCallerName
             : lead.full_name;
 
         const firstName =
@@ -535,6 +536,13 @@ export async function POST(request: Request) {
           nextStage = "Contacted";
         }
 
+        // Detect Voice DNC / Opt-Out request from caller
+        const VOICE_DNC_REGEX =
+          /\b(do not call|take me off|remove my number|stop calling|put me on the dnc|never call again)\b/i;
+        const callerAskedToStop = VOICE_DNC_REGEX.test(
+          `${summary} ${transcript}`
+        );
+
         const prevHistory = Array.isArray(lead.conversation_history)
           ? lead.conversation_history
           : [];
@@ -552,6 +560,7 @@ export async function POST(request: Request) {
         // A) Autonomous Post-Call SMS Delivery (Valuations, Sold Comps, or Active Listings)
         if (
           !alreadyProcessed &&
+          !callerAskedToStop &&
           !payload.simulated &&
           tenant?.automation_enabled !== false &&
           fulfillment?.handledAutonomously &&
@@ -560,6 +569,7 @@ export async function POST(request: Request) {
             fulfillment.intent
           ) &&
           !lead.sms_opted_out &&
+          !lead.opted_out &&
           toLeadPhone &&
           fromPhone
         ) {
@@ -605,16 +615,26 @@ export async function POST(request: Request) {
           hour: "numeric",
           minute: "2-digit",
         });
-        const newCallNoteLine = `[${stamp} • ${callLabel} (${outcome})] ${summary}`;
+        const newCallNoteLine = callerAskedToStop
+          ? `[${stamp} • LEAD OPT-OUT (Voice Call)] Caller requested removal — marked Do Not Contact & moved to Archived / DNC. (${summary})`
+          : `[${stamp} • ${callLabel} (${outcome})] ${summary}`;
         const combinedNotes = [newCallNoteLine, lead.notes || ""]
           .filter(Boolean)
           .join("\n");
 
+        const finalStage = callerAskedToStop ? "Archived / DNC" : nextStage;
+        const finalActivityLabel = callerAskedToStop
+          ? "Lead Requested DNC (Call)"
+          : `${callLabel}: ${outcome}`;
+
         const leadUpdatePayload: Record<string, any> = {
           full_name: updatedFullName,
-          status: nextStage,
+          status: finalStage,
           location: resolvedLocation,
           ...(parsedBudget ? { estimated_value: parsedBudget } : {}),
+          ...(custom.caller_role || custom.lead_role
+            ? { lead_role: custom.caller_role || custom.lead_role }
+            : {}),
           qualification_score: nextScore,
           intent_score: nextScore,
           qualification_data: nextQual,
@@ -622,6 +642,18 @@ export async function POST(request: Request) {
           last_call_summary: summary,
           last_called_at: nowIso,
           last_contacted_at: nowIso,
+          last_activity_label: finalActivityLabel,
+          last_activity_at: nowIso,
+          ...(callerAskedToStop
+            ? {
+                opted_out: true,
+                sms_opted_out: true,
+                opted_out_at: nowIso,
+                opt_out_channel: "Voice Call",
+                opt_out_reason: "Requested removal during AI voice call",
+                outreach_track: "paused",
+              }
+            : {}),
           notes: combinedNotes,
           conversation_history: nextHistory,
         };
@@ -636,7 +668,7 @@ export async function POST(request: Request) {
             .from("leads")
             .update({
               full_name: updatedFullName,
-              status: nextStage,
+              status: finalStage,
               location: resolvedLocation,
               ...(parsedBudget ? { estimated_value: parsedBudget } : {}),
               qualification_score: nextScore,
@@ -661,11 +693,13 @@ export async function POST(request: Request) {
         // B) Voicemail Auto-SMS Fallback (Outbound calls only)
         if (
           !alreadyProcessed &&
+          !callerAskedToStop &&
           !isInbound &&
           inVoicemail &&
           !payload.simulated &&
           tenant?.automation_enabled !== false &&
           !lead.sms_opted_out &&
+          !lead.opted_out &&
           toLeadPhone &&
           fromPhone
         ) {
@@ -689,7 +723,7 @@ export async function POST(request: Request) {
         }
 
         // C) Strict Agent Escalation — ONLY on Appointment Set, Human Request, or Offer Ready
-        if (!alreadyProcessed && tenant) {
+        if (!alreadyProcessed && !callerAskedToStop && tenant) {
           const escalationReason =
             fulfillment?.escalationReason ||
             (outcome === "Hot Appointment" ? "APPOINTMENT_SET" : undefined);
@@ -698,7 +732,7 @@ export async function POST(request: Request) {
             await escalateToAgentOnlyWhenNeeded({
               supabase,
               tenant,
-              lead: { ...lead, status: nextStage, qualification_data: nextQual },
+              lead: { ...lead, status: finalStage, qualification_data: nextQual },
               reason: escalationReason,
               detail: summary,
               channel: "Voice Call",

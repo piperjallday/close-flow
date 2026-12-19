@@ -116,6 +116,12 @@ export default function AppShell({
     };
   }, []);
 
+  // Keep <html> data-theme and --brand-color locked in sync with AppShell
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", themeMode);
+    document.documentElement.style.setProperty("--brand-color", brandColor);
+  }, [themeMode, brandColor]);
+
   useEffect(() => {
     let activeChannel: any = null;
 
