@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
+import {
+  runAutonomousFulfillment,
+  escalateToAgentOnlyWhenNeeded,
+  sendTwilioSms,
+} from "@/lib/autonomous-fulfillment";
 
 export async function POST(request: Request) {
   try {
@@ -74,7 +79,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // Check if a call_logs row already exists by retell_call_id (handles inbound events)
+    // Check if a call_logs row already exists by retell_call_id
     let existingLog: any = null;
     if (callLogId) {
       const { data } = await supabase
@@ -185,9 +190,7 @@ export async function POST(request: Request) {
             ? "Voicemail + SMS"
             : /offer/i.test(summary)
             ? "Offer Ready"
-            : /tour|saturday|sunday|appointment|booked|call back|showing/i.test(
-                summary
-              )
+            : /tour|saturday|sunday|appointment|booked|showing/i.test(summary)
             ? "Hot Appointment"
             : "Nurture Drip");
 
@@ -240,9 +243,12 @@ export async function POST(request: Request) {
               phone: callerPhone || null,
               email: custom.email || null,
               location: custom.location || null,
-              source: "AI Inbound Call",
+              lead_source: "AI Inbound Call",
               status: "New Leads",
               tag: "Inbound Call",
+              tcpa_consent: true,
+              tcpa_consent_at: new Date().toISOString(),
+              sms_opted_out: false,
             },
           ])
           .select()
@@ -254,7 +260,7 @@ export async function POST(request: Request) {
         }
       }
 
-      // Upsert / update call_logs row so inbound & outbound calls always appear in Call Center
+      // Upsert / update call_logs row
       if (callLogId) {
         await supabase
           .from("call_logs")
@@ -328,7 +334,7 @@ export async function POST(request: Request) {
         }
       }
 
-      // Real-Time Voice Billing (Master Account only — skips custom API key & simulator)
+      // Real-Time Voice Billing (Master Account only)
       if (
         !alreadyProcessed &&
         !payload.simulated &&
@@ -344,7 +350,7 @@ export async function POST(request: Request) {
         );
         const minutesFromIncluded = Math.min(billedMinutes, remainingIncluded);
         const overageMinutes = billedMinutes - minutesFromIncluded;
-        const overageCostCents = overageMinutes * 30; // $0.30/min overage rate
+        const overageCostCents = overageMinutes * 30;
 
         await supabase
           .from("tenants")
@@ -359,8 +365,43 @@ export async function POST(request: Request) {
           .eq("id", tenant.id);
       }
 
-      // Update Lead Profile, Score, Stage & Conversation History
+      // Update Lead Profile, Run Autonomous Post-Call Fulfillment & Strict Escalation
       if (lead && leadId) {
+        const nowIso = new Date().toISOString();
+        const fromPhone =
+          formatE164(
+            tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
+          ) || "";
+        const toLeadPhone = formatE164(lead.phone) || "";
+        const agentName = tenant?.agent_name || "";
+        const brokerageName =
+          tenant?.brokerage || tenant?.name || "our real estate team";
+        const senderIdentity = agentName
+          ? `${agentName}'s team at ${brokerageName}`
+          : brokerageName;
+        const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
+
+        // Run autonomous fulfillment against what the caller asked for on the call
+        const callTextForFulfillment = `${summary}\n${transcript}`;
+        const fulfillment =
+          !inVoicemail && !alreadyProcessed
+            ? await runAutonomousFulfillment({
+                supabase,
+                tenant,
+                lead,
+                messageText: callTextForFulfillment,
+              })
+            : null;
+
+        const hasCriteria = Boolean(
+          fulfillment?.criteria &&
+            (fulfillment.criteria.zipCode ||
+              fulfillment.criteria.city ||
+              fulfillment.criteria.address ||
+              fulfillment.criteria.minBeds ||
+              fulfillment.criteria.maxPrice)
+        );
+
         const prevQual = lead.qualification_data || {};
         const nextQual = {
           ...prevQual,
@@ -370,10 +411,19 @@ export async function POST(request: Request) {
             ? { financing_status: custom.financing_status }
             : {}),
           ...(custom.timeline ? { timeline: custom.timeline } : {}),
+          ...(hasCriteria
+            ? {
+                saved_search: {
+                  ...(prevQual.saved_search || {}),
+                  ...fulfillment?.criteria,
+                  updated_at: nowIso,
+                },
+              }
+            : {}),
           routing_lane:
             outcome === "Offer Ready"
               ? "OPERDEAL_OFFER"
-              : outcome === "Hot Appointment"
+              : outcome === "Hot Appointment" || fulfillment?.shouldEscalateAgent
               ? "HUMAN_CALL_NOW"
               : outcome === "Lender Transfer"
               ? "LENDER_WARM_TRANSFER"
@@ -397,7 +447,8 @@ export async function POST(request: Request) {
         if (outcome === "Offer Ready" && nextStage !== "Closed Deals") {
           nextStage = "Active Offers";
         } else if (
-          outcome === "Hot Appointment" &&
+          (outcome === "Hot Appointment" ||
+            fulfillment?.escalationReason === "APPOINTMENT_SET") &&
           (nextStage === "New Leads" || nextStage === "Contacted")
         ) {
           nextStage = "Property Tours";
@@ -408,118 +459,148 @@ export async function POST(request: Request) {
         const prevHistory = Array.isArray(lead.conversation_history)
           ? lead.conversation_history
           : [];
-
         const callLabel = isInbound ? "Inbound AI Call" : "AI Call";
+
+        const nextHistory = [
+          ...prevHistory,
+          {
+            role: "assistant",
+            content: `[${callLabel} — ${outcome}] ${summary}`,
+            timestamp: nowIso,
+          },
+        ];
+
+        // A) Autonomous Post-Call SMS Delivery (Valuations, Sold Comps, or Active Listings)
+        if (
+          !alreadyProcessed &&
+          !payload.simulated &&
+          fulfillment?.handledAutonomously &&
+          fulfillment.reply &&
+          ["VALUATION", "SOLD_COMPS", "ACTIVE_LISTINGS"].includes(
+            fulfillment.intent
+          ) &&
+          !lead.sms_opted_out &&
+          toLeadPhone &&
+          fromPhone
+        ) {
+          const sent = await sendTwilioSms({
+            to: toLeadPhone,
+            from: fromPhone,
+            body: `${fulfillment.reply}\n\n(Reply STOP to opt out)`,
+          });
+
+          if (sent) {
+            nextHistory.push({
+              role: "assistant",
+              content: fulfillment.reply,
+              timestamp: nowIso,
+            });
+            await supabase.from("lead_messages").insert([
+              {
+                lead_id: leadId,
+                direction: "OUTBOUND",
+                body: `[Post-Call Auto-Fulfillment] ${fulfillment.reply}`,
+              },
+            ]);
+          }
+        }
 
         await supabase
           .from("leads")
           .update({
             status: nextStage,
+            location:
+              custom.location ||
+              fulfillment?.criteria.address ||
+              fulfillment?.criteria.city ||
+              fulfillment?.criteria.zipCode ||
+              lead.location,
             qualification_score: nextScore,
             intent_score: nextScore,
             qualification_data: nextQual,
             last_call_status: outcome,
             last_call_summary: summary,
-            last_called_at: new Date().toISOString(),
-            last_contacted_at: new Date().toISOString(),
+            last_called_at: nowIso,
+            last_contacted_at: nowIso,
             notes: `[${callLabel} • ${outcome}] ${summary}`,
-            conversation_history: [
-              ...prevHistory,
-              {
-                role: "assistant",
-                content: `📞 [${callLabel} — ${outcome}] ${summary}`,
-                timestamp: new Date().toISOString(),
-              },
-            ],
+            conversation_history: nextHistory,
           })
           .eq("id", leadId);
 
-        // A) Voicemail Auto-SMS Fallback (Outbound calls only)
-        const fromPhone =
-          formatE164(
-            tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
-          ) || "";
-        const toLeadPhone = formatE164(lead.phone) || "";
-        const agentName = tenant?.agent_name || "";
-        const brokerageName =
-          tenant?.brokerage || tenant?.name || "our real estate team";
-        const senderIdentity = agentName
-          ? `${agentName}'s team at ${brokerageName}`
-          : brokerageName;
-        const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
-
+        // B) Voicemail Auto-SMS Fallback (Outbound calls only)
         if (
           !alreadyProcessed &&
           !isInbound &&
           inVoicemail &&
           !payload.simulated &&
+          !lead.sms_opted_out &&
           toLeadPhone &&
-          fromPhone &&
-          process.env.TWILIO_ACCOUNT_SID &&
-          process.env.TWILIO_AUTH_TOKEN
+          fromPhone
         ) {
-          const sid = process.env.TWILIO_ACCOUNT_SID;
-          const token = process.env.TWILIO_AUTH_TOKEN;
-          const followUpSms = `Hi ${firstName}! Just left you a quick voicemail on behalf of ${senderIdentity}. Are you still looking to make a move this year, or just watching the market? (Reply STOP to opt out)`;
+          const followUpSms = `Hi ${firstName}! Just left you a quick voicemail on behalf of ${senderIdentity}. Are you still looking to make a move this year, or want me to text you recent solds or homes in your area? (Reply STOP to opt out)`;
 
-          await fetch(
-            `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
-            {
-              method: "POST",
-              headers: {
-                Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString(
-                  "base64"
-                )}`,
-                "Content-Type": "application/x-www-form-urlencoded",
-              },
-              body: new URLSearchParams({
-                To: toLeadPhone,
-                From: fromPhone,
-                Body: followUpSms,
-              }),
-            }
-          ).catch(() => null);
-        }
+          const sent = await sendTwilioSms({
+            to: toLeadPhone,
+            from: fromPhone,
+            body: followUpSms,
+          });
 
-        // B) Escalate Hot Appointment / Offer Ready to Agent Tasks
-        if (
-          (outcome === "Hot Appointment" || outcome === "Offer Ready") &&
-          tenantId
-        ) {
-          const taskType =
-            outcome === "Offer Ready" ? "OperDeal Handoff" : "Showing";
-
-          const { data: existingTask } = await supabase
-            .from("tasks")
-            .select("id")
-            .eq("tenant_id", tenantId)
-            .eq("lead_id", leadId)
-            .eq("task_type", taskType)
-            .eq("completed", false)
-            .maybeSingle();
-
-          if (!existingTask) {
-            await supabase.from("tasks").insert([
+          if (sent) {
+            await supabase.from("lead_messages").insert([
               {
-                tenant_id: tenantId,
                 lead_id: leadId,
-                title:
-                  outcome === "Offer Ready"
-                    ? `OperDeal Offer Package: ${lead.full_name || "Lead"} — ${summary.slice(0, 80)}`
-                    : `${callLabel} Hot Handoff: ${lead.full_name || "Lead"} — ${summary.slice(0, 80)}`,
-                task_type: taskType,
-                priority: "High",
-                due_date: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
-                assigned_to_email:
-                  meta.userEmail ||
-                  lead.assigned_agent_email ||
-                  tenant?.agent_alert_email ||
-                  null,
-                created_by_email: "ai-call-center@operreach.com",
-                is_clearclose_handoff: outcome === "Offer Ready",
-                completed: false,
+                direction: "OUTBOUND",
+                body: `[Voicemail Auto-SMS] ${followUpSms}`,
               },
             ]);
+          }
+        }
+
+        // C) Strict Agent Escalation — ONLY on Appointment Set, Human Request, or Offer Ready
+        if (!alreadyProcessed && tenant) {
+          const escalationReason =
+            fulfillment?.escalationReason ||
+            (outcome === "Hot Appointment" ? "APPOINTMENT_SET" : undefined);
+
+          if (escalationReason) {
+            await escalateToAgentOnlyWhenNeeded({
+              supabase,
+              tenant,
+              lead: { ...lead, status: nextStage, qualification_data: nextQual },
+              reason: escalationReason,
+              detail: summary,
+              channel: "Voice Call",
+            });
+          } else if (outcome === "Offer Ready" && tenantId) {
+            const { data: existingTask } = await supabase
+              .from("tasks")
+              .select("id")
+              .eq("tenant_id", tenantId)
+              .eq("lead_id", leadId)
+              .eq("task_type", "OperDeal Handoff")
+              .eq("completed", false)
+              .maybeSingle();
+
+            if (!existingTask) {
+              await supabase.from("tasks").insert([
+                {
+                  tenant_id: tenantId,
+                  lead_id: leadId,
+                  title: `OperDeal Offer Package: ${lead.full_name || "Lead"} — ${summary.slice(0, 80)}`,
+                  task_type: "OperDeal Handoff",
+                  priority: "High",
+                  due_date: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+                  assigned_to_email:
+                    meta.userEmail ||
+                    lead.assigned_agent_email ||
+                    tenant?.agent_alert_email ||
+                    null,
+                  created_by_email: "ai-call-center@operreach.com",
+                  is_clearclose_handoff: true,
+                  completed: false,
+                },
+              ]);
+            }
           }
         }
       }
@@ -589,7 +670,7 @@ export async function POST(request: Request) {
                     process.env.RESEND_FROM_EMAIL ||
                     "OperReach Call Center <concierge@operreach.com>",
                   to: [agentEmail],
-                  subject: `✅ AI Dialer Session Complete: ${hotHandoffsCount} Hot Handoffs (${updatedSession.name})`,
+                  subject: `AI Dialer Session Complete: ${hotHandoffsCount} Hot Handoffs (${updatedSession.name})`,
                   html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;">
                     <h2 style="margin-bottom:8px;">AI Call Center Session Complete</h2>
                     <p style="color:#4b5563;font-size:14px;">Session: <strong>${updatedSession.name}</strong></p>
@@ -597,9 +678,9 @@ export async function POST(request: Request) {
                       <li><strong>Total Leads Dialed:</strong> ${allLogs.length}</li>
                       <li><strong>Live Conversations:</strong> ${connectedCount}</li>
                       <li><strong>Voicemails + Auto-SMS Sent:</strong> ${voicemailCount}</li>
-                      <li><strong>🔥 Hot Handoffs / Lender Transfers:</strong> ${hotHandoffsCount}</li>
+                      <li><strong>Hot Handoffs / Lender Transfers:</strong> ${hotHandoffsCount}</li>
                     </ul>
-                    <p style="font-size:13px;color:#6b7280;">Open OperReach → AI Call Center or Tasks to review transcripts and jump on your hot appointments.</p>
+                    <p style="font-size:13px;color:#6b7280;">Open OperReach → AI Call Center or Tasks to review transcripts and jump on your appointments.</p>
                   </div>`,
                 }),
               }).catch(() => null);

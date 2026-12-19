@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+
+const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://operreach.com";
 
 function isWithinTcpaHours(): boolean {
-  // Check 9:00 AM – 7:30 PM America/New_York safe window
   const estHour = Number(
     new Intl.DateTimeFormat("en-US", {
       timeZone: "America/New_York",
@@ -15,7 +18,6 @@ function isWithinTcpaHours(): boolean {
 
 export async function GET(request: Request) {
   try {
-    // Optional Vercel Cron / Bearer token check
     const authHeader = request.headers.get("authorization");
     if (
       process.env.CRON_SECRET &&
@@ -35,18 +37,18 @@ export async function GET(request: Request) {
 
     const supabase = createClient(supabaseUrl, supabaseKey);
 
-    const { data: tenants } = await supabase
-      .from("tenants")
-      .select("id, name, twilio_phone_number, booking_url");
-
-    const tenantMap = new Map((tenants || []).map((t) => [t.id, t]));
-    const fallbackTenant = tenants?.[0];
-
-    const { data: leads, error: leadsErr } = await supabase
-      .from("leads")
-      .select("*")
-      .eq("sms_opted_out", false)
-      .limit(200);
+    const [{ data: tenants }, { data: leads, error: leadsErr }, { data: allListings }] =
+      await Promise.all([
+        supabase
+          .from("tenants")
+          .select("id, name, brokerage, twilio_phone_number, booking_url"),
+        supabase.from("leads").select("*").eq("sms_opted_out", false).limit(250),
+        supabase
+          .from("listings")
+          .select("id, tenant_id, address, price, beds, baths, sqft, status, created_at")
+          .order("created_at", { ascending: false })
+          .limit(300),
+      ]);
 
     if (leadsErr || !leads) {
       return NextResponse.json(
@@ -55,21 +57,36 @@ export async function GET(request: Request) {
       );
     }
 
+    const tenantMap = new Map((tenants || []).map((t) => [t.id, t]));
+    const fallbackTenant = tenants?.[0];
+
+    const listingsByTenant = new Map<string, any[]>();
+    for (const l of allListings || []) {
+      if (!l.tenant_id) continue;
+      const arr = listingsByTenant.get(l.tenant_id) || [];
+      arr.push(l);
+      listingsByTenant.set(l.tenant_id, arr);
+    }
+
     const nowMs = Date.now();
     const nowIso = new Date().toISOString();
     const canSendSmsNow = isWithinTcpaHours();
 
     let ghostDripsSent = 0;
     let anniversariesSent = 0;
+    let propertyAlertsSent = 0;
 
     for (const lead of leads) {
+      // Never auto-drip over a lead that requested a human agent
+      if (lead.qualification_data?.ai_paused) continue;
+
       const tenant = (lead.tenant_id && tenantMap.get(lead.tenant_id)) || fallbackTenant;
-      const workspaceName = tenant?.name || "OperReach Real Estate";
+      const workspaceName = tenant?.brokerage || tenant?.name || "OperReach Real Estate";
       const bookingUrl = tenant?.booking_url || "";
       const fromPhone =
         tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
       const firstName = (lead.full_name || lead.name || "there").trim().split(" ")[0];
-      const area = lead.location || "your target area";
+      const area = lead.location || lead.qualification_data?.location || "your target area";
 
       // ==========================================================
       // A) CLOSED DEALS: 6-Month Equity & 1-Year Anniversary Drip
@@ -89,7 +106,7 @@ export async function GET(request: Request) {
           nextAnnStage = 1;
           subject = `6-Month Home Equity Check-In — ${workspaceName}`;
           bodyHtml = `<p>Hi ${firstName},</p>
-            <p>Happy 6 months in your home! Values around <strong>${area}</strong> have shifted recently—reply to this email if you'd like a quick, no-pressure equity &amp; neighborhood sales snapshot.</p>
+            <p>Happy 6 months in your home! Values around <strong>${area}</strong> have shifted recently — reply to this email if you'd like a quick, no-pressure equity &amp; neighborhood sales snapshot.</p>
             <p>And if any friends or coworkers mention buying or selling this year, I'd love to take great care of them!</p>
             <p style="font-size:12px;color:#6b7280;margin-top:20px;">— ${workspaceName}</p>`;
         } else if (annStage === 1 && daysSinceClose >= 365) {
@@ -111,7 +128,7 @@ export async function GET(request: Request) {
             body: JSON.stringify({
               from:
                 process.env.RESEND_FROM_EMAIL ||
-                `${workspaceName} <onboarding@resend.dev>`,
+                `${workspaceName} <concierge@operreach.com>`,
               to: [lead.email.trim()],
               subject,
               html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.6;">${bodyHtml}</div>`,
@@ -132,15 +149,126 @@ export async function GET(request: Request) {
         continue;
       }
 
-      // ==========================================================
-      // B) GHOST FOLLOW-UP DRIP: 24h (Stage 1), 3d (Stage 2), 7d (Stage 3)
-      // ==========================================================
-      if (lead.status === "Closed Deals" || lead.status === "Fav Offers") continue;
+      if (lead.status === "Closed Deals" || lead.status === "Active Offers" || lead.status === "Fav Offers") {
+        continue;
+      }
 
+      // ==========================================================
+      // B) AUTOMATED ZIP-CODE / SAVED-SEARCH PROPERTY ALERTS (Sold & Active)
+      // ==========================================================
+      const savedSearch = lead.qualification_data?.saved_search;
+      if (
+        savedSearch &&
+        canSendSmsNow &&
+        Boolean(lead.tcpa_consent) &&
+        lead.phone &&
+        fromPhone &&
+        lead.tenant_id
+      ) {
+        const lastAlertAt = lead.qualification_data?.last_property_alert_at;
+        const hoursSinceAlert = lastAlertAt
+          ? (nowMs - new Date(lastAlertAt).getTime()) / (1000 * 60 * 60)
+          : 999;
+
+        if (hoursSinceAlert >= 24) {
+          const alreadySentIds = new Set<string>(
+            Array.isArray(lead.qualification_data?.sent_listing_ids)
+              ? lead.qualification_data.sent_listing_ids
+              : []
+          );
+          const wantSold = savedSearch.listingType === "sold";
+          const tenantListings = listingsByTenant.get(lead.tenant_id) || [];
+
+          const freshMatches = tenantListings.filter((l) => {
+            if (alreadySentIds.has(l.id)) return false;
+            const st = String(l.status || "").toLowerCase();
+            const isSold = st.includes("sold") || st.includes("closed");
+            if (wantSold && !isSold) return false;
+            if (!wantSold && isSold) return false;
+
+            const addr = String(l.address || "").toLowerCase();
+            if (savedSearch.zipCode && !addr.includes(String(savedSearch.zipCode))) {
+              return false;
+            }
+            if (
+              savedSearch.city &&
+              !addr.includes(String(savedSearch.city).toLowerCase())
+            ) {
+              return false;
+            }
+            if (savedSearch.minBeds && Number(l.beds || 0) < Number(savedSearch.minBeds)) {
+              return false;
+            }
+            if (savedSearch.maxPrice && Number(l.price || 0) > Number(savedSearch.maxPrice)) {
+              return false;
+            }
+            return true;
+          });
+
+          if (freshMatches.length > 0) {
+            const top = freshMatches.slice(0, 3);
+            const areaLabel = savedSearch.zipCode
+              ? `zip ${savedSearch.zipCode}`
+              : savedSearch.city || area;
+            const lines = top.map((l) => {
+              const priceStr = l.price
+                ? `$${Number(l.price).toLocaleString()}`
+                : "Call for price";
+              const specs = [
+                l.beds ? `${l.beds}bd` : "",
+                l.baths ? `${l.baths}ba` : "",
+              ]
+                .filter(Boolean)
+                .join("/");
+              const link = wantSold ? "" : ` ${SITE_URL}/p/${l.id}`;
+              return `• ${l.address} — ${priceStr}${specs ? ` (${specs})` : ""}${link}`;
+            });
+
+            const alertSms = wantSold
+              ? `Hi ${firstName}! New sold comps just posted in ${areaLabel}:\n${lines.join("\n")}\nReply with your address if you'd like an updated value estimate! (Reply STOP to opt out)`
+              : `Hi ${firstName}! New homes matching your ${areaLabel} search just hit the market:\n${lines.join("\n")}\nReply with a day/time if you want to tour any of these! (Reply STOP to opt out)`;
+
+            const sent = await sendTwilioSms({
+              to: String(lead.phone).trim(),
+              from: fromPhone,
+              body: alertSms,
+            });
+
+            if (sent) {
+              propertyAlertsSent++;
+              const updatedIds = [...alreadySentIds, ...top.map((l) => l.id)];
+              await Promise.all([
+                supabase.from("lead_messages").insert([
+                  {
+                    lead_id: lead.id,
+                    direction: "OUTBOUND",
+                    body: `[Auto Property Alert] ${alertSms}`,
+                  },
+                ]),
+                supabase
+                  .from("leads")
+                  .update({
+                    last_contacted_at: nowIso,
+                    qualification_data: {
+                      ...(lead.qualification_data || {}),
+                      sent_listing_ids: updatedIds,
+                      last_property_alert_at: nowIso,
+                    },
+                  })
+                  .eq("id", lead.id),
+              ]);
+              continue; // Don't also send a ghost drip on the same cron tick
+            }
+          }
+        }
+      }
+
+      // ==========================================================
+      // C) GHOST FOLLOW-UP DRIP: 24h (Stage 1), 3d (Stage 2), 7d (Stage 3)
+      // ==========================================================
       const stage = Number(lead.drip_stage || 0);
       if (stage >= 3) continue;
 
-      // Skip if the lead has already replied via inbound SMS
       const { count: inboundCount } = await supabase
         .from("lead_messages")
         .select("id", { count: "exact", head: true })
@@ -161,16 +289,14 @@ export async function GET(request: Request) {
       if (stage === 0 && hoursElapsed >= 24) {
         targetStage = 1;
         emailSubject = `Quick question on ${area}`;
-        dripText = `Hi ${firstName}, just making sure my last note didn't get buried! Are you still looking around ${area}, or just keeping an eye on prices for now?${
+        dripText = `Hi ${firstName}, just making sure my last note didn't get buried! Are you still looking around ${area}, or want me to text you recent sold comps or homes for sale?${
           bookingUrl ? ` Grab a quick 10-min slot anytime here: ${bookingUrl}` : ""
         }`;
       } else if (stage === 1 && hoursElapsed >= 48) {
-        // 24h + 48h = Day 3
         targetStage = 2;
         emailSubject = `Off-market & price-drop picks in ${area}`;
-        dripText = `Hey ${firstName} — I'm pulling a fresh list of price reductions and seller-credit homes in ${area} today. Want me to send over the top 3 that fit your budget?`;
+        dripText = `Hey ${firstName} — I'm pulling a fresh list of price reductions and recent sales in ${area} today. Reply with your zip code or budget and I'll send the top matches automatically!`;
       } else if (stage === 2 && hoursElapsed >= 96) {
-        // Day 3 + 96h = Day 7
         targetStage = 3;
         emailSubject = `Should I pause updates for ${area}?`;
         dripText = `Hi ${firstName}, I never want to spam you! Have you put your move on hold for now, or would you still like occasional alerts when great deals pop up in ${area}?`;
@@ -181,7 +307,6 @@ export async function GET(request: Request) {
       let sentAny = false;
       const score = Number(lead.qualification_score ?? lead.intent_score ?? 50);
 
-      // 1. Email-first via Resend (low cost, 24/7 safe)
       if (lead.email && process.env.RESEND_API_KEY) {
         const res = await fetch("https://api.resend.com/emails", {
           method: "POST",
@@ -192,7 +317,7 @@ export async function GET(request: Request) {
           body: JSON.stringify({
             from:
               process.env.RESEND_FROM_EMAIL ||
-              `${workspaceName} <onboarding@resend.dev>`,
+              `${workspaceName} <concierge@operreach.com>`,
             to: [lead.email.trim()],
             subject: emailSubject,
             html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.6;">
@@ -204,35 +329,20 @@ export async function GET(request: Request) {
         if (res?.ok) sentAny = true;
       }
 
-      // 2. SMS via Twilio for opted-in WARM/HOT leads (score >= 60) during TCPA safe hours
       if (
         canSendSmsNow &&
         Boolean(lead.tcpa_consent) &&
-        score >= 60 &&
+        score >= 50 &&
         lead.phone &&
-        fromPhone &&
-        process.env.TWILIO_ACCOUNT_SID &&
-        process.env.TWILIO_AUTH_TOKEN
+        fromPhone
       ) {
-        const sid = process.env.TWILIO_ACCOUNT_SID;
-        const token = process.env.TWILIO_AUTH_TOKEN;
-        const smsRes = await fetch(
-          `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
-              "Content-Type": "application/x-www-form-urlencoded",
-            },
-            body: new URLSearchParams({
-              To: lead.phone.trim(),
-              From: fromPhone,
-              Body: `${dripText} (Reply STOP to opt out)`,
-            }),
-          }
-        ).catch(() => null);
+        const sent = await sendTwilioSms({
+          to: String(lead.phone).trim(),
+          from: fromPhone,
+          body: `${dripText} (Reply STOP to opt out)`,
+        });
 
-        if (smsRes?.ok) {
+        if (sent) {
           sentAny = true;
           await supabase.from("lead_messages").insert([
             {
@@ -255,8 +365,9 @@ export async function GET(request: Request) {
           .eq("id", lead.id);
       }
     }
-// ==========================================================
-    // C) MULTI-STEP WORKFLOW ENROLLMENTS (Step 2, Step 3, ...)
+
+    // ==========================================================
+    // D) MULTI-STEP WORKFLOW ENROLLMENTS (Step 2, Step 3, ...)
     // ==========================================================
     let workflowStepsSent = 0;
     try {
@@ -273,7 +384,13 @@ export async function GET(request: Request) {
           supabase.from("leads").select("*").eq("id", enrollment.lead_id).single(),
         ]);
 
-        if (!wf || wf.status !== "Active" || !lead || lead.sms_opted_out) {
+        if (
+          !wf ||
+          wf.status !== "Active" ||
+          !lead ||
+          lead.sms_opted_out ||
+          lead.qualification_data?.ai_paused
+        ) {
           await supabase
             .from("workflow_enrollments")
             .update({ status: "stopped", updated_at: nowIso })
@@ -281,7 +398,6 @@ export async function GET(request: Request) {
           continue;
         }
 
-        // Auto-stop if lead replied since enrollment
         const { count: repliesSinceEnroll } = await supabase
           .from("lead_messages")
           .select("id", { count: "exact", head: true })
@@ -310,7 +426,7 @@ export async function GET(request: Request) {
         }
 
         const tenant = tenantMap.get(enrollment.tenant_id) || fallbackTenant;
-        const workspaceName = tenant?.name || "OperReach Real Estate";
+        const workspaceName = tenant?.brokerage || tenant?.name || "OperReach Real Estate";
         const fromPhone =
           tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
         const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
@@ -320,32 +436,13 @@ export async function GET(request: Request) {
           .replace(/\{\{booking_url\}\}/gi, tenant?.booking_url || "");
 
         let statusLabel = "simulated_sent";
-        if (
-          step.channel === "SMS" &&
-          canSendSmsNow &&
-          lead.phone &&
-          fromPhone &&
-          process.env.TWILIO_ACCOUNT_SID &&
-          process.env.TWILIO_AUTH_TOKEN
-        ) {
-          const sid = process.env.TWILIO_ACCOUNT_SID;
-          const token = process.env.TWILIO_AUTH_TOKEN;
-          const smsRes = await fetch(
-            `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
-            {
-              method: "POST",
-              headers: {
-                Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
-                "Content-Type": "application/x-www-form-urlencoded",
-              },
-              body: new URLSearchParams({
-                To: String(lead.phone).trim(),
-                From: fromPhone,
-                Body: `${rendered} (Reply STOP to opt out)`,
-              }),
-            }
-          ).catch(() => null);
-          statusLabel = smsRes?.ok ? "sent_sms" : "sms_failed";
+        if (step.channel === "SMS" && canSendSmsNow && lead.phone && fromPhone) {
+          const sent = await sendTwilioSms({
+            to: String(lead.phone).trim(),
+            from: fromPhone,
+            body: `${rendered} (Reply STOP to opt out)`,
+          });
+          statusLabel = sent ? "sent_sms" : "sms_failed";
         } else if (step.channel === "Email" && lead.email && process.env.RESEND_API_KEY) {
           const emailRes = await fetch("https://api.resend.com/emails", {
             method: "POST",
@@ -382,12 +479,17 @@ export async function GET(request: Request) {
 
         const nextStep = steps[stepIdx + 1];
         if (nextStep) {
-          const deltaDays = Math.max(1, Number(nextStep.day || stepIdx + 2) - Number(step.day || 0));
+          const deltaDays = Math.max(
+            1,
+            Number(nextStep.day || stepIdx + 2) - Number(step.day || 0)
+          );
           await supabase
             .from("workflow_enrollments")
             .update({
               current_step_index: stepIdx + 1,
-              next_run_at: new Date(nowMs + deltaDays * 24 * 60 * 60 * 1000).toISOString(),
+              next_run_at: new Date(
+                nowMs + deltaDays * 24 * 60 * 60 * 1000
+              ).toISOString(),
               updated_at: nowIso,
             })
             .eq("id", enrollment.id);
@@ -401,10 +503,13 @@ export async function GET(request: Request) {
     } catch {
       // Safe fallback if workflow_enrollments table isn't created yet
     }
+
     return NextResponse.json({
       success: true,
       ghostDripsSent,
       anniversariesSent,
+      propertyAlertsSent,
+      workflowStepsSent,
       checkedAt: nowIso,
     });
   } catch (err: unknown) {

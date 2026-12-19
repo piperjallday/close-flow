@@ -14,12 +14,12 @@ export default function PublicPropertyLandingPage() {
   const supabase = createClient();
 
   const [listing, setListing] = useState<any | null>(null);
-  const [brokerageName, setBrokerageName] = useState("CloseFlow Real Estate");
+  const [brokerageName, setBrokerageName] = useState("OperReach Real Estate");
   const [loading, setLoading] = useState(true);
   const [activePhotoIndex, setActivePhotoIndex] = useState(0);
 
   // Step 1 Quick Qualification Pills
-  const [moveTimeline, setMoveTimeline] = useState("Within 30–60 days");
+  const [moveTimeline, setMoveTimeline] = useState("Within 30-60 days");
   const [preApproved, setPreApproved] = useState("Yes, Pre-Approved");
 
   // Step 2 Contact Info
@@ -27,6 +27,7 @@ export default function PublicPropertyLandingPage() {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [inquiryNotes, setInquiryNotes] = useState("");
+  const [tcpaConsent, setTcpaConsent] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -62,7 +63,6 @@ export default function PublicPropertyLandingPage() {
     fetchListing();
   }, [listingId, supabase]);
 
-  // Combine single image_url and image_urls array cleanly
   const photos: string[] = (() => {
     if (!listing) return [];
     const list: string[] = [];
@@ -100,6 +100,8 @@ export default function PublicPropertyLandingPage() {
           propertyAddress: listing.address,
           estimatedValue: listing.price,
           inquiryNotes: combinedNotes,
+          tcpaConsent,
+          consentUrl: typeof window !== "undefined" ? window.location.href : "",
         }),
       });
 
@@ -112,7 +114,7 @@ export default function PublicPropertyLandingPage() {
           role: "assistant",
           content:
             data.conciergeReply ||
-            `Hi ${fullName.split(" ")[0]}! Thanks for reaching out about ${listing.address}. All property photos are now unlocked on this page—would you like to schedule a tour (in person or via Google Meet / Zoom)?`,
+            `Hi ${fullName.split(" ")[0]}! Thanks for reaching out about ${listing.address}. All property photos are now unlocked on this page — would you like to schedule a tour (in person or via Google Meet / Zoom)?`,
         },
       ]);
     } catch (err: unknown) {
@@ -174,7 +176,6 @@ export default function PublicPropertyLandingPage() {
 
   return (
     <div className="min-h-screen bg-[#111315] text-white flex flex-col">
-      {/* Top Bar */}
       <header className="border-b border-gray-800 px-6 py-4 flex items-center justify-between max-w-6xl w-full mx-auto">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-full bg-green-600 text-white font-bold flex items-center justify-center">
@@ -187,13 +188,10 @@ export default function PublicPropertyLandingPage() {
         </span>
       </header>
 
-      {/* Main Content */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-10 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
-        {/* Left: Property Photo Gallery + Highlights */}
         <div className="lg:col-span-7 space-y-5">
           {photos.length > 0 ? (
             <div className="space-y-3">
-              {/* Main Hero Photo */}
               <div className="relative rounded-2xl overflow-hidden border border-gray-800 bg-[#1A1D1F] aspect-video">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
@@ -246,7 +244,6 @@ export default function PublicPropertyLandingPage() {
                 )}
               </div>
 
-              {/* Thumbnail Strip: Locked Teaser Before Signup -> Full Interactive Gallery After Signup */}
               {photos.length > 1 && (
                 <div className="grid grid-cols-4 gap-2.5">
                   {photos.map((photoUrl, idx) => {
@@ -347,7 +344,6 @@ export default function PublicPropertyLandingPage() {
           </div>
         </div>
 
-        {/* Right: Lead Capture Form -> Live AI Concierge Chat */}
         <div className="lg:col-span-5 bg-[#1A1D1F] border border-gray-800 rounded-2xl p-6 sm:p-8 shadow-2xl sticky top-8">
           {isUnlocked ? (
             <div className="space-y-4">
@@ -360,7 +356,7 @@ export default function PublicPropertyLandingPage() {
                     Photos Unlocked • {brokerageName}
                   </h2>
                   <p className="text-[11px] text-gray-400">
-                    Chat below to book a tour (in person, phone, or Google Meet / Zoom)
+                    Chat below to book a tour or request similar/sold homes
                   </p>
                 </div>
               </div>
@@ -390,8 +386,8 @@ export default function PublicPropertyLandingPage() {
                 {[
                   "Tour in person this weekend",
                   "Google Meet / Zoom walkthrough",
-                  "Quick phone call",
-                  "Send seller disclosures",
+                  "Send recent sold properties nearby",
+                  "What is my home worth?",
                 ].map((chip) => (
                   <button
                     key={chip}
@@ -456,8 +452,8 @@ export default function PublicPropertyLandingPage() {
                     className="w-full bg-[#111315] border border-gray-700 rounded-xl px-2.5 py-2 text-xs text-gray-200 outline-none focus:border-green-500"
                   >
                     <option value="ASAP (Under 30 days)">ASAP (&lt; 30 days)</option>
-                    <option value="Within 30–60 days">30–60 days</option>
-                    <option value="3–6 months">3–6 months</option>
+                    <option value="Within 30-60 days">30-60 days</option>
+                    <option value="3-6 months">3-6 months</option>
                     <option value="Just browsing">Just browsing</option>
                   </select>
                 </div>
@@ -517,10 +513,23 @@ export default function PublicPropertyLandingPage() {
                   rows={2}
                   value={inquiryNotes}
                   onChange={(e) => setInquiryNotes(e.target.value)}
-                  placeholder="e.g. Available Saturday morning or weekday after 5pm..."
+                  placeholder="e.g. Available Saturday morning or send me similar 3+ bed homes..."
                   className="w-full bg-[#111315] border border-gray-700 rounded-xl px-3.5 py-2 text-xs text-white outline-none focus:border-green-500"
                 />
               </div>
+
+              <label className="flex items-start gap-2.5 text-[11px] text-gray-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={tcpaConsent}
+                  onChange={(e) => setTcpaConsent(e.target.checked)}
+                  className="mt-0.5 rounded border-gray-600 accent-green-600"
+                />
+                <span>
+                  I agree to receive automated property updates, texts, and calls from{" "}
+                  {brokerageName} at the number provided. Reply STOP anytime to opt out.
+                </span>
+              </label>
 
               <button
                 type="submit"

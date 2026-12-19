@@ -10,7 +10,7 @@ export default function PropertyValuationLandingPage() {
   const tenantId = String(params?.tenantID || params?.tenantId || "");
   const supabase = createClient();
 
-  const [brokerageName, setBrokerageName] = useState("CloseFlow Real Estate");
+  const [brokerageName, setBrokerageName] = useState("OperReach Real Estate");
   const [propertyAddress, setPropertyAddress] = useState("");
   const [propertyCondition, setPropertyCondition] = useState("Turnkey / Updated");
   const [estimatedValue, setEstimatedValue] = useState("");
@@ -18,10 +18,10 @@ export default function PropertyValuationLandingPage() {
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [timeline, setTimeline] = useState("Within 3 months");
+  const [tcpaConsent, setTcpaConsent] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  // Post-Submit Live AI Concierge Chat State
   const [createdLeadId, setCreatedLeadId] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<
     Array<{ role: "user" | "assistant"; content: string }>
@@ -62,6 +62,8 @@ export default function PropertyValuationLandingPage() {
           propertyAddress,
           estimatedValue: Number(estimatedValue) || 0,
           inquiryNotes: `Seller valuation request (${timeline}, Condition: ${propertyCondition})`,
+          tcpaConsent,
+          consentUrl: typeof window !== "undefined" ? window.location.href : "",
         }),
       });
 
@@ -74,7 +76,7 @@ export default function PropertyValuationLandingPage() {
           role: "assistant",
           content:
             data.conciergeReply ||
-            `Hi ${fullName.split(" ")[0]}! Thanks for requesting a home valuation for ${propertyAddress} with ${brokerageName}. Just to confirm we have the right address—are you looking to just sell ${propertyAddress}, or are you planning to buy your next home as well?`,
+            `Hi ${fullName.split(" ")[0]}! Thanks for requesting a home valuation for ${propertyAddress} with ${brokerageName}. Just to confirm we have the right address — are you looking to just sell ${propertyAddress}, or are you planning to buy your next home as well?`,
         },
       ]);
     } catch (err: unknown) {
@@ -129,7 +131,7 @@ export default function PropertyValuationLandingPage() {
             What Is Your Property Worth in Today&apos;s Market?
           </h1>
           <p className="text-sm text-gray-400">
-            Receive a custom comparable sales &amp; net-proceeds breakdown prepared by someone from our team.
+            Receive an automated comparable sales &amp; net-proceeds breakdown sent straight to your phone.
           </p>
         </div>
 
@@ -145,7 +147,7 @@ export default function PropertyValuationLandingPage() {
                     Valuation Confirmed • {propertyAddress}
                   </h2>
                   <p className="text-[11px] text-gray-400">
-                    Chat with our AI Concierge to set up your review with someone from our team
+                    Chat with our AI Concierge to get recent sold comps or schedule a review
                   </p>
                 </div>
               </div>
@@ -174,10 +176,9 @@ export default function PropertyValuationLandingPage() {
               <div className="flex flex-wrap gap-1.5">
                 {[
                   "Yes, I'm also buying next",
+                  "Send recent sold properties nearby",
                   "Phone call",
                   "Meet in person",
-                  "Google Meet / Zoom call",
-                  "Send recent neighborhood comps",
                 ].map((chip) => (
                   <button
                     key={chip}
@@ -202,7 +203,7 @@ export default function PropertyValuationLandingPage() {
                   type="text"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
-                  placeholder="Type a day, time, or meeting preference..."
+                  placeholder="Type a day, time, or question..."
                   className="flex-1 bg-[#111315] border border-gray-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-green-500"
                 />
                 <button
@@ -229,7 +230,7 @@ export default function PropertyValuationLandingPage() {
                   required
                   value={propertyAddress}
                   onChange={(e) => setPropertyAddress(e.target.value)}
-                  placeholder="1200 Riverplace Blvd, Jacksonville, FL"
+                  placeholder="1200 Riverplace Blvd, Jacksonville, FL 32207"
                   className="w-full bg-[#111315] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none focus:border-green-500"
                 />
               </div>
@@ -267,7 +268,7 @@ export default function PropertyValuationLandingPage() {
                   >
                     <option value="Immediately">Immediately</option>
                     <option value="Within 3 months">Within 3 months</option>
-                    <option value="3-6 months">3–6 months</option>
+                    <option value="3-6 months">3-6 months</option>
                     <option value="Just exploring value">Just exploring</option>
                   </select>
                 </div>
@@ -309,6 +310,19 @@ export default function PropertyValuationLandingPage() {
                   />
                 </div>
               </div>
+
+              <label className="flex items-start gap-2.5 text-[11px] text-gray-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={tcpaConsent}
+                  onChange={(e) => setTcpaConsent(e.target.checked)}
+                  className="mt-0.5 rounded border-gray-600 accent-green-600"
+                />
+                <span>
+                  I agree to receive my automated home value report, comparable sales texts, and calls from{" "}
+                  {brokerageName}. Reply STOP anytime to opt out.
+                </span>
+              </label>
 
               <button
                 type="submit"
