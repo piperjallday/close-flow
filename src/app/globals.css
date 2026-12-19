@@ -140,12 +140,6 @@ html[data-theme="light"] textarea {
   border-color: #d1d5db !important;
 }
 
-/* Keep Primary Buttons White Text */
-html[data-theme="light"] button.bg-green-600,
-html[data-theme="light"] a.bg-green-600 {
-  color: #ffffff !important;
-}
-
 /* Fix Google Maps Controls (Map/Satellite Toggles) */
 html[data-theme="light"] .gm-style-iw,
 html[data-theme="light"] .gm-style-iw-c,
@@ -158,6 +152,7 @@ html[data-theme="light"] .gm-style-iw-d,
 html[data-theme="light"] .gm-style .gm-style-mtc button {
   color: #111827 !important;
 }
+
 /* Fix Faint Green/Emerald Banner Text in Light Mode (Settings, Alerts, Badges) */
 html[data-theme="light"] .text-green-200,
 html[data-theme="light"] .text-green-300,
@@ -169,8 +164,9 @@ html[data-theme="light"] .text-emerald-300,
 html[data-theme="light"] .text-emerald-400,
 html[data-theme="light"] .text-emerald-500,
 html[data-theme="light"] .text-emerald-600 {
-  color: #111827 !important;
+  color: #047857 !important;
 }
+
 /* Fix AI Concierge Prospect Chat Bubbles in Light Mode */
 html[data-theme="light"] [class*="bg-slate-800"],
 html[data-theme="light"] [class*="bg-slate-900"],
@@ -182,9 +178,88 @@ html[data-theme="light"] [class*="bg-neutral-900"] {
   color: #111827 !important;
   border: 1px solid #e5e7eb !important;
 }
+
 /* Light Mode Inbound Lead Chat Bubble in AI Concierge Drawer */
 html[data-theme="light"] .concierge-lead-bubble {
   background-color: #f3f4f6 !important;
   color: #111827 !important;
   border: 1px solid #d1d5db !important;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 4. LIGHT MODE BUTTON & BADGE CONTRAST FIXES (Overrides .text-white reset)  */
+/* -------------------------------------------------------------------------- */
+
+/* Keep Solid Primary & Brand-Colored Buttons Crisp White Text */
+html[data-theme="light"] button[style*="background-color"],
+html[data-theme="light"] a[style*="background-color"],
+html[data-theme="light"] label[style*="background-color"],
+[data-theme="light"] button[style*="background-color"],
+[data-theme="light"] a[style*="background-color"],
+[data-theme="light"] label[style*="background-color"],
+html[data-theme="light"] button[class*="bg-green-600"],
+html[data-theme="light"] a[class*="bg-green-600"],
+html[data-theme="light"] button[class*="bg-emerald-600"],
+html[data-theme="light"] a[class*="bg-emerald-600"],
+html[data-theme="light"] button[class*="bg-blue-600"],
+html[data-theme="light"] a[class*="bg-blue-600"],
+html[data-theme="light"] button[class*="bg-indigo-600"],
+html[data-theme="light"] a[class*="bg-indigo-600"],
+html[data-theme="light"] button[class*="bg-purple-600"],
+html[data-theme="light"] a[class*="bg-purple-600"],
+html[data-theme="light"] button[class*="bg-rose-600"],
+html[data-theme="light"] a[class*="bg-rose-600"] {
+  color: #ffffff !important;
+}
+
+html[data-theme="light"] button[style*="background-color"] *,
+html[data-theme="light"] a[style*="background-color"] *,
+html[data-theme="light"] label[style*="background-color"] *,
+[data-theme="light"] button[style*="background-color"] *,
+[data-theme="light"] a[style*="background-color"] *,
+[data-theme="light"] label[style*="background-color"] * {
+  color: #ffffff !important;
+}
+
+/* Deepen Pastel Text on Translucent Pill Buttons & Badges in Light Mode */
+html[data-theme="light"] .text-purple-300,
+html[data-theme="light"] .text-purple-400,
+[data-theme="light"] .text-purple-300,
+[data-theme="light"] .text-purple-400 {
+  color: #6b21a8 !important; /* purple-800 */
+}
+
+html[data-theme="light"] .text-blue-300,
+html[data-theme="light"] .text-blue-400,
+[data-theme="light"] .text-blue-300,
+[data-theme="light"] .text-blue-400 {
+  color: #1d4ed8 !important; /* blue-700 */
+}
+
+html[data-theme="light"] .text-sky-300,
+html[data-theme="light"] .text-sky-400,
+[data-theme="light"] .text-sky-300,
+[data-theme="light"] .text-sky-400 {
+  color: #0369a1 !important; /* sky-700 */
+}
+
+html[data-theme="light"] .text-amber-300,
+html[data-theme="light"] .text-amber-400,
+[data-theme="light"] .text-amber-300,
+[data-theme="light"] .text-amber-400 {
+  color: #b45309 !important; /* amber-700 */
+}
+
+html[data-theme="light"] .text-indigo-300,
+html[data-theme="light"] .text-indigo-400,
+[data-theme="light"] .text-indigo-300,
+[data-theme="light"] .text-indigo-400 {
+  color: #4338ca !important; /* indigo-700 */
+}
+
+html[data-theme="light"] .text-rose-300,
+html[data-theme="light"] .text-rose-400,
+[data-theme="light"] .text-rose-300,
+[data-theme="light"] .text-rose-400 {
+  color: #be123c !important; /* rose-700 */
 }
