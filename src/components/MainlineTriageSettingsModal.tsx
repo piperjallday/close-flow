@@ -11,6 +11,9 @@ import {
   UserPlus,
   Sparkles,
   Copy,
+  ChevronDown,
+  ChevronUp,
+  PhoneCall,
 } from "lucide-react";
 
 interface TeamMemberRoute {
@@ -44,7 +47,9 @@ export default function MainlineTriageSettingsModal({
   const [roster, setRoster] = useState<TeamMemberRoute[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
-  const [copiedForwardCode, setCopiedForwardCode] = useState(false);
+  const [copiedLine, setCopiedLine] = useState(false);
+  const [showForwarding, setShowForwarding] = useState(false);
+  const [copiedCarrier, setCopiedCarrier] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -145,7 +150,7 @@ export default function MainlineTriageSettingsModal({
       if (!res.ok) throw new Error(data.error || "Could not provision number.");
       setMainlinePhone(data.phoneNumber);
       setStatusMsg(
-        `Provisioned new AI Mainline number ${data.phoneNumber}! Ready to answer or forward your cell to.`
+        `Your Dedicated AI Business Line ${data.phoneNumber} is live! Put it on your signs, MLS, ads, and email signature.`
       );
     } catch (err: any) {
       setErrorMsg(err.message || "Provisioning failed.");
@@ -178,7 +183,7 @@ export default function MainlineTriageSettingsModal({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save settings.");
       setStatusMsg(
-        "Saved! Your AI Mainline Receptionist greeting & active team routing are live immediately."
+        "Saved! Your AI Business Line greeting & active team routing are live immediately."
       );
     } catch (err: any) {
       setErrorMsg(err.message || "Save failed.");
@@ -188,6 +193,32 @@ export default function MainlineTriageSettingsModal({
   };
 
   const cleanDigits = mainlinePhone.replace(/\D/g, "").slice(-10);
+
+  const carrierOptions = cleanDigits
+    ? [
+        {
+          id: "verizon",
+          name: "Verizon",
+          code: `*71${cleanDigits}`,
+          telHref: `tel:*71${cleanDigits}`,
+          disableCode: "*73",
+        },
+        {
+          id: "att",
+          name: "AT&T",
+          code: `*004*1${cleanDigits}#`,
+          telHref: `tel:*004*1${cleanDigits}%23`,
+          disableCode: "##004#",
+        },
+        {
+          id: "tmobile",
+          name: "T-Mobile",
+          code: `**61*1${cleanDigits}#`,
+          telHref: `tel:**61*1${cleanDigits}%23`,
+          disableCode: "##61#",
+        },
+      ]
+    : [];
 
   return (
     <div
@@ -207,7 +238,7 @@ export default function MainlineTriageSettingsModal({
                 AI Mainline Receptionist &amp; Team Call Routing
               </h3>
               <p className="text-xs text-gray-400">
-                Customize your greeting, buy or forward your main number, and add/remove team members anytime
+                Get a dedicated AI business line in 1 click—zero carrier setup required
               </p>
             </div>
           </div>
@@ -238,88 +269,166 @@ export default function MainlineTriageSettingsModal({
               </div>
             )}
 
-            {/* 1. Dedicated AI Number OR Forward Existing Main Line */}
-            <div className="bg-[#111315] border border-gray-800 rounded-xl p-4 space-y-3">
-              <div className="font-semibold text-gray-200 text-sm">
-                1. Mainline Number Setup (Buy New or Forward Your Existing Cell)
+            {/* 1. Primary Flow: 1-Click Dedicated AI Business Line */}
+            <div className="bg-[#111315] border border-gray-800 rounded-xl p-4 space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-gray-100 text-sm">
+                    1. Dedicated AI Business Line (Recommended)
+                  </div>
+                  <p className="text-[11px] text-gray-400 mt-0.5">
+                    Use this number on your signs, MLS, Zillow, ads, and email signature. Your AI answers every call and warm-transfers hot callers to your cell.
+                  </p>
+                </div>
+                {mainlinePhone && (
+                  <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                    Active
+                  </span>
+                )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-gray-400 mb-1">
-                    Dedicated AI Receptionist Line
-                  </label>
-                  <input
-                    type="text"
-                    value={mainlinePhone}
-                    onChange={(e) => setMainlinePhone(e.target.value)}
-                    placeholder="+19045550199"
-                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
-                  />
+              {mainlinePhone ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#1A1D1F] border border-emerald-500/30 rounded-xl p-3">
+                  <div className="flex items-center gap-2.5 flex-1 min-w-[200px]">
+                    <PhoneCall size={16} className="text-emerald-400 shrink-0" />
+                    <input
+                      type="text"
+                      value={mainlinePhone}
+                      onChange={(e) => setMainlinePhone(e.target.value)}
+                      placeholder="+19045591723"
+                      className="bg-transparent text-sm font-semibold text-white outline-none w-full"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(mainlinePhone);
+                      setCopiedLine(true);
+                      setTimeout(() => setCopiedLine(false), 2000);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-200 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy size={12} />
+                    <span>{copiedLine ? "Copied!" : "Copy Number"}</span>
+                  </button>
                 </div>
-
-                <div>
-                  <label className="block text-gray-400 mb-1">
-                    Or Provision a New Local AI Number
-                  </label>
+              ) : (
+                <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-3.5 flex flex-wrap items-center gap-2.5">
                   <div className="flex items-center gap-2">
+                    <span className="text-gray-400">Area Code:</span>
                     <input
                       type="text"
                       maxLength={3}
                       value={areaCode}
                       onChange={(e) => setAreaCode(e.target.value)}
                       placeholder="904"
-                      className="w-20 bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white text-center outline-none"
+                      className="w-20 bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white text-center font-semibold outline-none focus:border-green-500"
                     />
-                    <button
-                      type="button"
-                      disabled={provisioning}
-                      onClick={handleProvisionNewNumber}
-                      className="flex-1 py-2 px-3 rounded-lg bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      {provisioning ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <Plus size={13} />
-                      )}
-                      <span>
-                        {provisioning ? "Provisioning..." : "Get Local Number"}
-                      </span>
-                    </button>
                   </div>
-                </div>
-              </div>
-
-              <div className="pt-1 border-t border-gray-800/80 grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                <div>
-                  <label className="block text-gray-400 mb-1">
-                    Your Personal / Office Main Number (Optional Forwarding)
-                  </label>
-                  <input
-                    type="text"
-                    value={existingMainNumber}
-                    onChange={(e) => setExistingMainNumber(e.target.value)}
-                    placeholder="(904) 746-4643"
-                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
-                  />
-                </div>
-                {cleanDigits && (
                   <button
                     type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(`*71${cleanDigits}`);
-                      setCopiedForwardCode(true);
-                      setTimeout(() => setCopiedForwardCode(false), 2500);
-                    }}
-                    className="py-2 px-3 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-200 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    disabled={provisioning}
+                    onClick={handleProvisionNewNumber}
+                    className="flex-1 min-w-[180px] py-2 px-4 rounded-lg bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Copy size={12} />
+                    {provisioning ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Plus size={14} />
+                    )}
                     <span>
-                      {copiedForwardCode
-                        ? "✓ Copied *71 Code!"
-                        : `Copy Unanswered Forward (*71${cleanDigits})`}
+                      {provisioning
+                        ? "Provisioning Local Number..."
+                        : "Get 1-Click Dedicated AI Line"}
                     </span>
                   </button>
+                </div>
+              )}
+
+              {/* Optional Collapsible: 1-Tap Carrier Forwarding for Personal Cell */}
+              <div className="pt-2 border-t border-gray-800/80">
+                <button
+                  type="button"
+                  onClick={() => setShowForwarding((prev) => !prev)}
+                  className="flex items-center justify-between w-full text-[11px] font-medium text-gray-400 hover:text-gray-200 py-1 cursor-pointer"
+                >
+                  <span>
+                    Optional: Forward Unanswered Calls from Your Personal Cell
+                  </span>
+                  {showForwarding ? (
+                    <ChevronUp size={14} />
+                  ) : (
+                    <ChevronDown size={14} />
+                  )}
+                </button>
+
+                {showForwarding && (
+                  <div className="mt-2.5 space-y-3 bg-[#1A1D1F] border border-gray-800 rounded-xl p-3.5">
+                    <div>
+                      <label className="block text-gray-400 mb-1">
+                        Your Personal / Office Cell Number (Reference)
+                      </label>
+                      <input
+                        type="text"
+                        value={existingMainNumber}
+                        onChange={(e) => setExistingMainNumber(e.target.value)}
+                        placeholder="(904) 746-4643"
+                        className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
+                      />
+                    </div>
+
+                    {cleanDigits ? (
+                      <div className="space-y-2">
+                        <p className="text-[11px] text-gray-400">
+                          Tap your carrier below on your phone (or copy the code) to send missed calls to{" "}
+                          <strong className="text-gray-200">{mainlinePhone}</strong>:
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {carrierOptions.map((carrier) => (
+                            <div
+                              key={carrier.id}
+                              className="bg-[#111315] border border-gray-800 rounded-lg p-2.5 flex flex-col justify-between gap-2"
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-gray-200">
+                                  {carrier.name}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(carrier.code);
+                                    setCopiedCarrier(carrier.id);
+                                    setTimeout(() => setCopiedCarrier(null), 2000);
+                                  }}
+                                  className="text-[10px] text-gray-400 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Copy size={10} />
+                                  <span>
+                                    {copiedCarrier === carrier.id
+                                      ? "Copied"
+                                      : "Copy"}
+                                  </span>
+                                </button>
+                              </div>
+                              <a
+                                href={carrier.telHref}
+                                className="w-full py-1.5 px-2 rounded-md bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-emerald-300 text-center font-semibold transition"
+                              >
+                                1-Tap Activate
+                              </a>
+                              <div className="text-[10px] text-gray-500 text-center">
+                                Off: {carrier.disableCode}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-amber-400/90">
+                        Provision or enter your Dedicated AI Business Line above first to generate 1-tap carrier buttons.
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -378,7 +487,7 @@ export default function MainlineTriageSettingsModal({
               </div>
             </div>
 
-            {/* 3. Dynamic Team Routing Roster (Toggle Off or Remove Anyone Instantly) */}
+            {/* 3. Dynamic Team Routing Roster */}
             <div className="bg-[#111315] border border-gray-800 rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
@@ -413,7 +522,7 @@ export default function MainlineTriageSettingsModal({
                       <div className="flex items-center gap-2 flex-1">
                         <input
                           type="text"
-                          placeholder="Name (e.g. Frankie or Chazelle)"
+                          placeholder="Name (e.g. Frankie or Cheyzelle)"
                           value={person.name}
                           onChange={(e) =>
                             handleUpdatePerson(
