@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import TeamRoutingLeaderboardCard from "@/components/TeamRoutingLeaderboardCard";
 import {
   Plus,
@@ -70,7 +70,7 @@ export default function LeadsClient({
   initialLeads: any[];
   hasOperDealSubscription: boolean;
 }) {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const [leads, setLeads] = useState(
     (initialLeads || []).map((l) =>
       l.status === "Fav Offers" ? { ...l, status: "Active Offers" } : l
@@ -96,6 +96,8 @@ export default function LeadsClient({
 
   // SMS History + AI Draft Modal state
   const [smsLead, setSmsLead] = useState<any | null>(null);
+  const smsLeadIdRef = useRef<string | null>(null);
+  smsLeadIdRef.current = smsLead?.id || null;
   const [smsMessages, setSmsMessages] = useState<LeadMessage[]>([]);
   const [loadingSms, setLoadingSms] = useState(false);
   const [smsDraft, setSmsDraft] = useState("");
@@ -164,7 +166,7 @@ export default function LeadsClient({
     loadWorkspaceContext();
   }, [supabase, userEmail]);
 
-  const refreshLeads = async () => {
+  const refreshLeads = useCallback(async () => {
     const { data } = await supabase
       .from("leads")
       .select("*")
@@ -176,7 +178,60 @@ export default function LeadsClient({
         )
       );
     }
-  };
+
+    // Keep open SMS modal synced if an inbound text or AI reply just arrived
+    const openSmsId = smsLeadIdRef.current;
+    if (openSmsId) {
+      const { data: msgs } = await supabase
+        .from("lead_messages")
+        .select("*")
+        .eq("lead_id", openSmsId)
+        .order("created_at", { ascending: true });
+      if (msgs) setSmsMessages(msgs as LeadMessage[]);
+    }
+  }, [supabase]);
+
+  // Live Realtime subscription + 15-second background sync + tab-focus refresh
+  useEffect(() => {
+    const channel = supabase
+      .channel("operreach-leads-live")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "leads" },
+        () => {
+          refreshLeads();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "lead_messages" },
+        (payload) => {
+          const msg = payload.new as LeadMessage;
+          if (msg?.lead_id && msg.lead_id === smsLeadIdRef.current) {
+            setSmsMessages((prev) =>
+              prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+            );
+          }
+          refreshLeads();
+        }
+      )
+      .subscribe();
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshLeads();
+      }
+    }, 15000);
+
+    const onFocus = () => refreshLeads();
+    window.addEventListener("focus", onFocus);
+
+    return () => {
+      supabase.removeChannel(channel);
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [supabase, refreshLeads]);
 
   const handleOpenEdit = (lead: any) => {
     setEditError("");
@@ -319,7 +374,11 @@ export default function LeadsClient({
       if (!res.ok) throw new Error(data.error || "Failed to send SMS");
 
       if (data.message) {
-        setSmsMessages((prev) => [...prev, data.message]);
+        setSmsMessages((prev) =>
+          prev.some((m) => m.id === data.message.id)
+            ? prev
+            : [...prev, data.message]
+        );
       }
       const nowIso = new Date().toISOString();
       setLeads((prev) =>
@@ -531,7 +590,6 @@ export default function LeadsClient({
     setIsSaving(true);
 
     try {
-      // Ensure we have the workspace tenant_id before inserting
       let activeTenantId = tenantId;
       if (!activeTenantId) {
         const {
@@ -585,7 +643,9 @@ export default function LeadsClient({
         return;
       }
 
-      setLeads((prev) => [data, ...prev]);
+      setLeads((prev) =>
+        prev.some((l) => l.id === data.id) ? prev : [data, ...prev]
+      );
       setNewLead({
         full_name: "",
         email: "",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import {
   PhoneCall,
   PhoneForwarded,
@@ -49,7 +49,11 @@ export default function CallCenterClient({
     initialTenant?.brand_color || "#22c55e"
   );
 
-  const [leads, setLeads] = useState<any[]>(initialLeads || []);
+  const [leads, setLeads] = useState<any[]>(
+    (initialLeads || []).map((l) =>
+      l.status === "Fav Offers" ? { ...l, status: "Active Offers" } : l
+    )
+  );
   const [sessions, setSessions] = useState<any[]>(initialSessions || []);
   const [callLogs, setCallLogs] = useState<any[]>(initialCallLogs || []);
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>(
@@ -115,6 +119,49 @@ export default function CallCenterClient({
       window.removeEventListener("closeflow:theme-updated", handleThemeEvent);
   }, []);
 
+  const refreshCallCenterData = useCallback(async () => {
+    if (!tenantId) return;
+    const [
+      { data: latestSessions },
+      { data: latestLogs },
+      { data: latestLeads },
+      { data: latestTenant },
+    ] = await Promise.all([
+      supabase
+        .from("call_sessions")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .order("created_at", { ascending: false })
+        .limit(10),
+      supabase
+        .from("call_logs")
+        .select("*, leads(id, full_name, phone, status, qualification_score)")
+        .eq("tenant_id", tenantId)
+        .order("created_at", { ascending: false })
+        .limit(100),
+      supabase
+        .from("leads")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .neq("status", "Closed Deals")
+        .order("created_at", { ascending: false })
+        .limit(200),
+      supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
+    ]);
+
+    if (latestSessions) setSessions(latestSessions);
+    if (latestLogs) setCallLogs(latestLogs);
+    if (latestLeads) {
+      setLeads(
+        latestLeads.map((l: any) =>
+          l.status === "Fav Offers" ? { ...l, status: "Active Offers" } : l
+        )
+      );
+    }
+    if (latestTenant) setTenantState(latestTenant);
+  }, [tenantId, supabase]);
+
+  // Live Realtime subscription + 15-second background sync + tab-focus refresh
   useEffect(() => {
     if (!tenantId) return;
 
@@ -129,7 +176,7 @@ export default function CallCenterClient({
           filter: `tenant_id=eq.${tenantId}`,
         },
         async (payload) => {
-          if (payload.eventType === "INSERT") {
+          if (payload.eventType === "INSERT" || payload.eventType === "UPDATE") {
             const { data } = await supabase
               .from("call_logs")
               .select(
@@ -139,14 +186,14 @@ export default function CallCenterClient({
               .single();
             if (data) {
               setCallLogs((prev) =>
-                prev.some((c) => c.id === data.id) ? prev : [data, ...prev]
+                prev.some((c) => c.id === data.id)
+                  ? prev.map((c) => (c.id === data.id ? data : c))
+                  : [data, ...prev]
               );
             }
-          } else if (payload.eventType === "UPDATE") {
+          } else if (payload.eventType === "DELETE") {
             setCallLogs((prev) =>
-              prev.map((c) =>
-                c.id === payload.new.id ? { ...c, ...payload.new } : c
-              )
+              prev.filter((c) => c.id !== payload.old?.id)
             );
           }
         }
@@ -182,17 +229,39 @@ export default function CallCenterClient({
       .on(
         "postgres_changes",
         {
-          event: "UPDATE",
+          event: "*",
           schema: "public",
           table: "leads",
           filter: `tenant_id=eq.${tenantId}`,
         },
         (payload) => {
-          setLeads((prev) =>
-            prev.map((l) =>
-              l.id === payload.new.id ? { ...l, ...payload.new } : l
-            )
-          );
+          if (payload.eventType === "INSERT") {
+            const normalized =
+              payload.new.status === "Fav Offers"
+                ? { ...payload.new, status: "Active Offers" }
+                : payload.new;
+            if (normalized.status !== "Closed Deals") {
+              setLeads((prev) =>
+                prev.some((l) => l.id === normalized.id)
+                  ? prev
+                  : [normalized, ...prev]
+              );
+            }
+          } else if (payload.eventType === "UPDATE") {
+            const normalized =
+              payload.new.status === "Fav Offers"
+                ? { ...payload.new, status: "Active Offers" }
+                : payload.new;
+            setLeads((prev) =>
+              normalized.status === "Closed Deals"
+                ? prev.filter((l) => l.id !== normalized.id)
+                : prev.map((l) =>
+                    l.id === normalized.id ? { ...l, ...normalized } : l
+                  )
+            );
+          } else if (payload.eventType === "DELETE") {
+            setLeads((prev) => prev.filter((l) => l.id !== payload.old?.id));
+          }
         }
       )
       .on(
@@ -209,51 +278,26 @@ export default function CallCenterClient({
       )
       .subscribe();
 
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshCallCenterData();
+      }
+    }, 15000);
+
+    const onFocus = () => refreshCallCenterData();
+    window.addEventListener("focus", onFocus);
+
     return () => {
       supabase.removeChannel(channel);
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [tenantId, supabase]);
+  }, [tenantId, supabase, refreshCallCenterData]);
 
   const toggleLead = (id: string) => {
     setSelectedLeadIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
-  };
-
-  const refreshCallCenterData = async () => {
-    if (!tenantId) return;
-    const [
-      { data: latestSessions },
-      { data: latestLogs },
-      { data: latestLeads },
-      { data: latestTenant },
-    ] = await Promise.all([
-      supabase
-        .from("call_sessions")
-        .select("*")
-        .eq("tenant_id", tenantId)
-        .order("created_at", { ascending: false })
-        .limit(10),
-      supabase
-        .from("call_logs")
-        .select("*, leads(id, full_name, phone, status, qualification_score)")
-        .eq("tenant_id", tenantId)
-        .order("created_at", { ascending: false })
-        .limit(100),
-      supabase
-        .from("leads")
-        .select("*")
-        .eq("tenant_id", tenantId)
-        .neq("status", "Closed Deals")
-        .order("created_at", { ascending: false })
-        .limit(200),
-      supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
-    ]);
-
-    if (latestSessions) setSessions(latestSessions);
-    if (latestLogs) setCallLogs(latestLogs);
-    if (latestLeads) setLeads(latestLeads);
-    if (latestTenant) setTenantState(latestTenant);
   };
 
   const handleLaunchDialer = async (simulateOverride = false) => {
@@ -777,6 +821,7 @@ export default function CallCenterClient({
                         >
                           <FileText size={12} />
                           <span>Transcript</span>
+                        <a></a>
                         </button>
                       )}
                     </div>
