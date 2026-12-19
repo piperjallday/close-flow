@@ -21,6 +21,7 @@ import {
 import AppShell from "../../components/AppShell";
 import ProvisionAiNumberCard from "../../components/ProvisionAiNumberCard";
 import CsvImportModal from "@/components/CsvImportModal";
+import MainlineTriageSettingsModal from "@/components/MainlineTriageSettingsModal";
 import { createClient } from "../../lib/supabase/client";
 
 interface CallCenterClientProps {
@@ -70,6 +71,9 @@ export default function CallCenterClient({
 
   // In-Page CSV Upload Modal
   const [showCsvModal, setShowCsvModal] = useState(false);
+
+  // Mainline Receptionist & Team Routing Modal
+  const [isMainlineModalOpen, setIsMainlineModalOpen] = useState(false);
 
   // Voice Settings Modal
   const [isConfigOpen, setIsConfigOpen] = useState(false);
@@ -467,6 +471,19 @@ export default function CallCenterClient({
 
           <button
             type="button"
+            onClick={() => setIsMainlineModalOpen(true)}
+            className={`flex items-center gap-2 border text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer transition-colors ${
+              isLight
+                ? "bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-700"
+                : "bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/40 text-emerald-300"
+            }`}
+          >
+            <PhoneForwarded size={15} />
+            <span>Mainline Receptionist</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setIsConfigOpen(true)}
             className={`flex items-center gap-2 border text-xs font-medium px-3.5 py-2 rounded-lg cursor-pointer transition-colors ${
               isLight
@@ -821,7 +838,6 @@ export default function CallCenterClient({
                         >
                           <FileText size={12} />
                           <span>Transcript</span>
-                        <a></a>
                         </button>
                       )}
                     </div>
@@ -844,6 +860,12 @@ export default function CallCenterClient({
           }}
         />
       )}
+
+      {/* AI Mainline Receptionist & Team Routing Modal */}
+      <MainlineTriageSettingsModal
+        isOpen={isMainlineModalOpen}
+        onClose={() => setIsMainlineModalOpen(false)}
+      />
 
       {/* Transcript Modal */}
       {activeTranscriptLog && (
