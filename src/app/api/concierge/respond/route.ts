@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { formatE164 } from "@/lib/formatE164";
+import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
 
 /**
  * OperReach natural qualification concierge.
  *
- * Design rule: code owns truth, routing, scoring, consent, and memory.
- * The model only turns an already-decided conversational goal into natural
- * language. That keeps Reach personable without letting it invent facts,
- * skip qualification, promise a booking, or mark an unverified lead hot.
+ * Design rule: code owns truth, routing, scoring, consent, lender rotation,
+ * and memory. The model only turns an already-decided conversational goal into
+ * natural language.
  */
 
 type RoutingLane =
@@ -33,6 +34,7 @@ type SlotKey =
   | "agent_status"
   | "email"
   | "lender_permission"
+  | "lender_delivered"
   | "next_step"
   | "meeting_format"
   | "meeting_time"
@@ -96,6 +98,7 @@ interface Plan {
   why: string;
   valueOffer: string;
   fallback: string;
+  forceExactFallback?: boolean;
 }
 
 const MAX_MESSAGE_LENGTH = 2_000;
@@ -170,6 +173,23 @@ function readState(lead: any): ConversationState {
 
 function latestFirst(messages: string[]): string[] {
   return [...messages].reverse();
+}
+
+function formatLenderContact(lender: any): string {
+  const name = clean(lender?.full_name || lender?.name) || "our preferred lender";
+  const company = clean(lender?.company || lender?.brokerage);
+  const phone = clean(lender?.phone || lender?.phone_number);
+  const email = clean(lender?.email);
+  const link = clean(lender?.application_url || lender?.booking_url || lender?.website);
+
+  const parts = [
+    company ? `${name} at ${company}` : name,
+    phone ? `Phone: ${phone}` : "",
+    email ? `Email: ${email}` : "",
+    link ? `Apply/Info: ${link}` : "",
+  ].filter(Boolean);
+
+  return parts.join(" | ");
 }
 
 function detectIntent(messages: string[], saved: unknown, sourceHint: string): Intent {
@@ -571,7 +591,7 @@ function acknowledge(
   if (/thank/.test(text)) return "Of course.";
   if (/pre-?approved/.test(text) && !/not/.test(text)) return "That puts you in a strong position.";
   if (/cash/.test(text)) return "Cash definitely simplifies things.";
-  if (/need (?:a )?lender|not (?:yet )?pre-?approved|^lender[.! ]*$/.test(text)) return "No problem - that's exactly what we can help sort out.";
+  if (/need (?:a )?lender|not (?:yet )?pre-?approved|^lender[.! ]*$/.test(text)) return "No problem - happy to connect you.";
   if (slots.location && text.includes(slots.location.toLowerCase())) return `${slots.location} makes sense.`;
   if (slots.budget && /\$|\d+\s*k/.test(text)) return `${slots.budget} gives us a clear lane to work in.`;
   if (isLongTimeline(slots.timeline) && /month|year|looking|rush/.test(text)) return "That timing is completely fine.";
@@ -585,7 +605,7 @@ function acknowledge(
     return "Perfect - we'll take good care of you.";
   }
   if (/tomorrow/.test(text)) return "Perfect.";
-  if (/^(yes|yeah|yep|sure|okay|ok)\b/.test(text)) return "Perfect.";
+  if (/^(yes|yeah|yep|sure|okay|ok)\b/.test(text)) return "Sounds good.";
   if (/^(no|nope|nah)\b/.test(text)) return "No problem at all.";
   const rotations = [
     firstName ? `Got it, ${firstName}.` : "Got it.",
@@ -610,8 +630,18 @@ function planConversation(params: {
   firstName: string;
   brokerageName: string;
   partnerLender: any;
+  lenderAlreadySent: boolean;
+  lenderMissingAlerted: boolean;
 }): Plan {
-  const { slots, state, latest, firstName } = params;
+  const {
+    slots,
+    state,
+    latest,
+    firstName,
+    partnerLender,
+    lenderAlreadySent,
+    lenderMissingAlerted,
+  } = params;
   const ack = acknowledge(slots, latest, firstName, state.turnCount, state.lastQuestionKey);
   const asked = (key: SlotKey) => state.asked[key] || 0;
   const unavailable = (key: SlotKey) => state.unknown.includes(key) || asked(key) >= 2;
@@ -660,6 +690,41 @@ function planConversation(params: {
       why: "A human request outranks continued automation.",
       valueOffer: "",
       fallback: `${ack} I'll have someone from our team reach out with the details you've already shared, so you don't have to repeat yourself.`,
+    };
+  }
+
+  // IMMEDIATE PREFERRED LENDER DELIVERY (Rotating from agent's partner_lenders)
+  if (
+    slots.intent !== "Seller" &&
+    slots.financing === "Needs Pre-Approval" &&
+    slots.lenderPermission &&
+    !lenderAlreadySent &&
+    !lenderMissingAlerted
+  ) {
+    const nextQuestion = !slots.timeline
+      ? "What's your ideal timing if the right home comes up - soon, a few months out, or just watching for now?"
+      : "Would you like me to text over a short list of homes that fit your budget while you get pre-approved?";
+
+    if (partnerLender) {
+      const contact = formatLenderContact(partnerLender);
+      return {
+        key: "lender_delivered",
+        goal: "Share the preferred lender's exact contact details immediately and move forward.",
+        why: "Instant delivery of the rotated preferred lender prevents stalled conversations.",
+        valueOffer: "",
+        fallback: `Here is one of our trusted preferred lenders you can reach out to right away: ${contact}. ${nextQuestion}`,
+        forceExactFallback: true,
+      };
+    }
+
+    // No preferred lender configured in Settings -> alert agent in OperReach & keep lead moving
+    return {
+      key: "lender_delivered",
+      goal: "Let the lead know our team will text our preferred lender's contact info directly, and ask the next helpful question without looping.",
+      why: "No preferred lender is configured in Settings yet; agent is being alerted to send it.",
+      valueOffer: "",
+      fallback: `${ack} I've alerted our agent to text you their preferred lender's direct contact info. In the meantime, ${nextQuestion.charAt(0).toLowerCase()}${nextQuestion.slice(1)}`,
+      forceExactFallback: true,
     };
   }
 
@@ -761,20 +826,6 @@ function planConversation(params: {
     );
   }
 
-  if (
-    slots.lenderPermission &&
-    slots.financing === "Needs Pre-Approval" &&
-    !slots.timeline &&
-    !unavailable("timeline")
-  ) {
-    return makePlan(
-      "timeline",
-      "Confirm you'll arrange the lender introduction, then ask their ideal move timing while making clear any timeline is fine.",
-      "Confirms the lender request immediately and keeps the conversation moving naturally.",
-      `${ack} I'll get that lender intro lined up for you. What's your ideal timing if the right home comes up - soon, a few months out, or just watching for now?`
-    );
-  }
-
   if (!slots.timeline && !unavailable("timeline")) {
     return makePlan(
       "timeline",
@@ -798,27 +849,15 @@ function planConversation(params: {
     slots.financing === "Needs Pre-Approval" &&
     !slots.lenderPermission &&
     !slots.lenderDeclined &&
+    !lenderAlreadySent &&
+    !lenderMissingAlerted &&
     !unavailable("lender_permission")
   ) {
     return makePlan(
       "lender_permission",
-      "Ask permission before any lender introduction or sharing contact details. Explain the benefit in one plain sentence.",
+      "Ask permission before sharing a preferred lender's contact details. Explain the benefit in one plain sentence.",
       "Consent turns a lender referral into help instead of a surprise call.",
-      `${ack} I can have our preferred lender reach out for a quick pre-approval picture, with no obligation. Would you like me to set that intro up?`
-    );
-  }
-
-  if (
-    slots.lenderPermission &&
-    slots.financing === "Needs Pre-Approval" &&
-    !slots.meetingFormat &&
-    asked("next_step") === 0
-  ) {
-    return makePlan(
-      "next_step",
-      "Confirm the lender intro is being arranged and offer the matched shortlist or next conversation. Do not claim the lender has already called.",
-      "A clear handoff keeps momentum.",
-      `${ack} I'll arrange that lender intro and keep your search moving in the meantime. Would you rather start with a short list by text or a quick call with our team?`
+      `${ack} I can text you one of our trusted preferred lenders for a quick pre-approval picture, with no obligation. Would you like me to send their info?`
     );
   }
 
@@ -943,10 +982,16 @@ async function generateNaturalReply(params: {
   partnerLender: any;
 }): Promise<string> {
   const { plan, slots, history, latest, firstName, brokerageName, partnerLender } = params;
+
+  // For exact lender contact delivery, return the verified contact card verbatim so no phone/email is ever dropped or hallucinated
+  if (plan.forceExactFallback) {
+    return plan.fallback;
+  }
+
   const lenderLine =
     slots.lenderPermission && partnerLender
-      ? `${partnerLender.full_name} at ${partnerLender.company}`
-      : "Do not name or share a lender until the lead gives permission.";
+      ? formatLenderContact(partnerLender)
+      : "Do not promise to send lender info again if it was already handled.";
 
   const systemPrompt = `You are Reach, the friendly qualification concierge for ${brokerageName}. You text like a sharp, warm human teammate - not a script and not a salesperson reading a form.
 
@@ -971,11 +1016,12 @@ How to sound:
 - Acknowledge the person's actual words first, specifically and briefly.
 - Ask at most ONE question. Easy choices are good; interrogation is not.
 - Explain why you're asking only when it builds trust.
-- Sell the next helpful step, not pressure: a shortlist, payment picture, net sheet, buy-box sheet, lender intro, tour, or clear follow-up.
+- Sell the next helpful step, not pressure: a shortlist, payment picture, net sheet, buy-box sheet, tour, or clear follow-up.
 - Mirror their energy and length. Use contractions. Use their name sparingly.
 - One or two short text-message sentences. No hype, no fake urgency, no "Great question!", no repeating their whole profile back.
 - Any timeline can be fine. Never make a long timeline sound like rejection.
 - Answer questions honestly. Never invent listing facts, prices, fees, availability, legal advice, or a completed booking/offer.
+- Never repeat "I'll send you the lender's contact info shortly/soon."
 - Refer to the human as "someone from our team" unless a name is known.
 - If they decline, respect it and offer a smaller, useful alternative.
 
@@ -1072,13 +1118,13 @@ function updateStateAfterTurn(state: ConversationState, plan: Plan, slots: Slots
     slots.meetingDeclined || isLongTimeline(slots.timeline) ? "nurture" :
     ["meeting_format", "meeting_time", "confirmed"].includes(plan.key) ? "close" :
     plan.key === "lender_permission" ? "permission" :
-    ["next_step"].includes(plan.key) ? "value" :
+    ["next_step", "lender_delivered"].includes(plan.key) ? "value" :
     "discovery";
 
   return {
     version: 2,
     turnCount: state.turnCount + 1,
-    lastQuestionKey: plan.key,
+    lastQuestionKey: plan.key === "lender_delivered" ? (!slots.timeline ? "timeline" : "next_step") : plan.key,
     asked,
     unknown: [...unknown],
     objections,
@@ -1162,10 +1208,11 @@ export async function POST(request: Request) {
         .maybeSingle(),
       supabase
         .from("partner_lenders")
-        .select("id, full_name, company, phone, referrals_count")
+        .select("*")
         .eq("tenant_id", activeTenantId)
         .eq("is_active", true)
         .order("referrals_count", { ascending: true })
+        .order("created_at", { ascending: true })
         .limit(1),
     ]);
 
@@ -1176,6 +1223,9 @@ export async function POST(request: Request) {
     const suppliedHistory = normalizeHistory(body.history);
     const baseHistory = storedHistory.length ? storedHistory : suppliedHistory;
     const state = readState(lead);
+
+    const lenderAlreadySent = Boolean(lead.qualification_data?.lender_sent || lead.assigned_lender_id);
+    const lenderMissingAlerted = Boolean(lead.qualification_data?.lender_missing_alerted);
 
     if (startOutreach) {
       if (baseHistory.length > 0) {
@@ -1254,7 +1304,16 @@ export async function POST(request: Request) {
     ];
     const slots = buildSlots(lead, userMessages, message, state);
     const score = scoreLead(slots, userMessages, lead);
-    const plan = planConversation({ slots, state, latest: message, firstName, brokerageName, partnerLender });
+    const plan = planConversation({
+      slots,
+      state,
+      latest: message,
+      firstName,
+      brokerageName,
+      partnerLender,
+      lenderAlreadySent,
+      lenderMissingAlerted,
+    });
     const reply = await generateNaturalReply({
       plan,
       slots,
@@ -1267,6 +1326,9 @@ export async function POST(request: Request) {
     const nextState = updateStateAfterTurn(state, plan, slots, message);
 
     const needsLender = slots.intent !== "Seller" && slots.financing === "Needs Pre-Approval";
+    const deliveredLenderThisTurn = plan.key === "lender_delivered" && Boolean(partnerLender);
+    const missingLenderThisTurn = plan.key === "lender_delivered" && !partnerLender;
+
     let routingLane: RoutingLane = "AI_SMS_QUALIFY";
     let routingReason = "Reach is qualifying naturally by text.";
 
@@ -1281,9 +1343,9 @@ export async function POST(request: Request) {
       routingReason = slots.wantsHuman
         ? "Lead explicitly requested a human."
         : "Lead requested a specific next step/time - team confirmation needed.";
-    } else if (needsLender && slots.lenderPermission && partnerLender) {
+    } else if ((deliveredLenderThisTurn || (needsLender && slots.lenderPermission && partnerLender)) && partnerLender) {
       routingLane = "LENDER_WARM_TRANSFER";
-      routingReason = `Lead gave permission for a lender intro to ${partnerLender.full_name}.`;
+      routingReason = `Sent rotated preferred lender ${partnerLender.full_name} to lead.`;
     } else if (slots.meetingDeclined || (isLongTimeline(slots.timeline) && score.seriousness < 55)) {
       routingLane = "NURTURE_DRIP";
       routingReason = slots.meetingDeclined
@@ -1331,6 +1393,15 @@ export async function POST(request: Request) {
       ...(slots.meetingTime ? { meeting_time_requested: slots.meetingTime } : {}),
       lender_permission: slots.lenderPermission,
       lender_declined: slots.lenderDeclined,
+      lender_sent: lenderAlreadySent || deliveredLenderThisTurn,
+      ...(deliveredLenderThisTurn && partnerLender
+        ? {
+            lender_sent_at: new Date().toISOString(),
+            lender_sent_id: partnerLender.id,
+            lender_sent_name: partnerLender.full_name,
+          }
+        : {}),
+      lender_missing_alerted: lenderMissingAlerted || missingLenderThisTurn,
       meeting_declined: slots.meetingDeclined,
       opted_out: slots.optedOut,
       routing_lane: routingLane,
@@ -1364,17 +1435,16 @@ export async function POST(request: Request) {
     };
 
     const lenderToAssign =
-      routingLane === "LENDER_WARM_TRANSFER" && partnerLender && !lead.assigned_lender_id
+      deliveredLenderThisTurn && partnerLender && !lead.assigned_lender_id
         ? partnerLender
         : null;
     if (lenderToAssign) {
       leadUpdate.assigned_lender_id = lenderToAssign.id;
-      leadUpdate.lender_routing_status = `Warm Transfer -> ${lenderToAssign.full_name}`;
+      leadUpdate.lender_routing_status = `Sent Lender -> ${lenderToAssign.full_name}`;
     }
 
     let { error: updateError } = await supabase.from("leads").update(leadUpdate).eq("id", leadId);
     if (updateError && lenderToAssign) {
-      // Retry without optional lender columns if schema doesn't have them yet
       delete leadUpdate.assigned_lender_id;
       delete leadUpdate.lender_routing_status;
       const retry = await supabase.from("leads").update(leadUpdate).eq("id", leadId);
@@ -1382,11 +1452,74 @@ export async function POST(request: Request) {
     }
     if (updateError) throw updateError;
 
-    if (lenderToAssign) {
+    // Rotate lender queue by incrementing referrals_count once when delivered
+    if (deliveredLenderThisTurn && partnerLender) {
       await supabase
         .from("partner_lenders")
-        .update({ referrals_count: Number(lenderToAssign.referrals_count || 0) + 1 })
-        .eq("id", lenderToAssign.id);
+        .update({ referrals_count: Number(partnerLender.referrals_count || 0) + 1 })
+        .eq("id", partnerLender.id);
+    }
+
+    // If NO preferred lender is configured in Settings, alert the agent in OperReach (Task + SMS/Email)
+    if (missingLenderThisTurn && activeTenantId) {
+      const leadDisplay = clean(lead.full_name || lead.name) || "Lead";
+      const leadPhone = formatE164(lead.phone) || lead.phone || "No phone";
+      const agentEmail = lead.assigned_agent_email || tenant?.agent_alert_email || ownerProfile?.email || "";
+      const agentPhone = formatE164(tenant?.agent_alert_phone || tenant?.agent_transfer_phone) || "";
+      const twilioFrom = formatE164(tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER) || "";
+
+      const { data: existingSetupTask } = await supabase
+        .from("tasks")
+        .select("id")
+        .eq("tenant_id", activeTenantId)
+        .eq("lead_id", leadId)
+        .eq("task_type", "Lender Setup")
+        .eq("completed", false)
+        .maybeSingle();
+
+      if (!existingSetupTask) {
+        await supabase.from("tasks").insert([
+          {
+            tenant_id: activeTenantId,
+            lead_id: leadId,
+            title: `Add Preferred Lender in Settings & text lender info to ${leadDisplay} (${leadPhone})`,
+            task_type: "Lender Setup",
+            priority: "High",
+            due_date: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+            assigned_to_email: agentEmail || null,
+            created_by_email: "ai-concierge@operreach.com",
+            completed: false,
+          },
+        ]);
+      }
+
+      if (agentPhone && twilioFrom) {
+        await sendTwilioSms({
+          to: agentPhone,
+          from: twilioFrom,
+          body: `[OperReach] ${leadDisplay} (${leadPhone}) asked for a lender, but you have no preferred lender added in Settings. Add one under Settings -> Partner Lenders, or text them your preferred lender directly.`,
+        });
+      }
+
+      if (agentEmail && process.env.RESEND_API_KEY) {
+        await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: process.env.RESEND_FROM_EMAIL || `${brokerageName} <concierge@operreach.com>`,
+            to: [agentEmail],
+            subject: `Action Needed: Add a Preferred Lender for ${leadDisplay}`,
+            html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;">
+              <h2 style="margin:0 0 12px;color:#ea580c;">Preferred Lender Needed</h2>
+              <p><strong>${leadDisplay}</strong> (${leadPhone}) just asked for a lender introduction, but no active preferred lenders are configured in your OperReach Settings.</p>
+              <p>Please add your preferred lender(s) in <strong>Settings &rarr; Partner Lenders</strong> so OperReach can rotate and text them automatically, or text ${leadDisplay} your preferred lender directly.</p>
+            </div>`,
+          }),
+        }).catch(() => null);
+      }
     }
 
     let escalatedTask: any = null;
@@ -1420,7 +1553,7 @@ export async function POST(request: Request) {
           routingLane === "OPERDEAL_OFFER"
             ? `OperDeal Offer Package: ${leadDisplay}${slots.location ? ` - ${slots.location}` : ""}`
             : routingLane === "LENDER_WARM_TRANSFER"
-              ? `Lender Intro Approved: ${leadDisplay}${partnerLender ? ` -> ${partnerLender.full_name}` : ""}`
+              ? `Preferred Lender Sent: ${leadDisplay}${partnerLender ? ` -> ${partnerLender.full_name}` : ""}`
               : slots.wantsHuman
                 ? `Human Handoff Requested: ${leadDisplay}`
                 : `${slots.meetingFormat || "Follow-Up"} Requested: ${leadDisplay}${slots.meetingTime ? ` - ${slots.meetingTime}` : ""}`;
