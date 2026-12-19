@@ -33,6 +33,7 @@ import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
 import { startSubscriptionCheckout } from "../../lib/billing";
 import { formatE164 } from "@/lib/formatE164";
+import { BROKERAGE_PRESETS, type BrokeragePreset } from "@/lib/brokeragePresets";
 
 const PLANS = [
   {
@@ -287,6 +288,16 @@ export default function SettingsClient({
   const handleBrandColorChange = (nextColor: string) => {
     setBrandColor(nextColor);
     broadcastLiveTheme(themeMode, nextColor);
+  };
+
+  const handleApplyBrokeragePreset = (preset: BrokeragePreset) => {
+    if (!canCustomizeBranding) return;
+    const nextName = workspaceName.trim() ? workspaceName : preset.name;
+    if (!workspaceName.trim()) {
+      setWorkspaceName(preset.name);
+    }
+    setBrandColor(preset.primaryColor);
+    broadcastLiveTheme(themeMode, preset.primaryColor, nextName);
   };
 
   const handleLogoFileUpload = async (
@@ -1007,6 +1018,60 @@ export default function SettingsClient({
                     />
                   </div>
                 </div>
+              </div>
+            </div>
+
+            {/* 1-Click Brokerage Brand Presets (21 Brokerages) */}
+            <div className="pt-3 border-t border-gray-500/20 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-gray-400">
+                  1-Click Brokerage Brand Presets (Applies Official Colors to CRM &amp; Property Sites)
+                </label>
+                <span className="text-[10px] text-gray-400">
+                  Click &ldquo;Save Workspace Settings&rdquo; below to lock in
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                {BROKERAGE_PRESETS.map((preset) => {
+                  const isSelected =
+                    brandColor.toLowerCase() ===
+                    preset.primaryColor.toLowerCase();
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={!canCustomizeBranding}
+                      onClick={() => handleApplyBrokeragePreset(preset)}
+                      style={
+                        isSelected
+                          ? {
+                              borderColor: preset.primaryColor,
+                              backgroundColor: `${preset.primaryColor}18`,
+                            }
+                          : undefined
+                      }
+                      className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-left text-[11px] font-medium transition cursor-pointer disabled:opacity-50 ${
+                        isSelected
+                          ? ""
+                          : isLight
+                          ? "bg-white border-slate-200 hover:border-slate-300 text-slate-700"
+                          : "bg-[#111315] border-gray-800 hover:border-gray-600 text-gray-300"
+                      }`}
+                    >
+                      <span className="flex items-center -space-x-1 shrink-0">
+                        <span
+                          style={{ backgroundColor: preset.primaryColor }}
+                          className="w-3.5 h-3.5 rounded-full border border-white/40"
+                        />
+                        <span
+                          style={{ backgroundColor: preset.accentColor }}
+                          className="w-3.5 h-3.5 rounded-full border border-white/40"
+                        />
+                      </span>
+                      <span className="truncate">{preset.name}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
