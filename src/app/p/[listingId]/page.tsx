@@ -17,11 +17,24 @@ export default async function SinglePropertyPage({
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
   );
 
-  const { data: listing } = await supabase
+  let listing: any = null;
+
+  const bySlug = await supabase
     .from("listings")
     .select("*")
-    .eq("id", listingId)
+    .eq("slug", listingId)
     .maybeSingle();
+
+  listing = bySlug.data;
+
+  if (!listing) {
+    const byId = await supabase
+      .from("listings")
+      .select("*")
+      .eq("id", listingId)
+      .maybeSingle();
+    listing = byId.data;
+  }
 
   if (!listing) {
     notFound();

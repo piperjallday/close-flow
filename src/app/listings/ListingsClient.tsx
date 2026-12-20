@@ -22,6 +22,9 @@ import {
   Users,
   LayoutGrid,
   Table2,
+  ExternalLink,
+  Link2,
+  Copy,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import SocialAutoposterModal from "../../components/SocialAutoposterModal";
@@ -36,6 +39,47 @@ const ListingsMap = dynamic(() => import("../../components/ListingsMap"), {
     </div>
   ),
 });
+
+const LISTING_STATUSES = [
+  "Coming Soon",
+  "New Listing",
+  "For Sale",
+  "Non-MLS Listing",
+  "Pending",
+  "Under Contract",
+  "Sold",
+] as const;
+
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+function slugifyListingPath(raw: string): string {
+  return String(raw || "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64);
+}
+
+function getStatusSelectClass(status: string): string {
+  switch (status) {
+    case "Sold":
+      return "bg-red-500/10 text-red-400 border-red-500/30";
+    case "Under Contract":
+    case "Pending":
+      return "bg-yellow-500/10 text-yellow-400 border-yellow-500/30";
+    case "New Listing":
+      return "bg-blue-500/15 text-blue-300 border-blue-500/40";
+    case "Coming Soon":
+      return "bg-purple-500/15 text-purple-300 border-purple-500/40";
+    case "Non-MLS Listing":
+      return "bg-cyan-500/15 text-cyan-300 border-cyan-500/40";
+    default:
+      return "bg-green-500/10 text-green-400 border-green-500/30";
+  }
+}
 
 export default function ListingsClient({
   userEmail,
@@ -70,19 +114,20 @@ export default function ListingsClient({
   const [adKitModal, setAdKitModal] = useState<any | null>(null);
   const [prospectingId, setProspectingId] = useState<string | null>(null);
 
-  // Edit Listing + 4-Point Mechanics Modal
+  // Edit Listing + 4-Point Mechanics + Custom Slug Modal
   const [editingListing, setEditingListing] = useState<any | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [newListing, setNewListing] = useState({
     address: "",
+    slug: "",
     price: "",
     beds: "3",
     baths: "2",
     sqft: "",
     year_built: "",
-    status: "For Sale",
-    tag: "New",
+    status: "New Listing",
+    tag: "New Listing",
     description: "",
     roof_age: "",
     hvac_age: "",
@@ -94,8 +139,19 @@ export default function ListingsClient({
     imageUrls: "",
     autoPostSocial: true,
     repostCount: "3",
-    campaignType: "organic_plus_ads",
+    campaignType: "organic_only",
   });
+
+  const siteOrigin =
+    typeof window !== "undefined"
+      ? window.location.origin
+      : "https://operreach.com";
+
+  const getListingUrl = (item: any) =>
+    `${siteOrigin}/p/${item.slug || item.id}`;
+
+  const getListingShortPath = (item: any) =>
+    `/p/${item.slug || String(item.id || "").slice(0, 8)}`;
 
   useEffect(() => {
     async function loadWorkspace() {
@@ -164,11 +220,33 @@ export default function ListingsClient({
       : await query;
 
     if (data) {
-      setListings(data);
+      // Automatically transition "New Listing" -> "For Sale" after 7 days
+      const nowMs = Date.now();
+      const agedNewListingIds: string[] = [];
+      const normalized = data.map((item) => {
+        if (
+          item.status === "New Listing" &&
+          item.created_at &&
+          nowMs - new Date(item.created_at).getTime() >= SEVEN_DAYS_MS
+        ) {
+          agedNewListingIds.push(item.id);
+          return { ...item, status: "For Sale", tag: "Active" };
+        }
+        return item;
+      });
+
+      if (agedNewListingIds.length > 0) {
+        await supabase
+          .from("listings")
+          .update({ status: "For Sale", tag: "Active" })
+          .in("id", agedNewListingIds);
+      }
+
+      setListings(normalized);
       setSelectedListingId((curr) =>
-        curr && data.some((item) => item.id === curr)
+        curr && normalized.some((item) => item.id === curr)
           ? curr
-          : data[0]?.id || null
+          : normalized[0]?.id || null
       );
 
       // Compute lead counts per listing
@@ -181,7 +259,7 @@ export default function ListingsClient({
 
       if (leadRows) {
         const counts: Record<string, number> = {};
-        for (const item of data) {
+        for (const item of normalized) {
           const addr = String(item.address || "").trim().toLowerCase();
           let c = 0;
           for (const l of leadRows) {
@@ -191,7 +269,10 @@ export default function ListingsClient({
             )
               .trim()
               .toLowerCase();
-            if (qListingId === item.id || (addr && qAddr && qAddr.includes(addr))) {
+            if (
+              qListingId === item.id ||
+              (addr && qAddr && qAddr.includes(addr))
+            ) {
               c += 1;
             }
           }
@@ -222,11 +303,13 @@ export default function ListingsClient({
         (payload) => {
           const oldSigned = Boolean(
             (payload.old as any)?.agreement_signed ||
-              (payload.old as any)?.qualification_data?.buyer_agreement?.signedAt
+              (payload.old as any)?.qualification_data?.buyer_agreement
+                ?.signedAt
           );
           const newSigned = Boolean(
             (payload.new as any)?.agreement_signed ||
-              (payload.new as any)?.qualification_data?.buyer_agreement?.signedAt
+              (payload.new as any)?.qualification_data?.buyer_agreement
+                ?.signedAt
           );
           if (!oldSigned && newSigned) {
             const signer =
@@ -272,7 +355,7 @@ export default function ListingsClient({
     }
     setToast(
       next
-        ? "Listing Auto-Marketing ON — New listings auto-post on your rotation schedule & text matched buyers."
+        ? "Listing Auto-Marketing ON — New listings auto-post to your enabled social channels & text matched buyers."
         : "Listing Auto-Marketing OFF — Automated posts & buyer blasts are paused."
     );
     setTimeout(() => setToast(""), 4000);
@@ -358,9 +441,9 @@ export default function ListingsClient({
         setTimeout(() => setToast(""), 4500);
       } else if (data.success) {
         setToast(
-          `Prospecting launched for ${listingObj.address}: ${
+          `Auto-posted ${listingObj.address}: ${
             data.socialPublished || 0
-          } social channel(s) (${reposts}x schedule) + ${
+          } social channel(s) + ${
             data.buyersNotified || 0
           } matched buyer(s) texted!`
         );
@@ -371,11 +454,22 @@ export default function ListingsClient({
     }
   };
 
+  const handleCopyListingLink = (item: any) => {
+    const url = getListingUrl(item);
+    navigator.clipboard.writeText(url);
+    setCopiedListingId(item.id);
+    setToast(`Copied Property Website Link: ${url}`);
+    setTimeout(() => {
+      setCopiedListingId((curr) => (curr === item.id ? null : curr));
+    }, 2000);
+    setTimeout(() => setToast(""), 3500);
+  };
+
   const handleAddListing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newListing.address.trim()) return;
     setIsSaving(true);
-    setSaveStatus("Saving property to database...");
+    setSaveStatus("Saving property & generating vanity link...");
 
     try {
       const parsedPhotos = newListing.imageUrls
@@ -384,6 +478,9 @@ export default function ListingsClient({
         .filter(Boolean);
 
       const primaryPhoto = parsedPhotos[0] || null;
+      const computedSlug = slugifyListingPath(
+        newListing.slug || newListing.address
+      );
 
       let activeTenantId = tenantId;
       if (!activeTenantId) {
@@ -401,6 +498,7 @@ export default function ListingsClient({
       const fullPayload: Record<string, any> = {
         ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
         address: newListing.address.trim(),
+        ...(computedSlug ? { slug: computedSlug } : {}),
         price: Number(newListing.price) || 0,
         beds: Number(newListing.beds) || 0,
         baths: Number(newListing.baths) || 0,
@@ -409,7 +507,7 @@ export default function ListingsClient({
           ? Number(newListing.year_built)
           : null,
         status: newListing.status,
-        tag: newListing.tag.trim() || "New",
+        tag: newListing.tag.trim() || newListing.status,
         description: newListing.description.trim() || null,
         roof_age: newListing.roof_age.trim() || null,
         hvac_age: newListing.hvac_age.trim() || null,
@@ -430,27 +528,39 @@ export default function ListingsClient({
         .select()
         .single();
 
+      // Safe fallback if slug column hasn't been added yet or slug collided
       if (error && !savedListing) {
-        const fallbackRes = await supabase
+        const { slug: _ignoredSlug, ...withoutSlug } = fullPayload;
+        const retryRes = await supabase
           .from("listings")
-          .insert([
-            {
-              ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
-              address: newListing.address.trim(),
-              price: Number(newListing.price) || 0,
-              beds: Number(newListing.beds) || 0,
-              baths: Number(newListing.baths) || 0,
-              sqft: Number(newListing.sqft) || 0,
-              status: newListing.status,
-              tag: newListing.tag.trim() || "New",
-              description: newListing.description.trim() || null,
-              image_url: primaryPhoto,
-            },
-          ])
+          .insert([withoutSlug])
           .select()
           .single();
-        if (fallbackRes.error) throw fallbackRes.error;
-        savedListing = fallbackRes.data;
+
+        if (!retryRes.error && retryRes.data) {
+          savedListing = retryRes.data;
+        } else {
+          const minimalRes = await supabase
+            .from("listings")
+            .insert([
+              {
+                ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
+                address: newListing.address.trim(),
+                price: Number(newListing.price) || 0,
+                beds: Number(newListing.beds) || 0,
+                baths: Number(newListing.baths) || 0,
+                sqft: Number(newListing.sqft) || 0,
+                status: newListing.status,
+                tag: newListing.tag.trim() || newListing.status,
+                description: newListing.description.trim() || null,
+                image_url: primaryPhoto,
+              },
+            ])
+            .select()
+            .single();
+          if (minimalRes.error) throw minimalRes.error;
+          savedListing = minimalRes.data;
+        }
       }
 
       if (savedListing) {
@@ -465,7 +575,7 @@ export default function ListingsClient({
 
       if (automationEnabled && newListing.autoPostSocial && savedListing) {
         const cycles = Number(newListing.repostCount) || 3;
-        setSaveStatus("Launching social rotation & buyer alerts...");
+        setSaveStatus("Auto-posting to connected social channels...");
         await runListingProspecting(
           savedListing,
           "organic_and_matched_buyers",
@@ -478,13 +588,14 @@ export default function ListingsClient({
 
       setNewListing({
         address: "",
+        slug: "",
         price: "",
         beds: "3",
         baths: "2",
         sqft: "",
         year_built: "",
-        status: "For Sale",
-        tag: "New",
+        status: "New Listing",
+        tag: "New Listing",
         description: "",
         roof_age: "",
         hvac_age: "",
@@ -496,7 +607,7 @@ export default function ListingsClient({
         imageUrls: "",
         autoPostSocial: true,
         repostCount: defaultRepostCount,
-        campaignType: "organic_plus_ads",
+        campaignType: "organic_only",
       });
     } catch (err) {
       console.error("Error saving listing:", err);
@@ -511,13 +622,14 @@ export default function ListingsClient({
     setEditingListing({
       id: item.id,
       address: item.address || "",
+      slug: item.slug || slugifyListingPath(item.address || ""),
       price: item.price ?? "",
       beds: item.beds ?? "",
       baths: item.baths ?? "",
       sqft: item.sqft ?? "",
       year_built: item.year_built ?? "",
       status: item.status || "For Sale",
-      tag: item.tag || "New",
+      tag: item.tag || item.status || "Active",
       description: item.description || "",
       roof_age: item.roof_age || "",
       hvac_age: item.hvac_age || "",
@@ -534,8 +646,12 @@ export default function ListingsClient({
     if (!editingListing) return;
     setSavingEdit(true);
     try {
-      const updates = {
+      const cleanSlug = slugifyListingPath(
+        editingListing.slug || editingListing.address
+      );
+      const updates: Record<string, any> = {
         address: editingListing.address.trim(),
+        ...(cleanSlug ? { slug: cleanSlug } : {}),
         price: Number(editingListing.price) || 0,
         beds: Number(editingListing.beds) || 0,
         baths: Number(editingListing.baths) || 0,
@@ -544,7 +660,7 @@ export default function ListingsClient({
           ? Number(editingListing.year_built)
           : null,
         status: editingListing.status,
-        tag: editingListing.tag.trim() || "New",
+        tag: editingListing.tag.trim() || editingListing.status,
         description: editingListing.description.trim() || null,
         roof_age: editingListing.roof_age.trim() || null,
         hvac_age: editingListing.hvac_age.trim() || null,
@@ -556,14 +672,24 @@ export default function ListingsClient({
           editingListing.showing_instructions.trim() || null,
       };
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from("listings")
         .update(updates)
         .eq("id", editingListing.id)
         .select()
         .single();
 
-      if (error) throw error;
+      if (error) {
+        const { slug: _ignoredSlug, ...withoutSlug } = updates;
+        const retry = await supabase
+          .from("listings")
+          .update(withoutSlug)
+          .eq("id", editingListing.id)
+          .select()
+          .single();
+        if (retry.error) throw retry.error;
+        data = retry.data;
+      }
 
       setListings((prev) =>
         prev.map((item) =>
@@ -571,7 +697,7 @@ export default function ListingsClient({
         )
       );
       setEditingListing(null);
-      setToast("Listing & 4-Point Mechanics updated — live for AI Receptionist!");
+      setToast("Listing, Custom Link & 4-Point Mechanics updated!");
       setTimeout(() => setToast(""), 3500);
     } catch (err: any) {
       alert(err?.message || "Could not update listing.");
@@ -581,12 +707,7 @@ export default function ListingsClient({
   };
 
   const handleStatusChange = async (id: string, status: string) => {
-    const tag =
-      status === "Sold"
-        ? "Sold"
-        : status === "Under Contract"
-        ? "Under Contract"
-        : "Active";
+    const tag = status === "For Sale" ? "Active" : status;
     setListings((prev) =>
       prev.map((item) => (item.id === id ? { ...item, status, tag } : item))
     );
@@ -622,7 +743,7 @@ export default function ListingsClient({
             Property Listings &amp; Auto-Prospecting
           </h1>
           <p className="text-sm text-gray-400">
-            Includes 4-Point Mechanics for AI Receptionist Q&amp;A, views &amp; leads tracking, matched-buyer SMS alerts, and 1-click Meta ads
+            Custom vanity property links, 7-day New Listing rollover, 4-Point AI Q&amp;A, auto-social posting, and 1-click Meta ads
           </p>
         </div>
 
@@ -792,13 +913,13 @@ export default function ListingsClient({
         />
       </div>
 
-      {/* Table View: LISTINGS | STATUS | VIEWS | LEADS | Market Listing */}
+      {/* Table View */}
       {viewMode === "table" ? (
         <div className="bg-[#24282B] border border-gray-800 rounded-xl overflow-x-auto text-white">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-gray-800 text-xs text-gray-400 uppercase bg-[#1A1D1F]">
-                <th className="py-3.5 px-6">Listings</th>
+                <th className="py-3.5 px-6">Listings &amp; Property Link</th>
                 <th className="py-3.5 px-6">Status</th>
                 <th className="py-3.5 px-6 text-center">Views</th>
                 <th className="py-3.5 px-6 text-center">Leads</th>
@@ -819,6 +940,7 @@ export default function ListingsClient({
                     leadCounts[item.id] ?? item.leads_count ?? 0
                   );
                   const isSelected = selectedListingId === item.id;
+                  const listingUrl = getListingUrl(item);
 
                   return (
                     <tr
@@ -865,6 +987,40 @@ export default function ListingsClient({
                                 </>
                               )}
                             </div>
+
+                            {/* Visible Property Landing Page Link */}
+                            <div
+                              className="flex items-center gap-2 mt-1 text-[11px]"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <a
+                                href={listingUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 hover:underline truncate max-w-[240px]"
+                                title={listingUrl}
+                              >
+                                <Link2 size={11} className="shrink-0" />
+                                <span className="truncate">
+                                  {getListingShortPath(item)}
+                                </span>
+                                <ExternalLink size={10} className="shrink-0" />
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyListingLink(item)}
+                                className="text-gray-400 hover:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
+                                title="Copy Property Website Link"
+                              >
+                                {copiedListingId === item.id ? (
+                                  <span className="text-emerald-400 font-semibold">
+                                    Copied!
+                                  </span>
+                                ) : (
+                                  <Copy size={11} />
+                                )}
+                              </button>
+                            </div>
                           </div>
                         </div>
                       </td>
@@ -878,26 +1034,19 @@ export default function ListingsClient({
                           onChange={(e) =>
                             handleStatusChange(item.id, e.target.value)
                           }
-                          className={`text-xs font-medium px-2.5 py-1 rounded-lg border outline-none cursor-pointer ${
-                            item.status === "Sold"
-                              ? "bg-red-500/10 text-red-400 border-red-500/30"
-                              : item.status === "Under Contract"
-                              ? "bg-yellow-500/10 text-yellow-400 border-yellow-500/30"
-                              : "bg-green-500/10 text-green-400 border-green-500/30"
-                          }`}
+                          className={`text-xs font-medium px-2.5 py-1 rounded-lg border outline-none cursor-pointer ${getStatusSelectClass(
+                            item.status
+                          )}`}
                         >
-                          <option value="For Sale" className="bg-[#1A1D1F]">
-                            For Sale
-                          </option>
-                          <option
-                            value="Under Contract"
-                            className="bg-[#1A1D1F]"
-                          >
-                            Under Contract
-                          </option>
-                          <option value="Sold" className="bg-[#1A1D1F]">
-                            Sold
-                          </option>
+                          {LISTING_STATUSES.map((st) => (
+                            <option
+                              key={st}
+                              value={st}
+                              className="bg-[#1A1D1F] text-white"
+                            >
+                              {st}
+                            </option>
+                          ))}
                         </select>
                       </td>
 
@@ -939,7 +1088,7 @@ export default function ListingsClient({
 
                           <button
                             type="button"
-                            title="Edit Listing & 4-Point Mechanics"
+                            title="Edit Listing, Custom Link & 4-Point Mechanics"
                             onClick={() => handleOpenEdit(item)}
                             className="text-gray-400 hover:text-white p-1.5 rounded-lg hover:bg-gray-800 transition cursor-pointer"
                           >
@@ -949,19 +1098,7 @@ export default function ListingsClient({
                           <button
                             type="button"
                             title="Copy Property Capture Page Link"
-                            onClick={() => {
-                              navigator.clipboard.writeText(
-                                `${window.location.origin}/p/${item.id}`
-                              );
-                              setCopiedListingId(item.id);
-                              setToast("Property Capture Link Copied!");
-                              setTimeout(() => {
-                                setCopiedListingId((curr) =>
-                                  curr === item.id ? null : curr
-                                );
-                              }, 2000);
-                              setTimeout(() => setToast(""), 3000);
-                            }}
+                            onClick={() => handleCopyListingLink(item)}
                             className={`p-1.5 rounded-lg transition cursor-pointer ${
                               copiedListingId === item.id
                                 ? "bg-emerald-500/20 text-emerald-400"
@@ -1010,6 +1147,7 @@ export default function ListingsClient({
             const leadsVal = Number(
               leadCounts[item.id] ?? item.leads_count ?? 0
             );
+            const listingUrl = getListingUrl(item);
 
             return (
               <div
@@ -1036,7 +1174,7 @@ export default function ListingsClient({
                     </div>
                   )}
                   <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700">
-                    {item.tag || "New"}
+                    {item.status || item.tag || "New"}
                   </div>
                   <div className="absolute top-3 right-3 flex items-center gap-1.5">
                     <span className="bg-black/70 backdrop-blur-md text-gray-200 text-[10px] px-2 py-1 rounded border border-gray-700 inline-flex items-center gap-1">
@@ -1065,6 +1203,32 @@ export default function ListingsClient({
                     </span>
                   </div>
 
+                  {/* Visible Property Landing Page Link */}
+                  <div
+                    className="flex items-center justify-between gap-2 bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-1.5 text-[11px]"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <a
+                      href={listingUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-sky-400 hover:text-sky-300 truncate"
+                    >
+                      <Link2 size={11} className="shrink-0" />
+                      <span className="truncate">
+                        {getListingShortPath(item)}
+                      </span>
+                      <ExternalLink size={10} className="shrink-0" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyListingLink(item)}
+                      className="text-gray-400 hover:text-emerald-400 font-semibold shrink-0 cursor-pointer"
+                    >
+                      {copiedListingId === item.id ? "Copied!" : "Copy"}
+                    </button>
+                  </div>
+
                   <div className="text-xs text-gray-400 flex items-center gap-3 flex-wrap">
                     <span>{item.beds} Beds</span>
                     <span>•</span>
@@ -1083,7 +1247,7 @@ export default function ListingsClient({
                     )}
                   </div>
 
-                  {/* 4-Point Mechanics Strip (Powers Mainline AI Q&A) */}
+                  {/* 4-Point Mechanics Strip */}
                   {hasMechanics ? (
                     <div className="bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-2 text-[11px] text-gray-300 space-y-1">
                       <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
@@ -1185,29 +1349,25 @@ export default function ListingsClient({
                         e.stopPropagation();
                         handleStatusChange(item.id, e.target.value);
                       }}
-                      className={`text-[11px] font-medium px-2 py-1 rounded border outline-none cursor-pointer ${
-                        item.status === "Sold"
-                          ? "bg-red-500/10 text-red-400 border-red-500/30"
-                          : item.status === "Under Contract"
-                          ? "bg-yellow-500/10 text-yellow-400 border-yellow-500/30"
-                          : "bg-green-500/10 text-green-400 border-green-500/30"
-                      }`}
+                      className={`text-[11px] font-medium px-2 py-1 rounded border outline-none cursor-pointer ${getStatusSelectClass(
+                        item.status
+                      )}`}
                     >
-                      <option value="For Sale" className="bg-[#1A1D1F]">
-                        For Sale
-                      </option>
-                      <option value="Under Contract" className="bg-[#1A1D1F]">
-                        Under Contract
-                      </option>
-                      <option value="Sold" className="bg-[#1A1D1F]">
-                        Sold
-                      </option>
+                      {LISTING_STATUSES.map((st) => (
+                        <option
+                          key={st}
+                          value={st}
+                          className="bg-[#1A1D1F] text-white"
+                        >
+                          {st}
+                        </option>
+                      ))}
                     </select>
 
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        title="Edit Listing & 4-Point Mechanics"
+                        title="Edit Listing & Custom Link"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleOpenEdit(item);
@@ -1221,17 +1381,7 @@ export default function ListingsClient({
                         title="Copy Capture Page Link"
                         onClick={(e) => {
                           e.stopPropagation();
-                          navigator.clipboard.writeText(
-                            `${window.location.origin}/p/${item.id}`
-                          );
-                          setCopiedListingId(item.id);
-                          setToast("Property Capture Link Copied!");
-                          setTimeout(() => {
-                            setCopiedListingId((curr) =>
-                              curr === item.id ? null : curr
-                            );
-                          }, 2000);
-                          setTimeout(() => setToast(""), 3000);
+                          handleCopyListingLink(item);
                         }}
                         className={`px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
                           copiedListingId === item.id
@@ -1281,7 +1431,6 @@ export default function ListingsClient({
         listing={socialListing}
       />
 
-      {/* Embedded Direct Meta Marketing API Ad Launcher Modal */}
       <MetaAdLauncherModal
         isOpen={Boolean(adKitModal)}
         onClose={() => setAdKitModal(null)}
@@ -1290,17 +1439,17 @@ export default function ListingsClient({
         adKit={adKitModal?.adKit || null}
       />
 
-      {/* Edit Listing & 4-Point Mechanics Modal */}
+      {/* Edit Listing, Custom Vanity Link & 4-Point Mechanics Modal */}
       {editingListing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h2 className="text-lg font-semibold">
-                  Edit Listing &amp; 4-Point Mechanics
+                  Edit Listing, Vanity Link &amp; 4-Point Mechanics
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Your AI Receptionist uses these details live when buyer&apos;s agents call in
+                  Customize your $0 vanity landing page link and 4-point details for AI calls
                 </p>
               </div>
               <button
@@ -1313,22 +1462,44 @@ export default function ListingsClient({
             </div>
 
             <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
-              <div>
-                <label className="block text-gray-400 mb-1">
-                  Street Address *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editingListing.address}
-                  onChange={(e) =>
-                    setEditingListing({
-                      ...editingListing,
-                      address: e.target.value,
-                    })
-                  }
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-gray-400 mb-1">
+                    Street Address *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingListing.address}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        address: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">
+                    Custom Property Link Slug (Free)
+                  </label>
+                  <div className="flex items-center bg-[#111315] border border-gray-700 rounded-lg overflow-hidden">
+                    <span className="px-2.5 text-gray-500 text-xs">/p/</span>
+                    <input
+                      type="text"
+                      value={editingListing.slug}
+                      onChange={(e) =>
+                        setEditingListing({
+                          ...editingListing,
+                          slug: slugifyListingPath(e.target.value),
+                        })
+                      }
+                      placeholder="best-beach-home"
+                      className="flex-1 bg-transparent py-2 pr-2.5 text-sm text-sky-300 outline-none"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
@@ -1402,6 +1573,42 @@ export default function ListingsClient({
                       })
                     }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-gray-400 mb-1">Status</label>
+                  <select
+                    value={editingListing.status}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        status: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
+                  >
+                    {LISTING_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">Label Tag</label>
+                  <input
+                    type="text"
+                    value={editingListing.tag}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        tag: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
                   />
                 </div>
               </div>
@@ -1581,23 +1788,50 @@ export default function ListingsClient({
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <h2 className="text-xl font-semibold mb-1">Add New Listing</h2>
             <p className="text-xs text-gray-400 mb-5">
-              Automatically builds your photo-unlock capture page, AI 4-point Q&amp;A sheet, social rotation, and buyer alerts.
+              Builds your custom vanity property website, auto-posts to all ON social channels, and transitions &ldquo;New Listing&rdquo; to &ldquo;For Sale&rdquo; after 7 days.
             </p>
             <form onSubmit={handleAddListing} className="space-y-4">
-              <div>
-                <label className="block text-xs text-gray-400 mb-1">
-                  Street Address *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g., 2121 Flesher Ave, Jacksonville, FL 32207"
-                  value={newListing.address}
-                  onChange={(e) =>
-                    setNewListing({ ...newListing, address: e.target.value })
-                  }
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Street Address *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g., 2121 Flesher Ave, Jacksonville, FL"
+                    value={newListing.address}
+                    onChange={(e) => {
+                      const nextAddr = e.target.value;
+                      setNewListing((prev) => ({
+                        ...prev,
+                        address: nextAddr,
+                        slug: prev.slug ? prev.slug : slugifyListingPath(nextAddr),
+                      }));
+                    }}
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Custom Vanity Link (Free)
+                  </label>
+                  <div className="flex items-center bg-[#111315] border border-gray-700 rounded-lg overflow-hidden">
+                    <span className="px-2 text-gray-500 text-xs">/p/</span>
+                    <input
+                      type="text"
+                      placeholder="auto-generated-from-address"
+                      value={newListing.slug}
+                      onChange={(e) =>
+                        setNewListing({
+                          ...newListing,
+                          slug: slugifyListingPath(e.target.value),
+                        })
+                      }
+                      className="flex-1 bg-transparent py-2 pr-2.5 text-sm text-sky-300 outline-none"
+                    />
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
@@ -1678,18 +1912,24 @@ export default function ListingsClient({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-gray-400 mb-1">
-                    Status
+                    Status (New Listing auto-switches to For Sale after 7d)
                   </label>
                   <select
                     value={newListing.status}
                     onChange={(e) =>
-                      setNewListing({ ...newListing, status: e.target.value })
+                      setNewListing({
+                        ...newListing,
+                        status: e.target.value,
+                        tag: e.target.value,
+                      })
                     }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   >
-                    <option value="For Sale">For Sale</option>
-                    <option value="Under Contract">Under Contract</option>
-                    <option value="Sold">Sold</option>
+                    {LISTING_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -1698,7 +1938,7 @@ export default function ListingsClient({
                   </label>
                   <input
                     type="text"
-                    placeholder="e.g. New, Featured, Price Cut"
+                    placeholder="e.g. New Listing, Non-MLS, Price Cut"
                     value={newListing.tag}
                     onChange={(e) =>
                       setNewListing({ ...newListing, tag: e.target.value })
@@ -1852,7 +2092,7 @@ export default function ListingsClient({
                 </p>
               </div>
 
-              {/* Automatic Social Rotation + Self-Run vs FB/IG Ads */}
+              {/* Automatic Social Posting */}
               <div className="p-3.5 bg-[#111315] border border-purple-500/30 rounded-lg space-y-3">
                 <label className="flex items-start gap-3 cursor-pointer">
                   <input
@@ -1869,10 +2109,10 @@ export default function ListingsClient({
                   <div>
                     <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-200">
                       <Sparkles size={14} className="text-purple-400" />
-                      Auto-Start Social Posts &amp; Matched Buyer Alerts
+                      Auto-Post to Connected Social Media &amp; Text Matched Buyers
                     </div>
                     <p className="text-[10px] text-gray-400 mt-0.5 leading-relaxed">
-                      Automatically writes &amp; publishes social posts on your rotation schedule and texts matching buyers in your pipeline.
+                      Automatically publishes to every channel toggled ON in Settings and alerts matching buyers in your pipeline.
                     </p>
                   </div>
                 </label>
@@ -1894,10 +2134,10 @@ export default function ListingsClient({
                         className="w-full bg-[#1A1D1F] border border-gray-700 rounded px-2 py-1.5 text-white"
                       >
                         <option value="organic_only">
-                          Self-Run Organic Social Only
+                          Auto-Post Social Channels Only
                         </option>
                         <option value="organic_plus_ads">
-                          Organic + Launch FB &amp; IG Ad
+                          Auto-Post Social + Open Ad Studio
                         </option>
                       </select>
                     </div>
@@ -1941,7 +2181,7 @@ export default function ListingsClient({
                 >
                   {isSaving
                     ? saveStatus || "Launching..."
-                    : "Save & Auto-Start Marketing"}
+                    : "Save & Auto-Post Listing"}
                 </button>
               </div>
             </form>

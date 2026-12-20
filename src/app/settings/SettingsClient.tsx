@@ -31,6 +31,8 @@ import {
   Upload,
   Image as ImageIcon,
   UserCircle2,
+  ChevronDown,
+  ChevronUp,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -100,6 +102,41 @@ const BRAND_SWATCHES = [
   { label: "Modern Violet", hex: "#8b5cf6" },
   { label: "Coastal Teal", hex: "#14b8a6" },
 ];
+
+type SocialAutoPostConfig = {
+  auto_post_new_listings: boolean;
+  facebook: boolean;
+  instagram: boolean;
+  x: boolean;
+  linkedin: boolean;
+  tiktok: boolean;
+  google_business: boolean;
+  google_business_location: string;
+};
+
+const DEFAULT_SOCIAL_AUTOPOST: SocialAutoPostConfig = {
+  auto_post_new_listings: true,
+  facebook: true,
+  instagram: true,
+  x: false,
+  linkedin: false,
+  tiktok: false,
+  google_business: false,
+  google_business_location: "",
+};
+
+function extractHandle(url: string, fallback: string): string {
+  const clean = (url || "").trim();
+  if (!clean) return fallback;
+  try {
+    const parts = clean.replace(/\/+$/, "").split("/");
+    const last = parts[parts.length - 1];
+    if (last && !last.includes(".")) {
+      return last.startsWith("@") ? last : `@${last}`;
+    }
+  } catch {}
+  return fallback;
+}
 
 export default function SettingsClient({
   currentUserId,
@@ -193,8 +230,11 @@ export default function SettingsClient({
   const [linkedinUrl, setLinkedinUrl] = useState(initialLinkedinUrl);
   const [tiktokUrl, setTiktokUrl] = useState(initialTiktokUrl);
 
-  // Auto-Post API Integrations
+  // Auto-Post API Integrations & Channel Toggles
   const [metaPageId, setMetaPageId] = useState(initialMetaPageId);
+  const [metaPageName, setMetaPageName] = useState("");
+  const [metaInstagramUsername, setMetaInstagramUsername] = useState("");
+  const [metaUserName, setMetaUserName] = useState("");
   const [metaAccessToken, setMetaAccessToken] = useState(initialMetaAccessToken);
   const [linkedinAccessToken, setLinkedinAccessToken] = useState(
     initialLinkedinAccessToken
@@ -205,6 +245,13 @@ export default function SettingsClient({
   const [socialWebhookUrl, setSocialWebhookUrl] = useState(
     initialSocialWebhookUrl
   );
+  const [showAdvancedSocialTokens, setShowAdvancedSocialTokens] =
+    useState(false);
+  const [socialAutoPost, setSocialAutoPost] = useState<SocialAutoPostConfig>(
+    DEFAULT_SOCIAL_AUTOPOST
+  );
+  const [savingSocialToggle, setSavingSocialToggle] = useState(false);
+  const [socialToggleSavedMsg, setSocialToggleSavedMsg] = useState("");
 
   const [isSavingWorkspace, setIsSavingWorkspace] = useState(false);
   const [workspaceSavedMsg, setWorkspaceSavedMsg] = useState("");
@@ -243,21 +290,75 @@ export default function SettingsClient({
     const params = new URLSearchParams(window.location.search);
     setPaywallReason(params.get("paywall"));
 
-    // Load agent_headshot_url directly from tenants if page.tsx didn't pass it yet
-    if (!initialAgentHeadshotUrl && tenantId) {
+    if (tenantId) {
       supabase
         .from("tenants")
-        .select("agent_headshot_url")
+        .select(
+          "agent_headshot_url, meta_page_name, meta_instagram_username, meta_user_name, mainline_config"
+        )
         .eq("id", tenantId)
         .maybeSingle()
         .then(({ data }) => {
-          if (data?.agent_headshot_url) {
+          if (!data) return;
+          if (!initialAgentHeadshotUrl && data.agent_headshot_url) {
             setAgentHeadshotUrl(data.agent_headshot_url);
+          }
+          if (data.meta_page_name) setMetaPageName(data.meta_page_name);
+          if (data.meta_instagram_username) {
+            setMetaInstagramUsername(data.meta_instagram_username);
+          }
+          if (data.meta_user_name) setMetaUserName(data.meta_user_name);
+          const savedSocial = data.mainline_config?.social_auto_post;
+          if (savedSocial && typeof savedSocial === "object") {
+            setSocialAutoPost({
+              ...DEFAULT_SOCIAL_AUTOPOST,
+              ...savedSocial,
+            });
           }
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tenantId]);
+
+  const persistSocialAutoPost = async (nextConfig: SocialAutoPostConfig) => {
+    setSocialAutoPost(nextConfig);
+    if (!tenantId || !isAdmin) return;
+    setSavingSocialToggle(true);
+    setSocialToggleSavedMsg("");
+    try {
+      const { data: currentTenant } = await supabase
+        .from("tenants")
+        .select("mainline_config")
+        .eq("id", tenantId)
+        .maybeSingle();
+
+      const mergedConfig = {
+        ...(currentTenant?.mainline_config || {}),
+        social_auto_post: nextConfig,
+      };
+
+      await supabase
+        .from("tenants")
+        .update({ mainline_config: mergedConfig })
+        .eq("id", tenantId);
+
+      setSocialToggleSavedMsg("Auto-post settings saved!");
+      setTimeout(() => setSocialToggleSavedMsg(""), 2500);
+    } finally {
+      setSavingSocialToggle(false);
+    }
+  };
+
+  const toggleSocialChannel = (
+    key: keyof Omit<SocialAutoPostConfig, "google_business_location">
+  ) => {
+    if (!isAdmin) return;
+    const nextConfig = {
+      ...socialAutoPost,
+      [key]: !socialAutoPost[key],
+    };
+    persistSocialAutoPost(nextConfig);
+  };
 
   const daysRemaining = initialTrialEndsAt
     ? Math.max(
@@ -356,7 +457,6 @@ export default function SettingsClient({
         }
       }
 
-      // Fallback to /api/settings/workspace PUT endpoint if storage RLS blocks client upload
       const formData = new FormData();
       formData.append("file", file);
       formData.append("tenantId", tenantId);
@@ -673,6 +773,34 @@ export default function SettingsClient({
 
   const fallbackEmailName = userEmail ? userEmail.split("@")[0] : "Agent";
 
+  const renderToggleSwitch = (
+    enabled: boolean,
+    onClick: () => void,
+    disabled?: boolean
+  ) => (
+    <button
+      type="button"
+      disabled={disabled || !isAdmin || savingSocialToggle}
+      onClick={onClick}
+      className={`relative inline-flex items-center w-14 h-7 rounded-full transition-colors cursor-pointer disabled:opacity-40 shrink-0 ${
+        enabled ? "bg-emerald-500" : "bg-gray-700"
+      }`}
+    >
+      <span
+        className={`text-[10px] font-bold uppercase text-white transition-all ${
+          enabled ? "pl-2" : "pl-7 text-gray-300"
+        }`}
+      >
+        {enabled ? "ON" : "OFF"}
+      </span>
+      <span
+        className={`absolute w-5 h-5 rounded-full bg-white shadow transition-transform ${
+          enabled ? "translate-x-8" : "translate-x-1"
+        }`}
+      />
+    </button>
+  );
+
   return (
     <AppShell userEmail={userEmail} searchPlaceholder="Settings...">
       <div className="max-w-5xl space-y-6 pb-12">
@@ -689,7 +817,7 @@ export default function SettingsClient({
           brandColor={brandColor}
         />
 
-        {/* In-Place Facebook Ad Account & Default Pages Connection (Stays in Settings!) */}
+        {/* In-Place Facebook Ad Account & Default Pages Connection */}
         <MetaAdAccountCard
           returnTo="/settings"
           themeMode={themeMode}
@@ -699,6 +827,10 @@ export default function SettingsClient({
           }}
           onSelectionChange={(sel) => {
             if (sel.pageId) setMetaPageId(sel.pageId);
+            if (sel.pageName) setMetaPageName(sel.pageName);
+            if (sel.instagramUsername) {
+              setMetaInstagramUsername(sel.instagramUsername);
+            }
           }}
         />
 
@@ -707,7 +839,7 @@ export default function SettingsClient({
             OperReach Workspace, Brokerage Compliance &amp; Billing
           </h1>
           <p className={`text-sm ${isLight ? "text-slate-500" : "text-gray-400"}`}>
-            Manage your OperReach subscription, OperDeal bundle discount, agent headshot, brokerage marketing logo, white-label theme, and partner lenders
+            Manage your OperReach subscription, OperDeal bundle discount, agent headshot, brokerage marketing logo, white-label theme, and social auto-posting
           </p>
         </div>
 
@@ -774,7 +906,7 @@ export default function SettingsClient({
                   >
                     {isUnlimited ? "UNLIMITED ENTERPRISE" : planTier}
                   </span>{" "}
-                  - Status:{" "}
+                  • Status:{" "}
                   <span className="capitalize">
                     {isUnlimited ? "Active" : subStatus}
                   </span>
@@ -984,7 +1116,7 @@ export default function SettingsClient({
             </div>
           </div>
 
-          {/* RESTORED: Agent Headshot Uploader (Used on Facebook/IG Ad Banners, Social Posts & Email Signature) */}
+          {/* Agent Headshot & Brokerage Logo Uploaders */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div>
               <label className="block text-xs text-gray-400 mb-1.5">
@@ -1033,11 +1165,10 @@ export default function SettingsClient({
                 />
               </div>
               <p className="text-[11px] text-gray-400 mt-1">
-                Appears in the circular agent badge on listing ads, property sites, and social posts.
+                Upload a 400×400px+ headshot for crisp HD ad banners.
               </p>
             </div>
 
-            {/* Brokerage Logo Uploader for Florida Advertising Compliance */}
             <div>
               <label className="block text-xs text-gray-400 mb-1.5">
                 Brokerage Logo (Auto-stamped on Social Posts, Email Signature &amp; AI Videos)
@@ -1083,7 +1214,7 @@ export default function SettingsClient({
                 />
               </div>
               <p className="text-[11px] text-gray-400 mt-1">
-                Transparent PNG/SVG recommended for Florida FREC brokerage advertising compliance.
+                Transparent PNG/SVG recommended for brokerage advertising compliance.
               </p>
             </div>
           </div>
@@ -1234,6 +1365,280 @@ export default function SettingsClient({
             </div>
           </div>
 
+          {/* CLEAN SOCIAL AUTO-POSTING CHANNELS (ON/OFF TOGGLES) */}
+          <div className={`border rounded-xl p-5 space-y-4 ${subSurface}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-500/20 pb-3">
+              <div>
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <Share2 size={16} style={{ color: brandColor }} />
+                  <span>Connect Social Media Accounts &amp; Auto-Posting</span>
+                </div>
+                <p className="text-[11px] text-gray-400 mt-0.5">
+                  Toggle each channel ON or OFF to control where new listings automatically publish
+                </p>
+              </div>
+
+              <div className="flex items-center gap-3">
+                {socialToggleSavedMsg && (
+                  <span className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1">
+                    <Check size={13} /> {socialToggleSavedMsg}
+                  </span>
+                )}
+                <div className="flex items-center gap-2 text-xs font-medium">
+                  <span className="text-gray-400">Auto-Post New Listings:</span>
+                  {renderToggleSwitch(
+                    socialAutoPost.auto_post_new_listings,
+                    () => toggleSocialChannel("auto_post_new_listings")
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="divide-y divide-gray-500/20">
+              {/* Facebook Row */}
+              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-[210px]">
+                  <a
+                    href="/api/social/meta/connect?returnTo=/settings"
+                    className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#1877F2] hover:bg-[#166FE5] text-white transition-colors"
+                  >
+                    {metaAccessToken
+                      ? `f  Connected${metaUserName ? ` (${metaUserName.split(" ")[0]})` : ""}`
+                      : "f  Connect Facebook"}
+                  </a>
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  {metaPageName || metaPageId ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold">
+                      {metaPageName || `Page ID: ${metaPageId}`}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-gray-400">
+                      Connect Facebook above to select your Business Page
+                    </span>
+                  )}
+                </div>
+                {renderToggleSwitch(socialAutoPost.facebook, () =>
+                  toggleSocialChannel("facebook")
+                )}
+              </div>
+
+              {/* Instagram Row */}
+              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-[210px]">
+                  <a
+                    href="/api/social/meta/connect?returnTo=/settings"
+                    className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-gradient-to-r from-pink-600 to-rose-500 hover:opacity-90 text-white transition-opacity"
+                  >
+                    {metaInstagramUsername || metaAccessToken
+                      ? "IG  Connected via Meta"
+                      : "IG  Connect Instagram"}
+                  </a>
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  {metaInstagramUsername || instagramUrl ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold">
+                      {metaInstagramUsername
+                        ? `@${metaInstagramUsername}`
+                        : extractHandle(instagramUrl, "Instagram Connected")}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-gray-400">
+                      Link Instagram Business Account to your Facebook Page
+                    </span>
+                  )}
+                </div>
+                {renderToggleSwitch(socialAutoPost.instagram, () =>
+                  toggleSocialChannel("instagram")
+                )}
+              </div>
+
+              {/* X (Twitter) Row */}
+              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-[210px]">
+                  <span className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#111315] border border-gray-700 text-white">
+                    𝕏  {xUrl ? "X Profile Linked" : "Connect X (Twitter)"}
+                  </span>
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  <span className="text-xs text-gray-300 font-medium">
+                    {xUrl
+                      ? extractHandle(xUrl, xUrl)
+                      : "Add your X URL in Public Profiles below (or via Webhook)"}
+                  </span>
+                </div>
+                {renderToggleSwitch(socialAutoPost.x, () =>
+                  toggleSocialChannel("x")
+                )}
+              </div>
+
+              {/* LinkedIn Row */}
+              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-[210px]">
+                  <span className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#0A66C2] text-white">
+                    in  {linkedinAccessToken ? "LinkedIn Connected" : "Connect LinkedIn"}
+                  </span>
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  <span className="text-xs text-gray-300">
+                    {linkedinAccessToken
+                      ? "LinkedIn API Token Active"
+                      : linkedinUrl
+                      ? extractHandle(linkedinUrl, "LinkedIn Profile Linked")
+                      : "Add LinkedIn token in Advanced below to auto-post"}
+                  </span>
+                </div>
+                {renderToggleSwitch(socialAutoPost.linkedin, () =>
+                  toggleSocialChannel("linkedin")
+                )}
+              </div>
+
+              {/* TikTok Row */}
+              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-[210px]">
+                  <a
+                    href="/api/social/tiktok/connect"
+                    className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-black hover:bg-gray-900 border border-gray-700 text-white transition-colors"
+                  >
+                    {tiktokAccessToken ? "♪  TikTok Connected" : "♪  Connect TikTok"}
+                  </a>
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  <span className="text-xs text-gray-300">
+                    {tiktokAccessToken
+                      ? "Direct TikTok Posting Active"
+                      : tiktokUrl
+                      ? extractHandle(tiktokUrl, tiktokUrl)
+                      : "Click Connect TikTok to enable direct posting"}
+                  </span>
+                </div>
+                {renderToggleSwitch(socialAutoPost.tiktok, () =>
+                  toggleSocialChannel("tiktok")
+                )}
+              </div>
+
+              {/* Google Business Profile Row */}
+              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-[210px]">
+                  <span className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600/80 text-white">
+                    G  Google Business
+                  </span>
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  <input
+                    type="text"
+                    disabled={!isAdmin}
+                    value={socialAutoPost.google_business_location}
+                    onChange={(e) =>
+                      setSocialAutoPost({
+                        ...socialAutoPost,
+                        google_business_location: e.target.value,
+                      })
+                    }
+                    onBlur={() => persistSocialAutoPost(socialAutoPost)}
+                    placeholder={`Business Location (e.g. ${workspaceName || "RE/MAX Specialists"})`}
+                    className={`w-full max-w-sm border rounded-lg px-3 py-1.5 text-xs outline-none ${inputSurface}`}
+                  />
+                </div>
+                {renderToggleSwitch(socialAutoPost.google_business, () =>
+                  toggleSocialChannel("google_business")
+                )}
+              </div>
+            </div>
+
+            {/* Collapsible Advanced API Tokens & Webhook */}
+            <div className="pt-2 border-t border-gray-500/20">
+              <button
+                type="button"
+                onClick={() =>
+                  setShowAdvancedSocialTokens((prev) => !prev)
+                }
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-400 hover:text-white cursor-pointer"
+              >
+                {showAdvancedSocialTokens ? (
+                  <ChevronUp size={14} />
+                ) : (
+                  <ChevronDown size={14} />
+                )}
+                <span>
+                  {showAdvancedSocialTokens
+                    ? "Hide Manual API Tokens & Make/Zapier Webhook"
+                    : "Show Manual API Tokens & Make/Zapier Webhook (Optional)"}
+                </span>
+              </button>
+
+              {showAdvancedSocialTokens && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 mt-4">
+                  <div>
+                    <label className="block text-[11px] text-gray-400 mb-1">
+                      TikTok Content Posting Access Token
+                    </label>
+                    <input
+                      type="password"
+                      disabled={!isAdmin}
+                      value={tiktokAccessToken}
+                      onChange={(e) => setTiktokAccessToken(e.target.value)}
+                      placeholder="act.tiktok..."
+                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-gray-400 mb-1">
+                      Facebook / Instagram Page ID
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={metaPageId}
+                      onChange={(e) => setMetaPageId(e.target.value)}
+                      placeholder="e.g. 109482736451920"
+                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-gray-400 mb-1">
+                      Meta Graph Access Token
+                    </label>
+                    <input
+                      type="password"
+                      disabled={!isAdmin}
+                      value={metaAccessToken}
+                      onChange={(e) => setMetaAccessToken(e.target.value)}
+                      placeholder="EAABsbCS1iHgBO..."
+                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-gray-400 mb-1">
+                      LinkedIn Access Token (Optional)
+                    </label>
+                    <input
+                      type="password"
+                      disabled={!isAdmin}
+                      value={linkedinAccessToken}
+                      onChange={(e) => setLinkedinAccessToken(e.target.value)}
+                      placeholder="AQV..."
+                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[11px] text-gray-400 mb-1">
+                      Universal Social Webhook URL (Optional — Make / Zapier for X &amp; Google Business)
+                    </label>
+                    <input
+                      type="url"
+                      disabled={!isAdmin}
+                      value={socialWebhookUrl}
+                      onChange={(e) => setSocialWebhookUrl(e.target.value)}
+                      placeholder="https://hook.us1.make.com/..."
+                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Public Social Media Profile URLs */}
           <div className={`border rounded-xl p-4 space-y-4 ${subSurface}`}>
             <div className="flex items-center gap-2 text-xs font-semibold">
@@ -1297,119 +1702,6 @@ export default function SettingsClient({
             </div>
           </div>
 
-          {/* Social Auto-Post API Connections */}
-          <div className={`border rounded-xl p-4 space-y-4 ${subSurface}`}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs font-semibold flex-wrap">
-                <Share2 size={15} style={{ color: brandColor }} />
-                <span>OperReach Social, Meta Ads &amp; TikTok Auto-Post Integrations</span>
-                {metaAccessToken && (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/15 text-blue-400 border border-blue-500/30">
-                    Facebook Connected
-                  </span>
-                )}
-                {tiktokAccessToken && (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
-                    TikTok Connected
-                  </span>
-                )}
-              </div>
-
-              {isAdmin && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <a
-                    href="/api/social/meta/connect?returnTo=/settings"
-                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#1877F2] hover:bg-[#166FE5] text-white transition-colors"
-                  >
-                    <span>
-                      {metaAccessToken
-                        ? "Reconnect Facebook Ads"
-                        : "Connect Facebook Ads"}
-                    </span>
-                  </a>
-                  <a
-                    href="/api/social/tiktok/connect"
-                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-black hover:bg-gray-900 text-white border border-gray-700 transition-colors"
-                  >
-                    <span>
-                      {tiktokAccessToken ? "Reconnect TikTok" : "Connect TikTok"}
-                    </span>
-                  </a>
-                </div>
-              )}
-            </div>
-            <p className="text-[11px] text-gray-400">
-              Connect Facebook Ads above (stays right here in Settings) or TikTok, or paste manual tokens and Make/Zapier webhooks below.
-            </p>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
-              <div>
-                <label className="block text-[11px] text-gray-400 mb-1">
-                  TikTok Content Posting Access Token (Direct Auto-Post)
-                </label>
-                <input
-                  type="password"
-                  disabled={!isAdmin}
-                  value={tiktokAccessToken}
-                  onChange={(e) => setTiktokAccessToken(e.target.value)}
-                  placeholder="act.tiktok..."
-                  className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-gray-400 mb-1">
-                  Facebook / Instagram Page ID (Auto-filled via Connect Facebook)
-                </label>
-                <input
-                  type="text"
-                  disabled={!isAdmin}
-                  value={metaPageId}
-                  onChange={(e) => setMetaPageId(e.target.value)}
-                  placeholder="e.g. 109482736451920"
-                  className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-gray-400 mb-1">
-                  Meta Graph Access Token (Auto-filled via Connect Facebook)
-                </label>
-                <input
-                  type="password"
-                  disabled={!isAdmin}
-                  value={metaAccessToken}
-                  onChange={(e) => setMetaAccessToken(e.target.value)}
-                  placeholder="EAABsbCS1iHgBO..."
-                  className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-gray-400 mb-1">
-                  LinkedIn Access Token (Optional)
-                </label>
-                <input
-                  type="password"
-                  disabled={!isAdmin}
-                  value={linkedinAccessToken}
-                  onChange={(e) => setLinkedinAccessToken(e.target.value)}
-                  placeholder="AQV..."
-                  className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label className="block text-[11px] text-gray-400 mb-1">
-                  Universal Social Webhook URL (Optional — Make / Zapier)
-                </label>
-                <input
-                  type="url"
-                  disabled={!isAdmin}
-                  value={socialWebhookUrl}
-                  onChange={(e) => setSocialWebhookUrl(e.target.value)}
-                  placeholder="https://hook.us1.make.com/..."
-                  className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                />
-              </div>
-            </div>
-          </div>
-
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs text-gray-400 flex items-center gap-1.5">
@@ -1453,7 +1745,7 @@ export default function SettingsClient({
           </div>
         </form>
 
-        {/* Lead-Gen Email Signature Generator (Auto-populated with Agent Headshot!) */}
+        {/* Lead-Gen Email Signature Generator */}
         <EmailSignatureGeneratorCard
           tenantId={tenantId}
           themeMode={themeMode}

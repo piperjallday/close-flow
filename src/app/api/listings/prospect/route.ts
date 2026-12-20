@@ -47,7 +47,8 @@ export async function POST(request: Request) {
 
     const brokerageName =
       tenant?.brokerage || tenant?.name || "Our Real Estate Team";
-    const captureUrl = `${SITE_URL}/p/${listing.id}`;
+    const listingPathKey = listing.slug || listing.id;
+    const captureUrl = `${SITE_URL}/p/${listingPathKey}`;
     const valuationUrl = `${SITE_URL}/valuation/${activeTenantId}`;
     const priceStr = listing.price
       ? `$${Number(listing.price).toLocaleString()}`
@@ -60,10 +61,9 @@ export async function POST(request: Request) {
       .filter(Boolean)
       .join(" • ");
 
-    // Build Facebook & Instagram Self-Serve / Paid Ad Kit
     const adKit = {
-      headline: `Just Listed: ${listing.address} (${priceStr})`,
-      primaryText: `🔑 ${listing.tag || "New Listing"} Alert! ${listing.address} — ${priceStr}${
+      headline: `${listing.status || "Just Listed"}: ${listing.address} (${priceStr})`,
+      primaryText: `🔑 ${listing.status || listing.tag || "New Listing"} Alert! ${listing.address} — ${priceStr}${
         specs ? ` (${specs})` : ""
       }. ${
         listing.description ||
@@ -80,11 +80,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, adKit, captureUrl, valuationUrl });
     }
 
-    // Respect workspace Master Automation switch
-    if (tenant?.automation_enabled === false && campaignMode !== "buyer_blast_only") {
+    const socialConfig = tenant?.mainline_config?.social_auto_post || {};
+    const masterAutoPostEnabled =
+      socialConfig.auto_post_new_listings !== false &&
+      tenant?.automation_enabled !== false;
+
+    if (!masterAutoPostEnabled && campaignMode !== "buyer_blast_only") {
       return NextResponse.json({
         success: true,
-        skippedReason: "Workspace Master Automation is currently toggled OFF.",
+        skippedReason:
+          "Auto-Post New Listings is currently toggled OFF in Settings.",
         adKit,
       });
     }
@@ -92,30 +97,37 @@ export async function POST(request: Request) {
     let socialPublished = 0;
     const origin = new URL(request.url).origin;
 
-    // 1. Auto-generate & publish social posts across connected channels
+    // 1. Auto-generate & publish social posts across channels toggled ON in Settings
     if (campaignMode === "organic_and_matched_buyers") {
-      const genRes = await fetch(`${origin}/api/social/generate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          address: listing.address,
-          price: listing.price,
-          beds: listing.beds,
-          baths: listing.baths,
-          sqft: listing.sqft,
-          tag: listing.tag,
-          description: listing.description,
-          captureUrl,
-        }),
-      }).catch(() => null);
+      const enabledPlatforms = (
+        ["facebook", "instagram", "linkedin", "tiktok", "x", "google_business"] as const
+      ).filter((p) => socialConfig[p] !== false && (p !== "x" && p !== "google_business" || socialConfig[p] === true));
 
-      if (genRes?.ok) {
-        const genData = await genRes.json();
-        const posts = genData.posts || {};
-        const platforms = ["facebook", "instagram", "linkedin", "tiktok"];
+      if (enabledPlatforms.length > 0) {
+        const genRes = await fetch(`${origin}/api/social/generate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            address: listing.address,
+            price: listing.price,
+            beds: listing.beds,
+            baths: listing.baths,
+            sqft: listing.sqft,
+            tag: listing.status || listing.tag,
+            description: listing.description,
+            captureUrl,
+          }),
+        }).catch(() => null);
 
-        for (const platform of platforms) {
-          if (posts[platform]) {
+        if (genRes?.ok) {
+          const genData = await genRes.json();
+          const posts = genData.posts || {};
+
+          for (const platform of enabledPlatforms) {
+            const caption =
+              posts[platform] ||
+              posts.facebook ||
+              adKit.primaryText;
             const pubRes = await fetch(`${origin}/api/social/publish`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -123,7 +135,7 @@ export async function POST(request: Request) {
                 tenantId: activeTenantId,
                 listingId: listing.id,
                 platform,
-                caption: posts[platform],
+                caption,
                 captureUrl,
                 mediaUrl: listing.image_url || null,
                 repostCount: Number(repostCount) || 3,
@@ -135,10 +147,12 @@ export async function POST(request: Request) {
       }
     }
 
-    // 2. Auto-text active matched buyers in CRM & increment "Property Alert" workflow counter
+    // 2. Auto-text active matched buyers in CRM (excludes Buyer's Agents & AI-paused leads)
     let buyersNotified = 0;
     const fromPhone =
-      formatE164(tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER) || "";
+      formatE164(
+        tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
+      ) || "";
 
     if (activeTenantId && fromPhone) {
       const { data: candidateLeads } = await supabase
@@ -146,28 +160,34 @@ export async function POST(request: Request) {
         .select("*")
         .eq("tenant_id", activeTenantId)
         .neq("status", "Closed Deals")
+        .neq("status", "Co-Broke / Agent")
         .limit(100);
 
       const zipMatch = String(listing.address || "").match(/\b(\d{5})\b/)?.[1];
       const listingPrice = Number(listing.price || 0);
 
       for (const lead of candidateLeads || []) {
-        if (lead.sms_opted_out || !lead.phone || lead.qualification_data?.ai_paused) {
+        const roleLower = String(lead.lead_role || lead.tag || "").toLowerCase();
+        if (
+          lead.sms_opted_out ||
+          !lead.phone ||
+          lead.outreach_track === "paused" ||
+          lead.qualification_data?.ai_paused ||
+          lead.qualification_data?.is_cobroke_agent ||
+          roleLower.includes("agent")
+        ) {
           continue;
         }
-        const role = String(
-          lead.qualification_data?.asset_type ||
-            lead.qualification_data?.lead_type ||
-            lead.tag ||
-            "Buyer"
-        ).toLowerCase();
-        if (role.includes("seller") && !role.includes("buyer")) continue;
+        if (roleLower.includes("seller") && !roleLower.includes("buyer")) {
+          continue;
+        }
 
         const leadBudget = Number(lead.estimated_value || 0);
         const budgetFits =
           !leadBudget ||
           !listingPrice ||
-          (listingPrice <= leadBudget * 1.15 && listingPrice >= leadBudget * 0.6);
+          (listingPrice <= leadBudget * 1.15 &&
+            listingPrice >= leadBudget * 0.6);
 
         const savedZip = lead.qualification_data?.saved_search?.zipCode;
         const zipFits = !savedZip || !zipMatch || savedZip === zipMatch;
@@ -210,7 +230,6 @@ export async function POST(request: Request) {
         }
       }
 
-      // Increment Property Alert workflow counter so workflow cards reflect real activity
       if (buyersNotified > 0) {
         const { data: propWf } = await supabase
           .from("workflows")
