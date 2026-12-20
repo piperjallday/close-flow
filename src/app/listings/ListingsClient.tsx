@@ -18,6 +18,10 @@ import {
   CheckCircle2,
   Wrench,
   X,
+  Eye,
+  Users,
+  LayoutGrid,
+  Table2,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import SocialAutoposterModal from "../../components/SocialAutoposterModal";
@@ -48,6 +52,8 @@ export default function ListingsClient({
   );
   const [automationEnabled, setAutomationEnabled] = useState<boolean>(true);
   const [defaultRepostCount, setDefaultRepostCount] = useState<string>("3");
+  const [viewMode, setViewMode] = useState<"table" | "cards">("table");
+  const [leadCounts, setLeadCounts] = useState<Record<string, number>>({});
 
   const [selectedListingId, setSelectedListingId] = useState<string | null>(
     initialListings?.[0]?.id || null
@@ -164,8 +170,41 @@ export default function ListingsClient({
           ? curr
           : data[0]?.id || null
       );
+
+      // Compute lead counts per listing
+      const leadsQuery = supabase
+        .from("leads")
+        .select("id, location, qualification_data");
+      const { data: leadRows } = tenantId
+        ? await leadsQuery.eq("tenant_id", tenantId)
+        : await leadsQuery;
+
+      if (leadRows) {
+        const counts: Record<string, number> = {};
+        for (const item of data) {
+          const addr = String(item.address || "").trim().toLowerCase();
+          let c = 0;
+          for (const l of leadRows) {
+            const qListingId = l.qualification_data?.listing_id;
+            const qAddr = String(
+              l.qualification_data?.property_address || l.location || ""
+            )
+              .trim()
+              .toLowerCase();
+            if (qListingId === item.id || (addr && qAddr && qAddr.includes(addr))) {
+              c += 1;
+            }
+          }
+          counts[item.id] = c;
+        }
+        setLeadCounts(counts);
+      }
     }
   }, [supabase, tenantId]);
+
+  useEffect(() => {
+    refreshListings();
+  }, [refreshListings]);
 
   useEffect(() => {
     const channel = supabase
@@ -200,6 +239,7 @@ export default function ListingsClient({
             );
             setTimeout(() => setSignedAlertBanner(""), 10000);
           }
+          refreshListings();
         }
       )
       .subscribe();
@@ -582,11 +622,39 @@ export default function ListingsClient({
             Property Listings &amp; Auto-Prospecting
           </h1>
           <p className="text-sm text-gray-400">
-            Includes 4-Point Mechanics for AI Receptionist Q&amp;A, social rotation, matched-buyer SMS alerts, and 1-click Meta ads
+            Includes 4-Point Mechanics for AI Receptionist Q&amp;A, views &amp; leads tracking, matched-buyer SMS alerts, and 1-click Meta ads
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {/* Table / Cards View Toggle */}
+          <div className="inline-flex items-center bg-[#24282B] border border-gray-800 rounded-lg p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium transition cursor-pointer ${
+                viewMode === "table"
+                  ? "bg-green-600 text-white"
+                  : "text-gray-400 hover:text-white"
+              }`}
+            >
+              <Table2 size={13} />
+              <span>Table</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("cards")}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md font-medium transition cursor-pointer ${
+                viewMode === "cards"
+                  ? "bg-green-600 text-white"
+                  : "text-gray-400 hover:text-white"
+              }`}
+            >
+              <LayoutGrid size={13} />
+              <span>Cards</span>
+            </button>
+          </div>
+
           <div className="flex items-center gap-1.5 bg-[#24282B] border border-gray-800 rounded-lg px-2.5 py-1.5 text-xs text-gray-300">
             <span>Repost Schedule:</span>
             <select
@@ -716,7 +784,7 @@ export default function ListingsClient({
       )}
 
       {/* Interactive Map Banner */}
-      <div className="h-96 w-full bg-[#24282B] border border-gray-800 rounded-xl overflow-hidden mb-6 relative">
+      <div className="h-80 w-full bg-[#24282B] border border-gray-800 rounded-xl overflow-hidden mb-6 relative">
         <ListingsMap
           listings={filtered}
           selectedListingId={selectedListingId}
@@ -724,255 +792,487 @@ export default function ListingsClient({
         />
       </div>
 
-      {/* Listings Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {filtered.map((item) => {
-          const hasMechanics = Boolean(
-            item.roof_age ||
-              item.hvac_age ||
-              item.water_heater_age ||
-              item.electrical_panel ||
-              item.plumbing_type
-          );
+      {/* Table View: LISTINGS | STATUS | VIEWS | LEADS | Market Listing */}
+      {viewMode === "table" ? (
+        <div className="bg-[#24282B] border border-gray-800 rounded-xl overflow-x-auto text-white">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-gray-800 text-xs text-gray-400 uppercase bg-[#1A1D1F]">
+                <th className="py-3.5 px-6">Listings</th>
+                <th className="py-3.5 px-6">Status</th>
+                <th className="py-3.5 px-6 text-center">Views</th>
+                <th className="py-3.5 px-6 text-center">Leads</th>
+                <th className="py-3.5 px-6 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-800 text-sm">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-10 text-center text-gray-500">
+                    No properties found matching your search.
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((item) => {
+                  const viewsVal = Number(item.views_count || 0);
+                  const leadsVal = Number(
+                    leadCounts[item.id] ?? item.leads_count ?? 0
+                  );
+                  const isSelected = selectedListingId === item.id;
 
-          return (
-            <div
-              key={item.id}
-              onClick={() => setSelectedListingId(item.id)}
-              className={`bg-[#24282B] border rounded-xl overflow-hidden cursor-pointer transition-all ${
-                selectedListingId === item.id
-                  ? "border-green-500 ring-1 ring-green-500 shadow-[0_0_15px_rgba(34,197,94,0.1)]"
-                  : "border-gray-800 hover:border-gray-600"
-              }`}
-            >
-              <div className="h-48 bg-[#1A1D1F] relative">
-                {item.image_url ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={item.image_url}
-                    alt={item.address}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-600">
-                    <ImageIcon size={32} className="mb-2" />
-                    <span className="text-xs">No Photo Available</span>
-                  </div>
-                )}
-                <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700">
-                  {item.tag || "New"}
-                </div>
-                {Array.isArray(item.image_urls) && item.image_urls.length > 1 && (
-                  <div className="absolute bottom-3 right-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700 flex items-center gap-1">
-                    <ImageIcon size={12} />
-                    {item.image_urls.length} Photos
-                  </div>
-                )}
-              </div>
+                  return (
+                    <tr
+                      key={item.id}
+                      onClick={() => setSelectedListingId(item.id)}
+                      className={`transition-colors cursor-pointer ${
+                        isSelected
+                          ? "bg-green-500/5"
+                          : "hover:bg-[#2A2E32]/60"
+                      }`}
+                    >
+                      <td className="py-4 px-6">
+                        <div className="flex items-center gap-3.5">
+                          <div className="w-14 h-11 rounded-lg bg-[#1A1D1F] overflow-hidden shrink-0 border border-gray-800 flex items-center justify-center">
+                            {item.image_url ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={item.image_url}
+                                alt={item.address}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <ImageIcon size={16} className="text-gray-600" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-semibold text-gray-100 truncate max-w-xs sm:max-w-sm">
+                              {item.address}
+                            </div>
+                            <div className="text-xs text-gray-400 flex items-center gap-2 mt-0.5">
+                              <span className="text-green-400 font-semibold">
+                                ${Number(item.price || 0).toLocaleString()}
+                              </span>
+                              <span>•</span>
+                              <span>
+                                {item.beds || 0} bd / {item.baths || 0} ba
+                              </span>
+                              {Number(item.sqft) > 0 && (
+                                <>
+                                  <span>•</span>
+                                  <span>
+                                    {Number(item.sqft).toLocaleString()} sqft
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
 
-              <div className="p-4 space-y-3">
-                <div className="flex justify-between items-start gap-2">
-                  <h3 className="font-semibold text-gray-100 leading-tight">
-                    {item.address}
-                  </h3>
-                  <span className="text-green-400 font-bold whitespace-nowrap">
-                    ${Number(item.price).toLocaleString()}
-                  </span>
-                </div>
+                      <td
+                        className="py-4 px-6"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <select
+                          value={item.status}
+                          onChange={(e) =>
+                            handleStatusChange(item.id, e.target.value)
+                          }
+                          className={`text-xs font-medium px-2.5 py-1 rounded-lg border outline-none cursor-pointer ${
+                            item.status === "Sold"
+                              ? "bg-red-500/10 text-red-400 border-red-500/30"
+                              : item.status === "Under Contract"
+                              ? "bg-yellow-500/10 text-yellow-400 border-yellow-500/30"
+                              : "bg-green-500/10 text-green-400 border-green-500/30"
+                          }`}
+                        >
+                          <option value="For Sale" className="bg-[#1A1D1F]">
+                            For Sale
+                          </option>
+                          <option
+                            value="Under Contract"
+                            className="bg-[#1A1D1F]"
+                          >
+                            Under Contract
+                          </option>
+                          <option value="Sold" className="bg-[#1A1D1F]">
+                            Sold
+                          </option>
+                        </select>
+                      </td>
 
-                <div className="text-xs text-gray-400 flex items-center gap-3 flex-wrap">
-                  <span>{item.beds} Beds</span>
-                  <span>•</span>
-                  <span>{item.baths} Baths</span>
-                  {Number(item.sqft) > 0 && (
-                    <>
-                      <span>•</span>
-                      <span>{Number(item.sqft).toLocaleString()} SqFt</span>
-                    </>
-                  )}
-                  {item.year_built && (
-                    <>
-                      <span>•</span>
-                      <span>Built {item.year_built}</span>
-                    </>
-                  )}
-                </div>
+                      <td className="py-4 px-6 text-center">
+                        <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-gray-200">
+                          <Eye size={14} className="text-gray-400" />
+                          {viewsVal.toLocaleString()}
+                        </span>
+                      </td>
 
-                {/* 4-Point Mechanics Strip (Powers Mainline AI Q&A) */}
-                {hasMechanics ? (
-                  <div className="bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-2 text-[11px] text-gray-300 space-y-1">
-                    <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
-                      <Wrench size={11} />
-                      <span>4-Point Mechanics (AI Ready)</span>
+                      <td className="py-4 px-6 text-center">
+                        <span
+                          className={`inline-flex items-center gap-1.5 text-sm font-semibold px-2.5 py-0.5 rounded-full ${
+                            leadsVal > 0
+                              ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+                              : "text-gray-400"
+                          }`}
+                        >
+                          <Users size={13} />
+                          {leadsVal}
+                        </span>
+                      </td>
+
+                      <td
+                        className="py-4 px-6 text-right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              router.push(`/ads?listingId=${item.id}`)
+                            }
+                            className="bg-green-600 hover:bg-green-500 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                          >
+                            <Megaphone size={13} />
+                            <span>Market Listing</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            title="Edit Listing & 4-Point Mechanics"
+                            onClick={() => handleOpenEdit(item)}
+                            className="text-gray-400 hover:text-white p-1.5 rounded-lg hover:bg-gray-800 transition cursor-pointer"
+                          >
+                            <Pencil size={15} />
+                          </button>
+
+                          <button
+                            type="button"
+                            title="Copy Property Capture Page Link"
+                            onClick={() => {
+                              navigator.clipboard.writeText(
+                                `${window.location.origin}/p/${item.id}`
+                              );
+                              setCopiedListingId(item.id);
+                              setToast("Property Capture Link Copied!");
+                              setTimeout(() => {
+                                setCopiedListingId((curr) =>
+                                  curr === item.id ? null : curr
+                                );
+                              }, 2000);
+                              setTimeout(() => setToast(""), 3000);
+                            }}
+                            className={`p-1.5 rounded-lg transition cursor-pointer ${
+                              copiedListingId === item.id
+                                ? "bg-emerald-500/20 text-emerald-400"
+                                : "text-gray-400 hover:text-green-400 hover:bg-gray-800"
+                            }`}
+                          >
+                            {copiedListingId === item.id ? (
+                              <CheckCircle2 size={15} />
+                            ) : (
+                              <Share2 size={15} />
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            title="Delete Listing"
+                            onClick={() => {
+                              if (confirm("Delete this listing?"))
+                                handleDelete(item.id);
+                            }}
+                            className="text-gray-500 hover:text-red-400 p-1.5 rounded-lg hover:bg-gray-800 transition cursor-pointer"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        /* Listings Grid (Cards View) */
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {filtered.map((item) => {
+            const hasMechanics = Boolean(
+              item.roof_age ||
+                item.hvac_age ||
+                item.water_heater_age ||
+                item.electrical_panel ||
+                item.plumbing_type
+            );
+            const viewsVal = Number(item.views_count || 0);
+            const leadsVal = Number(
+              leadCounts[item.id] ?? item.leads_count ?? 0
+            );
+
+            return (
+              <div
+                key={item.id}
+                onClick={() => setSelectedListingId(item.id)}
+                className={`bg-[#24282B] border rounded-xl overflow-hidden cursor-pointer transition-all ${
+                  selectedListingId === item.id
+                    ? "border-green-500 ring-1 ring-green-500 shadow-[0_0_15px_rgba(34,197,94,0.1)]"
+                    : "border-gray-800 hover:border-gray-600"
+                }`}
+              >
+                <div className="h-48 bg-[#1A1D1F] relative">
+                  {item.image_url ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={item.image_url}
+                      alt={item.address}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-600">
+                      <ImageIcon size={32} className="mb-2" />
+                      <span className="text-xs">No Photo Available</span>
                     </div>
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-gray-400">
-                      {item.roof_age && (
-                        <span>
-                          Roof: <strong className="text-gray-200">{item.roof_age}</strong>
-                        </span>
-                      )}
-                      {item.hvac_age && (
-                        <span>
-                          HVAC: <strong className="text-gray-200">{item.hvac_age}</strong>
-                        </span>
-                      )}
-                      {item.water_heater_age && (
-                        <span>
-                          WH: <strong className="text-gray-200">{item.water_heater_age}</strong>
-                        </span>
-                      )}
-                    </div>
+                  )}
+                  <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700">
+                    {item.tag || "New"}
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleOpenEdit(item);
-                    }}
-                    className="w-full text-left bg-[#111315] hover:bg-gray-800/80 border border-dashed border-gray-700 rounded-lg px-2.5 py-1.5 text-[11px] text-amber-400/90 flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Wrench size={11} />
-                    <span>+ Add 4-Point Mechanics (Roof, HVAC, WH) for AI Calls</span>
-                  </button>
-                )}
-
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSocialListing(item);
-                    }}
-                    className="text-[11px] px-2.5 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Sparkles size={11} />
-                    <span>Self-Run Social Studio</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      router.push(`/ads?listingId=${item.id}`);
-                    }}
-                    className="text-[11px] px-2.5 py-1 rounded bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Megaphone size={11} />
-                    <span>FB &amp; IG Ads</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={prospectingId === item.id}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      runListingProspecting(
-                        item,
-                        "buyer_blast_only",
-                        Number(defaultRepostCount) || 3
-                      );
-                    }}
-                    className="text-[11px] px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                  >
-                    <Send size={10} />
-                    <span>
-                      {prospectingId === item.id ? "Texting..." : "Blast Buyers"}
+                  <div className="absolute top-3 right-3 flex items-center gap-1.5">
+                    <span className="bg-black/70 backdrop-blur-md text-gray-200 text-[10px] px-2 py-1 rounded border border-gray-700 inline-flex items-center gap-1">
+                      <Eye size={10} /> {viewsVal}
                     </span>
-                  </button>
+                    <span className="bg-black/70 backdrop-blur-md text-emerald-400 text-[10px] px-2 py-1 rounded border border-emerald-500/40 inline-flex items-center gap-1 font-semibold">
+                      <Users size={10} /> {leadsVal}
+                    </span>
+                  </div>
+                  {Array.isArray(item.image_urls) &&
+                    item.image_urls.length > 1 && (
+                      <div className="absolute bottom-3 right-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700 flex items-center gap-1">
+                        <ImageIcon size={12} />
+                        {item.image_urls.length} Photos
+                      </div>
+                    )}
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-gray-800">
-                  <select
-                    value={item.status}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      handleStatusChange(item.id, e.target.value);
-                    }}
-                    className={`text-[11px] font-medium px-2 py-1 rounded border outline-none cursor-pointer ${
-                      item.status === "Sold"
-                        ? "bg-red-500/10 text-red-400 border-red-500/30"
-                        : item.status === "Under Contract"
-                        ? "bg-yellow-500/10 text-yellow-400 border-yellow-500/30"
-                        : "bg-green-500/10 text-green-400 border-green-500/30"
-                    }`}
-                  >
-                    <option value="For Sale" className="bg-[#1A1D1F]">
-                      For Sale
-                    </option>
-                    <option value="Under Contract" className="bg-[#1A1D1F]">
-                      Under Contract
-                    </option>
-                    <option value="Sold" className="bg-[#1A1D1F]">
-                      Sold
-                    </option>
-                  </select>
+                <div className="p-4 space-y-3">
+                  <div className="flex justify-between items-start gap-2">
+                    <h3 className="font-semibold text-gray-100 leading-tight">
+                      {item.address}
+                    </h3>
+                    <span className="text-green-400 font-bold whitespace-nowrap">
+                      ${Number(item.price).toLocaleString()}
+                    </span>
+                  </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="text-xs text-gray-400 flex items-center gap-3 flex-wrap">
+                    <span>{item.beds} Beds</span>
+                    <span>•</span>
+                    <span>{item.baths} Baths</span>
+                    {Number(item.sqft) > 0 && (
+                      <>
+                        <span>•</span>
+                        <span>{Number(item.sqft).toLocaleString()} SqFt</span>
+                      </>
+                    )}
+                    {item.year_built && (
+                      <>
+                        <span>•</span>
+                        <span>Built {item.year_built}</span>
+                      </>
+                    )}
+                  </div>
+
+                  {/* 4-Point Mechanics Strip (Powers Mainline AI Q&A) */}
+                  {hasMechanics ? (
+                    <div className="bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-2 text-[11px] text-gray-300 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
+                        <Wrench size={11} />
+                        <span>4-Point Mechanics (AI Ready)</span>
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-gray-400">
+                        {item.roof_age && (
+                          <span>
+                            Roof:{" "}
+                            <strong className="text-gray-200">
+                              {item.roof_age}
+                            </strong>
+                          </span>
+                        )}
+                        {item.hvac_age && (
+                          <span>
+                            HVAC:{" "}
+                            <strong className="text-gray-200">
+                              {item.hvac_age}
+                            </strong>
+                          </span>
+                        )}
+                        {item.water_heater_age && (
+                          <span>
+                            WH:{" "}
+                            <strong className="text-gray-200">
+                              {item.water_heater_age}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
                     <button
                       type="button"
-                      title="Edit Listing & 4-Point Mechanics"
                       onClick={(e) => {
                         e.stopPropagation();
                         handleOpenEdit(item);
                       }}
-                      className="text-gray-400 hover:text-white p-1.5 transition-colors cursor-pointer"
+                      className="w-full text-left bg-[#111315] hover:bg-gray-800/80 border border-dashed border-gray-700 rounded-lg px-2.5 py-1.5 text-[11px] text-amber-400/90 flex items-center gap-1.5 cursor-pointer"
                     >
-                      <Pencil size={15} />
+                      <Wrench size={11} />
+                      <span>
+                        + Add 4-Point Mechanics (Roof, HVAC, WH) for AI Calls
+                      </span>
+                    </button>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSocialListing(item);
+                      }}
+                      className="text-[11px] px-2.5 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Sparkles size={11} />
+                      <span>Self-Run Social Studio</span>
                     </button>
                     <button
                       type="button"
-                      title="Copy Capture Page Link"
                       onClick={(e) => {
                         e.stopPropagation();
-                        navigator.clipboard.writeText(
-                          `${window.location.origin}/p/${item.id}`
-                        );
-                        setCopiedListingId(item.id);
-                        setToast("Property Capture Link Copied!");
-                        setTimeout(() => {
-                          setCopiedListingId((curr) =>
-                            curr === item.id ? null : curr
-                          );
-                        }, 2000);
-                        setTimeout(() => setToast(""), 3000);
+                        router.push(`/ads?listingId=${item.id}`);
                       }}
-                      className={`px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                        copiedListingId === item.id
-                          ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
-                          : "text-gray-400 hover:text-green-400"
+                      className="text-[11px] px-2.5 py-1 rounded bg-green-600 hover:bg-green-500 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Megaphone size={11} />
+                      <span>Market Listing</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={prospectingId === item.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        runListingProspecting(
+                          item,
+                          "buyer_blast_only",
+                          Number(defaultRepostCount) || 3
+                        );
+                      }}
+                      className="text-[11px] px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Send size={10} />
+                      <span>
+                        {prospectingId === item.id
+                          ? "Texting..."
+                          : "Blast Buyers"}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-gray-800">
+                    <select
+                      value={item.status}
+                      onChange={(e) => {
+                        e.stopPropagation();
+                        handleStatusChange(item.id, e.target.value);
+                      }}
+                      className={`text-[11px] font-medium px-2 py-1 rounded border outline-none cursor-pointer ${
+                        item.status === "Sold"
+                          ? "bg-red-500/10 text-red-400 border-red-500/30"
+                          : item.status === "Under Contract"
+                          ? "bg-yellow-500/10 text-yellow-400 border-yellow-500/30"
+                          : "bg-green-500/10 text-green-400 border-green-500/30"
                       }`}
                     >
-                      {copiedListingId === item.id ? (
-                        <>
-                          <CheckCircle2 size={13} />
-                          <span>Copied!</span>
-                        </>
-                      ) : (
-                        <Share2 size={15} />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      title="Delete Listing"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (confirm("Delete this listing?")) handleDelete(item.id);
-                      }}
-                      className="text-gray-500 hover:text-red-400 p-1.5 transition-colors cursor-pointer"
-                    >
-                      <Trash2 size={15} />
-                    </button>
+                      <option value="For Sale" className="bg-[#1A1D1F]">
+                        For Sale
+                      </option>
+                      <option value="Under Contract" className="bg-[#1A1D1F]">
+                        Under Contract
+                      </option>
+                      <option value="Sold" className="bg-[#1A1D1F]">
+                        Sold
+                      </option>
+                    </select>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        title="Edit Listing & 4-Point Mechanics"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenEdit(item);
+                        }}
+                        className="text-gray-400 hover:text-white p-1.5 transition-colors cursor-pointer"
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        title="Copy Capture Page Link"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigator.clipboard.writeText(
+                            `${window.location.origin}/p/${item.id}`
+                          );
+                          setCopiedListingId(item.id);
+                          setToast("Property Capture Link Copied!");
+                          setTimeout(() => {
+                            setCopiedListingId((curr) =>
+                              curr === item.id ? null : curr
+                            );
+                          }, 2000);
+                          setTimeout(() => setToast(""), 3000);
+                        }}
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                          copiedListingId === item.id
+                            ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
+                            : "text-gray-400 hover:text-green-400"
+                        }`}
+                      >
+                        {copiedListingId === item.id ? (
+                          <>
+                            <CheckCircle2 size={13} />
+                            <span>Copied!</span>
+                          </>
+                        ) : (
+                          <Share2 size={15} />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        title="Delete Listing"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (confirm("Delete this listing?"))
+                            handleDelete(item.id);
+                        }}
+                        className="text-gray-500 hover:text-red-400 p-1.5 transition-colors cursor-pointer"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
+            );
+          })}
+          {filtered.length === 0 && (
+            <div className="col-span-full py-12 text-center text-gray-500 text-sm">
+              No properties found matching your search.
             </div>
-          );
-        })}
-        {filtered.length === 0 && (
-          <div className="col-span-full py-12 text-center text-gray-500 text-sm">
-            No properties found matching your search.
-          </div>
-        )}
-      </div>
+          )}
+        </div>
+      )}
 
       <SocialAutoposterModal
         isOpen={Boolean(socialListing)}
