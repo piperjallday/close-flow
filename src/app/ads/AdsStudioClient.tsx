@@ -18,6 +18,8 @@ import {
   ThumbsUp,
   MessageSquare,
   Share2,
+  Palette,
+  ExternalLink,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import MetaAdAccountCard, {
@@ -40,6 +42,51 @@ type ListingTransition =
   | "Open House"
   | "Coming Soon";
 
+type BannerTemplateId =
+  | "classic_ribbon"
+  | "floating_card"
+  | "luxury_editorial"
+  | "split_badge"
+  | "minimal_bar"
+  | "none";
+
+const BANNER_TEMPLATES: Array<{
+  id: BannerTemplateId;
+  name: string;
+  subtitle: string;
+}> = [
+  {
+    id: "classic_ribbon",
+    name: "Classic L2L Ribbon",
+    subtitle: "Full brand bar + large right circle",
+  },
+  {
+    id: "floating_card",
+    name: "Modern Floating Pill",
+    subtitle: "Glass card + left portrait badge",
+  },
+  {
+    id: "luxury_editorial",
+    name: "Luxury Dark & Gold",
+    subtitle: "Top status pill + dark gradient bar",
+  },
+  {
+    id: "split_badge",
+    name: "Bold Angled Split",
+    subtitle: "High-impact corner ribbon + footer",
+  },
+  {
+    id: "minimal_bar",
+    name: "Minimal Top + Agent Strip",
+    subtitle: "Shows maximum listing photo",
+  },
+  {
+    id: "none",
+    name: "Clean Photo Only",
+    subtitle: "No banner or headshot overlay",
+  },
+];
+
 const LISTING_TRANSITIONS: ListingTransition[] = [
   "Just Listed",
   "Under Contract",
@@ -58,11 +105,30 @@ const CTA_OPTIONS = [
   { label: "Apply Now", value: "APPLY_NOW" },
 ];
 
-function extractCityName(address?: string): string {
-  if (!address) return "Jacksonville";
-  const parts = address.split(",").map((s) => s.trim());
-  if (parts.length >= 2 && parts[1]) {
-    return parts[1].replace(/\s+[A-Z]{2}(\s+\d{5})?$/i, "").trim() || parts[0];
+function extractCityName(
+  listing?: any | null,
+  fallbackLocation?: string
+): string {
+  if (listing?.city && String(listing.city).trim()) {
+    return String(listing.city).trim();
+  }
+  const raw = String(listing?.address || fallbackLocation || "").trim();
+  if (!raw) return "Jacksonville";
+
+  const parts = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    const candidate = parts[1]
+      .replace(/\b(FL|Florida|GA|TX|CA|NY|NC|SC|United States|USA)\b/gi, "")
+      .replace(/\d{5}(-\d{4})?/g, "")
+      .trim();
+    if (candidate) return candidate;
+  }
+
+  if (/^\d+\s+/.test(parts[0])) {
+    return "Jacksonville";
   }
   return parts[0] || "Jacksonville";
 }
@@ -74,8 +140,11 @@ function buildTransitionCopy(params: {
   fallbackLocation: string;
 }) {
   const { transition, leadTarget, listing, fallbackLocation } = params;
-  const street = listing?.address?.split(",")[0] || fallbackLocation.split(",")[0];
-  const city = listing?.city || extractCityName(listing?.address || fallbackLocation);
+  const street =
+    listing?.address?.split(",")[0]?.trim() ||
+    fallbackLocation.split(",")[0]?.trim() ||
+    "This Neighborhood";
+  const city = extractCityName(listing, fallbackLocation);
   const beds = listing?.beds || 3;
   const baths = listing?.baths || 2;
   const priceStr = listing?.price
@@ -119,7 +188,6 @@ function buildTransitionCopy(params: {
     }
   }
 
-  // Buyer Leads Copy across Transitions
   switch (transition) {
     case "Price Reduced":
       return {
@@ -195,7 +263,11 @@ export default function AdsStudioClient({
   const [banner, setBanner] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
-  // Connected Meta State (synced from MetaAdAccountCard)
+  const [headshotDims, setHeadshotDims] = useState<{
+    w: number;
+    h: number;
+  } | null>(null);
+
   const [metaState, setMetaState] = useState<MetaSelectionState>({
     connected: Boolean(initialTenant?.meta_access_token),
     userName: initialTenant?.meta_user_name || "",
@@ -206,7 +278,6 @@ export default function AdsStudioClient({
     instagramUsername: initialTenant?.meta_instagram_username || "",
   });
 
-  // Listings to Leads Ad Builder State
   const firstListing = initialListings?.[0] || null;
   const [selectedListingId, setSelectedListingId] = useState<string>(
     firstListing?.id || ""
@@ -215,7 +286,11 @@ export default function AdsStudioClient({
   const [leadTargetType, setLeadTargetType] = useState<"Buyer" | "Seller">(
     "Buyer"
   );
-  const [showBannerOverlay, setShowBannerOverlay] = useState<boolean>(true);
+  const [bannerTemplate, setBannerTemplate] =
+    useState<BannerTemplateId>("classic_ribbon");
+  const [bannerColor, setBannerColor] = useState<string>(
+    initialTenant?.brand_color || "#dc2626"
+  );
 
   const initialCopy = buildTransitionCopy({
     transition: "Just Listed",
@@ -243,19 +318,19 @@ export default function AdsStudioClient({
     "instant_form" | "landing_page"
   >("instant_form");
 
-  // Media Picker / Carousel State (up to 5 photos like L2L)
+  // Media Picker / Carousel State
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
   const [selectedMediaUrls, setSelectedMediaUrls] = useState<string[]>(
     firstListing?.image_url ? [firstListing.image_url] : []
   );
   const [customImageInput, setCustomImageInput] = useState("");
 
-  // Audience Locations (up to 3 cities/counties, min 15mi radius)
+  // Audience Locations
   const [targetMode, setTargetMode] = useState<string>(
     "People living in or recently in this location"
   );
   const [locations, setLocations] = useState<string[]>([
-    firstListing?.address || "Jacksonville, Florida, United States",
+    extractCityName(firstListing, "Jacksonville") + ", Florida, United States",
   ]);
   const [newLocationInput, setNewLocationInput] = useState("");
   const [radiusMiles, setRadiusMiles] = useState<number>(15);
@@ -275,7 +350,6 @@ export default function AdsStudioClient({
     [initialListings, selectedListingId]
   );
 
-  // Collect all candidate images for the selected listing
   const availableListingImages = useMemo(() => {
     const urls = new Set<string>();
     if (selectedListing?.image_url) urls.add(selectedListing.image_url);
@@ -318,7 +392,8 @@ export default function AdsStudioClient({
     setSelectedListingId(id);
     const found = initialListings.find((l) => l.id === id) || null;
     if (found) {
-      setLocations([found.address || "Jacksonville, Florida, United States"]);
+      const cityLabel = extractCityName(found, "Jacksonville");
+      setLocations([`${cityLabel}, Florida, United States`]);
       if (found.image_url) {
         setSelectedMediaUrls([found.image_url]);
       }
@@ -455,6 +530,10 @@ export default function AdsStudioClient({
           listingId: selectedListing?.id || null,
           name: campaignTitle,
           listingStatusBadge: transition,
+          bannerTemplate,
+          bannerTitle,
+          bannerSubtitle,
+          bannerColor,
           leadTargetType,
           leadCaptureMode,
           ctaType,
@@ -484,10 +563,17 @@ export default function AdsStudioClient({
       if (data.campaign) setCampaigns((prev) => [data.campaign, ...prev]);
       if (data.transaction)
         setTransactions((prev) => [data.transaction, ...prev]);
+
+      const formInfo = data.metaFormId
+        ? ` (Native Instant Form ID: ${data.metaFormId})`
+        : data.instantFormNote
+        ? ` — Note: ${data.instantFormNote}`
+        : "";
+
       setBanner(
         `Campaign "${data.campaign.name}" launched (${
           data.campaign.status || "ACTIVE"
-        })!`
+        })${formInfo}!`
       );
     } catch (err: any) {
       setErrorMsg(err.message || "Launch failed.");
@@ -503,13 +589,18 @@ export default function AdsStudioClient({
   const pageHeaderName =
     metaState.pageName || `${agentNameRaw}, Realtor at ${brokerageDisplay}`;
   const agentHeadshot: string = initialTenant?.agent_headshot_url || "";
+  const brokerageLogo: string = initialTenant?.brokerage_logo_url || "";
   const agentPhone: string =
     initialTenant?.twilio_phone_number ||
     initialTenant?.business_phone ||
     "904-746-4643";
-  const brandHex: string = initialTenant?.brand_color || "#dc2626";
 
-  // Top KPI Strip (Mirrors L2L Dashboard Header)
+  const isLowResHeadshot =
+    headshotDims !== null && (headshotDims.w < 220 || headshotDims.h < 220);
+
+  const crispHeadshotClass =
+    "object-cover object-top select-none [backface-visibility:hidden] [transform:translateZ(0)]";
+
   const kpis = useMemo(() => {
     let buyerLeads = 0;
     let sellerLeads = 0;
@@ -554,6 +645,37 @@ export default function AdsStudioClient({
   const ctaDisplayLabel =
     CTA_OPTIONS.find((c) => c.value === ctaType)?.label || "Learn More";
 
+  // Direct link to test/inspect the flattened 1200x628 PNG rendered by /api/ads/render-banner
+  const flattenedPreviewHref = useMemo(() => {
+    const sp = new URLSearchParams();
+    sp.set("template", bannerTemplate);
+    sp.set("transition", transition);
+    sp.set("title", bannerTitle);
+    sp.set("subtitle", bannerSubtitle);
+    sp.set("color", bannerColor);
+    sp.set("agentName", agentNameRaw);
+    sp.set("brokerage", brokerageDisplay);
+    sp.set("phone", agentPhone);
+    sp.set("email", userEmail);
+    if (activePreviewImage) sp.set("imageUrl", activePreviewImage);
+    if (agentHeadshot) sp.set("headshotUrl", agentHeadshot);
+    if (brokerageLogo) sp.set("logoUrl", brokerageLogo);
+    return `/api/ads/render-banner?${sp.toString()}`;
+  }, [
+    activePreviewImage,
+    agentHeadshot,
+    agentNameRaw,
+    agentPhone,
+    bannerColor,
+    bannerSubtitle,
+    bannerTemplate,
+    bannerTitle,
+    brokerageDisplay,
+    brokerageLogo,
+    transition,
+    userEmail,
+  ]);
+
   return (
     <AppShell
       userEmail={userEmail}
@@ -568,7 +690,7 @@ export default function AdsStudioClient({
             Ad Studio &amp; 1-Click Listing Lead Ads
           </h1>
           <p className="text-sm text-gray-400">
-            Pick a listing, choose your status transition (Just Listed, Under Contract, Just Sold, Price Reduced, Open House), and publish Housing-compliant Facebook &amp; Instagram ads
+            Pick a listing, choose your transition &amp; banner template, and publish Housing-compliant Facebook &amp; Instagram ads
           </p>
         </div>
         <span
@@ -591,7 +713,7 @@ export default function AdsStudioClient({
         </span>
       </div>
 
-      {/* L2L-Style Top KPI Metrics Strip */}
+      {/* Top KPI Strip */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-6">
         {[
           { label: "Buyer Leads", value: kpis.buyerLeads },
@@ -626,7 +748,7 @@ export default function AdsStudioClient({
         </div>
       )}
 
-      {/* Shared Facebook Ad Account Picker (Stays on /ads!) */}
+      {/* Facebook Ad Account Picker */}
       <div className="mb-6">
         <MetaAdAccountCard
           returnTo="/ads"
@@ -635,19 +757,21 @@ export default function AdsStudioClient({
         />
       </div>
 
-      {/* Split-Screen Listings-to-Leads Ad Builder */}
+      {/* Split-Screen Ad Builder */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-8 items-start">
-        {/* LEFT COLUMN (7 cols): Campaign, Ad Copy, Media, Instant Form, Audience, Budget */}
+        {/* LEFT COLUMN (7 cols) */}
         <form
           onSubmit={handleLaunchCampaign}
           className="lg:col-span-7 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-5 text-xs"
         >
-          {/* Section 1: Campaign & Listing Status Transition */}
+          {/* Section 1: Campaign & Transition */}
           <div className="space-y-3 border-b border-gray-800 pb-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Megaphone size={16} className="text-blue-400" />
-                <h2 className="text-base font-semibold">Campaign &amp; Transition</h2>
+                <h2 className="text-base font-semibold">
+                  Campaign &amp; Status Transition
+                </h2>
               </div>
               <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium">
                 Housing Special Ad Category Locked ON
@@ -694,10 +818,9 @@ export default function AdsStudioClient({
               </div>
             </div>
 
-            {/* L2L Status Transitions */}
             <div>
               <label className="block text-gray-400 mb-1.5">
-                Listing Status / Ad Transition (Auto-generates tailored copy &amp; photo banner)
+                Listing Status Transition (Auto-writes copy &amp; photo banner)
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {LISTING_TRANSITIONS.map((item) => {
@@ -721,36 +844,72 @@ export default function AdsStudioClient({
             </div>
           </div>
 
-          {/* Section 2: Ad Copy & Media */}
-          <div className="space-y-3 border-b border-gray-800 pb-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Ad Copy &amp; Media</h3>
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-gray-300 cursor-pointer">
+          {/* Section 2: Banner Style Template Switcher + Copy & Media */}
+          <div className="space-y-3.5 border-b border-gray-800 pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Palette size={15} className="text-emerald-400" />
+                <h3 className="text-sm font-semibold">
+                  Photo Banner Template &amp; Brand Color
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-gray-400">Banner Color:</span>
+                {["#dc2626", "#1d4ed8", "#059669", "#111827", "#b45309"].map(
+                  (hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => setBannerColor(hex)}
+                      style={{ backgroundColor: hex }}
+                      className={`w-5 h-5 rounded-full border cursor-pointer ${
+                        bannerColor.toLowerCase() === hex
+                          ? "border-white scale-110"
+                          : "border-transparent opacity-80"
+                      }`}
+                    />
+                  )
+                )}
                 <input
-                  type="checkbox"
-                  checked={showBannerOverlay}
-                  onChange={(e) => setShowBannerOverlay(e.target.checked)}
-                  className="accent-emerald-500"
+                  type="color"
+                  value={bannerColor}
+                  onChange={(e) => setBannerColor(e.target.value)}
+                  className="w-6 h-6 bg-transparent border-none cursor-pointer"
                 />
-                <span>Show Branded Banner + Agent Headshot Overlay</span>
-              </label>
+              </div>
             </div>
 
-            <div>
-              <label className="block text-gray-400 mb-1">Primary Text</label>
-              <textarea
-                rows={4}
-                value={primaryText}
-                onChange={(e) => setPrimaryText(e.target.value)}
-                className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-emerald-500 leading-relaxed"
-              />
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {BANNER_TEMPLATES.map((tpl) => {
+                const selected = bannerTemplate === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => setBannerTemplate(tpl.id)}
+                    className={`p-2.5 rounded-lg border text-left cursor-pointer transition ${
+                      selected
+                        ? "bg-blue-600/20 border-blue-500 text-white"
+                        : "bg-[#111315] border-gray-800 text-gray-300 hover:border-gray-600"
+                    }`}
+                  >
+                    <div className="font-semibold text-[11px] text-white">
+                      {tpl.name}
+                    </div>
+                    <div className="text-[10px] text-gray-400 mt-0.5 truncate">
+                      {tpl.subtitle}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
-            {showBannerOverlay && (
+            {bannerTemplate !== "none" && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#111315] border border-gray-800 rounded-lg p-3">
                 <div>
                   <label className="block text-gray-400 mb-1">
-                    Photo Banner Title
+                    Banner Headline
                   </label>
                   <input
                     type="text"
@@ -761,7 +920,7 @@ export default function AdsStudioClient({
                 </div>
                 <div>
                   <label className="block text-gray-400 mb-1">
-                    Photo Banner Subtitle
+                    Banner Subheadline
                   </label>
                   <input
                     type="text"
@@ -773,7 +932,16 @@ export default function AdsStudioClient({
               </div>
             )}
 
-            {/* Change Media / Carousel Selector */}
+            <div>
+              <label className="block text-gray-400 mb-1">Primary Ad Copy</label>
+              <textarea
+                rows={4}
+                value={primaryText}
+                onChange={(e) => setPrimaryText(e.target.value)}
+                className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-emerald-500 leading-relaxed"
+              />
+            </div>
+
             <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="font-semibold text-gray-200 flex items-center gap-1.5">
@@ -783,7 +951,7 @@ export default function AdsStudioClient({
                   </span>
                 </div>
                 <p className="text-[11px] text-gray-400 mt-0.5">
-                  Pick from your listing gallery or paste custom photo/video thumbnails.
+                  Pick from your listing gallery or add custom photos.
                 </p>
               </div>
               <button
@@ -819,7 +987,7 @@ export default function AdsStudioClient({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
                 <label className="block text-gray-400 mb-1">
-                  Destination Link (Property Capture or Home Valuation Page)
+                  Destination Link
                 </label>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -857,7 +1025,7 @@ export default function AdsStudioClient({
             </div>
           </div>
 
-          {/* Section 3: Instant Form vs Landing Page */}
+          {/* Section 3: Lead Capture Method */}
           <div className="space-y-2.5 border-b border-gray-800 pb-4">
             <h3 className="text-sm font-semibold">Lead Capture Method</h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -871,10 +1039,10 @@ export default function AdsStudioClient({
                 }`}
               >
                 <div className="font-semibold text-white">
-                  Meta Instant Lead Form (Recommended)
+                  Meta Native Instant Lead Form (Auto-Generated)
                 </div>
                 <div className="text-[11px] text-gray-400 mt-0.5">
-                  Auto-fills Name, Phone &amp; Email inside FB/IG and webhooks directly into OperReach AI SMS.
+                  Creates a native Facebook/IG Instant Form (Name, Phone, Email) on your Page &amp; triggers OperReach AI SMS.
                 </div>
               </button>
               <button
@@ -896,9 +1064,11 @@ export default function AdsStudioClient({
             </div>
           </div>
 
-          {/* Section 4: Audience & Locations (Up to 3 Cities/Counties, Min 15mi) */}
+          {/* Section 4: Audience & Locations */}
           <div className="space-y-3 border-b border-gray-800 pb-4">
-            <h3 className="text-sm font-semibold">Audience &amp; Fair Housing Geo-Targeting</h3>
+            <h3 className="text-sm font-semibold">
+              Audience &amp; Fair Housing Geo-Targeting
+            </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
@@ -915,9 +1085,7 @@ export default function AdsStudioClient({
                 </select>
               </div>
               <div>
-                <label className="block text-gray-400 mb-1">
-                  Radius (Miles)
-                </label>
+                <label className="block text-gray-400 mb-1">Radius (Miles)</label>
                 <select
                   value={radiusMiles}
                   onChange={(e) => setRadiusMiles(Number(e.target.value))}
@@ -934,7 +1102,7 @@ export default function AdsStudioClient({
 
             <div>
               <label className="block text-gray-400 mb-1">
-                Target Cities / Counties (Up to 3 — DO NOT enter Zip Codes or Neighborhoods)
+                Target Cities / Counties (Up to 3 — No Zip Codes)
               </label>
               <div className="flex flex-wrap gap-1.5 mb-2">
                 {locations.map((loc, idx) => (
@@ -1104,35 +1272,52 @@ export default function AdsStudioClient({
               )}
               <span>
                 {launching
-                  ? "Publishing to Meta..."
+                  ? "Rendering HD Banner & Publishing to Meta..."
                   : `Publish ${transition} (${leadTargetType}) Ad — $${totalChargedDollars}`}
               </span>
             </button>
           </div>
         </form>
 
-        {/* RIGHT COLUMN (5 cols): Sticky Live L2L-Style Facebook Feed Preview (with Banner + Agent Headshot!) */}
+        {/* RIGHT COLUMN (5 cols): Sticky Live Preview */}
         <div className="lg:col-span-5 lg:sticky lg:top-6 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
               Live Facebook &amp; Instagram Ad Preview
             </span>
-            <span className="text-[11px] text-emerald-400 font-medium">
-              {transition} • {leadTargetType}
-            </span>
+            <a
+              href={flattenedPreviewHref}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 font-medium"
+            >
+              <span>Preview 1200×628 PNG</span>
+              <ExternalLink size={11} />
+            </a>
           </div>
 
-          {/* Authentic Light-Mode Facebook Feed Card (Matches L2L Screenshot) */}
           <div className="bg-white text-slate-900 rounded-xl overflow-hidden border border-gray-300 shadow-xl max-w-md mx-auto">
             {/* Page Header */}
             <div className="p-3 flex items-center gap-2.5">
               {agentHeadshot ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={agentHeadshot}
-                  alt={agentNameRaw}
-                  className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
-                />
+                <div className="w-10 h-10 rounded-full overflow-hidden ring-1 ring-slate-200 shrink-0 bg-slate-100">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={agentHeadshot}
+                    alt={agentNameRaw}
+                    decoding="async"
+                    onLoad={(e) => {
+                      const img = e.currentTarget;
+                      if (img.naturalWidth && img.naturalHeight) {
+                        setHeadshotDims({
+                          w: img.naturalWidth,
+                          h: img.naturalHeight,
+                        });
+                      }
+                    }}
+                    className={`w-full h-full ${crispHeadshotClass}`}
+                  />
+                </div>
               ) : (
                 <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center text-xs font-bold text-white shrink-0">
                   {agentNameRaw.slice(0, 2).toUpperCase()}
@@ -1156,7 +1341,7 @@ export default function AdsStudioClient({
               {primaryText}
             </div>
 
-            {/* Listing Photo + L2L Branded Red/Brand Banner & Circular Agent Headshot Overlay */}
+            {/* Photo Canvas + 6 Switchable Banner Templates */}
             <div className="h-64 bg-slate-900 relative flex items-center justify-center overflow-hidden">
               {activePreviewImage ? (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -1175,19 +1360,19 @@ export default function AdsStudioClient({
               )}
 
               {selectedMediaUrls.length > 1 && (
-                <span className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold">
-                  Carousel: 1 of {selectedMediaUrls.length} Photos
+                <span className="absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold">
+                  Carousel: 1 of {selectedMediaUrls.length}
                 </span>
               )}
 
-              {/* L2L-Style Bottom Banner Overlay + Agent Headshot Circle */}
-              {showBannerOverlay && (
-                <div className="absolute inset-x-0 bottom-2 flex items-end justify-between px-0 pointer-events-none">
+              {/* TEMPLATE 1: Classic L2L Ribbon */}
+              {bannerTemplate === "classic_ribbon" && (
+                <div className="absolute inset-x-0 bottom-2 flex items-end justify-between pointer-events-none">
                   <div
-                    style={{ backgroundColor: `${brandHex}E6` }}
+                    style={{ backgroundColor: `${bannerColor}EB` }}
                     className="w-full py-2.5 pl-3.5 pr-20 text-white shadow-lg"
                   >
-                    <div className="text-sm font-extrabold tracking-wide uppercase truncate">
+                    <div className="text-[13px] font-extrabold tracking-wide uppercase truncate">
                       {bannerTitle}
                     </div>
                     <div className="text-[10px] font-bold uppercase tracking-wider truncate opacity-95">
@@ -1199,14 +1384,161 @@ export default function AdsStudioClient({
                   </div>
 
                   {agentHeadshot && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={agentHeadshot}
-                      alt={agentNameRaw}
-                      className="w-16 h-16 rounded-full object-cover border-2 border-white shadow-xl absolute right-3 bottom-0.5 bg-slate-200"
-                    />
+                    <div className="w-16 h-16 rounded-full overflow-hidden ring-2 ring-white shadow-xl absolute right-3 bottom-1 bg-slate-200">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={agentHeadshot}
+                        alt={agentNameRaw}
+                        decoding="async"
+                        className={`w-full h-full ${crispHeadshotClass}`}
+                      />
+                    </div>
                   )}
                 </div>
+              )}
+
+              {/* TEMPLATE 2: Modern Floating Pill */}
+              {bannerTemplate === "floating_card" && (
+                <div className="absolute inset-x-3 bottom-3 pointer-events-none">
+                  <div className="bg-slate-950/85 backdrop-blur-md border border-white/20 rounded-2xl p-2.5 flex items-center gap-3 text-white shadow-2xl">
+                    {agentHeadshot && (
+                      <div
+                        style={{ borderColor: bannerColor }}
+                        className="w-14 h-14 rounded-xl overflow-hidden border-2 shrink-0 bg-slate-800"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={agentHeadshot}
+                          alt={agentNameRaw}
+                          decoding="async"
+                          className={`w-full h-full ${crispHeadshotClass}`}
+                        />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <span
+                        style={{ backgroundColor: bannerColor }}
+                        className="inline-block px-2 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider mb-1"
+                      >
+                        {transition}
+                      </span>
+                      <div className="text-xs font-extrabold uppercase truncate">
+                        {bannerTitle}
+                      </div>
+                      <div className="text-[10px] text-slate-300 truncate">
+                        {agentNameRaw} • {agentPhone}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TEMPLATE 3: Luxury Dark & Gold Editorial */}
+              {bannerTemplate === "luxury_editorial" && (
+                <>
+                  <div className="absolute top-3 left-3 pointer-events-none">
+                    <span className="px-3 py-1 rounded-sm bg-black/85 border border-amber-400/70 text-amber-300 text-[10px] font-bold uppercase tracking-widest shadow-lg">
+                      {transition}
+                    </span>
+                  </div>
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/85 to-transparent pt-8 pb-3 px-3.5 flex items-end justify-between gap-3 text-white pointer-events-none">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold tracking-wider uppercase text-amber-300 truncate">
+                        {bannerTitle}
+                      </div>
+                      <div className="text-[10px] text-slate-200 truncate mt-0.5">
+                        {bannerSubtitle}
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                        {agentNameRaw} · {brokerageDisplay} · {agentPhone}
+                      </div>
+                    </div>
+                    {agentHeadshot && (
+                      <div className="w-14 h-14 rounded-full overflow-hidden ring-2 ring-amber-400/80 shrink-0 bg-slate-800">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={agentHeadshot}
+                          alt={agentNameRaw}
+                          decoding="async"
+                          className={`w-full h-full ${crispHeadshotClass}`}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {/* TEMPLATE 4: Bold Angled Split */}
+              {bannerTemplate === "split_badge" && (
+                <>
+                  <div
+                    style={{ backgroundColor: bannerColor }}
+                    className="absolute top-3 left-0 pl-3.5 pr-5 py-1.5 text-white text-[11px] font-extrabold uppercase tracking-wider rounded-r-full shadow-lg pointer-events-none"
+                  >
+                    {bannerTitle}
+                  </div>
+                  <div className="absolute inset-x-0 bottom-0 bg-slate-950/90 border-t-2 border-white/20 px-3.5 py-2 flex items-center justify-between gap-2 text-white pointer-events-none">
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase text-amber-300 truncate">
+                        {bannerSubtitle}
+                      </div>
+                      <div className="text-[10px] text-slate-300 truncate">
+                        {agentNameRaw} • {agentPhone}
+                      </div>
+                    </div>
+                    {agentHeadshot && (
+                      <div className="w-11 h-11 rounded-full overflow-hidden ring-2 ring-white shrink-0 bg-slate-800">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={agentHeadshot}
+                          alt={agentNameRaw}
+                          decoding="async"
+                          className={`w-full h-full ${crispHeadshotClass}`}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {/* TEMPLATE 5: Minimal Top Pill + Slim Agent Strip */}
+              {bannerTemplate === "minimal_bar" && (
+                <>
+                  <div className="absolute top-3 left-3 pointer-events-none">
+                    <span
+                      style={{ backgroundColor: bannerColor }}
+                      className="px-2.5 py-1 rounded-md text-white text-[10px] font-extrabold uppercase tracking-wide shadow"
+                    >
+                      {transition}
+                    </span>
+                  </div>
+                  <div className="absolute inset-x-0 bottom-0 bg-black/75 backdrop-blur-sm px-3 py-1.5 flex items-center justify-between text-white pointer-events-none">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {agentHeadshot && (
+                        <div className="w-8 h-8 rounded-full overflow-hidden ring-1 ring-white shrink-0">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={agentHeadshot}
+                            alt={agentNameRaw}
+                            decoding="async"
+                            className={`w-full h-full ${crispHeadshotClass}`}
+                          />
+                        </div>
+                      )}
+                      <div className="truncate text-[10px] font-semibold">
+                        {agentNameRaw} · {agentPhone}
+                      </div>
+                    </div>
+                    {brokerageLogo && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={brokerageLogo}
+                        alt={brokerageDisplay}
+                        className="h-5 max-w-20 object-contain shrink-0"
+                      />
+                    )}
+                  </div>
+                </>
               )}
             </div>
 
@@ -1230,7 +1562,7 @@ export default function AdsStudioClient({
               </span>
             </div>
 
-            {/* Like / Comment / Share Bar */}
+            {/* Social Bar */}
             <div className="px-4 py-2.5 bg-white border-t border-slate-200 flex items-center justify-around text-[11px] font-semibold text-slate-500">
               <span className="inline-flex items-center gap-1.5">
                 <ThumbsUp size={13} /> Like
@@ -1244,19 +1576,34 @@ export default function AdsStudioClient({
             </div>
           </div>
 
+          {isLowResHeadshot && (
+            <div className="bg-amber-500/15 border border-amber-500/30 rounded-lg p-2.5 text-[11px] text-amber-200">
+              <strong>Why your headshot looks pixelated:</strong> The current
+              headshot file is only{" "}
+              <strong>
+                {headshotDims?.w}×{headshotDims?.h}px
+              </strong>
+              . Upload a <strong>400×400px+</strong> photo in{" "}
+              <a href="/settings" className="underline font-semibold">
+                Settings → Upload Headshot
+              </a>{" "}
+              for razor-sharp HD rendering.
+            </div>
+          )}
+
           {!agentHeadshot && (
             <p className="text-[11px] text-amber-300 text-center">
-              Tip: Upload your <strong>Agent Headshot</strong> in{" "}
+              Tip: Upload a <strong>400×400px+ Agent Headshot</strong> in{" "}
               <a href="/settings" className="underline font-semibold">
                 Settings
               </a>{" "}
-              to stamp your circular photo onto every ad banner automatically!
+              to stamp your photo onto any banner template!
             </p>
           )}
         </div>
       </div>
 
-      {/* L2L-Style Visual Campaign Grid */}
+      {/* Visual Campaign Grid */}
       <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white mb-6">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h2 className="text-base font-semibold">
@@ -1395,14 +1742,15 @@ export default function AdsStudioClient({
         </div>
       </div>
 
-      {/* L2L-Style Media Picker Modal (Select up to 5 images for Carousel) */}
+      {/* Media Picker Modal */}
       {mediaModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-2xl max-w-3xl w-full p-6 text-white space-y-4 max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-gray-800 pb-3">
               <div>
                 <h3 className="text-base font-semibold">
-                  {selectedListing?.address || "Select Ad Media (Up to 5 Photos for Carousel)"}
+                  {selectedListing?.address ||
+                    "Select Ad Media (Up to 5 Photos for Carousel)"}
                 </h3>
                 <p className="text-xs text-gray-400">
                   Click photos to toggle selection ({selectedMediaUrls.length}/5 selected)

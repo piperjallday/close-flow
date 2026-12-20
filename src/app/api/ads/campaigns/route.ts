@@ -4,6 +4,13 @@ import { createClient } from "@/lib/supabase/server";
 
 const GRAPH_VERSION = "v21.0";
 
+const ALLOWED_CTAS = new Set([
+  "LEARN_MORE",
+  "SIGN_UP",
+  "DOWNLOAD",
+  "APPLY_NOW",
+]);
+
 async function resolveWorkspace() {
   const supabase = await createClient();
   const {
@@ -54,7 +61,6 @@ async function resolveCoordinates(
   listingId: string | null,
   locationLabel: string
 ): Promise<{ lat: number; lng: number }> {
-  // 1. Check if listing already has coordinates
   if (listingId) {
     const { data: listing } = await db
       .from("listings")
@@ -73,11 +79,11 @@ async function resolveCoordinates(
     }
   }
 
-  // 2. Geocode locationLabel via OpenStreetMap Nominatim
-  if (locationLabel.trim()) {
+  const primaryLocation = locationLabel.split("•")[0]?.trim() || locationLabel;
+  if (primaryLocation) {
     try {
       const geoUrl = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
-        locationLabel.trim()
+        primaryLocation
       )}`;
       const res = await fetch(geoUrl, {
         headers: { "User-Agent": "OperReach-AdStudio/1.0" },
@@ -96,35 +102,271 @@ async function resolveCoordinates(
     }
   }
 
-  // 3. Fallback coordinates (Jacksonville, FL)
   return { lat: 30.3322, lng: -81.6557 };
+}
+
+async function resolvePageAccessToken(
+  userAccessToken: string,
+  pageId: string,
+  storedPageToken?: string | null
+): Promise<string | null> {
+  if (storedPageToken) return storedPageToken;
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/me/accounts?fields=id,access_token&limit=50&access_token=${encodeURIComponent(
+        userAccessToken
+      )}`
+    );
+    const data = await res.json();
+    const matched = (data?.data || []).find((p: any) => p.id === pageId);
+    return matched?.access_token || null;
+  } catch {
+    return null;
+  }
+}
+
+async function createMetaNativeInstantForm(params: {
+  pageId: string;
+  pageAccessToken: string;
+  campaignName: string;
+  leadTargetType: "Buyer" | "Seller";
+  destinationUrl: string;
+  privacyPolicyUrl: string;
+}): Promise<{ formId: string | null; fallbackNote: string | null }> {
+  try {
+    const stamp = new Date()
+      .toISOString()
+      .replace(/[-:T.Z]/g, "")
+      .slice(0, 12);
+    const formName = `OperReach ${params.leadTargetType} — ${params.campaignName.slice(
+      0,
+      36
+    )} (${stamp})`;
+
+    const questions = [
+      { type: "FULL_NAME" },
+      { type: "PHONE" },
+      { type: "EMAIL" },
+    ];
+
+    const thankYouTitle =
+      params.leadTargetType === "Seller"
+        ? "Your Free Home Valuation Request Is In!"
+        : "Unlocked! Tap Below for All Photos & Price Details";
+
+    const thankYouBody =
+      params.leadTargetType === "Seller"
+        ? "We are preparing your updated home price estimate right now. Tap below to view our live neighborhood valuation page."
+        : "Tap below to view the full photo gallery, property details, and private tour schedule.";
+
+    const formBody = new URLSearchParams();
+    formBody.set("name", formName);
+    formBody.set("locale", "EN_US");
+    formBody.set("questions", JSON.stringify(questions));
+    formBody.set(
+      "privacy_policy",
+      JSON.stringify({
+        url: params.privacyPolicyUrl,
+        link_text: "Privacy Policy & Data Deletion",
+      })
+    );
+    formBody.set("follow_up_action_url", params.destinationUrl);
+    formBody.set(
+      "thank_you_page",
+      JSON.stringify({
+        title: thankYouTitle,
+        body: thankYouBody,
+        button_type: "VIEW_WEBSITE",
+        button_text:
+          params.leadTargetType === "Seller"
+            ? "View Valuation Tool"
+            : "View All Photos & Price",
+        website_url: params.destinationUrl,
+      })
+    );
+    formBody.set("access_token", params.pageAccessToken);
+
+    const res = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+        params.pageId
+      )}/leadgen_forms`,
+      { method: "POST", body: formBody }
+    );
+    const json = await res.json();
+
+    if (res.ok && json?.id) {
+      return { formId: String(json.id), fallbackNote: null };
+    }
+
+    const reason =
+      json?.error?.error_user_msg ||
+      json?.error?.message ||
+      "Instant Form creation requires accepting Facebook Page Lead Ads Terms.";
+    return { formId: null, fallbackNote: reason };
+  } catch (err: any) {
+    return {
+      formId: null,
+      fallbackNote: err?.message || "Could not create Meta Instant Form.",
+    };
+  }
+}
+
+async function renderAndStoreFlattenedBanner(params: {
+  origin: string;
+  db: any;
+  tenantId: string;
+  tenant: any;
+  userEmail: string;
+  rawImageUrl: string | null;
+  bannerTemplate: string;
+  transition: string;
+  bannerTitle: string;
+  bannerSubtitle: string;
+  bannerColor: string;
+}): Promise<string | null> {
+  const {
+    origin,
+    db,
+    tenantId,
+    tenant,
+    userEmail,
+    rawImageUrl,
+    bannerTemplate,
+    transition,
+    bannerTitle,
+    bannerSubtitle,
+    bannerColor,
+  } = params;
+
+  if (!rawImageUrl || !/^https?:\/\//i.test(rawImageUrl)) {
+    return null;
+  }
+  if (!bannerTemplate || bannerTemplate === "none") {
+    return rawImageUrl;
+  }
+
+  const renderUrl = new URL(`${origin}/api/ads/render-banner`);
+  renderUrl.searchParams.set("template", bannerTemplate);
+  renderUrl.searchParams.set("transition", transition);
+  renderUrl.searchParams.set("imageUrl", rawImageUrl);
+  renderUrl.searchParams.set("title", bannerTitle);
+  renderUrl.searchParams.set("subtitle", bannerSubtitle);
+  renderUrl.searchParams.set("color", bannerColor);
+  renderUrl.searchParams.set(
+    "agentName",
+    tenant?.agent_name || userEmail.split("@")[0] || "Licensed Realtor"
+  );
+  renderUrl.searchParams.set(
+    "brokerage",
+    tenant?.brokerage || tenant?.name || ""
+  );
+  renderUrl.searchParams.set(
+    "phone",
+    tenant?.twilio_phone_number || tenant?.business_phone || ""
+  );
+  renderUrl.searchParams.set("email", userEmail);
+  if (tenant?.agent_headshot_url) {
+    renderUrl.searchParams.set("headshotUrl", tenant.agent_headshot_url);
+  }
+  if (tenant?.brokerage_logo_url) {
+    renderUrl.searchParams.set("logoUrl", tenant.brokerage_logo_url);
+  }
+
+  try {
+    const imgRes = await fetch(renderUrl.toString());
+    if (!imgRes.ok) {
+      return rawImageUrl;
+    }
+    const pngBuffer = Buffer.from(await imgRes.arrayBuffer());
+    const storagePath = `${tenantId}/ad-banners/ad-${Date.now()}.png`;
+
+    const { error: uploadErr } = await db.storage
+      .from("branding")
+      .upload(storagePath, pngBuffer, {
+        contentType: "image/png",
+        cacheControl: "31536000",
+        upsert: true,
+      });
+
+    if (uploadErr) {
+      return renderUrl.toString();
+    }
+
+    const { data: pub } = db.storage.from("branding").getPublicUrl(storagePath);
+    return pub?.publicUrl || renderUrl.toString();
+  } catch {
+    return rawImageUrl;
+  }
 }
 
 async function publishToMetaMarketingApi(params: {
   accessToken: string;
+  pageAccessToken?: string | null;
   adAccountId: string;
   pageId: string;
   instagramId?: string | null;
   campaignName: string;
+  leadTargetType: "Buyer" | "Seller";
+  leadCaptureMode: string;
+  privacyPolicyUrl: string;
   totalBudgetCents: number;
   durationDays: number;
   radiusMiles: number;
   lat: number;
   lng: number;
   headline: string;
+  linkDescription: string;
+  ctaType: string;
   primaryText: string;
   destinationUrl: string;
   imageUrl?: string | null;
+  carouselUrls?: string[];
 }) {
   const cleanActId = params.adAccountId.replace(/^act_/, "");
   const actPath = `act_${cleanActId}`;
   const initialStatus =
     process.env.META_LAUNCH_PAUSED === "true" ? "PAUSED" : "ACTIVE";
+  const safeCta = ALLOWED_CTAS.has(params.ctaType)
+    ? params.ctaType
+    : "LEARN_MORE";
+
+  // Step 0: If Instant Lead Form selected, generate native Facebook Lead Form on the Page
+  let metaFormId: string | null = null;
+  let instantFormNote: string | null = null;
+
+  if (params.leadCaptureMode === "instant_form") {
+    const resolvedPageToken = await resolvePageAccessToken(
+      params.accessToken,
+      params.pageId,
+      params.pageAccessToken
+    );
+
+    if (resolvedPageToken) {
+      const formResult = await createMetaNativeInstantForm({
+        pageId: params.pageId,
+        pageAccessToken: resolvedPageToken,
+        campaignName: params.campaignName,
+        leadTargetType: params.leadTargetType,
+        destinationUrl: params.destinationUrl,
+        privacyPolicyUrl: params.privacyPolicyUrl,
+      });
+      metaFormId = formResult.formId;
+      instantFormNote = formResult.fallbackNote;
+    } else {
+      instantFormNote =
+        "Page token unavailable for native form creation — launched with OperReach Capture Page link.";
+    }
+  }
+
+  const useNativeLeadObjective = Boolean(metaFormId);
 
   // 1. Create Special Ad Category (HOUSING) Campaign
   const campBody = new URLSearchParams();
   campBody.set("name", params.campaignName);
-  campBody.set("objective", "OUTCOME_TRAFFIC");
+  campBody.set(
+    "objective",
+    useNativeLeadObjective ? "OUTCOME_LEADS" : "OUTCOME_TRAFFIC"
+  );
   campBody.set("status", initialStatus);
   campBody.set("special_ad_categories", JSON.stringify(["HOUSING"]));
   campBody.set("special_ad_category_country", JSON.stringify(["US"]));
@@ -145,8 +387,11 @@ async function publishToMetaMarketingApi(params: {
   }
   const metaCampaignId: string = campData.id;
 
-  // 2. Create Fair-Housing Compliant Ad Set (15+ mile pin drop, no age/gender/zip restrictions)
-  const safeRadius = Math.max(15, Math.min(50, Number(params.radiusMiles) || 15));
+  // 2. Create Fair-Housing Compliant Ad Set (15+ mile pin drop)
+  const safeRadius = Math.max(
+    15,
+    Math.min(50, Number(params.radiusMiles) || 15)
+  );
   const startTimeIso = new Date(Date.now() + 5 * 60 * 1000).toISOString();
   const endTimeIso = new Date(
     Date.now() + Math.max(1, params.durationDays) * 86400 * 1000
@@ -172,7 +417,16 @@ async function publishToMetaMarketingApi(params: {
   adSetBody.set("start_time", startTimeIso);
   adSetBody.set("end_time", endTimeIso);
   adSetBody.set("billing_event", "IMPRESSIONS");
-  adSetBody.set("optimization_goal", "LINK_CLICKS");
+  if (useNativeLeadObjective) {
+    adSetBody.set("destination_type", "ON_AD");
+    adSetBody.set("optimization_goal", "LEAD_GENERATION");
+    adSetBody.set(
+      "promoted_object",
+      JSON.stringify({ page_id: params.pageId })
+    );
+  } else {
+    adSetBody.set("optimization_goal", "LINK_CLICKS");
+  }
   adSetBody.set("bid_strategy", "LOWEST_COST_WITHOUT_CAP");
   adSetBody.set("targeting", JSON.stringify(targeting));
   adSetBody.set("status", initialStatus);
@@ -192,18 +446,50 @@ async function publishToMetaMarketingApi(params: {
   }
   const metaAdSetId: string = adSetData.id;
 
-  // 3. Create Link Ad Creative attached to Agent's Facebook Page (+ optional Instagram account)
-  const linkData: Record<string, any> = {
-    message: params.primaryText,
-    link: params.destinationUrl,
-    name: params.headline,
-    call_to_action: {
-      type: "LEARN_MORE",
-      value: { link: params.destinationUrl },
-    },
-  };
-  if (params.imageUrl && /^https?:\/\//i.test(params.imageUrl)) {
-    linkData.picture = params.imageUrl;
+  // 3. Build Single-Image or Multi-Card Carousel Creative
+  const validCarousel = (params.carouselUrls || []).filter((u) =>
+    /^https?:\/\//i.test(u)
+  );
+
+  const ctaValue = metaFormId
+    ? { lead_gen_form_id: metaFormId }
+    : { link: params.destinationUrl };
+
+  const creativeLink = metaFormId ? "https://fb.me/" : params.destinationUrl;
+
+  let linkData: Record<string, any>;
+  if (validCarousel.length >= 2) {
+    linkData = {
+      message: params.primaryText,
+      link: creativeLink,
+      child_attachments: validCarousel.slice(0, 5).map((picUrl, index) => ({
+        link: creativeLink,
+        name:
+          index === 0
+            ? params.headline
+            : `Photo ${index + 1} — ${params.headline}`,
+        description: params.linkDescription,
+        picture: picUrl,
+        call_to_action: {
+          type: safeCta,
+          value: ctaValue,
+        },
+      })),
+    };
+  } else {
+    linkData = {
+      message: params.primaryText,
+      link: creativeLink,
+      name: params.headline,
+      description: params.linkDescription,
+      call_to_action: {
+        type: safeCta,
+        value: ctaValue,
+      },
+    };
+    if (params.imageUrl && /^https?:\/\//i.test(params.imageUrl)) {
+      linkData.picture = params.imageUrl;
+    }
   }
 
   const objectStorySpec: Record<string, any> = {
@@ -259,6 +545,8 @@ async function publishToMetaMarketingApi(params: {
     metaAdSetId,
     metaCreativeId,
     metaAdId: adData.id as string,
+    metaFormId,
+    instantFormNote,
     status: initialStatus === "PAUSED" ? "PAUSED" : "IN_REVIEW",
   };
 }
@@ -269,13 +557,43 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: ctx.error }, { status: ctx.status });
   }
 
-  const { tenantId, tenant, db } = ctx;
+  const { tenantId, tenant, db, userEmail } = ctx;
   const body = await req.json();
+  const origin =
+    process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
+    req.nextUrl.origin;
 
   const listingId: string | null = body.listingId || null;
   const name: string = String(body.name || "OperReach Housing Lead Ad").trim();
+  const listingStatusBadge: string = String(
+    body.listingStatusBadge || "Just Listed"
+  ).trim();
+  const bannerTemplate: string = String(
+    body.bannerTemplate || "classic_ribbon"
+  ).trim();
+  const bannerTitle: string = String(
+    body.bannerTitle || `${listingStatusBadge.toUpperCase()}!`
+  ).trim();
+  const bannerSubtitle: string = String(
+    body.bannerSubtitle || "TAP BELOW FOR PHOTOS, PRICING & DETAILS!"
+  ).trim();
+  const bannerColor: string = String(
+    body.bannerColor || tenant?.brand_color || "#dc2626"
+  ).trim();
+
   const leadTargetType: "Buyer" | "Seller" =
     body.leadTargetType === "Seller" ? "Seller" : "Buyer";
+  const leadCaptureMode: string = String(
+    body.leadCaptureMode || "instant_form"
+  );
+  const privacyPolicyUrl: string =
+    String(body.privacyPolicyUrl || "").trim() || `${origin}/data-deletion`;
+  const ctaType: string = String(body.ctaType || "LEARN_MORE");
+  const linkDescription: string = String(
+    body.linkDescription || "Tap to View Now!"
+  ).trim();
+  const budgetType: string = body.budgetType === "daily" ? "daily" : "lifetime";
+
   const budgetDollars = Math.max(15, Number(body.budgetDollars) || 35);
   const durationDays = Math.max(1, Number(body.durationDays) || 7);
   const radiusMiles = Math.max(15, Number(body.radiusMiles) || 15);
@@ -287,13 +605,19 @@ export async function POST(req: NextRequest) {
   const destinationUrl = String(
     body.destinationUrl || "https://operreach.com"
   ).trim();
-  const imageUrl: string | null = body.imageUrl || null;
+  const rawImageUrl: string | null = body.imageUrl || null;
+  const rawMediaUrls: string[] = Array.isArray(body.mediaUrls)
+    ? body.mediaUrls.filter((u: any) => typeof u === "string" && u.trim())
+    : rawImageUrl
+    ? [rawImageUrl]
+    : [];
 
   const totalChargedCents = Math.round(budgetDollars * 100);
   const marginPct = Number(tenant?.ad_bank_margin_pct ?? 20);
 
-  // Determine whether agent connected their own Meta Ad Account
   const agentToken: string | null = tenant?.meta_access_token || null;
+  const agentPageAccessToken: string | null =
+    tenant?.meta_page_access_token || null;
   const agentAdAccountId: string | null =
     body.metaAdAccountId || tenant?.meta_ad_account_id || null;
   const agentPageId: string | null =
@@ -305,7 +629,6 @@ export async function POST(req: NextRequest) {
     agentToken && agentAdAccountId && agentPageId
   );
 
-  // Master agency fallback credentials (optional)
   const masterToken = process.env.META_SYSTEM_USER_TOKEN || null;
   const masterAdAccount = process.env.META_MASTER_AD_ACCOUNT_ID || null;
   const masterPageId = agentPageId || process.env.META_MASTER_PAGE_ID || null;
@@ -314,24 +637,53 @@ export async function POST(req: NextRequest) {
   );
 
   try {
-    // MODE A: Direct Agent Facebook Ad Account (Listings-to-Leads model — Meta bills agent directly)
+    // Pre-render flattened 1200x628 HD banner PNG to Supabase Storage
+    const flattenedHeroUrl = await renderAndStoreFlattenedBanner({
+      origin,
+      db,
+      tenantId,
+      tenant,
+      userEmail,
+      rawImageUrl: rawMediaUrls[0] || rawImageUrl,
+      bannerTemplate,
+      transition: listingStatusBadge,
+      bannerTitle,
+      bannerSubtitle,
+      bannerColor,
+    });
+
+    const finalCarouselUrls =
+      rawMediaUrls.length >= 2
+        ? [flattenedHeroUrl || rawMediaUrls[0], ...rawMediaUrls.slice(1, 5)]
+        : flattenedHeroUrl
+        ? [flattenedHeroUrl]
+        : rawMediaUrls;
+
+    // MODE A: Direct Agent Facebook Ad Account
     if (useDirectAgentMeta) {
       const coords = await resolveCoordinates(db, listingId, locationLabel);
       const published = await publishToMetaMarketingApi({
         accessToken: agentToken!,
+        pageAccessToken: agentPageAccessToken,
         adAccountId: agentAdAccountId!,
         pageId: agentPageId!,
         instagramId: agentInstagramId,
         campaignName: name,
+        leadTargetType,
+        leadCaptureMode,
+        privacyPolicyUrl,
         totalBudgetCents: totalChargedCents,
         durationDays,
         radiusMiles,
         lat: coords.lat,
         lng: coords.lng,
         headline,
+        linkDescription,
+        ctaType,
         primaryText,
         destinationUrl,
-        imageUrl,
+        imageUrl: flattenedHeroUrl,
+        carouselUrls: finalCarouselUrls,
       });
 
       const { data: campaign, error: insertErr } = await db
@@ -341,7 +693,16 @@ export async function POST(req: NextRequest) {
             tenant_id: tenantId,
             listing_id: listingId,
             name,
+            listing_status_badge: listingStatusBadge,
+            banner_template: bannerTemplate,
             lead_target_type: leadTargetType,
+            lead_capture_mode: published.metaFormId
+              ? "instant_form"
+              : "landing_page",
+            meta_form_id: published.metaFormId,
+            cta_type: ctaType,
+            link_description: linkDescription,
+            budget_type: budgetType,
             total_charged_cents: totalChargedCents,
             media_spend_cents: totalChargedCents,
             platform_fee_cents: 0,
@@ -351,7 +712,8 @@ export async function POST(req: NextRequest) {
             headline,
             primary_text: primaryText,
             destination_url: destinationUrl,
-            image_url: imageUrl,
+            image_url: flattenedHeroUrl,
+            media_urls: finalCarouselUrls,
             status: published.status,
             billing_mode: "direct_meta",
             meta_ad_account_id: agentAdAccountId!.replace(/^act_/, ""),
@@ -371,6 +733,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         billingMode: "direct_meta",
+        renderedBannerUrl: flattenedHeroUrl,
+        metaFormId: published.metaFormId,
+        instantFormNote: published.instantFormNote,
         balanceCents: Number(tenant?.ad_bank_balance_cents || 0),
         campaign,
       });
@@ -398,12 +763,16 @@ export async function POST(req: NextRequest) {
       metaAdSetId: string | null;
       metaCreativeId: string | null;
       metaAdId: string | null;
+      metaFormId: string | null;
+      instantFormNote: string | null;
       status: string;
     } = {
       metaCampaignId: null,
       metaAdSetId: null,
       metaCreativeId: null,
       metaAdId: null,
+      metaFormId: null,
+      instantFormNote: null,
       status: "QUEUED_AD_BANK",
     };
 
@@ -411,19 +780,26 @@ export async function POST(req: NextRequest) {
       const coords = await resolveCoordinates(db, listingId, locationLabel);
       const published = await publishToMetaMarketingApi({
         accessToken: masterToken!,
+        pageAccessToken: agentPageAccessToken,
         adAccountId: masterAdAccount!,
         pageId: masterPageId!,
         instagramId: agentInstagramId,
         campaignName: name,
+        leadTargetType,
+        leadCaptureMode,
+        privacyPolicyUrl,
         totalBudgetCents: mediaSpendCents,
         durationDays,
         radiusMiles,
         lat: coords.lat,
         lng: coords.lng,
         headline,
+        linkDescription,
+        ctaType,
         primaryText,
         destinationUrl,
-        imageUrl,
+        imageUrl: flattenedHeroUrl,
+        carouselUrls: finalCarouselUrls,
       });
       metaResult = published;
     }
@@ -443,7 +819,14 @@ export async function POST(req: NextRequest) {
           tenant_id: tenantId,
           listing_id: listingId,
           name,
+          listing_status_badge: listingStatusBadge,
+          banner_template: bannerTemplate,
           lead_target_type: leadTargetType,
+          lead_capture_mode: leadCaptureMode,
+          meta_form_id: metaResult.metaFormId,
+          cta_type: ctaType,
+          link_description: linkDescription,
+          budget_type: budgetType,
           total_charged_cents: totalChargedCents,
           media_spend_cents: mediaSpendCents,
           platform_fee_cents: platformFeeCents,
@@ -453,7 +836,8 @@ export async function POST(req: NextRequest) {
           headline,
           primary_text: primaryText,
           destination_url: destinationUrl,
-          image_url: imageUrl,
+          image_url: flattenedHeroUrl,
+          media_urls: finalCarouselUrls,
           status: metaResult.status,
           billing_mode: "ad_bank",
           meta_ad_account_id: masterAdAccount
@@ -488,6 +872,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       billingMode: "ad_bank",
+      renderedBannerUrl: flattenedHeroUrl,
+      metaFormId: metaResult.metaFormId,
+      instantFormNote: metaResult.instantFormNote,
       balanceCents: nextBalance,
       campaign,
       transaction,

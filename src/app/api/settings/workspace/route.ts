@@ -23,28 +23,68 @@ export async function POST(request: Request) {
 
     const supabase = getAdminSupabase();
 
+    // Build payload dynamically so partial saves (like headshot upload) never wipe other fields
+    const payload: Record<string, any> = {};
+
+    if ("name" in updates && updates.name) {
+      payload.name = updates.name;
+      payload.brokerage = updates.name;
+    }
+    if ("agent_name" in updates) {
+      payload.agent_name = updates.agent_name?.trim() || null;
+    }
+    if ("agent_headshot_url" in updates) {
+      payload.agent_headshot_url = updates.agent_headshot_url?.trim() || null;
+    }
+    if ("brokerage_logo_url" in updates) {
+      payload.brokerage_logo_url = updates.brokerage_logo_url?.trim() || null;
+    }
+    if ("theme_mode" in updates) {
+      payload.theme_mode = updates.theme_mode || "dark";
+    }
+    if ("brand_color" in updates) {
+      payload.brand_color = updates.brand_color || "#22c55e";
+    }
+    if ("ai_opening_script" in updates) {
+      payload.ai_opening_script = updates.ai_opening_script ?? null;
+    }
+    if ("social_facebook_url" in updates) {
+      payload.social_facebook_url = updates.social_facebook_url || null;
+    }
+    if ("social_x_url" in updates) {
+      payload.social_x_url = updates.social_x_url || null;
+    }
+    if ("social_instagram_url" in updates) {
+      payload.social_instagram_url = updates.social_instagram_url || null;
+    }
+    if ("social_youtube_url" in updates) {
+      payload.social_youtube_url = updates.social_youtube_url || null;
+    }
+    if ("social_linkedin_url" in updates) {
+      payload.social_linkedin_url = updates.social_linkedin_url || null;
+    }
+    if ("social_tiktok_url" in updates) {
+      payload.social_tiktok_url = updates.social_tiktok_url || null;
+    }
+    if ("meta_page_id" in updates && updates.meta_page_id) {
+      payload.meta_page_id = updates.meta_page_id;
+    }
+    if ("meta_access_token" in updates && updates.meta_access_token) {
+      payload.meta_access_token = updates.meta_access_token;
+    }
+    if ("linkedin_access_token" in updates) {
+      payload.linkedin_access_token = updates.linkedin_access_token || null;
+    }
+    if ("tiktok_access_token" in updates) {
+      payload.tiktok_access_token = updates.tiktok_access_token || null;
+    }
+    if ("social_webhook_url" in updates) {
+      payload.social_webhook_url = updates.social_webhook_url || null;
+    }
+
     const { data, error } = await supabase
       .from("tenants")
-      .update({
-        name: updates.name,
-        brokerage: updates.name,
-        agent_name: updates.agent_name?.trim() || null,
-        brokerage_logo_url: updates.brokerage_logo_url ?? null,
-        theme_mode: updates.theme_mode || "dark",
-        brand_color: updates.brand_color || "#22c55e",
-        ai_opening_script: updates.ai_opening_script ?? null,
-        social_facebook_url: updates.social_facebook_url || null,
-        social_x_url: updates.social_x_url || null,
-        social_instagram_url: updates.social_instagram_url || null,
-        social_youtube_url: updates.social_youtube_url || null,
-        social_linkedin_url: updates.social_linkedin_url || null,
-        social_tiktok_url: updates.social_tiktok_url || null,
-        meta_page_id: updates.meta_page_id || null,
-        meta_access_token: updates.meta_access_token || null,
-        linkedin_access_token: updates.linkedin_access_token || null,
-        tiktok_access_token: updates.tiktok_access_token || null,
-        social_webhook_url: updates.social_webhook_url || null,
-      })
+      .update(payload)
       .eq("id", tenantId)
       .select()
       .single();
@@ -61,29 +101,32 @@ export async function POST(request: Request) {
   }
 }
 
-// Brokerage Logo Upload Handler
+// Brokerage Logo & High-Res Agent Headshot Upload Handler
 export async function PUT(request: Request) {
   try {
     const formData = await request.formData();
     const file = formData.get("file") as File | null;
     const tenantId = String(formData.get("tenantId") || "").trim();
+    const assetType = String(formData.get("assetType") || "logo").trim();
 
     if (!file || !tenantId) {
       return NextResponse.json(
-        { error: "Logo file and tenantId are required." },
+        { error: "File and tenantId are required." },
         { status: 400 }
       );
     }
 
     const supabase = getAdminSupabase();
     const ext = file.name.split(".").pop()?.toLowerCase() || "png";
-    const filePath = `${tenantId}/brokerage-logo-${Date.now()}.${ext}`;
+    const prefix = assetType === "headshot" ? "agent-headshot" : "brokerage-logo";
+    const filePath = `${tenantId}/${prefix}-${Date.now()}.${ext}`;
     const arrayBuffer = await file.arrayBuffer();
 
     const { error: uploadErr } = await supabase.storage
       .from("branding")
       .upload(filePath, Buffer.from(arrayBuffer), {
         contentType: file.type || "image/png",
+        cacheControl: "31536000",
         upsert: true,
       });
 
@@ -95,16 +138,29 @@ export async function PUT(request: Request) {
       .from("branding")
       .getPublicUrl(filePath);
 
-    const logoUrl = pub.publicUrl;
+    const publicUrl = pub.publicUrl;
+
+    if (assetType === "headshot") {
+      await supabase
+        .from("tenants")
+        .update({ agent_headshot_url: publicUrl })
+        .eq("id", tenantId);
+
+      return NextResponse.json({
+        success: true,
+        headshotUrl: publicUrl,
+        logoUrl: publicUrl,
+      });
+    }
 
     await supabase
       .from("tenants")
-      .update({ brokerage_logo_url: logoUrl })
+      .update({ brokerage_logo_url: publicUrl })
       .eq("id", tenantId);
 
-    return NextResponse.json({ success: true, logoUrl });
+    return NextResponse.json({ success: true, logoUrl: publicUrl });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Logo upload failed";
+    const msg = err instanceof Error ? err.message : "Asset upload failed";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
