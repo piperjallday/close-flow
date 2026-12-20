@@ -16,6 +16,19 @@ function isWithinTcpaHours(): boolean {
   return estHour >= 9 && estHour < 19;
 }
 
+function isCobrokeAgent(lead: any): boolean {
+  if (!lead) return false;
+  if (lead.qualification_data?.is_cobroke_agent) return true;
+  if (lead.outreach_track === "paused") return true;
+  const roleStr = String(lead.lead_role || "").toLowerCase();
+  const tagStr = String(lead.tag || "").toLowerCase();
+  return (
+    roleStr.includes("agent") ||
+    tagStr.includes("co-broke") ||
+    tagStr.includes("agent")
+  );
+}
+
 export async function GET(request: Request) {
   try {
     const authHeader = request.headers.get("authorization");
@@ -77,8 +90,15 @@ export async function GET(request: Request) {
     let propertyAlertsSent = 0;
 
     for (const lead of leads) {
-      // Never auto-drip over a lead that requested a human agent
-      if (lead.qualification_data?.ai_paused) continue;
+      // Never auto-drip over opted-out leads, leads that requested a human, or fellow real estate agents
+      if (
+        lead.opted_out ||
+        lead.status === "Archived / DNC" ||
+        lead.qualification_data?.ai_paused ||
+        isCobrokeAgent(lead)
+      ) {
+        continue;
+      }
 
       const tenant = (lead.tenant_id && tenantMap.get(lead.tenant_id)) || fallbackTenant;
       const workspaceName = tenant?.brokerage || tenant?.name || "OperReach Real Estate";
@@ -257,7 +277,7 @@ export async function GET(request: Request) {
                   })
                   .eq("id", lead.id),
               ]);
-              continue; // Don't also send a ghost drip on the same cron tick
+              continue;
             }
           }
         }
@@ -389,7 +409,9 @@ export async function GET(request: Request) {
           wf.status !== "Active" ||
           !lead ||
           lead.sms_opted_out ||
-          lead.qualification_data?.ai_paused
+          lead.opted_out ||
+          lead.qualification_data?.ai_paused ||
+          isCobrokeAgent(lead)
         ) {
           await supabase
             .from("workflow_enrollments")

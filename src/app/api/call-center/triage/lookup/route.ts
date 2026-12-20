@@ -158,7 +158,6 @@ export async function POST(request: Request) {
         ""
     ).trim();
 
-    // Guard against unreplaced "{{tenant_id}}" template placeholders
     const validTenantId =
       rawTenantId && !rawTenantId.includes("{") ? rawTenantId : "";
 
@@ -167,7 +166,6 @@ export async function POST(request: Request) {
     let allTenantListings: any[] = [];
 
     if (validTenantId) {
-      // FAST PATH: Run all 3 queries concurrently in a single round-trip!
       const [tenantRes, leadsRes, listingsRes] = await Promise.all([
         supabase
           .from("tenants")
@@ -196,7 +194,6 @@ export async function POST(request: Request) {
       allTenantListings = listingsRes.data || [];
     }
 
-    // FALLBACK PATH: If tenant_id wasn't passed or didn't match, resolve tenant by phone/agent_id, then parallelize lead + listings
     if (!tenant) {
       const { data: allTenants } = await supabase
         .from("tenants")
@@ -311,7 +308,7 @@ export async function POST(request: Request) {
       active_team_roster: activeRoster,
       listings_on_file: matchedListings,
       response_instruction:
-        "When answering about a matched property, share ALL details from `complete_spoken_summary` (price, beds/baths, sqft, 4-point mechanics, and HOA) in ONE smooth response, then immediately ask: 'Are you a real estate agent calling for a client, or are you looking at this home for yourself?'",
+        "When answering about a matched property, share ALL details from `complete_spoken_summary` (price, beds/baths, sqft, 4-point mechanics, and HOA) in ONE smooth response, then immediately ask: 'Are you a real estate agent calling for a client, or are you looking at this home for yourself?' If they are an agent and decline a callback after getting lockbox/showing info, do NOT promise a callback.",
       listing_match_note: usedFallback
         ? `No exact match for "${propertyQuery}". Check listings_on_file for similar-sounding street names or numbers (voice-to-text often mishears street names) and ask the caller to confirm if they meant one of those properties.`
         : "Listings matched successfully.",

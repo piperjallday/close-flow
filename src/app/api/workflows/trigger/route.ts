@@ -8,6 +8,18 @@ export interface DripStep {
   message: string;
 }
 
+function isCobrokeAgent(lead: any): boolean {
+  if (!lead) return false;
+  if (lead.qualification_data?.is_cobroke_agent) return true;
+  const roleStr = String(lead.lead_role || "").toLowerCase();
+  const tagStr = String(lead.tag || "").toLowerCase();
+  return (
+    roleStr.includes("agent") ||
+    tagStr.includes("co-broke") ||
+    tagStr.includes("agent")
+  );
+}
+
 export async function POST(request: Request) {
   try {
     const { tenantId, leadId, stage, workflowId } = await request.json();
@@ -40,6 +52,23 @@ export async function POST(request: Request) {
         .eq("id", leadId)
         .single();
       lead = leadRow;
+    }
+
+    // Do not auto-enroll fellow real estate agents or DNC leads into buyer/seller workflows
+    if (
+      lead &&
+      !workflowId &&
+      (lead.opted_out ||
+        lead.sms_opted_out ||
+        lead.status === "Archived / DNC" ||
+        isCobrokeAgent(lead))
+    ) {
+      return NextResponse.json({
+        triggered: 0,
+        enrolled: 0,
+        skippedReason: "Co-broke agent or DNC contact excluded from automated marketing.",
+        logs: [],
+      });
     }
 
     let wfQuery = supabase
