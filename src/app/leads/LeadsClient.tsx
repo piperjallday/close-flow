@@ -32,6 +32,8 @@ import {
   Clock,
   Copy,
   Check,
+  PauseCircle,
+  PlayCircle,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -82,6 +84,20 @@ interface LeadMessage {
   lead_id: string;
   direction: "INBOUND" | "OUTBOUND";
   body: string;
+}
+
+function isBuyersAgentRecord(lead: any): boolean {
+  if (!lead) return false;
+  if (lead.status === "Co-Broke / Agent") return true;
+  if (lead.qualification_data?.is_cobroke_agent) return true;
+  const roleStr = String(lead.lead_role || "").toLowerCase();
+  return roleStr.includes("agent");
+}
+
+function isAiPaused(lead: any): boolean {
+  return Boolean(
+    lead?.qualification_data?.ai_paused || lead?.outreach_track === "paused"
+  );
 }
 
 function resolveLeadRole(lead: any): LeadRole {
@@ -153,6 +169,7 @@ export default function LeadsClient({
   const [signedAlertBanner, setSignedAlertBanner] = useState<string>("");
   const [isSaving, setIsSaving] = useState(false);
   const [addError, setAddError] = useState("");
+  const [pausingLeadId, setPausingLeadId] = useState<string | null>(null);
 
   // Edit & Assign Lead Modal state
   const [editingLead, setEditingLead] = useState<any | null>(null);
@@ -194,6 +211,12 @@ export default function LeadsClient({
     tag: "New",
     assigned_agent_email: userEmail || "",
   });
+
+  // Only actual sales pipeline leads (excludes Buyer's Agents / Co-Broke contacts)
+  const pipelineLeads = useMemo(
+    () => leads.filter((l) => !isBuyersAgentRecord(l)),
+    [leads]
+  );
 
   useEffect(() => {
     async function loadWorkspaceContext() {
@@ -320,6 +343,29 @@ export default function LeadsClient({
     };
   }, [supabase, refreshLeads]);
 
+  const handleTogglePauseAi = async (lead: any) => {
+    const nextPaused = !isAiPaused(lead);
+    setPausingLeadId(lead.id);
+    try {
+      const res = await fetch("/api/leads/update", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leadId: lead.id,
+          ai_paused: nextPaused,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.lead) {
+        setLeads((prev) =>
+          prev.map((l) => (l.id === lead.id ? { ...l, ...data.lead } : l))
+        );
+      }
+    } finally {
+      setPausingLeadId(null);
+    }
+  };
+
   const handleOpenEdit = (lead: any) => {
     setEditError("");
     setEditingLead({
@@ -434,11 +480,6 @@ export default function LeadsClient({
         return;
       }
 
-      await supabase
-        .from("leads")
-        .update({ lead_role: editingLead.lead_role })
-        .eq("id", editingLead.id);
-
       setLeads((prev) =>
         prev.map((l) =>
           l.id === editingLead.id
@@ -480,6 +521,7 @@ export default function LeadsClient({
         phone: lead.phone,
         location: lead.location,
         estimated_value: lead.estimated_value,
+        lead_role: resolveLeadRole(lead),
         status: lead.status,
         tag: lead.tag,
         notes: lead.notes,
@@ -949,7 +991,7 @@ export default function LeadsClient({
       "Buyer & Seller": 0,
       Investor: 0,
     };
-    for (const l of leads) {
+    for (const l of pipelineLeads) {
       const isArchivedDnc =
         l.status === "Archived / DNC" || Boolean(l.opted_out || l.sms_opted_out);
       if (isArchivedDnc) continue;
@@ -958,9 +1000,9 @@ export default function LeadsClient({
       counts[r] += 1;
     }
     return counts;
-  }, [leads]);
+  }, [pipelineLeads]);
 
-  const filtered = leads.filter((l) => {
+  const filtered = pipelineLeads.filter((l) => {
     const displayName = (l.full_name || l.name || "").toLowerCase();
     const q = searchQuery.toLowerCase();
     const matchesSearch =
@@ -997,7 +1039,7 @@ export default function LeadsClient({
         <div>
           <h1 className="text-2xl font-semibold">Leads Directory</h1>
           <p className="text-sm text-gray-400">
-            Buyer/Seller/Investor segmentation, last-activity tracking, intent scoring, AI-drafted SMS, and E-Signed Buyer&apos;s Agreements
+            Buyer/Seller/Investor pipeline, 1-click AI Nurture Pause, intent scoring, AI-drafted SMS, and E-Signed Buyer&apos;s Agreements
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1045,17 +1087,17 @@ export default function LeadsClient({
       )}
 
       <WhoToCallCard
-        leads={leads}
+        leads={pipelineLeads}
         onCallLead={handleAiCallLead}
         dialingLeadId={dialingLeadId}
         onOpenSms={handleOpenSms}
         onOpenVoiceNote={handleOpenVoiceNote}
       />
 
-      <LeadSourceRoiCard leads={leads} />
+      <LeadSourceRoiCard leads={pipelineLeads} />
 
       <TeamRoutingLeaderboardCard
-        leads={leads}
+        leads={pipelineLeads}
         onLeadsReassigned={(updates) => {
           const map = new Map(updates.map((u) => [u.id, u]));
           setLeads((prev) =>
@@ -1145,6 +1187,7 @@ export default function LeadsClient({
                     lead.sms_opted_out ||
                     lead.status === "Archived / DNC"
                 );
+                const paused = isAiPaused(lead);
                 const activityTs =
                   lead.last_activity_at ||
                   lead.last_contacted_at ||
@@ -1168,6 +1211,11 @@ export default function LeadsClient({
                           {displayName}
                         </span>
                         {renderRoleBadge(lead)}
+                        {paused && !isDnc && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                            AI Paused
+                          </span>
+                        )}
                         {isDnc && (
                           <span
                             title={
@@ -1267,7 +1315,13 @@ export default function LeadsClient({
                         Via: {addedViaLabel}
                       </div>
                       {lead.qualification_data?.next_step?.label && (
-                        <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-semibold text-sky-300">
+                        <div
+                          className={`mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                            paused
+                              ? "bg-amber-500/15 border-amber-500/30 text-amber-300"
+                              : "bg-sky-500/15 border-sky-500/30 text-sky-300"
+                          }`}
+                        >
                           <span>
                             Next: {lead.qualification_data.next_step.label}
                           </span>
@@ -1310,6 +1364,36 @@ export default function LeadsClient({
                     </td>
                     <td className="py-4 px-6 text-right">
                       <div className="inline-flex items-center justify-end gap-2">
+                        {!isDnc && (
+                          <button
+                            type="button"
+                            disabled={pausingLeadId === lead.id}
+                            onClick={() => handleTogglePauseAi(lead)}
+                            title={
+                              paused
+                                ? "AI nurturing is paused for this lead — click to resume"
+                                : "Pause automated AI drips & workflows for this lead while keeping them active"
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
+                              paused
+                                ? "bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300"
+                                : "bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-300 hover:text-white"
+                            }`}
+                          >
+                            {paused ? (
+                              <>
+                                <PlayCircle size={13} />
+                                <span>Resume AI</span>
+                              </>
+                            ) : (
+                              <>
+                                <PauseCircle size={13} />
+                                <span>Pause AI</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+
                         <button
                           onClick={() => handleOpenEdit(lead)}
                           className="text-gray-300 hover:text-white bg-gray-800 hover:bg-gray-700 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"

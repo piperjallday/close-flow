@@ -13,6 +13,9 @@ import {
   Link2,
   Unlink,
   Pencil,
+  PauseCircle,
+  PlayCircle,
+  Briefcase,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -23,6 +26,7 @@ const STAGES = [
   "Property Tours",
   "Active Offers",
   "Closed Deals",
+  "Co-Broke / Agent",
   "Archived / DNC",
 ];
 
@@ -31,11 +35,37 @@ const LEAD_ROLES = [
   "Seller",
   "Buyer & Seller",
   "Investor",
+  "Buyer's Agent",
+] as const;
+
+const ROLE_FILTERS = [
+  "All",
+  "Buyer",
+  "Seller",
+  "Buyer & Seller",
+  "Investor",
+  "Buyer's Agent",
 ] as const;
 
 type LeadRole = (typeof LEAD_ROLES)[number];
 
+function isBuyersAgentRecord(contact: any): boolean {
+  if (!contact) return false;
+  if (contact.status === "Co-Broke / Agent") return true;
+  if (contact.qualification_data?.is_cobroke_agent) return true;
+  return String(contact.lead_role || "").toLowerCase().includes("agent");
+}
+
+function isAiPaused(contact: any): boolean {
+  return Boolean(
+    contact?.qualification_data?.ai_paused ||
+      contact?.outreach_track === "paused"
+  );
+}
+
 function resolveLeadRole(contact: any): LeadRole {
+  if (isBuyersAgentRecord(contact)) return "Buyer's Agent";
+
   const raw = String(
     contact?.lead_role ||
       contact?.qualification_data?.asset_type ||
@@ -85,6 +115,8 @@ export default function ContactsClient({
   const [gmailBusy, setGmailBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [stageFilter, setStageFilter] = useState("All");
+  const [roleFilter, setRoleFilter] = useState<string>("All");
+  const [pausingId, setPausingId] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [duplicateError, setDuplicateError] = useState("");
@@ -103,7 +135,7 @@ export default function ContactsClient({
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState("");
 
-  // Live sync with Leads Directory changes
+  // Live sync with Leads Directory & Inbound Calls
   useEffect(() => {
     const channel = supabase
       .channel("operreach-contacts-live")
@@ -172,6 +204,45 @@ export default function ContactsClient({
     };
   }, [contacts]);
 
+  const roleCounts = useMemo(() => {
+    const counts: Record<(typeof ROLE_FILTERS)[number], number> = {
+      All: dedupedContacts.length,
+      Buyer: 0,
+      Seller: 0,
+      "Buyer & Seller": 0,
+      Investor: 0,
+      "Buyer's Agent": 0,
+    };
+    for (const c of dedupedContacts) {
+      const r = resolveLeadRole(c);
+      counts[r] += 1;
+    }
+    return counts;
+  }, [dedupedContacts]);
+
+  const handleTogglePauseAi = async (contact: any) => {
+    const nextPaused = !isAiPaused(contact);
+    setPausingId(contact.id);
+    try {
+      const res = await fetch("/api/leads/update", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leadId: contact.id,
+          ai_paused: nextPaused,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.lead) {
+        setContacts((prev) =>
+          prev.map((c) => (c.id === contact.id ? { ...c, ...data.lead } : c))
+        );
+      }
+    } finally {
+      setPausingId(null);
+    }
+  };
+
   const handleConnectGmail = async () => {
     setGmailBusy(true);
     await supabase.auth.signInWithOAuth({
@@ -198,7 +269,12 @@ export default function ContactsClient({
     if (!to) return "#";
     if (gmailConnected) {
       const firstName = (contact.full_name || contact.name || "").split(" ")[0];
-      const subject = `Following up — ${contact.full_name || contact.name || "Real Estate Inquiry"}`;
+      const subject = `Following up — ${
+        contact.location ||
+        contact.full_name ||
+        contact.name ||
+        "Real Estate Inquiry"
+      }`;
       const body = firstName ? `Hi ${firstName},\n\n` : "Hi,\n\n";
       return `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
         to
@@ -224,22 +300,31 @@ export default function ContactsClient({
     if (existing) {
       setDuplicateError(
         `A contact with this ${
-          emailKey && normalizeEmail(existing.email) === emailKey ? "email" : "phone number"
+          emailKey && normalizeEmail(existing.email) === emailKey
+            ? "email"
+            : "phone number"
         } already exists (${existing.full_name || existing.name}).`
       );
       return;
     }
 
     setIsSaving(true);
+    const isAgent = newContact.lead_role === "Buyer's Agent";
 
     const payload: Record<string, any> = {
       full_name: newContact.full_name.trim(),
       email: newContact.email.trim() || null,
       phone: newContact.phone.trim() || null,
       lead_role: newContact.lead_role || "Buyer",
-      tag: newContact.tag.trim() || "Client",
-      status: newContact.status,
+      tag: newContact.tag.trim() || (isAgent ? "Buyer's Agent" : "Client"),
+      status: isAgent ? "Co-Broke / Agent" : newContact.status,
       estimated_value: Number(newContact.estimated_value) || 0,
+      ...(isAgent
+        ? {
+            outreach_track: "paused",
+            qualification_data: { is_cobroke_agent: true, ai_paused: true },
+          }
+        : {}),
     };
     if (tenantId) payload.tenant_id = tenantId;
 
@@ -330,6 +415,14 @@ export default function ContactsClient({
 
   const renderRoleBadge = (contact: any) => {
     const role = resolveLeadRole(contact);
+    if (role === "Buyer's Agent") {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">
+          <Briefcase size={10} />
+          Buyer&apos;s Agent
+        </span>
+      );
+    }
     if (role === "Buyer & Seller") {
       return (
         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30">
@@ -360,17 +453,19 @@ export default function ContactsClient({
 
   const filtered = dedupedContacts.filter((c) => {
     const name = (c.full_name || c.name || "").toLowerCase();
-    const role = resolveLeadRole(c).toLowerCase();
+    const role = resolveLeadRole(c);
     const q = searchQuery.toLowerCase();
     const matchesSearch =
       name.includes(q) ||
-      role.includes(q) ||
+      role.toLowerCase().includes(q) ||
       c.email?.toLowerCase().includes(q) ||
       c.phone?.toLowerCase().includes(q) ||
+      c.location?.toLowerCase().includes(q) ||
       c.tag?.toLowerCase().includes(q);
 
     const matchesStage = stageFilter === "All" || c.status === stageFilter;
-    return matchesSearch && matchesStage;
+    const matchesRole = roleFilter === "All" || role === roleFilter;
+    return matchesSearch && matchesStage && matchesRole;
   });
 
   return (
@@ -378,15 +473,17 @@ export default function ContactsClient({
       userEmail={userEmail}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
-      searchPlaceholder="Search contacts by name, role, email, phone, or tag..."
+      searchPlaceholder="Search contacts by name, role, property, email, phone, or tag..."
     >
-      <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
+      <div className="flex flex-wrap justify-between items-center gap-4 mb-5">
         <div>
           <h1 className="text-2xl font-semibold">Contacts Directory</h1>
           <p className="text-sm text-gray-400">
-            {dedupedContacts.length} unique clients, buyers, and sellers
+            {dedupedContacts.length} unique clients, buyers, sellers, and co-broke buyer&apos;s agents
             {duplicatesHidden > 0
-              ? ` (${duplicatesHidden} duplicate${duplicatesHidden === 1 ? "" : "s"} merged)`
+              ? ` (${duplicatesHidden} duplicate${
+                  duplicatesHidden === 1 ? "" : "s"
+                } merged)`
               : ""}
           </p>
         </div>
@@ -447,6 +544,29 @@ export default function ContactsClient({
         </div>
       </div>
 
+      {/* Role Filter Pills (Including Buyer's Agent) */}
+      <div className="flex flex-wrap gap-2 mb-5">
+        {ROLE_FILTERS.map((role) => (
+          <button
+            key={role}
+            type="button"
+            onClick={() => setRoleFilter(role)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              roleFilter === role
+                ? role === "Buyer's Agent"
+                  ? "bg-cyan-600 text-white"
+                  : "bg-indigo-600 text-white"
+                : "bg-[#24282B] text-gray-300 hover:text-white border border-gray-800"
+            }`}
+          >
+            <span>{role}</span>
+            <span className="text-[10px] opacity-75">
+              ({roleCounts[role]})
+            </span>
+          </button>
+        ))}
+      </div>
+
       <div className="bg-[#24282B] border border-gray-800 rounded-xl overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
@@ -455,7 +575,7 @@ export default function ContactsClient({
               <th className="py-3.5 px-6">Email</th>
               <th className="py-3.5 px-6">Phone</th>
               <th className="py-3.5 px-6">Role &amp; Tag</th>
-              <th className="py-3.5 px-6">Pipeline Stage</th>
+              <th className="py-3.5 px-6">Status / Stage</th>
               <th className="py-3.5 px-6 text-right">Actions</th>
             </tr>
           </thead>
@@ -468,20 +588,48 @@ export default function ContactsClient({
               </tr>
             ) : (
               filtered.map((contact) => {
-                const displayName = contact.full_name || contact.name || "Unnamed";
+                const displayName =
+                  contact.full_name || contact.name || "Unnamed";
+                const isAgent = isBuyersAgentRecord(contact);
+                const paused = isAiPaused(contact);
+                const isDnc = Boolean(
+                  contact.opted_out ||
+                    contact.sms_opted_out ||
+                    contact.status === "Archived / DNC"
+                );
+
                 return (
                   <tr
                     key={contact.id}
                     className="hover:bg-[#2A2E32]/60 transition-colors"
                   >
                     <td className="py-4 px-6 font-medium text-white flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-full bg-green-600/20 border border-green-500/30 flex items-center justify-center text-green-400 text-xs font-bold uppercase shrink-0">
+                      <div
+                        className={`w-8 h-8 rounded-full border flex items-center justify-center text-xs font-bold uppercase shrink-0 ${
+                          isAgent
+                            ? "bg-cyan-600/20 border-cyan-500/30 text-cyan-300"
+                            : "bg-green-600/20 border-green-500/30 text-green-400"
+                        }`}
+                      >
                         {displayName.charAt(0) || "?"}
                       </div>
                       <div>
-                        <div>{displayName}</div>
-                        {contact.assigned_agent_email && (
-                          <div className="text-[10px] text-gray-400">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span>{displayName}</span>
+                          {!isAgent && paused && !isDnc && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                              AI Paused
+                            </span>
+                          )}
+                        </div>
+                        {contact.location && (
+                          <div className="text-[11px] text-gray-400">
+                            {isAgent ? "Inquired: " : ""}
+                            {contact.location}
+                          </div>
+                        )}
+                        {contact.assigned_agent_email && !isAgent && (
+                          <div className="text-[10px] text-gray-500">
                             Owner: {contact.assigned_agent_email.split("@")[0]}
                           </div>
                         )}
@@ -492,7 +640,9 @@ export default function ContactsClient({
                         <a
                           href={getEmailHref(contact)}
                           target={gmailConnected ? "_blank" : undefined}
-                          rel={gmailConnected ? "noopener noreferrer" : undefined}
+                          rel={
+                            gmailConnected ? "noopener noreferrer" : undefined
+                          }
                           title={
                             gmailConnected
                               ? "Compose in Gmail"
@@ -523,7 +673,7 @@ export default function ContactsClient({
                     <td className="py-4 px-6">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {renderRoleBadge(contact)}
-                        {contact.tag && (
+                        {contact.tag && contact.tag !== "Buyer's Agent" && (
                           <span className="inline-flex items-center gap-1 bg-green-500/15 text-green-400 text-xs px-2 py-0.5 rounded">
                             <Tag size={10} />
                             {contact.tag}
@@ -532,13 +682,54 @@ export default function ContactsClient({
                       </div>
                     </td>
                     <td className="py-4 px-6 text-xs text-gray-400">
-                      <span className="inline-flex items-center gap-1.5 bg-[#111315] border border-gray-800 px-2.5 py-1 rounded">
-                        <UserCheck size={12} className="text-green-500" />
-                        {contact.status}
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border ${
+                          isAgent
+                            ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-300"
+                            : "bg-[#111315] border-gray-800 text-gray-300"
+                        }`}
+                      >
+                        <UserCheck
+                          size={12}
+                          className={
+                            isAgent ? "text-cyan-400" : "text-green-500"
+                          }
+                        />
+                        {isAgent ? "Co-Broke (No Drips)" : contact.status}
                       </span>
                     </td>
                     <td className="py-4 px-6 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
+                        {!isAgent && !isDnc && (
+                          <button
+                            type="button"
+                            disabled={pausingId === contact.id}
+                            onClick={() => handleTogglePauseAi(contact)}
+                            title={
+                              paused
+                                ? "AI nurturing is paused — click to resume"
+                                : "Pause automated AI drips for this contact"
+                            }
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
+                              paused
+                                ? "bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300"
+                                : "bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-300 hover:text-white"
+                            }`}
+                          >
+                            {paused ? (
+                              <>
+                                <PlayCircle size={13} />
+                                <span>Resume AI</span>
+                              </>
+                            ) : (
+                              <>
+                                <PauseCircle size={13} />
+                                <span>Pause AI</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => handleOpenEdit(contact)}
@@ -639,7 +830,7 @@ export default function ContactsClient({
               <div className="grid grid-cols-2 gap-3">
                 <input
                   type="text"
-                  placeholder="Tag (VIP, Referral, etc.)"
+                  placeholder="Tag (Brokerage, VIP, etc.)"
                   value={editingContact.tag}
                   onChange={(e) =>
                     setEditingContact({
@@ -761,7 +952,7 @@ export default function ContactsClient({
               <div className="grid grid-cols-2 gap-3">
                 <input
                   type="text"
-                  placeholder="Tag (VIP, Referral, etc.)"
+                  placeholder="Tag (Brokerage, VIP, etc.)"
                   value={newContact.tag}
                   onChange={(e) =>
                     setNewContact({ ...newContact, tag: e.target.value })
