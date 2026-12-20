@@ -49,6 +49,28 @@ async function resolveAuthenticatedTenant() {
   return { tenantId, tenant, db: adminDb };
 }
 
+async function subscribePageToLeadgen(
+  pageId: string,
+  pageAccessToken: string
+): Promise<boolean> {
+  try {
+    const subBody = new URLSearchParams();
+    subBody.set("subscribed_fields", "leadgen");
+    subBody.set("access_token", pageAccessToken);
+
+    const subRes = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+        pageId
+      )}/subscribed_apps`,
+      { method: "POST", body: subBody }
+    );
+    const subJson = await subRes.json();
+    return Boolean(subRes.ok && subJson?.success);
+  } catch {
+    return false;
+  }
+}
+
 export async function GET() {
   const ctx = await resolveAuthenticatedTenant();
   if ("error" in ctx) {
@@ -61,6 +83,7 @@ export async function GET() {
   if (!token) {
     return NextResponse.json({
       connected: false,
+      leadgenSubscribed: false,
       adAccounts: [],
       pages: [],
       instagramAccounts: [],
@@ -89,6 +112,7 @@ export async function GET() {
       return NextResponse.json({
         connected: false,
         tokenExpired: true,
+        leadgenSubscribed: false,
         error: "Facebook session expired. Please reconnect your account.",
         adAccounts: [],
         pages: [],
@@ -125,6 +149,7 @@ export async function GET() {
 
     return NextResponse.json({
       connected: true,
+      leadgenSubscribed: Boolean(tenant.meta_leadgen_subscribed),
       userName: tenant.meta_user_name || "Connected Facebook Account",
       adAccounts,
       pages,
@@ -189,12 +214,26 @@ export async function PATCH(req: NextRequest) {
     }
   }
 
+  // Auto-subscribe the selected Facebook Page to real-time leadgen webhooks
+  const effectivePageToken =
+    pageAccessToken ||
+    (pageId === tenant?.meta_page_id ? tenant?.meta_page_access_token : null);
+
+  let leadgenSubscribed = false;
+  if (pageId && effectivePageToken) {
+    leadgenSubscribed = await subscribePageToLeadgen(
+      pageId,
+      effectivePageToken
+    );
+  }
+
   const updates: Record<string, any> = {
     meta_ad_account_id: cleanAdAccountId || null,
     meta_page_id: pageId || null,
     meta_page_name: pageName,
     meta_instagram_id: instagramId || null,
     meta_instagram_username: instagramUsername,
+    meta_leadgen_subscribed: leadgenSubscribed,
   };
   if (pageAccessToken) {
     updates.meta_page_access_token = pageAccessToken;
@@ -209,7 +248,10 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  return NextResponse.json({ success: true });
+  return NextResponse.json({
+    success: true,
+    leadgenSubscribed,
+  });
 }
 
 export async function DELETE() {
@@ -232,6 +274,7 @@ export async function DELETE() {
       meta_page_access_token: null,
       meta_instagram_id: null,
       meta_instagram_username: null,
+      meta_leadgen_subscribed: false,
     })
     .eq("id", tenantId);
 

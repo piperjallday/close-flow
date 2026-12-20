@@ -13,6 +13,28 @@ function getSupabaseAdmin() {
   return null;
 }
 
+async function subscribePageToLeadgen(
+  pageId: string,
+  pageAccessToken: string
+): Promise<boolean> {
+  try {
+    const subBody = new URLSearchParams();
+    subBody.set("subscribed_fields", "leadgen");
+    subBody.set("access_token", pageAccessToken);
+
+    const subRes = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+        pageId
+      )}/subscribed_apps`,
+      { method: "POST", body: subBody }
+    );
+    const subJson = await subRes.json();
+    return Boolean(subRes.ok && subJson?.success);
+  } catch {
+    return false;
+  }
+}
+
 export async function GET(req: NextRequest) {
   const origin =
     process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
@@ -145,11 +167,20 @@ export async function GET(req: NextRequest) {
       Date.now() + expiresInSec * 1000
     ).toISOString();
 
+    let leadgenSubscribed = false;
+    if (firstPage?.id && firstPage?.access_token) {
+      leadgenSubscribed = await subscribePageToLeadgen(
+        firstPage.id,
+        firstPage.access_token
+      );
+    }
+
     const updatePayload: Record<string, any> = {
       meta_access_token: accessToken,
       meta_token_expires_at: expiresIso,
       meta_user_id: meData?.id || null,
       meta_user_name: meData?.name || "Connected Facebook User",
+      meta_leadgen_subscribed: leadgenSubscribed,
     };
 
     if (firstAdAccount?.account_id || firstAdAccount?.id) {
