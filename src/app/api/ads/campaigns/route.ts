@@ -26,20 +26,25 @@ async function resolveWorkspace() {
   if (!user) return { error: "Unauthorized", status: 401 };
 
   let tenantId = "";
+  let userRole = "";
+
   const { data: byId } = await supabase
     .from("users")
-    .select("tenant_id")
+    .select("tenant_id, role")
     .eq("id", user.id)
     .maybeSingle();
 
   tenantId = byId?.tenant_id || "";
+  userRole = String(byId?.role || "").toLowerCase();
+
   if (!tenantId && user.email) {
     const { data: byEmail } = await supabase
       .from("users")
-      .select("tenant_id")
+      .select("tenant_id, role")
       .eq("email", user.email)
       .maybeSingle();
     tenantId = byEmail?.tenant_id || "";
+    if (!userRole) userRole = String(byEmail?.role || "").toLowerCase();
   }
 
   if (!tenantId) return { error: "Workspace tenant not found.", status: 404 };
@@ -53,27 +58,106 @@ async function resolveWorkspace() {
         )
       : supabase;
 
-  const { data: tenant } = await db
-    .from("tenants")
-    .select("*")
-    .eq("id", tenantId)
-    .maybeSingle();
+  const [{ data: tenant }, { data: earliestUser }] = await Promise.all([
+    db.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
+    db
+      .from("users")
+      .select("id")
+      .eq("tenant_id", tenantId)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+  ]);
 
-  return { tenantId, tenant, db, userEmail: user.email || "" };
+  const isRestrictedRole = [
+    "agent",
+    "member",
+    "assistant",
+    "associate",
+    "concierge",
+    "staff",
+  ].includes(userRole);
+
+  const isOriginalOwner =
+    Boolean(earliestUser?.id && earliestUser.id === user.id) ||
+    Boolean(tenant?.owner_id && tenant.owner_id === user.id) ||
+    userRole === "owner" ||
+    userRole === "admin";
+
+  const isWorkspaceAdmin = isOriginalOwner || !isRestrictedRole;
+
+  return {
+    tenantId,
+    tenant,
+    db,
+    userEmail: user.email || "",
+    isWorkspaceAdmin,
+  };
+}
+
+async function sendAdStatusEmail(params: {
+  toEmail: string;
+  tenant: any;
+  campaignName: string;
+  statusLabel: string;
+  budgetDollars: number;
+  durationDays: number;
+  origin: string;
+}) {
+  if (!process.env.RESEND_API_KEY || !params.toEmail) return;
+  const workspaceName =
+    params.tenant?.brokerage || params.tenant?.name || "OperReach Ad Studio";
+  const isLive = /live|active/i.test(params.statusLabel);
+
+  try {
+    await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from:
+          process.env.RESEND_FROM_EMAIL ||
+          `${workspaceName} <concierge@operreach.com>`,
+        to: [params.toEmail],
+        subject: isLive
+          ? `Your Ad Is Now LIVE on Facebook & Instagram: ${params.campaignName}`
+          : `Ad Submitted to Meta: ${params.campaignName}`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#111827;line-height:1.6;">
+          <h2 style="margin:0 0 12px 0;color:${isLive ? "#059669" : "#2563eb"};">
+            ${isLive ? "Your Ad Is Now LIVE!" : "Ad Campaign Submitted to Meta"}
+          </h2>
+          <p style="margin:0 0 14px 0;">
+            <strong>${params.campaignName}</strong> is currently <strong>${params.statusLabel}</strong>.
+          </p>
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 18px;margin-bottom:16px;font-size:14px;">
+            <div><strong>Budget:</strong> $${params.budgetDollars.toFixed(2)} USD</div>
+            <div><strong>Duration:</strong> ${params.durationDays} days</div>
+            <div><strong>Status:</strong> ${params.statusLabel}</div>
+          </div>
+          <p style="font-size:13px;color:#4b5563;">
+            You can track live views, leads, cost per lead, or edit/pause this campaign anytime inside OperReach Ad Studio:
+          </p>
+          <a href="${params.origin}/ads" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:8px;font-size:14px;">
+            Open Ad Studio
+          </a>
+        </div>`,
+      }),
+    });
+  } catch {
+    // Non-blocking notification
+  }
 }
 
 function resolveCampaignAccessToken(campaign: any, tenant: any): string | null {
   if (campaign?.billing_mode === "ad_bank") {
     return (
-      process.env.META_SYSTEM_USER_TOKEN ||
-      tenant?.meta_access_token ||
-      null
+      process.env.META_SYSTEM_USER_TOKEN || tenant?.meta_access_token || null
     );
   }
   return (
-    tenant?.meta_access_token ||
-    process.env.META_SYSTEM_USER_TOKEN ||
-    null
+    tenant?.meta_access_token || process.env.META_SYSTEM_USER_TOKEN || null
   );
 }
 
@@ -108,7 +192,6 @@ async function fetchMetaCampaignLiveSnapshot(
 
   let leads = 0;
   if (Array.isArray(insightRow.actions)) {
-    // Prefer 'lead' if present to avoid double-counting grouped actions
     const primaryLead = insightRow.actions.find(
       (a: any) => a?.action_type === "lead"
     );
@@ -304,6 +387,7 @@ async function renderAndStoreFlattenedBanner(params: {
   tenant: any;
   userEmail: string;
   rawImageUrl: string | null;
+  extraMediaUrls?: string[];
   bannerTemplate: string;
   transition: string;
   bannerTitle: string;
@@ -317,6 +401,7 @@ async function renderAndStoreFlattenedBanner(params: {
     tenant,
     userEmail,
     rawImageUrl,
+    extraMediaUrls,
     bannerTemplate,
     transition,
     bannerTitle,
@@ -335,6 +420,12 @@ async function renderAndStoreFlattenedBanner(params: {
   renderUrl.searchParams.set("template", bannerTemplate);
   renderUrl.searchParams.set("transition", transition);
   renderUrl.searchParams.set("imageUrl", rawImageUrl);
+  if (extraMediaUrls?.[0]) {
+    renderUrl.searchParams.set("imageUrl2", extraMediaUrls[0]);
+  }
+  if (extraMediaUrls?.[1]) {
+    renderUrl.searchParams.set("imageUrl3", extraMediaUrls[1]);
+  }
   renderUrl.searchParams.set("title", bannerTitle);
   renderUrl.searchParams.set("subtitle", bannerSubtitle);
   renderUrl.searchParams.set("color", bannerColor);
@@ -639,8 +730,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: ctx.error }, { status: ctx.status });
   }
 
-  const { tenantId, tenant, db } = ctx;
+  const { tenantId, tenant, db, userEmail } = ctx;
   const targetCampaignId = req.nextUrl.searchParams.get("campaignId");
+  const origin =
+    process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") || req.nextUrl.origin;
 
   let query = db
     .from("ad_campaigns")
@@ -695,7 +788,6 @@ export async function GET(req: NextRequest) {
           nextStatus = "DISAPPROVED";
         }
 
-        // Check if budget or duration is exhausted so we can flag Ended clearly
         const budgetCapCents = Number(
           camp.media_spend_cents || camp.total_charged_cents || 0
         );
@@ -718,6 +810,19 @@ export async function GET(req: NextRequest) {
             .update({ status: nextStatus })
             .eq("id", camp.id)
             .eq("tenant_id", tenantId);
+
+          // Notify workspace owner the moment Meta approves an IN_REVIEW ad to ACTIVE
+          if (camp.status === "IN_REVIEW" && nextStatus === "ACTIVE") {
+            await sendAdStatusEmail({
+              toEmail: tenant?.agent_alert_email || userEmail,
+              tenant,
+              campaignName: camp.name,
+              statusLabel: "ACTIVE / LIVE",
+              budgetDollars: Number(camp.total_charged_cents || 0) / 100,
+              durationDays: Number(camp.duration_days || 7),
+              origin,
+            });
+          }
         }
 
         return {
@@ -741,20 +846,26 @@ export async function GET(req: NextRequest) {
   });
 }
 
-// PATCH /api/ads/campaigns -> Turn Ad OFF (PAUSED) or ON (ACTIVE) on Meta & Supabase
+// PATCH /api/ads/campaigns -> Turn Ad ON/OFF OR Edit/Extend Budget, Dates & Copy (Admin Only)
 export async function PATCH(req: NextRequest) {
   const ctx = await resolveWorkspace();
   if ("error" in ctx) {
     return NextResponse.json({ error: ctx.error }, { status: ctx.status });
   }
 
+  if (!ctx.isWorkspaceAdmin) {
+    return NextResponse.json(
+      {
+        error:
+          "Admin Only: Only the workspace owner/admin can edit, extend, or toggle paid ad campaigns.",
+      },
+      { status: 403 }
+    );
+  }
+
   const { tenantId, tenant, db } = ctx;
   const body = await req.json();
   const campaignId = String(body.campaignId || "").trim();
-  const desiredAction =
-    String(body.action || body.status || "PAUSED").toUpperCase() === "ACTIVE"
-      ? "ACTIVE"
-      : "PAUSED";
 
   if (!campaignId) {
     return NextResponse.json(
@@ -776,6 +887,119 @@ export async function PATCH(req: NextRequest) {
       { status: 404 }
     );
   }
+
+  // MODE A: Edit / Extend Budget, Duration, Name, Headline, or Primary Text
+  if (body.mode === "edit") {
+    const nextName = String(body.name || camp.name).trim();
+    const nextBudgetDollars = Math.max(
+      15,
+      Number(body.budgetDollars) || Number(camp.total_charged_cents || 3500) / 100
+    );
+    const nextBudgetCents = Math.round(nextBudgetDollars * 100);
+    const nextDurationDays = Math.max(
+      1,
+      Number(body.durationDays) || Number(camp.duration_days || 7)
+    );
+    const nextHeadline = String(body.headline ?? camp.headline ?? "").trim();
+    const nextPrimaryText = String(
+      body.primaryText ?? camp.primary_text ?? ""
+    ).trim();
+    const reactivate = Boolean(body.reactivate);
+
+    const createdMs = camp.created_at
+      ? new Date(camp.created_at).getTime()
+      : Date.now();
+    const minEndMs = Date.now() + 24 * 60 * 60 * 1000;
+    const computedEndMs = Math.max(
+      minEndMs,
+      createdMs + nextDurationDays * 86400 * 1000
+    );
+    const nextEndTimeIso = new Date(computedEndMs).toISOString();
+
+    if (camp.meta_campaign_id) {
+      const token = resolveCampaignAccessToken(camp, tenant);
+      if (token) {
+        if (nextName !== camp.name || reactivate) {
+          const campForm = new URLSearchParams();
+          campForm.set("name", nextName);
+          if (reactivate) campForm.set("status", "ACTIVE");
+          campForm.set("access_token", token);
+          const campRes = await fetch(
+            `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+              String(camp.meta_campaign_id)
+            )}`,
+            { method: "POST", body: campForm }
+          );
+          const campJson = await campRes.json();
+          if (!campRes.ok || campJson?.error) {
+            return NextResponse.json(
+              {
+                error:
+                  campJson?.error?.error_user_msg ||
+                  campJson?.error?.message ||
+                  "Meta rejected campaign edit.",
+              },
+              { status: 400 }
+            );
+          }
+        }
+
+        if (camp.meta_adset_id) {
+          const adSetForm = new URLSearchParams();
+          adSetForm.set("lifetime_budget", String(nextBudgetCents));
+          adSetForm.set("end_time", nextEndTimeIso);
+          if (reactivate) adSetForm.set("status", "ACTIVE");
+          adSetForm.set("access_token", token);
+          const adSetRes = await fetch(
+            `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+              String(camp.meta_adset_id)
+            )}`,
+            { method: "POST", body: adSetForm }
+          );
+          const adSetJson = await adSetRes.json();
+          if (!adSetRes.ok || adSetJson?.error) {
+            return NextResponse.json(
+              {
+                error:
+                  adSetJson?.error?.error_user_msg ||
+                  adSetJson?.error?.message ||
+                  "Meta rejected budget/date extension.",
+              },
+              { status: 400 }
+            );
+          }
+        }
+      }
+    }
+
+    const { data: updated, error: updErr } = await db
+      .from("ad_campaigns")
+      .update({
+        name: nextName,
+        total_charged_cents: nextBudgetCents,
+        media_spend_cents: nextBudgetCents,
+        duration_days: nextDurationDays,
+        headline: nextHeadline,
+        primary_text: nextPrimaryText,
+        ...(reactivate ? { status: "ACTIVE" } : {}),
+      })
+      .eq("id", campaignId)
+      .eq("tenant_id", tenantId)
+      .select()
+      .single();
+
+    if (updErr) {
+      return NextResponse.json({ error: updErr.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ success: true, campaign: updated });
+  }
+
+  // MODE B: Toggle ON / OFF
+  const desiredAction =
+    String(body.action || body.status || "PAUSED").toUpperCase() === "ACTIVE"
+      ? "ACTIVE"
+      : "PAUSED";
 
   if (camp.meta_campaign_id) {
     const token = resolveCampaignAccessToken(camp, tenant);
@@ -813,7 +1037,6 @@ export async function PATCH(req: NextRequest) {
 
     try {
       await updateEntityStatus(String(camp.meta_campaign_id), true);
-      // Also update Ad Set & Ad so nothing stays locally paused if originally launched with META_LAUNCH_PAUSED=true
       if (camp.meta_adset_id) {
         await updateEntityStatus(String(camp.meta_adset_id), false);
       }
@@ -847,17 +1070,99 @@ export async function PATCH(req: NextRequest) {
   });
 }
 
+// DELETE /api/ads/campaigns?campaignId=... -> Delete campaign on Meta & Supabase (Admin Only)
+export async function DELETE(req: NextRequest) {
+  const ctx = await resolveWorkspace();
+  if ("error" in ctx) {
+    return NextResponse.json({ error: ctx.error }, { status: ctx.status });
+  }
+
+  if (!ctx.isWorkspaceAdmin) {
+    return NextResponse.json(
+      {
+        error:
+          "Admin Only: Only the workspace owner/admin can delete ad campaigns.",
+      },
+      { status: 403 }
+    );
+  }
+
+  const { tenantId, tenant, db } = ctx;
+  const campaignId = req.nextUrl.searchParams.get("campaignId") || "";
+
+  if (!campaignId) {
+    return NextResponse.json(
+      { error: "campaignId is required." },
+      { status: 400 }
+    );
+  }
+
+  const { data: camp } = await db
+    .from("ad_campaigns")
+    .select("*")
+    .eq("id", campaignId)
+    .eq("tenant_id", tenantId)
+    .maybeSingle();
+
+  if (!camp) {
+    return NextResponse.json(
+      { error: "Campaign not found." },
+      { status: 404 }
+    );
+  }
+
+  if (camp.meta_campaign_id) {
+    const token = resolveCampaignAccessToken(camp, tenant);
+    if (token) {
+      try {
+        const form = new URLSearchParams();
+        form.set("status", "DELETED");
+        form.set("access_token", token);
+        await fetch(
+          `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+            String(camp.meta_campaign_id)
+          )}`,
+          { method: "POST", body: form }
+        );
+      } catch {
+        // Proceed with local removal even if already deleted in Meta Ads Manager
+      }
+    }
+  }
+
+  const { error: delErr } = await db
+    .from("ad_campaigns")
+    .delete()
+    .eq("id", campaignId)
+    .eq("tenant_id", tenantId);
+
+  if (delErr) {
+    return NextResponse.json({ error: delErr.message }, { status: 500 });
+  }
+
+  return NextResponse.json({ success: true, deletedId: campaignId });
+}
+
 export async function POST(req: NextRequest) {
   const ctx = await resolveWorkspace();
   if ("error" in ctx) {
     return NextResponse.json({ error: ctx.error }, { status: ctx.status });
   }
 
+  if (!ctx.isWorkspaceAdmin) {
+    return NextResponse.json(
+      {
+        error:
+          "Admin Only: Only the workspace owner/admin can publish paid ad campaigns.",
+      },
+      { status: 403 }
+    );
+  }
+
   const { tenantId, tenant, db, userEmail } = ctx;
   const body = await req.json();
   const origin =
-    process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
-    req.nextUrl.origin;
+    process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") || req.nextUrl.origin;
 
   const listingId: string | null = body.listingId || null;
   const name: string = String(body.name || "OperReach Housing Lead Ad").trim();
@@ -940,6 +1245,7 @@ export async function POST(req: NextRequest) {
       tenant,
       userEmail,
       rawImageUrl: rawMediaUrls[0] || rawImageUrl,
+      extraMediaUrls: rawMediaUrls.slice(1, 3),
       bannerTemplate,
       transition: listingStatusBadge,
       bannerTitle,
@@ -948,7 +1254,7 @@ export async function POST(req: NextRequest) {
     });
 
     const finalCarouselUrls =
-      rawMediaUrls.length >= 2
+      rawMediaUrls.length >= 2 && bannerTemplate !== "photo_collage"
         ? [flattenedHeroUrl || rawMediaUrls[0], ...rawMediaUrls.slice(1, 5)]
         : flattenedHeroUrl
         ? [flattenedHeroUrl]
@@ -1023,6 +1329,19 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (insertErr) throw new Error(insertErr.message);
+
+      await sendAdStatusEmail({
+        toEmail: tenant?.agent_alert_email || userEmail,
+        tenant,
+        campaignName: name,
+        statusLabel:
+          published.status === "ACTIVE"
+            ? "ACTIVE / LIVE"
+            : "IN REVIEW (Meta will activate shortly)",
+        budgetDollars,
+        durationDays,
+        origin,
+      });
 
       return NextResponse.json({
         success: true,
@@ -1161,6 +1480,21 @@ export async function POST(req: NextRequest) {
       ])
       .select()
       .single();
+
+    await sendAdStatusEmail({
+      toEmail: tenant?.agent_alert_email || userEmail,
+      tenant,
+      campaignName: name,
+      statusLabel:
+        metaResult.status === "ACTIVE"
+          ? "ACTIVE / LIVE"
+          : metaResult.status === "IN_REVIEW"
+          ? "IN REVIEW (Meta will activate shortly)"
+          : "QUEUED FOR LAUNCH",
+      budgetDollars,
+      durationDays,
+      origin,
+    });
 
     return NextResponse.json({
       success: true,

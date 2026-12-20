@@ -6,6 +6,8 @@ export const runtime = "nodejs";
 
 type BannerTemplateId =
   | "classic_ribbon"
+  | "photo_collage"
+  | "framed_showcase"
   | "floating_card"
   | "luxury_editorial"
   | "split_badge"
@@ -38,11 +40,11 @@ async function fetchAsDataUrl(url: string | null): Promise<string | null> {
   if (!url || !/^https?:\/\//i.test(url.trim())) return null;
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
+    const timer = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(url.trim(), {
       signal: controller.signal,
       headers: {
-        Accept: "image/png,image/jpeg,image/*;q=0.8",
+        Accept: "image/png,image/jpeg,image/webp,image/*;q=0.8",
       },
     });
     clearTimeout(timer);
@@ -64,7 +66,7 @@ async function fetchAsDataUrl(url: string | null): Promise<string | null> {
     }
 
     const buf = await res.arrayBuffer();
-    if (buf.byteLength === 0 || buf.byteLength > 4 * 1024 * 1024) {
+    if (buf.byteLength === 0 || buf.byteLength > 8 * 1024 * 1024) {
       return null;
     }
 
@@ -81,6 +83,8 @@ export async function GET(req: NextRequest) {
 
     const template = (sp.get("template") || "classic_ribbon") as BannerTemplateId;
     const rawImageUrl = sp.get("imageUrl");
+    const rawImageUrl2 = sp.get("imageUrl2");
+    const rawImageUrl3 = sp.get("imageUrl3");
 
     if (template === "none" && rawImageUrl && /^https?:\/\//i.test(rawImageUrl)) {
       return NextResponse.redirect(rawImageUrl);
@@ -99,12 +103,20 @@ export async function GET(req: NextRequest) {
     const email = (sp.get("email") || "").slice(0, 55);
     const color = normalizeHex(sp.get("color"), "#dc2626");
 
-    const [bgSrc, headshotSrc, logoSrc] = await Promise.all([
+    const [bgSrc, bgSrc2, bgSrc3, headshotSrc, logoSrc] = await Promise.all([
       fetchAsDataUrl(rawImageUrl),
+      template === "photo_collage"
+        ? fetchAsDataUrl(rawImageUrl2)
+        : Promise.resolve(null),
+      template === "photo_collage"
+        ? fetchAsDataUrl(rawImageUrl3)
+        : Promise.resolve(null),
       template === "none"
         ? Promise.resolve(null)
         : fetchAsDataUrl(sp.get("headshotUrl")),
-      template === "minimal_bar"
+      template === "minimal_bar" ||
+      template === "photo_collage" ||
+      template === "framed_showcase"
         ? fetchAsDataUrl(sp.get("logoUrl"))
         : Promise.resolve(null),
     ]);
@@ -113,6 +125,266 @@ export async function GET(req: NextRequest) {
     const agentIdentityLine = [agentName, brokerage, phone]
       .filter(Boolean)
       .join("  ·  ");
+
+    // SPECIAL FULL-CANVAS LAYOUT: Multi-Photo Collage + Clean Agent Footer
+    if (template === "photo_collage") {
+      const tile2 = bgSrc2 || bgSrc;
+      const tile3 = bgSrc3 || bgSrc;
+
+      return new ImageResponse(
+        h(
+          "div",
+          {
+            style: {
+              width: "1200px",
+              height: "628px",
+              display: "flex",
+              flexDirection: "column",
+              backgroundColor: "#ffffff",
+              fontFamily: "sans-serif",
+            },
+          },
+          // Top Photo Grid (516px tall)
+          h(
+            "div",
+            {
+              style: {
+                width: "1200px",
+                height: "516px",
+                display: "flex",
+                position: "relative",
+                backgroundColor: "#0f172a",
+              },
+            },
+            // Main Left Photo (760px)
+            h(
+              "div",
+              {
+                style: {
+                  width: "760px",
+                  height: "516px",
+                  display: "flex",
+                  overflow: "hidden",
+                  borderRight: "6px solid #ffffff",
+                },
+              },
+              bgSrc
+                ? h("img", {
+                    src: bgSrc,
+                    alt: "Main Photo",
+                    width: 760,
+                    height: 516,
+                    style: {
+                      width: "760px",
+                      height: "516px",
+                      objectFit: "cover",
+                    },
+                  })
+                : h(
+                    "div",
+                    {
+                      style: {
+                        width: "760px",
+                        height: "516px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        color: "#94a3b8",
+                        fontSize: "28px",
+                      },
+                    },
+                    title
+                  )
+            ),
+            // Right Stacked 2 Photos (440px)
+            h(
+              "div",
+              {
+                style: {
+                  width: "440px",
+                  height: "516px",
+                  display: "flex",
+                  flexDirection: "column",
+                },
+              },
+              h(
+                "div",
+                {
+                  style: {
+                    width: "440px",
+                    height: "258px",
+                    display: "flex",
+                    overflow: "hidden",
+                    borderBottom: "6px solid #ffffff",
+                  },
+                },
+                tile2
+                  ? h("img", {
+                      src: tile2,
+                      alt: "Photo 2",
+                      width: 440,
+                      height: 258,
+                      style: {
+                        width: "440px",
+                        height: "258px",
+                        objectFit: "cover",
+                      },
+                    })
+                  : null
+              ),
+              h(
+                "div",
+                {
+                  style: {
+                    width: "440px",
+                    height: "258px",
+                    display: "flex",
+                    overflow: "hidden",
+                  },
+                },
+                tile3
+                  ? h("img", {
+                      src: tile3,
+                      alt: "Photo 3",
+                      width: 440,
+                      height: 258,
+                      style: {
+                        width: "440px",
+                        height: "258px",
+                        objectFit: "cover",
+                      },
+                    })
+                  : null
+              )
+            ),
+            // Top-left status ribbon
+            h(
+              "div",
+              {
+                style: {
+                  position: "absolute",
+                  top: "24px",
+                  left: "24px",
+                  backgroundColor: color,
+                  color: "#ffffff",
+                  padding: "10px 24px",
+                  borderRadius: "8px",
+                  fontSize: "22px",
+                  fontWeight: 800,
+                  textTransform: "uppercase",
+                  display: "flex",
+                },
+              },
+              title
+            )
+          ),
+          // Crisp White Bottom Agent Strip (112px tall)
+          h(
+            "div",
+            {
+              style: {
+                width: "1200px",
+                height: "112px",
+                backgroundColor: "#ffffff",
+                borderTop: `6px solid ${color}`,
+                padding: "0px 36px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+              },
+            },
+            h(
+              "div",
+              { style: { display: "flex", alignItems: "center" } },
+              headshotSrc
+                ? h(
+                    "div",
+                    {
+                      style: {
+                        width: "82px",
+                        height: "82px",
+                        borderRadius: "41px",
+                        overflow: "hidden",
+                        border: `3px solid ${color}`,
+                        marginRight: "20px",
+                        display: "flex",
+                      },
+                    },
+                    h("img", {
+                      src: headshotSrc,
+                      alt: agentName,
+                      width: 82,
+                      height: 82,
+                      style: {
+                        width: "82px",
+                        height: "82px",
+                        objectFit: "cover",
+                        objectPosition: "top center",
+                      },
+                    })
+                  )
+                : null,
+              h(
+                "div",
+                { style: { display: "flex", flexDirection: "column" } },
+                h(
+                  "div",
+                  {
+                    style: {
+                      fontSize: "24px",
+                      fontWeight: 800,
+                      color: "#0f172a",
+                    },
+                  },
+                  agentName
+                ),
+                h(
+                  "div",
+                  {
+                    style: {
+                      fontSize: "17px",
+                      fontWeight: 600,
+                      color: "#475569",
+                      marginTop: "2px",
+                    },
+                  },
+                  [brokerage, phone, email].filter(Boolean).join("  •  ")
+                )
+              )
+            ),
+            logoSrc
+              ? h("img", {
+                  src: logoSrc,
+                  alt: brokerage || "Brokerage",
+                  width: 150,
+                  height: 60,
+                  style: {
+                    width: "150px",
+                    height: "60px",
+                    objectFit: "contain",
+                  },
+                })
+              : h(
+                  "div",
+                  {
+                    style: {
+                      backgroundColor: color,
+                      color: "#ffffff",
+                      padding: "10px 20px",
+                      borderRadius: "8px",
+                      fontSize: "16px",
+                      fontWeight: 800,
+                      textTransform: "uppercase",
+                      display: "flex",
+                    },
+                  },
+                  transition
+                )
+          )
+        ),
+        { width: 1200, height: 628 }
+      );
+    }
 
     const backgroundNode = bgSrc
       ? h("img", {
@@ -146,7 +418,119 @@ export async function GET(req: NextRequest) {
 
     let overlayNode: React.ReactNode = null;
 
-    if (template === "classic_ribbon") {
+    if (template === "framed_showcase") {
+      overlayNode = h(
+        "div",
+        {
+          style: {
+            position: "absolute",
+            top: "18px",
+            left: "18px",
+            right: "18px",
+            bottom: "18px",
+            border: "5px solid rgba(255,255,255,0.92)",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+          },
+        },
+        h(
+          "div",
+          {
+            style: {
+              display: "flex",
+              justifyContent: "center",
+              paddingTop: "18px",
+            },
+          },
+          h(
+            "div",
+            {
+              style: {
+                backgroundColor: color,
+                color: "#ffffff",
+                padding: "10px 28px",
+                borderRadius: "999px",
+                fontSize: "20px",
+                fontWeight: 800,
+                textTransform: "uppercase",
+                border: "3px solid #ffffff",
+                display: "flex",
+              },
+            },
+            transition
+          )
+        ),
+        h(
+          "div",
+          {
+            style: {
+              width: "100%",
+              backgroundColor: "rgba(15, 23, 42, 0.92)",
+              padding: "20px 34px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              color: "#ffffff",
+            },
+          },
+          h(
+            "div",
+            { style: { display: "flex", flexDirection: "column", maxWidth: "880px" } },
+            h(
+              "div",
+              {
+                style: {
+                  fontSize: "30px",
+                  fontWeight: 800,
+                  textTransform: "uppercase",
+                },
+              },
+              title
+            ),
+            h(
+              "div",
+              {
+                style: {
+                  fontSize: "18px",
+                  color: "#e2e8f0",
+                  marginTop: "4px",
+                  fontWeight: 600,
+                },
+              },
+              [subtitle, phone].filter(Boolean).join("  •  ")
+            )
+          ),
+          headshotSrc
+            ? h(
+                "div",
+                {
+                  style: {
+                    width: "110px",
+                    height: "110px",
+                    borderRadius: "55px",
+                    overflow: "hidden",
+                    border: `4px solid ${color}`,
+                    display: "flex",
+                  },
+                },
+                h("img", {
+                  src: headshotSrc,
+                  alt: agentName,
+                  width: 110,
+                  height: 110,
+                  style: {
+                    width: "110px",
+                    height: "110px",
+                    objectFit: "cover",
+                    objectPosition: "top center",
+                  },
+                })
+              )
+            : null
+        )
+      );
+    } else if (template === "classic_ribbon") {
       const ribbonChildren = [
         h(
           "div",
@@ -233,6 +617,7 @@ export async function GET(req: NextRequest) {
                   width: "170px",
                   height: "170px",
                   objectFit: "cover",
+                  objectPosition: "top center",
                 },
               })
             )
@@ -281,6 +666,7 @@ export async function GET(req: NextRequest) {
                   width: "124px",
                   height: "124px",
                   objectFit: "cover",
+                  objectPosition: "top center",
                 },
               })
             )
@@ -433,6 +819,7 @@ export async function GET(req: NextRequest) {
                   width: "134px",
                   height: "134px",
                   objectFit: "cover",
+                  objectPosition: "top center",
                 },
               })
             )
@@ -551,6 +938,7 @@ export async function GET(req: NextRequest) {
                   width: "110px",
                   height: "110px",
                   objectFit: "cover",
+                  objectPosition: "top center",
                 },
               })
             )
@@ -634,6 +1022,7 @@ export async function GET(req: NextRequest) {
                   width: "72px",
                   height: "72px",
                   objectFit: "cover",
+                  objectPosition: "top center",
                 },
               })
             )

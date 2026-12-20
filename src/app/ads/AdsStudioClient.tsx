@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect, useCallback } from "react";
+import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import {
   Wallet,
   Megaphone,
@@ -24,14 +24,20 @@ import {
   Power,
   Users,
   MousePointerClick,
+  Pencil,
+  Trash2,
+  Upload,
+  ShieldAlert,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
+import { createClient } from "../../lib/supabase/client";
 import MetaAdAccountCard, {
   type MetaSelectionState,
 } from "@/components/MetaAdAccountCard";
 
 interface AdsStudioClientProps {
   userEmail: string;
+  isWorkspaceAdmin?: boolean;
   initialTenant: any;
   initialListings: any[];
   initialCampaigns: any[];
@@ -48,6 +54,8 @@ type ListingTransition =
 
 type BannerTemplateId =
   | "classic_ribbon"
+  | "photo_collage"
+  | "framed_showcase"
   | "floating_card"
   | "luxury_editorial"
   | "split_badge"
@@ -63,6 +71,16 @@ const BANNER_TEMPLATES: Array<{
     id: "classic_ribbon",
     name: "Classic Ribbon",
     subtitle: "Full brand bar + large right circle",
+  },
+  {
+    id: "photo_collage",
+    name: "3-Photo Collage",
+    subtitle: "Hero + 2 side tiles + white agent bar",
+  },
+  {
+    id: "framed_showcase",
+    name: "Framed Showcase",
+    subtitle: "White border frame + top center pill",
   },
   {
     id: "floating_card",
@@ -288,11 +306,15 @@ function getCampaignSpendDollars(c: any): number {
 
 export default function AdsStudioClient({
   userEmail,
+  isWorkspaceAdmin = true,
   initialTenant,
   initialListings,
   initialCampaigns,
   initialTransactions,
 }: AdsStudioClientProps) {
+  const supabase = useMemo(() => createClient(), []);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [balanceCents, setBalanceCents] = useState<number>(
     Number(initialTenant?.ad_bank_balance_cents || 0)
   );
@@ -311,9 +333,16 @@ export default function AdsStudioClient({
   const [togglingCampaignId, setTogglingCampaignId] = useState<string | null>(
     null
   );
+  const [deletingCampaignId, setDeletingCampaignId] = useState<string | null>(
+    null
+  );
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [banner, setBanner] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+
+  // Edit / Extend Campaign Modal state
+  const [editingCampaign, setEditingCampaign] = useState<any | null>(null);
+  const [savingCampaignEdit, setSavingCampaignEdit] = useState(false);
 
   const [headshotDims, setHeadshotDims] = useState<{
     w: number;
@@ -376,6 +405,8 @@ export default function AdsStudioClient({
     firstListing?.image_url ? [firstListing.image_url] : []
   );
   const [customImageInput, setCustomImageInput] = useState("");
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [mediaError, setMediaError] = useState("");
 
   // Audience Locations
   const [targetMode, setTargetMode] = useState<string>(
@@ -405,6 +436,11 @@ export default function AdsStudioClient({
   const availableListingImages = useMemo(() => {
     const urls = new Set<string>();
     if (selectedListing?.image_url) urls.add(selectedListing.image_url);
+    if (Array.isArray(selectedListing?.image_urls)) {
+      selectedListing.image_urls.forEach((u: any) => {
+        if (typeof u === "string" && u.trim()) urls.add(u.trim());
+      });
+    }
     if (Array.isArray(selectedListing?.images)) {
       selectedListing.images.forEach((u: any) => {
         if (typeof u === "string" && u.trim()) urls.add(u.trim());
@@ -420,7 +456,60 @@ export default function AdsStudioClient({
     return Array.from(urls);
   }, [selectedListing, selectedMediaUrls]);
 
-  // Live Sync Handler (all campaigns or a single campaign card)
+  // Upload local photos directly from computer/phone into Supabase Storage
+  const handleUploadCarouselPhotos = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    setMediaError("");
+    setUploadingPhoto(true);
+    try {
+      const tenantFolder = initialTenant?.id || "shared";
+      const uploadedUrls: string[] = [];
+
+      for (const file of files) {
+        if (selectedMediaUrls.length + uploadedUrls.length >= 5) break;
+        const ext = file.name.split(".").pop()?.toLowerCase() || "jpg";
+        const path = `${tenantFolder}/ad-uploads/photo-${Date.now()}-${Math.random()
+          .toString(36)
+          .slice(2, 7)}.${ext}`;
+
+        const { error: upErr } = await supabase.storage
+          .from("branding")
+          .upload(path, file, {
+            contentType: file.type || "image/jpeg",
+            cacheControl: "31536000",
+            upsert: true,
+          });
+
+        if (upErr) {
+          throw new Error(upErr.message || "Photo upload failed.");
+        }
+
+        const { data: pub } = supabase.storage
+          .from("branding")
+          .getPublicUrl(path);
+        if (pub?.publicUrl) {
+          uploadedUrls.push(pub.publicUrl);
+        }
+      }
+
+      if (uploadedUrls.length > 0) {
+        setSelectedMediaUrls((prev) =>
+          Array.from(new Set([...prev, ...uploadedUrls])).slice(0, 5)
+        );
+      }
+    } catch (err: any) {
+      setMediaError(err?.message || "Could not upload photo.");
+    } finally {
+      setUploadingPhoto(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  // Live Sync Handler
   const syncLiveCampaigns = useCallback(
     async (opts?: { silent?: boolean; singleCampaignId?: string }) => {
       const silent = Boolean(opts?.silent);
@@ -478,11 +567,15 @@ export default function AdsStudioClient({
     []
   );
 
-  // Turn Ad OFF (PAUSED) or ON (ACTIVE) directly from the card
+  // Turn Ad OFF (PAUSED) or ON (ACTIVE)
   const handleToggleCampaignStatus = async (
     campaign: any,
     nextAction: "PAUSED" | "ACTIVE"
   ) => {
+    if (!isWorkspaceAdmin) {
+      setErrorMsg("Admin Only: Only the workspace owner can toggle paid ads.");
+      return;
+    }
     setTogglingCampaignId(campaign.id);
     setErrorMsg("");
     setBanner("");
@@ -531,6 +624,82 @@ export default function AdsStudioClient({
     }
   };
 
+  // Save Campaign Edit / Budget & Date Extension
+  const handleSaveCampaignEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCampaign || !isWorkspaceAdmin) return;
+    setSavingCampaignEdit(true);
+    setErrorMsg("");
+    setBanner("");
+
+    try {
+      const res = await fetch("/api/ads/campaigns", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "edit",
+          campaignId: editingCampaign.id,
+          name: editingCampaign.name,
+          budgetDollars: Number(editingCampaign.budgetDollars) || 35,
+          durationDays: Number(editingCampaign.durationDays) || 7,
+          headline: editingCampaign.headline,
+          primaryText: editingCampaign.primaryText,
+          reactivate: Boolean(editingCampaign.reactivate),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Could not update campaign.");
+      }
+
+      if (data.campaign) {
+        setCampaigns((prev) =>
+          prev.map((c) =>
+            c.id === editingCampaign.id ? { ...c, ...data.campaign } : c
+          )
+        );
+      }
+      setBanner(`Updated "${editingCampaign.name}" on Meta & OperReach!`);
+      setEditingCampaign(null);
+    } catch (err: any) {
+      setErrorMsg(err.message || "Failed to update campaign.");
+    } finally {
+      setSavingCampaignEdit(false);
+    }
+  };
+
+  // Delete Campaign
+  const handleDeleteCampaign = async (campaign: any) => {
+    if (!isWorkspaceAdmin) {
+      setErrorMsg("Admin Only: Only the workspace owner can delete campaigns.");
+      return;
+    }
+    const ok = window.confirm(
+      `Delete "${campaign.name}"? This will also delete/stop the campaign in Meta Ads Manager.`
+    );
+    if (!ok) return;
+
+    setDeletingCampaignId(campaign.id);
+    setErrorMsg("");
+    setBanner("");
+    try {
+      const res = await fetch(
+        `/api/ads/campaigns?campaignId=${encodeURIComponent(campaign.id)}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Could not delete campaign.");
+      }
+      setCampaigns((prev) => prev.filter((c) => c.id !== campaign.id));
+      setBanner(`Deleted campaign "${campaign.name}".`);
+    } catch (err: any) {
+      setErrorMsg(err.message || "Failed to delete campaign.");
+    } finally {
+      setDeletingCampaignId(null);
+    }
+  };
+
   const applyAutoCopy = (
     nextListing: any | null,
     nextTransition: ListingTransition,
@@ -557,8 +726,15 @@ export default function AdsStudioClient({
     if (found) {
       const cityLabel = extractCityName(found, "Jacksonville");
       setLocations([`${cityLabel}, Florida, United States`]);
-      if (found.image_url) {
-        setSelectedMediaUrls([found.image_url]);
+      const listingImgs: string[] = [];
+      if (found.image_url) listingImgs.push(found.image_url);
+      if (Array.isArray(found.image_urls)) {
+        found.image_urls.forEach((u: string) => {
+          if (u && !listingImgs.includes(u)) listingImgs.push(u);
+        });
+      }
+      if (listingImgs.length > 0) {
+        setSelectedMediaUrls(listingImgs.slice(0, 5));
       }
     }
     applyAutoCopy(found, transition, leadTargetType);
@@ -596,7 +772,6 @@ export default function AdsStudioClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto-sync live Meta stats when opening /ads and whenever the agent switches back to the tab
   useEffect(() => {
     if ((initialCampaigns || []).length > 0) {
       syncLiveCampaigns({ silent: true });
@@ -632,7 +807,7 @@ export default function AdsStudioClient({
   const defaultDestinationUrl =
     leadTargetType === "Seller" || !selectedListing
       ? `${origin}/valuation/${initialTenant?.id || ""}`
-      : `${origin}/p/${selectedListing.id}`;
+      : `${origin}/p/${selectedListing.slug || selectedListing.id}`;
 
   const effectiveDestinationUrl =
     customDestinationUrl.trim() || defaultDestinationUrl;
@@ -662,6 +837,10 @@ export default function AdsStudioClient({
   };
 
   const handleTopUp = async (amountDollars: number, instantCredit = false) => {
+    if (!isWorkspaceAdmin) {
+      setErrorMsg("Admin Only: Only the workspace owner can add Ad Bank funds.");
+      return;
+    }
     setToppingUp(amountDollars);
     setErrorMsg("");
     setBanner("");
@@ -694,6 +873,12 @@ export default function AdsStudioClient({
 
   const handleLaunchCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isWorkspaceAdmin) {
+      setErrorMsg(
+        "Admin Only: Only the workspace owner/admin can launch paid ad campaigns."
+      );
+      return;
+    }
     setLaunching(true);
     setErrorMsg("");
     setBanner("");
@@ -753,8 +938,8 @@ export default function AdsStudioClient({
 
       setBanner(
         `Campaign "${data.campaign.name}" launched (${
-          data.campaign.status || "ACTIVE"
-        })${formInfo}!`
+          data.campaign.status || "IN_REVIEW"
+        })${formInfo}! A confirmation email has been sent.`
       );
     } catch (err: any) {
       setErrorMsg(err.message || "Launch failed.");
@@ -829,10 +1014,12 @@ export default function AdsStudioClient({
 
   const activePreviewImage =
     selectedMediaUrls[0] || selectedListing?.image_url || "";
+  const previewImage2 = selectedMediaUrls[1] || activePreviewImage;
+  const previewImage3 = selectedMediaUrls[2] || activePreviewImage;
+
   const ctaDisplayLabel =
     CTA_OPTIONS.find((c) => c.value === ctaType)?.label || "Learn More";
 
-  // Direct link to test/inspect the flattened 1200x628 PNG rendered by /api/ads/render-banner
   const flattenedPreviewHref = useMemo(() => {
     const sp = new URLSearchParams();
     sp.set("template", bannerTemplate);
@@ -845,6 +1032,8 @@ export default function AdsStudioClient({
     sp.set("phone", agentPhone);
     sp.set("email", userEmail);
     if (activePreviewImage) sp.set("imageUrl", activePreviewImage);
+    if (selectedMediaUrls[1]) sp.set("imageUrl2", selectedMediaUrls[1]);
+    if (selectedMediaUrls[2]) sp.set("imageUrl3", selectedMediaUrls[2]);
     if (agentHeadshot) sp.set("headshotUrl", agentHeadshot);
     if (brokerageLogo) sp.set("logoUrl", brokerageLogo);
     return `/api/ads/render-banner?${sp.toString()}`;
@@ -859,6 +1048,7 @@ export default function AdsStudioClient({
     bannerTitle,
     brokerageDisplay,
     brokerageLogo,
+    selectedMediaUrls,
     transition,
     userEmail,
   ]);
@@ -877,7 +1067,7 @@ export default function AdsStudioClient({
             Ad Studio &amp; 1-Click Listing Lead Ads
           </h1>
           <p className="text-sm text-gray-400">
-            Pick a listing, choose your transition &amp; banner template, and publish Housing-compliant Facebook &amp; Instagram ads
+            Pick a listing, choose your transition &amp; layout template, and publish Housing-compliant Facebook &amp; Instagram ads
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -889,7 +1079,9 @@ export default function AdsStudioClient({
           >
             <RefreshCw
               size={13}
-              className={syncingCampaigns ? "animate-spin text-blue-400" : "text-blue-400"}
+              className={
+                syncingCampaigns ? "animate-spin text-blue-400" : "text-blue-400"
+              }
             />
             <span>{syncingCampaigns ? "Syncing Meta..." : "Sync Live Stats"}</span>
           </button>
@@ -914,6 +1106,15 @@ export default function AdsStudioClient({
           </span>
         </div>
       </div>
+
+      {!isWorkspaceAdmin && (
+        <div className="mb-5 bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-4 py-3 rounded-xl flex items-center gap-2.5">
+          <ShieldAlert size={16} className="text-amber-400 shrink-0" />
+          <span>
+            <strong>View-Only Team Access:</strong> Only the Workspace Owner / Admin can launch, edit, pause, delete, or fund paid ad campaigns.
+          </span>
+        </div>
+      )}
 
       {/* Top KPI Strip */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-6">
@@ -1046,18 +1247,18 @@ export default function AdsStudioClient({
             </div>
           </div>
 
-          {/* Section 2: Banner Style Template Switcher + Copy & Media */}
+          {/* Section 2: Ad Layout Template Switcher + Copy & Media */}
           <div className="space-y-3.5 border-b border-gray-800 pb-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Palette size={15} className="text-emerald-400" />
                 <h3 className="text-sm font-semibold">
-                  Photo Banner Template &amp; Brand Color
+                  Ad Layout Template &amp; Brand Color
                 </h3>
               </div>
 
               <div className="flex items-center gap-2">
-                <span className="text-[11px] text-gray-400">Banner Color:</span>
+                <span className="text-[11px] text-gray-400">Brand Color:</span>
                 {["#dc2626", "#1d4ed8", "#059669", "#111827", "#b45309"].map(
                   (hex) => (
                     <button
@@ -1082,7 +1283,7 @@ export default function AdsStudioClient({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {BANNER_TEMPLATES.map((tpl) => {
                 const selected = bannerTemplate === tpl.id;
                 return (
@@ -1149,16 +1350,19 @@ export default function AdsStudioClient({
                 <div className="font-semibold text-gray-200 flex items-center gap-1.5">
                   <Layers size={14} className="text-blue-400" />
                   <span>
-                    Media ({selectedMediaUrls.length || 1} selected — up to 5 for Carousel Ad)
+                    Media ({selectedMediaUrls.length || 1} selected — up to 5 for Carousel / Collage)
                   </span>
                 </div>
                 <p className="text-[11px] text-gray-400 mt-0.5">
-                  Pick from your listing gallery or add custom photos.
+                  Upload photos from your computer/phone, pick from listing gallery, or paste URLs.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setMediaModalOpen(true)}
+                onClick={() => {
+                  setMediaError("");
+                  setMediaModalOpen(true);
+                }}
                 className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
               >
                 Change Image / Carousel
@@ -1464,7 +1668,7 @@ export default function AdsStudioClient({
 
             <button
               type="submit"
-              disabled={launching}
+              disabled={launching || !isWorkspaceAdmin}
               className="w-full py-3 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
             >
               {launching ? (
@@ -1473,7 +1677,9 @@ export default function AdsStudioClient({
                 <Sparkles size={16} />
               )}
               <span>
-                {launching
+                {!isWorkspaceAdmin
+                  ? "Admin Only — Workspace Owner Required to Publish"
+                  : launching
                   ? "Rendering HD Banner & Publishing to Meta..."
                   : `Publish ${transition} (${leadTargetType}) Ad — $${totalChargedDollars}`}
               </span>
@@ -1543,181 +1749,192 @@ export default function AdsStudioClient({
               {primaryText}
             </div>
 
-            {/* Photo Canvas + 6 Switchable Banner Templates */}
-            <div className="h-64 bg-slate-900 relative flex items-center justify-center overflow-hidden">
-              {activePreviewImage ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={activePreviewImage}
-                  alt="Ad Preview"
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <div className="text-center text-slate-400 space-y-1">
-                  <ImageIcon size={30} className="mx-auto" />
-                  <div className="text-xs">
-                    Select a listing or click Change Image
-                  </div>
-                </div>
-              )}
-
-              {selectedMediaUrls.length > 1 && (
-                <span className="absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold">
-                  Carousel: 1 of {selectedMediaUrls.length}
-                </span>
-              )}
-
-              {/* TEMPLATE 1: Classic Ribbon */}
-              {bannerTemplate === "classic_ribbon" && (
-                <div className="absolute inset-x-0 bottom-2 flex items-end justify-between pointer-events-none">
-                  <div
-                    style={{ backgroundColor: `${bannerColor}EB` }}
-                    className="w-full py-2.5 pl-3.5 pr-20 text-white shadow-lg"
-                  >
-                    <div className="text-[13px] font-extrabold tracking-wide uppercase truncate">
-                      {bannerTitle}
-                    </div>
-                    <div className="text-[10px] font-bold uppercase tracking-wider truncate opacity-95">
-                      {bannerSubtitle}
-                    </div>
-                    <div className="text-[10px] opacity-90 mt-0.5 truncate">
-                      {agentPhone} &nbsp; {userEmail}
-                    </div>
-                  </div>
-
-                  {agentHeadshot && (
-                    <div className="w-16 h-16 rounded-full overflow-hidden ring-2 ring-white shadow-xl absolute right-3 bottom-1 bg-slate-200">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
+            {/* Photo Canvas + Switchable Layouts */}
+            {bannerTemplate === "photo_collage" ? (
+              <div className="bg-white">
+                <div className="h-52 grid grid-cols-12 gap-1 bg-white relative">
+                  <div className="col-span-8 h-full bg-slate-900 overflow-hidden">
+                    {activePreviewImage ? (
+                      // eslint-disable-next-line @next/next/no-img-element
                       <img
-                        src={agentHeadshot}
-                        alt={agentNameRaw}
-                        decoding="async"
-                        className={`w-full h-full ${crispHeadshotClass}`}
+                        src={activePreviewImage}
+                        alt="Hero"
+                        className="w-full h-full object-cover"
                       />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-slate-400">
+                        <ImageIcon size={24} />
+                      </div>
+                    )}
+                  </div>
+                  <div className="col-span-4 h-full grid grid-rows-2 gap-1">
+                    <div className="bg-slate-800 overflow-hidden">
+                      {previewImage2 && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={previewImage2}
+                          alt="Photo 2"
+                          className="w-full h-full object-cover"
+                        />
+                      )}
                     </div>
-                  )}
+                    <div className="bg-slate-800 overflow-hidden">
+                      {previewImage3 && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={previewImage3}
+                          alt="Photo 3"
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                    </div>
+                  </div>
+                  <span
+                    style={{ backgroundColor: bannerColor }}
+                    className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded text-white text-[10px] font-extrabold uppercase shadow"
+                  >
+                    {bannerTitle}
+                  </span>
                 </div>
-              )}
-
-              {/* TEMPLATE 2: Modern Floating Pill */}
-              {bannerTemplate === "floating_card" && (
-                <div className="absolute inset-x-3 bottom-3 pointer-events-none">
-                  <div className="bg-slate-950/85 backdrop-blur-md border border-white/20 rounded-2xl p-2.5 flex items-center gap-3 text-white shadow-2xl">
+                <div
+                  style={{ borderTopColor: bannerColor }}
+                  className="border-t-2 px-3 py-2 flex items-center justify-between bg-white"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
                     {agentHeadshot && (
                       <div
                         style={{ borderColor: bannerColor }}
-                        className="w-14 h-14 rounded-xl overflow-hidden border-2 shrink-0 bg-slate-800"
+                        className="w-9 h-9 rounded-full overflow-hidden border-2 shrink-0"
                       >
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img
                           src={agentHeadshot}
                           alt={agentNameRaw}
-                          decoding="async"
                           className={`w-full h-full ${crispHeadshotClass}`}
                         />
                       </div>
                     )}
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-extrabold text-slate-900 truncate">
+                        {agentNameRaw}
+                      </div>
+                      <div className="text-[9px] text-slate-500 truncate">
+                        {brokerageDisplay} · {agentPhone}
+                      </div>
+                    </div>
+                  </div>
+                  {brokerageLogo && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={brokerageLogo}
+                      alt={brokerageDisplay}
+                      className="h-6 max-w-16 object-contain shrink-0"
+                    />
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="h-64 bg-slate-900 relative flex items-center justify-center overflow-hidden">
+                {activePreviewImage ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={activePreviewImage}
+                    alt="Ad Preview"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <div className="text-center text-slate-400 space-y-1">
+                    <ImageIcon size={30} className="mx-auto" />
+                    <div className="text-xs">
+                      Select a listing or click Change Image
+                    </div>
+                  </div>
+                )}
+
+                {selectedMediaUrls.length > 1 && (
+                  <span className="absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold">
+                    Carousel: 1 of {selectedMediaUrls.length}
+                  </span>
+                )}
+
+                {/* TEMPLATE: Framed Showcase */}
+                {bannerTemplate === "framed_showcase" && (
+                  <div className="absolute inset-2 border-2 border-white/90 flex flex-col justify-between pointer-events-none">
+                    <div className="flex justify-center pt-2">
                       <span
                         style={{ backgroundColor: bannerColor }}
-                        className="inline-block px-2 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider mb-1"
+                        className="px-3 py-0.5 rounded-full text-white text-[10px] font-extrabold uppercase border border-white shadow"
                       >
                         {transition}
                       </span>
-                      <div className="text-xs font-extrabold uppercase truncate">
-                        {bannerTitle}
-                      </div>
-                      <div className="text-[10px] text-slate-300 truncate">
-                        {agentNameRaw} • {agentPhone}
-                      </div>
                     </div>
-                  </div>
-                </div>
-              )}
-
-              {/* TEMPLATE 3: Luxury Dark & Gold Editorial */}
-              {bannerTemplate === "luxury_editorial" && (
-                <>
-                  <div className="absolute top-3 left-3 pointer-events-none">
-                    <span className="px-3 py-1 rounded-sm bg-black/85 border border-amber-400/70 text-amber-300 text-[10px] font-bold uppercase tracking-widest shadow-lg">
-                      {transition}
-                    </span>
-                  </div>
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/85 to-transparent pt-8 pb-3 px-3.5 flex items-end justify-between gap-3 text-white pointer-events-none">
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold tracking-wider uppercase text-amber-300 truncate">
-                        {bannerTitle}
+                    <div className="bg-slate-950/90 px-3 py-2 flex items-center justify-between gap-2 text-white">
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold uppercase truncate">
+                          {bannerTitle}
+                        </div>
+                        <div className="text-[10px] text-slate-300 truncate">
+                          {bannerSubtitle} · {agentPhone}
+                        </div>
                       </div>
-                      <div className="text-[10px] text-slate-200 truncate mt-0.5">
-                        {bannerSubtitle}
-                      </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5 truncate">
-                        {agentNameRaw} · {brokerageDisplay} · {agentPhone}
-                      </div>
-                    </div>
-                    {agentHeadshot && (
-                      <div className="w-14 h-14 rounded-full overflow-hidden ring-2 ring-amber-400/80 shrink-0 bg-slate-800">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={agentHeadshot}
-                          alt={agentNameRaw}
-                          decoding="async"
-                          className={`w-full h-full ${crispHeadshotClass}`}
-                        />
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-
-              {/* TEMPLATE 4: Bold Angled Split */}
-              {bannerTemplate === "split_badge" && (
-                <>
-                  <div
-                    style={{ backgroundColor: bannerColor }}
-                    className="absolute top-3 left-0 pl-3.5 pr-5 py-1.5 text-white text-[11px] font-extrabold uppercase tracking-wider rounded-r-full shadow-lg pointer-events-none"
-                  >
-                    {bannerTitle}
-                  </div>
-                  <div className="absolute inset-x-0 bottom-0 bg-slate-950/90 border-t-2 border-white/20 px-3.5 py-2 flex items-center justify-between gap-2 text-white pointer-events-none">
-                    <div className="min-w-0">
-                      <div className="text-[10px] font-bold uppercase text-amber-300 truncate">
-                        {bannerSubtitle}
-                      </div>
-                      <div className="text-[10px] text-slate-300 truncate">
-                        {agentNameRaw} • {agentPhone}
-                      </div>
-                    </div>
-                    {agentHeadshot && (
-                      <div className="w-11 h-11 rounded-full overflow-hidden ring-2 ring-white shrink-0 bg-slate-800">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={agentHeadshot}
-                          alt={agentNameRaw}
-                          decoding="async"
-                          className={`w-full h-full ${crispHeadshotClass}`}
-                        />
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-
-              {/* TEMPLATE 5: Minimal Top Pill + Slim Agent Strip */}
-              {bannerTemplate === "minimal_bar" && (
-                <>
-                  <div className="absolute top-3 left-3 pointer-events-none">
-                    <span
-                      style={{ backgroundColor: bannerColor }}
-                      className="px-2.5 py-1 rounded-md text-white text-[10px] font-extrabold uppercase tracking-wide shadow"
-                    >
-                      {transition}
-                    </span>
-                  </div>
-                  <div className="absolute inset-x-0 bottom-0 bg-black/75 backdrop-blur-sm px-3 py-1.5 flex items-center justify-between text-white pointer-events-none">
-                    <div className="flex items-center gap-2 min-w-0">
                       {agentHeadshot && (
-                        <div className="w-8 h-8 rounded-full overflow-hidden ring-1 ring-white shrink-0">
+                        <div
+                          style={{ borderColor: bannerColor }}
+                          className="w-11 h-11 rounded-full overflow-hidden border-2 shrink-0"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={agentHeadshot}
+                            alt={agentNameRaw}
+                            className={`w-full h-full ${crispHeadshotClass}`}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* TEMPLATE: Classic Ribbon */}
+                {bannerTemplate === "classic_ribbon" && (
+                  <div className="absolute inset-x-0 bottom-2 flex items-end justify-between pointer-events-none">
+                    <div
+                      style={{ backgroundColor: `${bannerColor}EB` }}
+                      className="w-full py-2.5 pl-3.5 pr-20 text-white shadow-lg"
+                    >
+                      <div className="text-[13px] font-extrabold tracking-wide uppercase truncate">
+                        {bannerTitle}
+                      </div>
+                      <div className="text-[10px] font-bold uppercase tracking-wider truncate opacity-95">
+                        {bannerSubtitle}
+                      </div>
+                      <div className="text-[10px] opacity-90 mt-0.5 truncate">
+                        {agentPhone} &nbsp; {userEmail}
+                      </div>
+                    </div>
+
+                    {agentHeadshot && (
+                      <div className="w-16 h-16 rounded-full overflow-hidden ring-2 ring-white shadow-xl absolute right-3 bottom-1 bg-slate-200">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={agentHeadshot}
+                          alt={agentNameRaw}
+                          decoding="async"
+                          className={`w-full h-full ${crispHeadshotClass}`}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TEMPLATE: Modern Floating Pill */}
+                {bannerTemplate === "floating_card" && (
+                  <div className="absolute inset-x-3 bottom-3 pointer-events-none">
+                    <div className="bg-slate-950/85 backdrop-blur-md border border-white/20 rounded-2xl p-2.5 flex items-center gap-3 text-white shadow-2xl">
+                      {agentHeadshot && (
+                        <div
+                          style={{ borderColor: bannerColor }}
+                          className="w-14 h-14 rounded-xl overflow-hidden border-2 shrink-0 bg-slate-800"
+                        >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img
                             src={agentHeadshot}
@@ -1727,22 +1944,133 @@ export default function AdsStudioClient({
                           />
                         </div>
                       )}
-                      <div className="truncate text-[10px] font-semibold">
-                        {agentNameRaw} · {agentPhone}
+                      <div className="min-w-0 flex-1">
+                        <span
+                          style={{ backgroundColor: bannerColor }}
+                          className="inline-block px-2 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider mb-1"
+                        >
+                          {transition}
+                        </span>
+                        <div className="text-xs font-extrabold uppercase truncate">
+                          {bannerTitle}
+                        </div>
+                        <div className="text-[10px] text-slate-300 truncate">
+                          {agentNameRaw} • {agentPhone}
+                        </div>
                       </div>
                     </div>
-                    {brokerageLogo && (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={brokerageLogo}
-                        alt={brokerageDisplay}
-                        className="h-5 max-w-20 object-contain shrink-0"
-                      />
-                    )}
                   </div>
-                </>
-              )}
-            </div>
+                )}
+
+                {/* TEMPLATE: Luxury Dark & Gold Editorial */}
+                {bannerTemplate === "luxury_editorial" && (
+                  <>
+                    <div className="absolute top-3 left-3 pointer-events-none">
+                      <span className="px-3 py-1 rounded-sm bg-black/85 border border-amber-400/70 text-amber-300 text-[10px] font-bold uppercase tracking-widest shadow-lg">
+                        {transition}
+                      </span>
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/85 to-transparent pt-8 pb-3 px-3.5 flex items-end justify-between gap-3 text-white pointer-events-none">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold tracking-wider uppercase text-amber-300 truncate">
+                          {bannerTitle}
+                        </div>
+                        <div className="text-[10px] text-slate-200 truncate mt-0.5">
+                          {bannerSubtitle}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                          {agentNameRaw} · {brokerageDisplay} · {agentPhone}
+                        </div>
+                      </div>
+                      {agentHeadshot && (
+                        <div className="w-14 h-14 rounded-full overflow-hidden ring-2 ring-amber-400/80 shrink-0 bg-slate-800">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={agentHeadshot}
+                            alt={agentNameRaw}
+                            decoding="async"
+                            className={`w-full h-full ${crispHeadshotClass}`}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {/* TEMPLATE: Bold Angled Split */}
+                {bannerTemplate === "split_badge" && (
+                  <>
+                    <div
+                      style={{ backgroundColor: bannerColor }}
+                      className="absolute top-3 left-0 pl-3.5 pr-5 py-1.5 text-white text-[11px] font-extrabold uppercase tracking-wider rounded-r-full shadow-lg pointer-events-none"
+                    >
+                      {bannerTitle}
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 bg-slate-950/90 border-t-2 border-white/20 px-3.5 py-2 flex items-center justify-between gap-2 text-white pointer-events-none">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-bold uppercase text-amber-300 truncate">
+                          {bannerSubtitle}
+                        </div>
+                        <div className="text-[10px] text-slate-300 truncate">
+                          {agentNameRaw} • {agentPhone}
+                        </div>
+                      </div>
+                      {agentHeadshot && (
+                        <div className="w-11 h-11 rounded-full overflow-hidden ring-2 ring-white shrink-0 bg-slate-800">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={agentHeadshot}
+                            alt={agentNameRaw}
+                            decoding="async"
+                            className={`w-full h-full ${crispHeadshotClass}`}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {/* TEMPLATE: Minimal Top Pill + Slim Agent Strip */}
+                {bannerTemplate === "minimal_bar" && (
+                  <>
+                    <div className="absolute top-3 left-3 pointer-events-none">
+                      <span
+                        style={{ backgroundColor: bannerColor }}
+                        className="px-2.5 py-1 rounded-md text-white text-[10px] font-extrabold uppercase tracking-wide shadow"
+                      >
+                        {transition}
+                      </span>
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 bg-black/75 backdrop-blur-sm px-3 py-1.5 flex items-center justify-between text-white pointer-events-none">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {agentHeadshot && (
+                          <div className="w-8 h-8 rounded-full overflow-hidden ring-1 ring-white shrink-0">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={agentHeadshot}
+                              alt={agentNameRaw}
+                              decoding="async"
+                              className={`w-full h-full ${crispHeadshotClass}`}
+                            />
+                          </div>
+                        )}
+                        <div className="truncate text-[10px] font-semibold">
+                          {agentNameRaw} · {agentPhone}
+                        </div>
+                      </div>
+                      {brokerageLogo && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={brokerageLogo}
+                          alt={brokerageDisplay}
+                          className="h-5 max-w-20 object-contain shrink-0"
+                        />
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
 
             {/* Link Preview Footer */}
             <div className="p-3 bg-slate-100 flex items-center justify-between gap-2 border-t border-slate-200">
@@ -1805,7 +2133,7 @@ export default function AdsStudioClient({
         </div>
       </div>
 
-      {/* Visual Campaign Grid with Live Sync & Turn Off Ad Controls */}
+      {/* Visual Campaign Grid with Live Sync, Edit/Extend, Turn Off & Delete */}
       <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white mb-6">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
@@ -1813,7 +2141,7 @@ export default function AdsStudioClient({
               Campaigns ({filteredCampaigns.length})
             </h2>
             <p className="text-xs text-gray-400">
-              Housing Special Ad Category • Live Meta Views, Spend &amp; 1-Click Ad Controls
+              Housing Special Ad Category • Live Meta Views, Spend, Edit/Extend &amp; Delete Controls
               {lastSyncedAt && (
                 <span className="ml-2 text-emerald-400">
                   • Synced{" "}
@@ -1835,7 +2163,9 @@ export default function AdsStudioClient({
             <RefreshCw
               size={13}
               className={
-                syncingCampaigns ? "animate-spin text-emerald-400" : "text-emerald-400"
+                syncingCampaigns
+                  ? "animate-spin text-emerald-400"
+                  : "text-emerald-400"
               }
             />
             <span>{syncingCampaigns ? "Refreshing..." : "Sync Live Stats"}</span>
@@ -1856,8 +2186,7 @@ export default function AdsStudioClient({
               const reach = getCampaignReach(c);
               const clicks = getCampaignClicks(c);
               const cplBasis = spent > 0 ? spent : leads > 0 ? budget : 0;
-              const cpl =
-                leads > 0 ? (cplBasis / leads).toFixed(2) : "0.00";
+              const cpl = leads > 0 ? (cplBasis / leads).toFixed(2) : "0.00";
 
               const statusUpper = String(c.status || "PAUSED").toUpperCase();
               const isCompleted =
@@ -1867,9 +2196,7 @@ export default function AdsStudioClient({
                 statusUpper === "IN_REVIEW" ||
                 statusUpper === "QUEUED_AD_BANK";
 
-              const createdDate = c.created_at
-                ? new Date(c.created_at)
-                : null;
+              const createdDate = c.created_at ? new Date(c.created_at) : null;
               const endDate = createdDate
                 ? new Date(
                     createdDate.getTime() +
@@ -1887,6 +2214,7 @@ export default function AdsStudioClient({
                   : 0;
 
               const isToggling = togglingCampaignId === c.id;
+              const isDeleting = deletingCampaignId === c.id;
               const isSyncingCard = syncingSingleId === c.id;
 
               return (
@@ -1913,7 +2241,7 @@ export default function AdsStudioClient({
                       {/* Top-Left Interactive ON / OFF Pill */}
                       <button
                         type="button"
-                        disabled={isToggling || isCompleted}
+                        disabled={!isWorkspaceAdmin || isToggling || isCompleted}
                         onClick={() =>
                           handleToggleCampaignStatus(
                             c,
@@ -1921,7 +2249,9 @@ export default function AdsStudioClient({
                           )
                         }
                         title={
-                          isOn
+                          !isWorkspaceAdmin
+                            ? "Admin only"
+                            : isOn
                             ? "Click to turn ad OFF (Pause on Meta)"
                             : "Click to turn ad ON (Activate on Meta)"
                         }
@@ -1943,8 +2273,28 @@ export default function AdsStudioClient({
                         <span>{isOn ? "ON" : "OFF"}</span>
                       </button>
 
-                      {/* Top-Right Quick Actions: Preview & Single-Card Refresh */}
-                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                      {/* Top-Right Quick Actions: Edit, Preview, Refresh, Delete */}
+                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
+                        {isWorkspaceAdmin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingCampaign({
+                                id: c.id,
+                                name: c.name || "",
+                                budgetDollars: Math.max(15, Math.round(budget)),
+                                durationDays: Number(c.duration_days || 7),
+                                headline: c.headline || "",
+                                primaryText: c.primary_text || "",
+                                reactivate: isEnded || statusUpper === "PAUSED",
+                              })
+                            }
+                            title="Edit / Extend Budget & Dates"
+                            className="w-7 h-7 rounded-full bg-white/90 hover:bg-white text-slate-800 flex items-center justify-center shadow cursor-pointer"
+                          >
+                            <Pencil size={12} />
+                          </button>
+                        )}
                         {c.destination_url && (
                           <a
                             href={c.destination_url}
@@ -1973,6 +2323,21 @@ export default function AdsStudioClient({
                             className={isSyncingCard ? "animate-spin" : ""}
                           />
                         </button>
+                        {isWorkspaceAdmin && (
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => handleDeleteCampaign(c)}
+                            title="Delete campaign"
+                            className="w-7 h-7 rounded-full bg-white/90 hover:bg-red-600 hover:text-white text-red-600 flex items-center justify-center shadow cursor-pointer disabled:opacity-50"
+                          >
+                            {isDeleting ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Trash2 size={12} />
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -1982,7 +2347,7 @@ export default function AdsStudioClient({
                         {c.name}
                       </div>
 
-                      {/* Row 1: Leads, CPL, End Date / Ended Badge */}
+                      {/* Row 1: Leads, CPL, End Date / Status Badge */}
                       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-gray-300">
                         <span className="inline-flex items-center gap-1 font-semibold">
                           <Users size={12} className="text-blue-400" />
@@ -2006,11 +2371,19 @@ export default function AdsStudioClient({
                             <span className="ml-0.5 px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-bold">
                               Ended
                             </span>
+                          ) : statusUpper === "ACTIVE" ? (
+                            <span className="ml-0.5 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-bold">
+                              LIVE
+                            </span>
                           ) : statusUpper === "IN_REVIEW" ? (
                             <span className="ml-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold">
                               In Review
                             </span>
-                          ) : null}
+                          ) : (
+                            <span className="ml-0.5 px-1.5 py-0.5 rounded bg-gray-700 text-gray-300 text-[9px] font-bold">
+                              Paused
+                            </span>
+                          )}
                         </span>
                       </div>
 
@@ -2048,7 +2421,7 @@ export default function AdsStudioClient({
                     </div>
                   </div>
 
-                  {/* Spend Bar + Direct Turn Off / Turn On Button */}
+                  {/* Spend Bar + Direct Action Buttons */}
                   <div className="px-3.5 pb-3.5 pt-2 border-t border-gray-800/80 space-y-2.5">
                     <div>
                       <div className="flex justify-between text-[11px] mb-1">
@@ -2061,48 +2434,74 @@ export default function AdsStudioClient({
                           </span>
                         </span>
                         <span className="text-[10px] text-gray-400 uppercase">
-                          {statusUpper}
+                          {isEnded ? "ENDED" : statusUpper}
                         </span>
                       </div>
                       <div className="w-full h-1.5 rounded-full bg-gray-800 overflow-hidden">
                         <div
                           style={{ width: `${spendPct}%` }}
                           className={`h-full transition-all ${
-                            isOn ? "bg-emerald-500" : "bg-gray-500"
+                            isOn && !isEnded ? "bg-emerald-500" : "bg-gray-500"
                           }`}
                         />
                       </div>
                     </div>
 
-                    {!isCompleted && (
-                      <button
-                        type="button"
-                        disabled={isToggling}
-                        onClick={() =>
-                          handleToggleCampaignStatus(
-                            c,
-                            isOn ? "PAUSED" : "ACTIVE"
-                          )
-                        }
-                        className={`w-full py-1.5 px-3 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 border cursor-pointer transition disabled:opacity-50 ${
-                          isOn
-                            ? "bg-red-500/15 hover:bg-red-500/25 text-red-300 border-red-500/30"
-                            : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30"
-                        }`}
-                      >
-                        {isToggling ? (
-                          <Loader2 size={12} className="animate-spin" />
+                    {isWorkspaceAdmin && (
+                      <div className="flex items-center gap-1.5">
+                        {isEnded ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingCampaign({
+                                id: c.id,
+                                name: c.name || "",
+                                budgetDollars: Math.max(
+                                  15,
+                                  Math.round(budget) + 25
+                                ),
+                                durationDays: Number(c.duration_days || 7) + 7,
+                                headline: c.headline || "",
+                                primaryText: c.primary_text || "",
+                                reactivate: true,
+                              })
+                            }
+                            className="flex-1 py-1.5 px-3 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 border bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border-blue-500/40 cursor-pointer transition"
+                          >
+                            <Pencil size={12} />
+                            <span>Extend / Add Budget</span>
+                          </button>
                         ) : (
-                          <Power size={12} />
+                          <button
+                            type="button"
+                            disabled={isToggling}
+                            onClick={() =>
+                              handleToggleCampaignStatus(
+                                c,
+                                isOn ? "PAUSED" : "ACTIVE"
+                              )
+                            }
+                            className={`flex-1 py-1.5 px-3 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 border cursor-pointer transition disabled:opacity-50 ${
+                              isOn
+                                ? "bg-red-500/15 hover:bg-red-500/25 text-red-300 border-red-500/30"
+                                : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30"
+                            }`}
+                          >
+                            {isToggling ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Power size={12} />
+                            )}
+                            <span>
+                              {isToggling
+                                ? "Updating..."
+                                : isOn
+                                ? "Turn Off"
+                                : "Turn On"}
+                            </span>
+                          </button>
                         )}
-                        <span>
-                          {isToggling
-                            ? "Updating Meta..."
-                            : isOn
-                            ? "Turn Off Ad"
-                            : "Turn Ad On"}
-                        </span>
-                      </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -2140,7 +2539,7 @@ export default function AdsStudioClient({
             <button
               key={amt}
               type="button"
-              disabled={toppingUp !== null}
+              disabled={!isWorkspaceAdmin || toppingUp !== null}
               onClick={() => handleTopUp(amt, false)}
               className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition"
             >
@@ -2154,16 +2553,159 @@ export default function AdsStudioClient({
           ))}
           <button
             type="button"
-            disabled={toppingUp !== null}
+            disabled={!isWorkspaceAdmin || toppingUp !== null}
             onClick={() => handleTopUp(100, true)}
-            className="px-3 py-2 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium cursor-pointer"
+            className="px-3 py-2 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium cursor-pointer disabled:opacity-50"
           >
             + $100 Test Credit
           </button>
         </div>
       </div>
 
-      {/* Media Picker Modal */}
+      {/* Edit / Extend Campaign Modal */}
+      {editingCampaign && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-[#1A1D1F] border border-gray-800 rounded-2xl max-w-lg w-full p-6 text-white space-y-4">
+            <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+              <div>
+                <h3 className="text-base font-semibold">
+                  Edit / Extend Ad Campaign
+                </h3>
+                <p className="text-xs text-gray-400">
+                  Add budget, extend dates, or update campaign details directly on Meta
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingCampaign(null)}
+                className="p-1.5 rounded-lg hover:bg-gray-800 text-gray-400 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveCampaignEdit} className="space-y-3 text-xs">
+              <div>
+                <label className="block text-gray-400 mb-1">Campaign Name</label>
+                <input
+                  type="text"
+                  required
+                  value={editingCampaign.name}
+                  onChange={(e) =>
+                    setEditingCampaign({
+                      ...editingCampaign,
+                      name: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-gray-400 mb-1">
+                    Total Lifetime Budget ($)
+                  </label>
+                  <input
+                    type="number"
+                    min={15}
+                    value={editingCampaign.budgetDollars}
+                    onChange={(e) =>
+                      setEditingCampaign({
+                        ...editingCampaign,
+                        budgetDollars: Math.max(15, Number(e.target.value) || 15),
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">
+                    Total Duration (Days)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={90}
+                    value={editingCampaign.durationDays}
+                    onChange={(e) =>
+                      setEditingCampaign({
+                        ...editingCampaign,
+                        durationDays: Math.max(1, Number(e.target.value) || 7),
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-gray-400 mb-1">Headline</label>
+                <input
+                  type="text"
+                  value={editingCampaign.headline}
+                  onChange={(e) =>
+                    setEditingCampaign({
+                      ...editingCampaign,
+                      headline: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-gray-400 mb-1">Primary Copy</label>
+                <textarea
+                  rows={3}
+                  value={editingCampaign.primaryText}
+                  onChange={(e) =>
+                    setEditingCampaign({
+                      ...editingCampaign,
+                      primaryText: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-gray-300 pt-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editingCampaign.reactivate)}
+                  onChange={(e) =>
+                    setEditingCampaign({
+                      ...editingCampaign,
+                      reactivate: e.target.checked,
+                    })
+                  }
+                  className="rounded border-gray-600"
+                />
+                <span>Turn campaign ACTIVE / LIVE immediately upon saving</span>
+              </label>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-gray-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingCampaign(null)}
+                  className="px-4 py-2 rounded-lg text-gray-400 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCampaignEdit}
+                  className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
+                >
+                  {savingCampaignEdit ? "Saving to Meta..." : "Save & Update Ad"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Media Picker & Device Photo Upload Modal */}
       {mediaModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-2xl max-w-3xl w-full p-6 text-white space-y-4 max-h-[85vh] overflow-y-auto">
@@ -2171,10 +2713,10 @@ export default function AdsStudioClient({
               <div>
                 <h3 className="text-base font-semibold">
                   {selectedListing?.address ||
-                    "Select Ad Media (Up to 5 Photos for Carousel)"}
+                    "Select Ad Media (Up to 5 Photos for Carousel / Collage)"}
                 </h3>
                 <p className="text-xs text-gray-400">
-                  Click photos to toggle selection ({selectedMediaUrls.length}/5 selected)
+                  Upload from your device, paste a photo URL, or click listing photos below ({selectedMediaUrls.length}/5 selected)
                 </p>
               </div>
               <button
@@ -2186,31 +2728,81 @@ export default function AdsStudioClient({
               </button>
             </div>
 
+            {/* Direct Device Upload Button */}
+            <div className="bg-[#111315] border border-dashed border-gray-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-white">
+                  Upload Photos from Computer or Phone
+                </div>
+                <div className="text-[11px] text-gray-400">
+                  Select up to {Math.max(1, 5 - selectedMediaUrls.length)} high-res JPG/PNG photos
+                </div>
+              </div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                multiple
+                onChange={handleUploadCarouselPhotos}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={uploadingPhoto || selectedMediaUrls.length >= 5}
+                onClick={() => fileInputRef.current?.click()}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
+              >
+                {uploadingPhoto ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Upload size={14} />
+                )}
+                <span>
+                  {uploadingPhoto ? "Uploading..." : "Upload Photos"}
+                </span>
+              </button>
+            </div>
+
+            {/* Optional Paste URL */}
             <div className="flex gap-2 text-xs">
               <input
                 type="url"
                 value={customImageInput}
                 onChange={(e) => setCustomImageInput(e.target.value)}
-                placeholder="Paste any custom photo URL (https://...)..."
+                placeholder="Or paste any image URL (https://...)..."
                 className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
               />
               <button
                 type="button"
                 onClick={() => {
                   const clean = customImageInput.trim();
-                  if (!clean) return;
+                  if (!clean) {
+                    fileInputRef.current?.click();
+                    return;
+                  }
+                  if (!/^https?:\/\//i.test(clean)) {
+                    setMediaError("Please enter a valid https:// image URL.");
+                    return;
+                  }
+                  setMediaError("");
                   toggleMediaSelection(clean);
                   setCustomImageInput("");
                 }}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
               >
                 + Add Photo
               </button>
             </div>
 
+            {mediaError && (
+              <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
+                {mediaError}
+              </p>
+            )}
+
             {availableListingImages.length === 0 ? (
               <p className="text-xs text-gray-400 py-8 text-center">
-                No photos on this listing yet — paste an image URL above to add media.
+                No photos on this listing yet — click <strong>Upload Photos</strong> above to add up to 5 images.
               </p>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
