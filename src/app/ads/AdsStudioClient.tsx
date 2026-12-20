@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import {
   Wallet,
   Megaphone,
@@ -12,6 +12,8 @@ import {
   Loader2,
   TrendingUp,
   Image as ImageIcon,
+  Link2,
+  RefreshCw,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 
@@ -21,6 +23,26 @@ interface AdsStudioClientProps {
   initialListings: any[];
   initialCampaigns: any[];
   initialTransactions: any[];
+}
+
+interface MetaAdAccountOption {
+  id: string;
+  actId: string;
+  name: string;
+  status: number;
+  currency: string;
+}
+
+interface MetaPageOption {
+  id: string;
+  name: string;
+  instagram: { id: string; username: string } | null;
+}
+
+interface MetaInstagramOption {
+  id: string;
+  username: string;
+  pageId: string;
 }
 
 export default function AdsStudioClient({
@@ -45,6 +67,36 @@ export default function AdsStudioClient({
   const [launching, setLaunching] = useState(false);
   const [banner, setBanner] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+
+  // Meta OAuth + Ad Account / Page / Instagram Picker State
+  const [metaConnected, setMetaConnected] = useState<boolean>(
+    Boolean(initialTenant?.meta_access_token)
+  );
+  const [metaUserName, setMetaUserName] = useState<string>(
+    initialTenant?.meta_user_name || ""
+  );
+  const [loadingMeta, setLoadingMeta] = useState<boolean>(false);
+  const [savingMetaDefaults, setSavingMetaDefaults] = useState<boolean>(false);
+  const [disconnectingMeta, setDisconnectingMeta] = useState<boolean>(false);
+  const [adAccounts, setAdAccounts] = useState<MetaAdAccountOption[]>([]);
+  const [pages, setPages] = useState<MetaPageOption[]>([]);
+  const [instagramAccounts, setInstagramAccounts] = useState<
+    MetaInstagramOption[]
+  >([]);
+  const [selectedAdAccountId, setSelectedAdAccountId] = useState<string>(
+    initialTenant?.meta_ad_account_id || ""
+  );
+  const [selectedPageId, setSelectedPageId] = useState<string>(
+    initialTenant?.meta_page_id || ""
+  );
+  const [selectedPageName, setSelectedPageName] = useState<string>(
+    initialTenant?.meta_page_name || ""
+  );
+  const [selectedInstagramId, setSelectedInstagramId] = useState<string>(
+    initialTenant?.meta_instagram_id || ""
+  );
+  const [selectedInstagramUsername, setSelectedInstagramUsername] =
+    useState<string>(initialTenant?.meta_instagram_username || "");
 
   // Split-screen Ad Builder State
   const firstListing = initialListings?.[0] || null;
@@ -79,8 +131,66 @@ export default function AdsStudioClient({
   );
 
   const isLowBalance = balanceCents < lowAlertCents;
-  const platformFeeDollars = Number(((budgetDollars * marginPct) / 100).toFixed(2));
-  const mediaSpendDollars = Number((budgetDollars - platformFeeDollars).toFixed(2));
+  const platformFeeDollars = Number(
+    ((budgetDollars * marginPct) / 100).toFixed(2)
+  );
+  const mediaSpendDollars = Number(
+    (budgetDollars - platformFeeDollars).toFixed(2)
+  );
+
+  const loadMetaAccounts = useCallback(async () => {
+    setLoadingMeta(true);
+    try {
+      const res = await fetch("/api/social/meta/accounts");
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.error) setErrorMsg(data.error);
+        return;
+      }
+
+      if (data.tokenExpired) {
+        setMetaConnected(false);
+        setErrorMsg(
+          data.error || "Facebook session expired. Please reconnect."
+        );
+        return;
+      }
+
+      setMetaConnected(Boolean(data.connected));
+      if (data.connected) {
+        setMetaUserName(data.userName || "Connected Facebook User");
+        setAdAccounts(data.adAccounts || []);
+        setPages(data.pages || []);
+        setInstagramAccounts(data.instagramAccounts || []);
+
+        if (data.selected) {
+          setSelectedAdAccountId(
+            data.selected.adAccountId || data.adAccounts?.[0]?.id || ""
+          );
+          setSelectedPageId(
+            data.selected.pageId || data.pages?.[0]?.id || ""
+          );
+          setSelectedPageName(
+            data.selected.pageName || data.pages?.[0]?.name || ""
+          );
+          setSelectedInstagramId(
+            data.selected.instagramId ||
+              data.pages?.[0]?.instagram?.id ||
+              ""
+          );
+          setSelectedInstagramUsername(
+            data.selected.instagramUsername ||
+              data.pages?.[0]?.instagram?.username ||
+              ""
+          );
+        }
+      }
+    } catch {
+      // Non-fatal on initial load if routes aren't deployed yet
+    } finally {
+      setLoadingMeta(false);
+    }
+  }, []);
 
   const handleListingChange = (id: string) => {
     setSelectedListingId(id);
@@ -118,8 +228,95 @@ export default function AdsStudioClient({
         `Stripe payment received! $${topupAmount} is being credited to your Prepaid Ad Bank.`
       );
     }
+    if (params.get("meta") === "connected") {
+      setBanner(
+        "Facebook connected! Confirm your Ad Account, Facebook Page, and Instagram profile below."
+      );
+    }
+    const metaErr = params.get("meta_error");
+    if (metaErr) {
+      setErrorMsg(`Facebook Connection: ${metaErr}`);
+    }
+
+    loadMetaAccounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const handlePageSelect = (newPageId: string) => {
+    setSelectedPageId(newPageId);
+    const foundPage = pages.find((p) => p.id === newPageId);
+    setSelectedPageName(foundPage?.name || "");
+    if (foundPage?.instagram) {
+      setSelectedInstagramId(foundPage.instagram.id);
+      setSelectedInstagramUsername(foundPage.instagram.username);
+    } else {
+      setSelectedInstagramId("");
+      setSelectedInstagramUsername("");
+    }
+  };
+
+  const handleInstagramSelect = (newIgId: string) => {
+    setSelectedInstagramId(newIgId);
+    const foundIg = instagramAccounts.find((ig) => ig.id === newIgId);
+    setSelectedInstagramUsername(foundIg?.username || "");
+  };
+
+  const handleSaveMetaDefaults = async () => {
+    setSavingMetaDefaults(true);
+    setErrorMsg("");
+    setBanner("");
+    try {
+      const res = await fetch("/api/social/meta/accounts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          adAccountId: selectedAdAccountId,
+          pageId: selectedPageId,
+          pageName: selectedPageName,
+          instagramId: selectedInstagramId,
+          instagramUsername: selectedInstagramUsername,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not save ad defaults.");
+      setBanner(
+        "Saved your default Facebook Ad Account, Page, and Instagram profile!"
+      );
+    } catch (err: any) {
+      setErrorMsg(err.message || "Failed to save Meta defaults.");
+    } finally {
+      setSavingMetaDefaults(false);
+    }
+  };
+
+  const handleDisconnectMeta = async () => {
+    if (!confirm("Disconnect your Facebook Ad Account from OperReach?")) return;
+    setDisconnectingMeta(true);
+    setErrorMsg("");
+    setBanner("");
+    try {
+      const res = await fetch("/api/social/meta/accounts", {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not disconnect.");
+      setMetaConnected(false);
+      setMetaUserName("");
+      setAdAccounts([]);
+      setPages([]);
+      setInstagramAccounts([]);
+      setSelectedAdAccountId("");
+      setSelectedPageId("");
+      setSelectedPageName("");
+      setSelectedInstagramId("");
+      setSelectedInstagramUsername("");
+      setBanner("Facebook Ad Account disconnected.");
+    } catch (err: any) {
+      setErrorMsg(err.message || "Disconnect failed.");
+    } finally {
+      setDisconnectingMeta(false);
+    }
+  };
 
   const handleTopUp = async (amountDollars: number, instantCredit = false) => {
     setToppingUp(amountDollars);
@@ -159,7 +356,9 @@ export default function AdsStudioClient({
     setBanner("");
     try {
       const origin =
-        typeof window !== "undefined" ? window.location.origin : "https://operreach.com";
+        typeof window !== "undefined"
+          ? window.location.origin
+          : "https://operreach.com";
       const destinationUrl = selectedListing
         ? `${origin}/p/${selectedListing.id}`
         : `${origin}/valuation/${initialTenant?.id || ""}`;
@@ -181,18 +380,24 @@ export default function AdsStudioClient({
           primaryText,
           destinationUrl,
           imageUrl: selectedListing?.image_url || null,
+          metaAdAccountId: selectedAdAccountId || null,
+          metaPageId: selectedPageId || null,
+          metaInstagramId: selectedInstagramId || null,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not launch campaign.");
 
-      setBalanceCents(data.balanceCents);
+      if (typeof data.balanceCents === "number") {
+        setBalanceCents(data.balanceCents);
+      }
       if (data.campaign) setCampaigns((prev) => [data.campaign, ...prev]);
-      if (data.transaction) setTransactions((prev) => [data.transaction, ...prev]);
+      if (data.transaction)
+        setTransactions((prev) => [data.transaction, ...prev]);
       setBanner(
-        `Campaign "${data.campaign.name}" is ACTIVE! Deducted $${budgetDollars.toFixed(
-          2
-        )} from your Ad Bank.`
+        `Campaign "${data.campaign.name}" is ${
+          data.campaign.status || "ACTIVE"
+        }!`
       );
     } catch (err: any) {
       setErrorMsg(err.message || "Launch failed.");
@@ -203,7 +408,10 @@ export default function AdsStudioClient({
 
   const brokerageDisplay =
     initialTenant?.brokerage || initialTenant?.name || "RE/MAX Specialists";
-  const agentDisplay = initialTenant?.agent_name || userEmail.split("@")[0];
+  const agentDisplay =
+    selectedPageName ||
+    initialTenant?.agent_name ||
+    userEmail.split("@")[0];
 
   return (
     <AppShell
@@ -216,11 +424,31 @@ export default function AdsStudioClient({
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-2xl font-semibold">
-            Ad Studio &amp; Prepaid Ad Bank
+            Ad Studio &amp; Facebook Ad Account
           </h1>
           <p className="text-sm text-gray-400">
-            Fund your Ad Bank once and launch Special Housing compliant Facebook &amp; Instagram lead ads in 30 seconds
+            Connect your Facebook Ad Account once and launch Special Housing compliant Facebook &amp; Instagram lead ads in 30 seconds
           </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border ${
+              metaConnected && selectedAdAccountId
+                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                metaConnected && selectedAdAccountId
+                  ? "bg-emerald-400"
+                  : "bg-amber-400"
+              }`}
+            />
+            {metaConnected && selectedAdAccountId
+              ? `Ad Account Active (${selectedAdAccountId})`
+              : "Facebook Ad Account Not Connected"}
+          </span>
         </div>
       </div>
 
@@ -236,6 +464,148 @@ export default function AdsStudioClient({
         </div>
       )}
 
+      {/* Listings-to-Leads Style Facebook Ad Account Connection Card */}
+      <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 mb-6 text-white space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 pb-3.5">
+          <div>
+            <div className="text-xs text-gray-400 uppercase tracking-wider font-semibold">
+              Facebook Ad Account &amp; Default Pages
+            </div>
+            <p className="text-xs text-gray-400 mt-0.5">
+              Campaigns automatically apply Meta&apos;s{" "}
+              <strong className="text-gray-200">
+                Housing Special Ad Category
+              </strong>{" "}
+              and 15-mile minimum Fair Housing radius.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {metaConnected ? (
+              <>
+                <span className="px-3.5 py-2 rounded-lg bg-[#1877F2] text-white text-xs font-semibold inline-flex items-center gap-2">
+                  <Link2 size={14} />
+                  <span>
+                    Connected as {metaUserName || "Facebook Account"}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={loadMetaAccounts}
+                  disabled={loadingMeta}
+                  title="Refresh Ad Accounts & Pages from Facebook"
+                  className="p-2 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-300 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw
+                    size={14}
+                    className={loadingMeta ? "animate-spin" : ""}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDisconnectMeta}
+                  disabled={disconnectingMeta}
+                  className="text-xs text-gray-400 hover:text-rose-400 underline cursor-pointer disabled:opacity-50"
+                >
+                  {disconnectingMeta ? "Disconnecting..." : "Disconnect"}
+                </button>
+              </>
+            ) : (
+              <a
+                href="/api/social/meta/connect"
+                className="px-4 py-2.5 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-semibold inline-flex items-center gap-2 transition"
+              >
+                <Link2 size={14} />
+                <span>Connect Facebook Ad Account</span>
+              </a>
+            )}
+          </div>
+        </div>
+
+        {metaConnected && (
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end text-xs">
+            <div>
+              <label className="block text-gray-400 mb-1">
+                Select Ad Account
+              </label>
+              <select
+                value={selectedAdAccountId}
+                onChange={(e) => setSelectedAdAccountId(e.target.value)}
+                className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-blue-500"
+              >
+                {adAccounts.length === 0 && (
+                  <option value={selectedAdAccountId}>
+                    {selectedAdAccountId
+                      ? `${selectedAdAccountId}`
+                      : "No Ad Accounts found"}
+                  </option>
+                )}
+                {adAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-gray-400 mb-1">
+                Default Facebook Page
+              </label>
+              <select
+                value={selectedPageId}
+                onChange={(e) => handlePageSelect(e.target.value)}
+                className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-blue-500"
+              >
+                {pages.length === 0 && (
+                  <option value={selectedPageId}>
+                    {selectedPageName || "Select Facebook Page"}
+                  </option>
+                )}
+                {pages.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-gray-400 mb-1">
+                Instagram Account
+              </label>
+              <select
+                value={selectedInstagramId}
+                onChange={(e) => handleInstagramSelect(e.target.value)}
+                className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-blue-500"
+              >
+                <option value="">
+                  {selectedInstagramUsername
+                    ? `@${selectedInstagramUsername}`
+                    : "Automatic (Use Page Identity)"}
+                </option>
+                {instagramAccounts.map((ig) => (
+                  <option key={ig.id} value={ig.id}>
+                    @{ig.username}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSaveMetaDefaults}
+                disabled={savingMetaDefaults}
+                className="w-full py-2 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold cursor-pointer transition"
+              >
+                {savingMetaDefaults ? "Saving..." : "Save Defaults"}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Prepaid Ad Bank Wallet Card */}
       <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 mb-6 text-white flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
@@ -244,13 +614,13 @@ export default function AdsStudioClient({
           </div>
           <div>
             <div className="text-xs text-gray-400 uppercase tracking-wider font-semibold">
-              Prepaid Ad Bank Balance
+              Prepaid Ad Bank Balance (Optional Managed Billing)
             </div>
             <div className="flex items-center gap-3 mt-0.5">
               <span className="text-3xl font-bold text-white">
                 ${(balanceCents / 100).toFixed(2)}
               </span>
-              {isLowBalance && (
+              {isLowBalance && !metaConnected && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
                   <AlertTriangle size={12} /> Low Balance (&lt;$
                   {(lowAlertCents / 100).toFixed(0)})
@@ -304,7 +674,7 @@ export default function AdsStudioClient({
               </h2>
             </div>
             <span className="text-[11px] text-emerald-400">
-              15-mi Fair Housing Compliant
+              Housing Category • 15-mi Min
             </span>
           </div>
 
@@ -430,20 +800,48 @@ export default function AdsStudioClient({
           </div>
 
           {/* Transparent Spend Breakdown */}
-          <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 space-y-1 text-[11px] text-gray-400">
-            <div className="flex justify-between">
-              <span>Meta Media Spend:</span>
-              <span className="text-gray-200">${mediaSpendDollars.toFixed(2)}</span>
+          {metaConnected && selectedAdAccountId ? (
+            <div className="bg-[#111315] border border-blue-500/30 rounded-lg p-3 space-y-1 text-[11px] text-gray-300">
+              <div className="flex justify-between">
+                <span>Billing Method:</span>
+                <span className="text-blue-300 font-semibold">
+                  Direct to Meta Ad Account ({selectedAdAccountId})
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Publishing Identity:</span>
+                <span className="text-gray-200 truncate max-w-[220px]">
+                  {selectedPageName || agentDisplay}
+                  {selectedInstagramUsername
+                    ? ` + @${selectedInstagramUsername}`
+                    : ""}
+                </span>
+              </div>
             </div>
-            <div className="flex justify-between">
-              <span>OperReach Automation &amp; Lead Routing ({marginPct}%):</span>
-              <span className="text-gray-200">${platformFeeDollars.toFixed(2)}</span>
+          ) : (
+            <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 space-y-1 text-[11px] text-gray-400">
+              <div className="flex justify-between">
+                <span>Meta Media Spend:</span>
+                <span className="text-gray-200">
+                  ${mediaSpendDollars.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>
+                  OperReach Automation &amp; Lead Routing ({marginPct}%):
+                </span>
+                <span className="text-gray-200">
+                  ${platformFeeDollars.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex justify-between border-t border-gray-800 pt-1.5 font-semibold text-white">
+                <span>Total Deducted from Ad Bank:</span>
+                <span className="text-emerald-400">
+                  ${budgetDollars.toFixed(2)}
+                </span>
+              </div>
             </div>
-            <div className="flex justify-between border-t border-gray-800 pt-1.5 font-semibold text-white">
-              <span>Total Deducted from Ad Bank:</span>
-              <span className="text-emerald-400">${budgetDollars.toFixed(2)}</span>
-            </div>
-          </div>
+          )}
 
           <button
             type="submit"
@@ -477,10 +875,16 @@ export default function AdsStudioClient({
                 </div>
                 <div>
                   <div className="text-xs font-semibold text-white">
-                    {agentDisplay} • {brokerageDisplay}
+                    {selectedPageName
+                      ? selectedPageName
+                      : `${agentDisplay} • ${brokerageDisplay}`}
                   </div>
                   <div className="text-[10px] text-gray-400">
-                    Sponsored • {radiusMiles}mi around {locationLabel.split(",")[0]}
+                    Sponsored • {radiusMiles}mi around{" "}
+                    {locationLabel.split(",")[0]}
+                    {selectedInstagramUsername
+                      ? ` • IG @${selectedInstagramUsername}`
+                      : ""}
                   </div>
                 </div>
               </div>
@@ -500,7 +904,9 @@ export default function AdsStudioClient({
                 ) : (
                   <div className="text-center text-gray-500 space-y-1">
                     <ImageIcon size={28} className="mx-auto" />
-                    <div className="text-xs">Select a listing to preview photo</div>
+                    <div className="text-xs">
+                      Select a listing to preview photo
+                    </div>
                   </div>
                 )}
               </div>
@@ -539,7 +945,7 @@ export default function AdsStudioClient({
 
           {campaigns.length === 0 ? (
             <p className="text-xs text-gray-500 py-8 text-center">
-              No campaigns launched yet. Fund your Ad Bank above and launch your first ad!
+              No campaigns launched yet. Connect your Facebook Ad Account or fund your Ad Bank above to launch your first ad!
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -559,6 +965,9 @@ export default function AdsStudioClient({
                         <div className="font-semibold text-white">{c.name}</div>
                         <div className="text-[11px] text-gray-400">
                           {c.location_label} ({c.radius_miles}mi)
+                          {c.meta_campaign_id
+                            ? ` • Meta ID: ${c.meta_campaign_id}`
+                            : ""}
                         </div>
                       </td>
                       <td className="py-3 px-3">{c.lead_target_type}</td>
@@ -598,7 +1007,8 @@ export default function AdsStudioClient({
                         {tx.description || tx.tx_type}
                       </div>
                       <div className="text-[10px] text-gray-500">
-                        Bal: ${(Number(tx.balance_after_cents || 0) / 100).toFixed(2)}
+                        Bal: $
+                        {(Number(tx.balance_after_cents || 0) / 100).toFixed(2)}
                       </div>
                     </div>
                     <span
@@ -607,7 +1017,9 @@ export default function AdsStudioClient({
                       }`}
                     >
                       {isCredit ? "+" : "-"}$
-                      {(Math.abs(Number(tx.amount_cents || 0)) / 100).toFixed(2)}
+                      {(Math.abs(Number(tx.amount_cents || 0)) / 100).toFixed(
+                        2
+                      )}
                     </span>
                   </div>
                 );
