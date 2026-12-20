@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import TourAndAlertSettings from "@/components/TourAndAlertSettings";
 import LeadDistributionTools from "@/components/LeadDistributionTools";
+import EmailSignatureGeneratorCard from "@/components/EmailSignatureGeneratorCard";
 import { TwilioOnboardingCard } from "../../components/TwilioOnboardingCard";
 import {
   Building2,
@@ -851,7 +852,7 @@ export default function SettingsClient({
                 disabled={!isAdmin}
                 value={agentName}
                 onChange={(e) => setAgentName(e.target.value)}
-                placeholder="e.g. Frankie Grillo"
+                placeholder="e.g. Frankie Guerrido"
                 className={`w-full border rounded-lg px-3.5 py-2 text-sm outline-none disabled:opacity-60 ${inputSurface}`}
               />
               <p className="text-[11px] text-gray-400 mt-1">
@@ -882,7 +883,7 @@ export default function SettingsClient({
           {/* Brokerage Logo Uploader for Florida Advertising Compliance */}
           <div>
             <label className="block text-xs text-gray-400 mb-1.5">
-              Brokerage Logo (Auto-stamped on Social Posts &amp; AI Videos)
+              Brokerage Logo (Auto-stamped on Social Posts, Email Signature &amp; AI Videos)
             </label>
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
               <div
@@ -1142,9 +1143,14 @@ export default function SettingsClient({
           {/* Social Auto-Post API Connections */}
           <div className={`border rounded-xl p-4 space-y-4 ${subSurface}`}>
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs font-semibold">
+              <div className="flex items-center gap-2 text-xs font-semibold flex-wrap">
                 <Share2 size={15} style={{ color: brandColor }} />
-                <span>OperReach Social &amp; TikTok Auto-Post Integrations</span>
+                <span>OperReach Social, Meta Ads &amp; TikTok Auto-Post Integrations</span>
+                {metaAccessToken && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/15 text-blue-400 border border-blue-500/30">
+                    Facebook Connected
+                  </span>
+                )}
                 {tiktokAccessToken && (
                   <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
                     TikTok Connected
@@ -1153,18 +1159,30 @@ export default function SettingsClient({
               </div>
 
               {isAdmin && (
-                <a
-                  href="/api/social/tiktok/connect"
-                  className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-black hover:bg-gray-900 text-white border border-gray-700 transition-colors"
-                >
-                  <span>
-                    {tiktokAccessToken ? "Reconnect TikTok" : "Connect TikTok"}
-                  </span>
-                </a>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href="/api/social/meta/connect"
+                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#1877F2] hover:bg-[#166FE5] text-white transition-colors"
+                  >
+                    <span>
+                      {metaAccessToken
+                        ? "Reconnect Facebook Ads"
+                        : "Connect Facebook Ads"}
+                    </span>
+                  </a>
+                  <a
+                    href="/api/social/tiktok/connect"
+                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-black hover:bg-gray-900 text-white border border-gray-700 transition-colors"
+                  >
+                    <span>
+                      {tiktokAccessToken ? "Reconnect TikTok" : "Connect TikTok"}
+                    </span>
+                  </a>
+                </div>
               )}
             </div>
             <p className="text-[11px] text-gray-400">
-              Connect direct publishing tokens for TikTok Video Auto-Posting, Instagram Reels, Facebook, LinkedIn, and Make/Zapier webhooks.
+              Use the 1-click buttons above to connect Facebook/Instagram Ads &amp; TikTok automatically, or paste manual tokens and Make/Zapier webhooks below.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
               <div>
@@ -1182,7 +1200,7 @@ export default function SettingsClient({
               </div>
               <div>
                 <label className="block text-[11px] text-gray-400 mb-1">
-                  Facebook / Instagram Page ID
+                  Facebook / Instagram Page ID (Auto-filled via Connect Facebook)
                 </label>
                 <input
                   type="text"
@@ -1195,7 +1213,7 @@ export default function SettingsClient({
               </div>
               <div>
                 <label className="block text-[11px] text-gray-400 mb-1">
-                  Meta Graph Access Token (FB + IG Reels)
+                  Meta Graph Access Token (Auto-filled via Connect Facebook)
                 </label>
                 <input
                   type="password"
@@ -1277,6 +1295,17 @@ export default function SettingsClient({
             )}
           </div>
         </form>
+
+        {/* Lead-Gen Email Signature Generator */}
+        <EmailSignatureGeneratorCard
+          tenantId={tenantId}
+          themeMode={themeMode}
+          brandColor={brandColor}
+          defaultName={agentName.trim() || fallbackEmailName}
+          defaultBrokerage={workspaceName.trim() || "RE/MAX Specialists"}
+          defaultLogoUrl={brokerageLogoUrl}
+          defaultEmail={userEmail}
+        />
 
         {/* Partner Lender Network */}
         <div className={`border rounded-xl p-6 space-y-5 ${cardSurface}`}>
