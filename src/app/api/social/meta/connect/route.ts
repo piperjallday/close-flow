@@ -3,16 +3,24 @@ import { createClient } from "@/lib/supabase/server";
 
 const GRAPH_VERSION = "v21.0";
 
+function sanitizeReturnTo(raw: string | null): string {
+  if (raw && raw.startsWith("/") && !raw.startsWith("//")) {
+    return raw;
+  }
+  return "/ads";
+}
+
 export async function GET(req: NextRequest) {
   const appId = process.env.META_APP_ID;
   const origin =
     process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
     req.nextUrl.origin;
+  const returnTo = sanitizeReturnTo(req.nextUrl.searchParams.get("returnTo"));
 
   if (!appId) {
     return NextResponse.redirect(
-      `${origin}/ads?meta_error=${encodeURIComponent(
-        "META_APP_ID is not configured in environment variables yet."
+      `${origin}${returnTo}?meta_error=${encodeURIComponent(
+        "Add META_APP_ID (your numeric Meta App ID) to Vercel Environment Variables and redeploy."
       )}`
     );
   }
@@ -45,7 +53,7 @@ export async function GET(req: NextRequest) {
 
   if (!tenantId) {
     return NextResponse.redirect(
-      `${origin}/ads?meta_error=${encodeURIComponent(
+      `${origin}${returnTo}?meta_error=${encodeURIComponent(
         "Could not resolve workspace tenant."
       )}`
     );
@@ -53,7 +61,7 @@ export async function GET(req: NextRequest) {
 
   const nonce = crypto.randomUUID();
   const statePayload = Buffer.from(
-    JSON.stringify({ tenantId, nonce })
+    JSON.stringify({ tenantId, nonce, returnTo })
   ).toString("base64url");
 
   const redirectUri = `${origin}/api/social/meta/callback`;

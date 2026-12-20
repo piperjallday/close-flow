@@ -13,6 +13,13 @@ function getSupabaseAdmin() {
   return null;
 }
 
+function sanitizeReturnTo(raw: any): string {
+  if (typeof raw === "string" && raw.startsWith("/") && !raw.startsWith("//")) {
+    return raw;
+  }
+  return "/ads";
+}
+
 async function subscribePageToLeadgen(
   pageId: string,
   pageAccessToken: string
@@ -40,6 +47,26 @@ export async function GET(req: NextRequest) {
     process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
     req.nextUrl.origin;
 
+  const rawState = req.nextUrl.searchParams.get("state");
+  let tenantId = "";
+  let stateNonce = "";
+  let returnTo = "/ads";
+
+  if (rawState) {
+    try {
+      const parsed = JSON.parse(
+        Buffer.from(rawState, "base64url").toString("utf8")
+      );
+      tenantId = parsed.tenantId || "";
+      stateNonce = parsed.nonce || "";
+      returnTo = sanitizeReturnTo(parsed.returnTo);
+    } catch {
+      return NextResponse.redirect(
+        `${origin}/ads?meta_error=${encodeURIComponent("Invalid OAuth state.")}`
+      );
+    }
+  }
+
   const errorReason =
     req.nextUrl.searchParams.get("error_message") ||
     req.nextUrl.searchParams.get("error_description") ||
@@ -47,39 +74,24 @@ export async function GET(req: NextRequest) {
 
   if (errorReason) {
     return NextResponse.redirect(
-      `${origin}/ads?meta_error=${encodeURIComponent(errorReason)}`
+      `${origin}${returnTo}?meta_error=${encodeURIComponent(errorReason)}`
     );
   }
 
   const code = req.nextUrl.searchParams.get("code");
-  const rawState = req.nextUrl.searchParams.get("state");
   const cookieNonce = req.cookies.get("operreach_meta_oauth_nonce")?.value;
 
   if (!code || !rawState) {
     return NextResponse.redirect(
-      `${origin}/ads?meta_error=${encodeURIComponent(
+      `${origin}${returnTo}?meta_error=${encodeURIComponent(
         "Missing authorization code from Facebook."
       )}`
     );
   }
 
-  let tenantId = "";
-  let stateNonce = "";
-  try {
-    const parsed = JSON.parse(
-      Buffer.from(rawState, "base64url").toString("utf8")
-    );
-    tenantId = parsed.tenantId || "";
-    stateNonce = parsed.nonce || "";
-  } catch {
-    return NextResponse.redirect(
-      `${origin}/ads?meta_error=${encodeURIComponent("Invalid OAuth state.")}`
-    );
-  }
-
   if (!cookieNonce || cookieNonce !== stateNonce || !tenantId) {
     return NextResponse.redirect(
-      `${origin}/ads?meta_error=${encodeURIComponent(
+      `${origin}${returnTo}?meta_error=${encodeURIComponent(
         "OAuth session expired or invalid. Please try connecting again."
       )}`
     );
@@ -89,8 +101,8 @@ export async function GET(req: NextRequest) {
   const appSecret = process.env.META_APP_SECRET;
   if (!appId || !appSecret) {
     return NextResponse.redirect(
-      `${origin}/ads?meta_error=${encodeURIComponent(
-        "META_APP_ID or META_APP_SECRET is missing on the server."
+      `${origin}${returnTo}?meta_error=${encodeURIComponent(
+        "META_APP_SECRET is still missing in Vercel Environment Variables."
       )}`
     );
   }
@@ -98,7 +110,6 @@ export async function GET(req: NextRequest) {
   const redirectUri = `${origin}/api/social/meta/callback`;
 
   try {
-    // 1. Exchange authorization code for short-lived user access token
     const tokenUrl = new URL(
       `https://graph.facebook.com/${GRAPH_VERSION}/oauth/access_token`
     );
@@ -118,7 +129,6 @@ export async function GET(req: NextRequest) {
     let accessToken: string = shortData.access_token;
     let expiresInSec: number = Number(shortData.expires_in || 5184000);
 
-    // 2. Exchange for a 60-day long-lived user token
     const longUrl = new URL(
       `https://graph.facebook.com/${GRAPH_VERSION}/oauth/access_token`
     );
@@ -134,7 +144,6 @@ export async function GET(req: NextRequest) {
       expiresInSec = Number(longData.expires_in || 5184000);
     }
 
-    // 3. Fetch connected Meta user profile
     const meRes = await fetch(
       `https://graph.facebook.com/${GRAPH_VERSION}/me?fields=id,name&access_token=${encodeURIComponent(
         accessToken
@@ -142,7 +151,6 @@ export async function GET(req: NextRequest) {
     );
     const meData = await meRes.json();
 
-    // 4. Pre-fetch first Ad Account & Page (+ linked Instagram Business account) as defaults
     const [adAccountsRes, pagesRes] = await Promise.all([
       fetch(
         `https://graph.facebook.com/${GRAPH_VERSION}/me/adaccounts?fields=id,account_id,name,account_status&limit=25&access_token=${encodeURIComponent(
@@ -210,12 +218,12 @@ export async function GET(req: NextRequest) {
       throw new Error(dbErr.message);
     }
 
-    const res = NextResponse.redirect(`${origin}/ads?meta=connected`);
+    const res = NextResponse.redirect(`${origin}${returnTo}?meta=connected`);
     res.cookies.delete("operreach_meta_oauth_nonce");
     return res;
   } catch (err: any) {
     return NextResponse.redirect(
-      `${origin}/ads?meta_error=${encodeURIComponent(
+      `${origin}${returnTo}?meta_error=${encodeURIComponent(
         err?.message || "Facebook connection failed."
       )}`
     );

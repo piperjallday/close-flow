@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import TourAndAlertSettings from "@/components/TourAndAlertSettings";
 import LeadDistributionTools from "@/components/LeadDistributionTools";
 import EmailSignatureGeneratorCard from "@/components/EmailSignatureGeneratorCard";
+import MetaAdAccountCard from "@/components/MetaAdAccountCard";
 import { TwilioOnboardingCard } from "../../components/TwilioOnboardingCard";
 import {
   Building2,
@@ -29,6 +30,7 @@ import {
   Share2,
   Upload,
   Image as ImageIcon,
+  UserCircle2,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -106,6 +108,7 @@ export default function SettingsClient({
   tenantId,
   initialWorkspaceName,
   initialAgentName = "",
+  initialAgentHeadshotUrl = "",
   initialBrokerageLogoUrl = "",
   initialOperDealBundle = false,
   initialPlanTier,
@@ -136,6 +139,7 @@ export default function SettingsClient({
   tenantId: string;
   initialWorkspaceName: string;
   initialAgentName?: string;
+  initialAgentHeadshotUrl?: string;
   initialBrokerageLogoUrl?: string;
   initialOperDealBundle?: boolean;
   initialPlanTier: string;
@@ -165,23 +169,13 @@ export default function SettingsClient({
   const isAdmin = currentUserRole === "admin" || isUnlimited;
 
   const [paywallReason, setPaywallReason] = useState<string | null>(null);
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    setPaywallReason(params.get("paywall"));
-  }, []);
 
-  const daysRemaining = initialTrialEndsAt
-    ? Math.max(
-        0,
-        Math.ceil(
-          (new Date(initialTrialEndsAt).getTime() - Date.now()) /
-            (1000 * 60 * 60 * 24)
-        )
-      )
-    : 0;
-
-  // Agent Name, Workspace Name, Brokerage Logo, Theme, Social Links & AI Script State
+  // Agent Name, Headshot, Workspace Name, Brokerage Logo, Theme, Social Links & AI Script State
   const [agentName, setAgentName] = useState(initialAgentName);
+  const [agentHeadshotUrl, setAgentHeadshotUrl] = useState(
+    initialAgentHeadshotUrl
+  );
+  const [uploadingHeadshot, setUploadingHeadshot] = useState(false);
   const [workspaceName, setWorkspaceName] = useState(initialWorkspaceName);
   const [brokerageLogoUrl, setBrokerageLogoUrl] = useState(
     initialBrokerageLogoUrl
@@ -245,6 +239,36 @@ export default function SettingsClient({
   const [inviteSuccess, setInviteSuccess] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setPaywallReason(params.get("paywall"));
+
+    // Load agent_headshot_url directly from tenants if page.tsx didn't pass it yet
+    if (!initialAgentHeadshotUrl && tenantId) {
+      supabase
+        .from("tenants")
+        .select("agent_headshot_url")
+        .eq("id", tenantId)
+        .maybeSingle()
+        .then(({ data }) => {
+          if (data?.agent_headshot_url) {
+            setAgentHeadshotUrl(data.agent_headshot_url);
+          }
+        });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tenantId]);
+
+  const daysRemaining = initialTrialEndsAt
+    ? Math.max(
+        0,
+        Math.ceil(
+          (new Date(initialTrialEndsAt).getTime() - Date.now()) /
+            (1000 * 60 * 60 * 24)
+        )
+      )
+    : 0;
+
   const isLight = themeMode === "light";
   const cardSurface = isLight
     ? "bg-white border-slate-200 text-slate-900 shadow-xs"
@@ -301,6 +325,76 @@ export default function SettingsClient({
     broadcastLiveTheme(themeMode, preset.primaryColor, nextName);
   };
 
+  const handleHeadshotFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file || !tenantId) return;
+    setUploadingHeadshot(true);
+    setWorkspaceErrorMsg("");
+
+    try {
+      const ext = file.name.split(".").pop() || "jpg";
+      const filePath = `${tenantId}/headshot-${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage
+        .from("branding")
+        .upload(filePath, file, { upsert: true });
+
+      if (!upErr) {
+        const { data: pub } = supabase.storage
+          .from("branding")
+          .getPublicUrl(filePath);
+        if (pub?.publicUrl) {
+          setAgentHeadshotUrl(pub.publicUrl);
+          await supabase
+            .from("tenants")
+            .update({ agent_headshot_url: pub.publicUrl })
+            .eq("id", tenantId);
+          setWorkspaceSavedMsg("Agent headshot uploaded & saved!");
+          router.refresh();
+          return;
+        }
+      }
+
+      // Fallback to /api/settings/workspace PUT endpoint if storage RLS blocks client upload
+      const formData = new FormData();
+      formData.append("file", file);
+      formData.append("tenantId", tenantId);
+      formData.append("assetType", "headshot");
+
+      const res = await fetch("/api/settings/workspace", {
+        method: "PUT",
+        body: formData,
+      });
+      const data = await res.json();
+      const uploadedUrl = data.headshotUrl || data.logoUrl;
+      if (!res.ok || !uploadedUrl) {
+        setWorkspaceErrorMsg(
+          data.error || "Headshot upload failed. You can also paste an image URL."
+        );
+      } else {
+        setAgentHeadshotUrl(uploadedUrl);
+        await fetch("/api/settings/workspace", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId,
+            updates: {
+              agent_headshot_url: uploadedUrl,
+              brokerage_logo_url: brokerageLogoUrl.trim() || null,
+            },
+          }),
+        });
+        setWorkspaceSavedMsg("Agent headshot uploaded & saved!");
+        router.refresh();
+      }
+    } catch {
+      setWorkspaceErrorMsg("Network error while uploading agent headshot.");
+    } finally {
+      setUploadingHeadshot(false);
+    }
+  };
+
   const handleLogoFileUpload = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -351,6 +445,7 @@ export default function SettingsClient({
           updates: {
             name: workspaceName.trim(),
             agent_name: agentName.trim() || null,
+            agent_headshot_url: agentHeadshotUrl.trim() || null,
             brokerage_logo_url: brokerageLogoUrl.trim() || null,
             theme_mode: themeMode,
             brand_color: brandColor,
@@ -383,7 +478,7 @@ export default function SettingsClient({
           agentName.trim()
         );
         setWorkspaceSavedMsg(
-          "OperReach workspace settings, agent name & social profiles saved!"
+          "Workspace profile, agent headshot, brokerage logo & social settings saved!"
         );
         router.refresh();
         setTimeout(() => setWorkspaceSavedMsg(""), 4000);
@@ -448,7 +543,6 @@ export default function SettingsClient({
     }
   };
 
-  // Partner Lender Handlers
   const handleAddLender = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newLender.full_name.trim() || !newLender.phone.trim()) return;
@@ -501,7 +595,6 @@ export default function SettingsClient({
     await supabase.from("partner_lenders").delete().eq("id", lenderId);
   };
 
-  // Team Invite Handlers
   const handleInviteMember = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inviteEmail.trim() || !isAdmin) return;
@@ -595,16 +688,29 @@ export default function SettingsClient({
           themeMode={themeMode}
           brandColor={brandColor}
         />
+
+        {/* In-Place Facebook Ad Account & Default Pages Connection (Stays in Settings!) */}
+        <MetaAdAccountCard
+          returnTo="/settings"
+          themeMode={themeMode}
+          initialTenant={{
+            meta_access_token: metaAccessToken,
+            meta_page_id: metaPageId,
+          }}
+          onSelectionChange={(sel) => {
+            if (sel.pageId) setMetaPageId(sel.pageId);
+          }}
+        />
+
         <div>
           <h1 className="text-2xl font-semibold">
             OperReach Workspace, Brokerage Compliance &amp; Billing
           </h1>
           <p className={`text-sm ${isLight ? "text-slate-500" : "text-gray-400"}`}>
-            Manage your OperReach subscription, OperDeal bundle discount, agent identity, brokerage marketing logo, white-label theme, and partner lenders
+            Manage your OperReach subscription, OperDeal bundle discount, agent headshot, brokerage marketing logo, white-label theme, and partner lenders
           </p>
         </div>
 
-        {/* Unlimited Founder & Team Access Banner */}
         {isUnlimited && (
           <div className="bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-4 flex items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2.5 text-emerald-600 dark:text-emerald-300">
@@ -620,7 +726,6 @@ export default function SettingsClient({
           </div>
         )}
 
-        {/* Trial Expiration Paywall Banner */}
         {!isUnlimited &&
           paywallReason === "trial_expired" &&
           subStatus !== "active" && (
@@ -635,7 +740,6 @@ export default function SettingsClient({
             </div>
           )}
 
-        {/* Active Trial Status Banner */}
         {!isUnlimited &&
           subStatus === "trialing" &&
           paywallReason !== "trial_expired" && (
@@ -830,10 +934,10 @@ export default function SettingsClient({
               <Building2 size={18} style={{ color: brandColor }} />
               <div>
                 <h2 className="text-base font-medium">
-                  OperReach Workspace Profile, Agent Identity &amp; Brokerage Logo
+                  OperReach Workspace Profile, Agent Headshot &amp; Brokerage Logo
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Configure your agent name, brokerage name, mandatory marketing logo, Dark/Light mode, brand colors, and social auto-posting
+                  Configure your agent name, agent headshot, brokerage logo, Dark/Light mode, brand colors, and social auto-posting
                 </p>
               </div>
             </div>
@@ -845,7 +949,7 @@ export default function SettingsClient({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div>
               <label className="block text-xs text-gray-400 mb-1.5">
-                Agent Full Name (Shown on Dashboard &amp; Spoken on Calls)
+                Agent Full Name (Shown on Ads, Dashboard &amp; Spoken on Calls)
               </label>
               <input
                 type="text"
@@ -880,54 +984,108 @@ export default function SettingsClient({
             </div>
           </div>
 
-          {/* Brokerage Logo Uploader for Florida Advertising Compliance */}
-          <div>
-            <label className="block text-xs text-gray-400 mb-1.5">
-              Brokerage Logo (Auto-stamped on Social Posts, Email Signature &amp; AI Videos)
-            </label>
-            <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
-              <div
-                className={`h-11 w-16 rounded-lg border flex items-center justify-center overflow-hidden shrink-0 ${subSurface}`}
-              >
-                {brokerageLogoUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={brokerageLogoUrl}
-                    alt="Brokerage Logo"
-                    className="max-h-9 max-w-14 object-contain"
-                  />
-                ) : (
-                  <ImageIcon size={18} className="text-gray-400" />
-                )}
-              </div>
-
-              <label
-                style={{ backgroundColor: brandColor }}
-                className="inline-flex items-center gap-1.5 text-white text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer hover:opacity-90 shrink-0"
-              >
-                <Upload size={13} />
-                <span>{uploadingLogo ? "Uploading..." : "Upload Logo"}</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                  onChange={handleLogoFileUpload}
-                  disabled={!isAdmin || uploadingLogo}
-                  className="hidden"
-                />
+          {/* RESTORED: Agent Headshot Uploader (Used on Facebook/IG Ad Banners, Social Posts & Email Signature) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div>
+              <label className="block text-xs text-gray-400 mb-1.5">
+                Agent Headshot (Stamped on Ad Banners, Social Posts &amp; Email Signature)
               </label>
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
+                <div
+                  className={`h-12 w-12 rounded-full border flex items-center justify-center overflow-hidden shrink-0 ${subSurface}`}
+                >
+                  {agentHeadshotUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={agentHeadshotUrl}
+                      alt="Agent Headshot"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <UserCircle2 size={24} className="text-gray-400" />
+                  )}
+                </div>
 
-              <input
-                type="url"
-                disabled={!isAdmin}
-                value={brokerageLogoUrl}
-                onChange={(e) => setBrokerageLogoUrl(e.target.value)}
-                placeholder="Or paste logo URL..."
-                className={`flex-1 min-w-0 border rounded-lg px-2.5 py-2 text-xs outline-none ${inputSurface}`}
-              />
+                <label
+                  style={{ backgroundColor: brandColor }}
+                  className="inline-flex items-center gap-1.5 text-white text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer hover:opacity-90 shrink-0"
+                >
+                  <Upload size={13} />
+                  <span>
+                    {uploadingHeadshot ? "Uploading..." : "Upload Headshot"}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={handleHeadshotFileUpload}
+                    disabled={!isAdmin || uploadingHeadshot}
+                    className="hidden"
+                  />
+                </label>
+
+                <input
+                  type="url"
+                  disabled={!isAdmin}
+                  value={agentHeadshotUrl}
+                  onChange={(e) => setAgentHeadshotUrl(e.target.value)}
+                  placeholder="Or paste headshot URL..."
+                  className={`flex-1 min-w-0 border rounded-lg px-2.5 py-2 text-xs outline-none ${inputSurface}`}
+                />
+              </div>
+              <p className="text-[11px] text-gray-400 mt-1">
+                Appears in the circular agent badge on listing ads, property sites, and social posts.
+              </p>
             </div>
-            <p className="text-[11px] text-gray-400 mt-1">
-              Transparent PNG/SVG recommended for Florida FREC brokerage advertising compliance.
-            </p>
+
+            {/* Brokerage Logo Uploader for Florida Advertising Compliance */}
+            <div>
+              <label className="block text-xs text-gray-400 mb-1.5">
+                Brokerage Logo (Auto-stamped on Social Posts, Email Signature &amp; AI Videos)
+              </label>
+              <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
+                <div
+                  className={`h-12 w-16 rounded-lg border flex items-center justify-center overflow-hidden shrink-0 ${subSurface}`}
+                >
+                  {brokerageLogoUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={brokerageLogoUrl}
+                      alt="Brokerage Logo"
+                      className="max-h-9 max-w-14 object-contain"
+                    />
+                  ) : (
+                    <ImageIcon size={18} className="text-gray-400" />
+                  )}
+                </div>
+
+                <label
+                  style={{ backgroundColor: brandColor }}
+                  className="inline-flex items-center gap-1.5 text-white text-xs font-semibold px-3.5 py-2 rounded-lg cursor-pointer hover:opacity-90 shrink-0"
+                >
+                  <Upload size={13} />
+                  <span>{uploadingLogo ? "Uploading..." : "Upload Logo"}</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                    onChange={handleLogoFileUpload}
+                    disabled={!isAdmin || uploadingLogo}
+                    className="hidden"
+                  />
+                </label>
+
+                <input
+                  type="url"
+                  disabled={!isAdmin}
+                  value={brokerageLogoUrl}
+                  onChange={(e) => setBrokerageLogoUrl(e.target.value)}
+                  placeholder="Or paste logo URL..."
+                  className={`flex-1 min-w-0 border rounded-lg px-2.5 py-2 text-xs outline-none ${inputSurface}`}
+                />
+              </div>
+              <p className="text-[11px] text-gray-400 mt-1">
+                Transparent PNG/SVG recommended for Florida FREC brokerage advertising compliance.
+              </p>
+            </div>
           </div>
 
           {/* White-Label Theme Mode & Brand Accent Color Picker */}
@@ -1022,7 +1180,6 @@ export default function SettingsClient({
               </div>
             </div>
 
-            {/* 1-Click Brokerage Brand Presets (21 Brokerages) */}
             <div className="pt-3 border-t border-gray-500/20 space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-gray-400">
@@ -1161,7 +1318,7 @@ export default function SettingsClient({
               {isAdmin && (
                 <div className="flex flex-wrap items-center gap-2">
                   <a
-                    href="/api/social/meta/connect"
+                    href="/api/social/meta/connect?returnTo=/settings"
                     className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#1877F2] hover:bg-[#166FE5] text-white transition-colors"
                   >
                     <span>
@@ -1182,7 +1339,7 @@ export default function SettingsClient({
               )}
             </div>
             <p className="text-[11px] text-gray-400">
-              Use the 1-click buttons above to connect Facebook/Instagram Ads &amp; TikTok automatically, or paste manual tokens and Make/Zapier webhooks below.
+              Connect Facebook Ads above (stays right here in Settings) or TikTok, or paste manual tokens and Make/Zapier webhooks below.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
               <div>
@@ -1296,7 +1453,7 @@ export default function SettingsClient({
           </div>
         </form>
 
-        {/* Lead-Gen Email Signature Generator */}
+        {/* Lead-Gen Email Signature Generator (Auto-populated with Agent Headshot!) */}
         <EmailSignatureGeneratorCard
           tenantId={tenantId}
           themeMode={themeMode}
@@ -1304,6 +1461,7 @@ export default function SettingsClient({
           defaultName={agentName.trim() || fallbackEmailName}
           defaultBrokerage={workspaceName.trim() || "RE/MAX Specialists"}
           defaultLogoUrl={brokerageLogoUrl}
+          defaultHeadshotUrl={agentHeadshotUrl}
           defaultEmail={userEmail}
         />
 
