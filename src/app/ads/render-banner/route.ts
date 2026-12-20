@@ -103,8 +103,12 @@ export async function GET(req: NextRequest) {
 
     const [bgSrc, headshotSrc, logoSrc] = await Promise.all([
       fetchAsDataUrl(rawImageUrl),
-      template === "none" ? Promise.resolve(null) : fetchAsDataUrl(sp.get("headshotUrl")),
-      template === "minimal_bar" ? fetchAsDataUrl(sp.get("logoUrl")) : Promise.resolve(null),
+      template === "none"
+        ? Promise.resolve(null)
+        : fetchAsDataUrl(sp.get("headshotUrl")),
+      template === "minimal_bar"
+        ? fetchAsDataUrl(sp.get("logoUrl"))
+        : Promise.resolve(null),
     ]);
 
     const contactLine = [phone, email].filter(Boolean).join("   •   ");
