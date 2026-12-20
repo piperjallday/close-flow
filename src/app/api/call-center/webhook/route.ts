@@ -216,25 +216,55 @@ export async function POST(request: Request) {
         ) ||
           transcript.length < 25);
 
+      // Strict intent checks so words like "offered to schedule" do not trigger Offer Ready
+      const explicitlyWantsOffer =
+        /\b(submit|write|make|place|draft|put in)\s+(an?\s+)?(purchase\s+)?offer\b|\bready to (make|submit|write)\s+(an?\s+)?offer\b/i.test(
+          `${summary} ${transcript}`
+        );
+
+      const requestedOrBookedTour =
+        /\b(booked|scheduled|confirmed|set up|agreed to|wants to schedule)\s+(a\s+)?(private\s+)?(tour|showing|appointment)\b|\b(private tour|showing)\?\s*\n*User:\s*(sure|yes|yeah|yep|okay|please|definitely)\b/i.test(
+          `${summary}\n${transcript}`
+        );
+
+      const callerIsAgent =
+        /real estate agent|buyer'?s agent|calling for a client|my client|my buyer/i.test(
+          `${custom.caller_role || ""} ${custom.lead_role || ""} ${transcript}`
+        ) &&
+        !/not an agent|looking for myself|calling for myself/i.test(transcript);
+
+      const isPropertyInquiry =
+        isInbound &&
+        /\b(property|listing|house|home|street|ave|avenue|road|drive|lane|way|court|blvd|details|info)\b/i.test(
+          `${summary} ${transcript}`
+        );
+
+      const rawCustomOutcome = custom.call_outcome || custom.outcome || "";
       const outcome = wasTransferredToLender
         ? "Lender Transfer"
-        : custom.call_outcome ||
-          custom.outcome ||
-          (inVoicemail
-            ? "Voicemail + SMS"
-            : isDeadAir
-            ? "No Response / Dead Air"
-            : /offer/i.test(summary)
-            ? "Offer Ready"
-            : /tour|saturday|sunday|appointment|booked|showing/i.test(summary)
-            ? "Hot Appointment"
-            : "Nurture Drip");
+        : rawCustomOutcome &&
+          rawCustomOutcome !== "Offer Ready" &&
+          rawCustomOutcome !== "Hot Appointment"
+        ? rawCustomOutcome
+        : inVoicemail
+        ? "Voicemail + SMS"
+        : isDeadAir
+        ? "No Response / Dead Air"
+        : explicitlyWantsOffer
+        ? "Offer Ready"
+        : callerIsAgent
+        ? "Agent Listing Inquiry"
+        : requestedOrBookedTour
+        ? "Tour Requested"
+        : isPropertyInquiry
+        ? "Property Inquiry"
+        : "Nurture Drip";
 
       const nowMs = Date.now();
       const nextStep =
-        outcome === "Hot Appointment"
+        outcome === "Tour Requested" || outcome === "Hot Appointment"
           ? {
-              label: "Agent Tour Confirmation",
+              label: "Confirm Showing Slot with Lead",
               channel: "Agent",
               scheduled_at: new Date(nowMs + 15 * 60 * 1000).toISOString(),
               status: "scheduled",
@@ -244,6 +274,13 @@ export async function POST(request: Request) {
               label: "Send OperDeal Offer Package",
               channel: "Agent",
               scheduled_at: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+              status: "scheduled",
+            }
+          : outcome === "Agent Listing Inquiry"
+          ? {
+              label: "Send Showing / 4-Point Info to Agent",
+              channel: "SMS",
+              scheduled_at: new Date(nowMs + 15 * 60 * 1000).toISOString(),
               status: "scheduled",
             }
           : outcome === "Lender Transfer"
@@ -267,6 +304,13 @@ export async function POST(request: Request) {
               scheduled_at: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
               status: "scheduled",
             }
+          : outcome === "Property Inquiry"
+          ? {
+              label: "Agent Follow-Up Call / Text",
+              channel: "SMS",
+              scheduled_at: new Date(nowMs + 30 * 60 * 1000).toISOString(),
+              status: "scheduled",
+            }
           : {
               label: "AI Nurture SMS Check-In",
               channel: "SMS",
@@ -279,6 +323,16 @@ export async function POST(request: Request) {
         : outcome === "Lender Transfer"
         ? "transferred"
         : "completed";
+
+      const extractedCallerName =
+        cleanName(custom.caller_name || custom.full_name || custom.name) ||
+        extractCallerNameFromTranscript(transcript, summary);
+
+      const extractedAddress = cleanLocation(
+        custom.property_address ||
+          custom.location ||
+          extractAddressFromTranscript(transcript, summary)
+      );
 
       // Resolve existing lead by metadata.leadId OR by phone number (both inbound & outbound)
       let lead: any = null;
@@ -308,10 +362,8 @@ export async function POST(request: Request) {
       }
 
       if (!lead && tenantId && isInbound) {
-        const extractedName =
-          custom.caller_name ||
-          custom.full_name ||
-          custom.name ||
+        const displayCallerName =
+          extractedCallerName ||
           (leadPhoneOnCall
             ? `Inbound Caller (${leadPhoneOnCall})`
             : "Inbound Caller");
@@ -320,31 +372,36 @@ export async function POST(request: Request) {
           Number(String(custom.budget || "").replace(/[^0-9]/g, "")) || 0;
 
         const initialScore =
-          outcome === "Hot Appointment" || outcome === "Offer Ready"
-            ? 90
-            : outcome === "Lender Transfer"
-            ? 78
+          outcome === "Tour Requested" ||
+          outcome === "Hot Appointment" ||
+          outcome === "Offer Ready"
+            ? 88
+            : outcome === "Property Inquiry" || outcome === "Lender Transfer"
+            ? 75
             : 60;
 
         const initialStage =
           outcome === "Offer Ready"
             ? "Active Offers"
-            : outcome === "Hot Appointment"
+            : outcome === "Tour Requested" || outcome === "Hot Appointment"
             ? "Property Tours"
             : "Contacted";
 
+        const resolvedRole =
+          custom.caller_role ||
+          custom.lead_role ||
+          (callerIsAgent ? "Buyer" : "Buyer");
+
         const baseLeadPayload: Record<string, any> = {
           tenant_id: tenantId,
-          full_name: String(extractedName).trim(),
+          full_name: displayCallerName,
           phone: leadPhoneOnCall || null,
           email: custom.email || null,
-          location: custom.location || null,
+          location: extractedAddress || null,
           estimated_value: parsedBudget,
-          ...(custom.caller_role || custom.lead_role
-            ? { lead_role: custom.caller_role || custom.lead_role }
-            : {}),
+          lead_role: resolvedRole,
           status: initialStage,
-          tag: "Inbound Call",
+          tag: callerIsAgent ? "Co-Broke Agent" : "Inbound Call",
           source: "AI Inbound Call",
           added_via: "AI Inbound Call",
           qualification_score: initialScore,
@@ -364,10 +421,10 @@ export async function POST(request: Request) {
             .insert([
               {
                 tenant_id: tenantId,
-                full_name: String(extractedName).trim(),
+                full_name: displayCallerName,
                 phone: leadPhoneOnCall || null,
                 status: initialStage,
-                tag: "Inbound Call",
+                tag: callerIsAgent ? "Co-Broke Agent" : "Inbound Call",
               },
             ])
             .select()
@@ -503,9 +560,6 @@ export async function POST(request: Request) {
           : brokerageName;
         const rawLeadName = String(lead.full_name || lead.name || "").trim();
         const isGenericLeadName = /^(sms lead|inbound caller)/i.test(rawLeadName);
-        const extractedCallerName = cleanName(
-          custom.caller_name || custom.full_name || custom.name
-        );
         const updatedFullName =
           isGenericLeadName && extractedCallerName
             ? extractedCallerName
@@ -546,12 +600,13 @@ export async function POST(request: Request) {
         const prevQual = lead.qualification_data || {};
         const nextQual = {
           ...prevQual,
-          ...(custom.location ? { location: custom.location } : {}),
+          ...(extractedAddress ? { location: extractedAddress } : {}),
           ...(custom.budget ? { budget: custom.budget } : {}),
           ...(custom.financing_status
             ? { financing_status: custom.financing_status }
             : {}),
           ...(custom.timeline ? { timeline: custom.timeline } : {}),
+          ...(callerIsAgent ? { is_cobroke_agent: true } : {}),
           ...(hasCriteria
             ? {
                 saved_search: {
@@ -564,7 +619,9 @@ export async function POST(request: Request) {
           routing_lane:
             outcome === "Offer Ready"
               ? "OPERDEAL_OFFER"
-              : outcome === "Hot Appointment" || fulfillment?.shouldEscalateAgent
+              : outcome === "Tour Requested" ||
+                outcome === "Hot Appointment" ||
+                fulfillment?.shouldEscalateAgent
               ? "HUMAN_CALL_NOW"
               : outcome === "Lender Transfer"
               ? "LENDER_WARM_TRANSFER"
@@ -584,11 +641,18 @@ export async function POST(request: Request) {
         let nextScore = Number(
           lead.qualification_score ?? lead.intent_score ?? 50
         );
-        if (outcome === "Hot Appointment" || outcome === "Offer Ready") {
-          nextScore = Math.max(nextScore, 90);
-        } else if (outcome === "Lender Transfer") {
-          nextScore = Math.max(nextScore, 78);
-        } else if (!inVoicemail) {
+        if (
+          outcome === "Tour Requested" ||
+          outcome === "Hot Appointment" ||
+          outcome === "Offer Ready"
+        ) {
+          nextScore = Math.max(nextScore, 88);
+        } else if (
+          outcome === "Lender Transfer" ||
+          outcome === "Property Inquiry"
+        ) {
+          nextScore = Math.max(nextScore, 75);
+        } else if (!inVoicemail && !isDeadAir) {
           nextScore = Math.max(nextScore, 60);
         }
 
@@ -596,7 +660,8 @@ export async function POST(request: Request) {
         if (outcome === "Offer Ready" && nextStage !== "Closed Deals") {
           nextStage = "Active Offers";
         } else if (
-          (outcome === "Hot Appointment" ||
+          (outcome === "Tour Requested" ||
+            outcome === "Hot Appointment" ||
             fulfillment?.escalationReason === "APPOINTMENT_SET") &&
           (nextStage === "New Leads" || nextStage === "Contacted")
         ) {
@@ -658,10 +723,12 @@ export async function POST(request: Request) {
         }
 
         const resolvedLocation =
-          custom.location ||
-          fulfillment?.criteria.address ||
-          fulfillment?.criteria.city ||
-          fulfillment?.criteria.zipCode ||
+          extractedAddress ||
+          cleanLocation(
+            fulfillment?.criteria.address ||
+              fulfillment?.criteria.city ||
+              fulfillment?.criteria.zipCode
+          ) ||
           lead.location;
 
         const parsedBudget =
@@ -698,6 +765,7 @@ export async function POST(request: Request) {
           ...(custom.caller_role || custom.lead_role
             ? { lead_role: custom.caller_role || custom.lead_role }
             : {}),
+          ...(callerIsAgent ? { tag: "Co-Broke Agent" } : {}),
           qualification_score: nextScore,
           intent_score: nextScore,
           qualification_data: nextQual,
@@ -785,11 +853,13 @@ export async function POST(request: Request) {
           }
         }
 
-        // C) Strict Agent Escalation — ONLY on Appointment Set, Human Request, or Offer Ready
+        // C) Strict Agent Escalation — ONLY on Tour Requested / Appointment Set, Human Request, or Explicit Offer Ready
         if (!alreadyProcessed && !callerAskedToStop && tenant) {
           const escalationReason =
             fulfillment?.escalationReason ||
-            (outcome === "Hot Appointment" ? "APPOINTMENT_SET" : undefined);
+            (outcome === "Tour Requested" || outcome === "Hot Appointment"
+              ? "APPOINTMENT_SET"
+              : undefined);
 
           if (escalationReason) {
             await escalateToAgentOnlyWhenNeeded({
@@ -859,6 +929,7 @@ export async function POST(request: Request) {
           ).length;
           const hotHandoffsCount = allLogs.filter(
             (l) =>
+              l.outcome === "Tour Requested" ||
               l.outcome === "Hot Appointment" ||
               l.outcome === "Offer Ready" ||
               l.outcome === "Lender Transfer"
@@ -936,6 +1007,85 @@ export async function POST(request: Request) {
 
 function cleanName(val: unknown): string {
   const s = typeof val === "string" ? val.trim() : "";
-  if (!s || /^(unknown|caller|n\/a|none|prospect)$/i.test(s)) return "";
+  if (!s || /^(unknown|caller|n\/a|none|prospect|inbound caller)/i.test(s)) {
+    return "";
+  }
   return s;
+}
+
+function extractCallerNameFromTranscript(
+  transcript: string,
+  summary: string
+): string {
+  if (transcript) {
+    const lines = transcript
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    for (let i = 0; i < lines.length - 1; i++) {
+      if (
+        /^Agent:/i.test(lines[i]) &&
+        /\b(full name|your name|who am i speaking with|who do i have the pleasure)\b/i.test(
+          lines[i]
+        ) &&
+        /^User:/i.test(lines[i + 1])
+      ) {
+        const rawReply = lines[i + 1]
+          .replace(/^User:\s*/i, "")
+          .replace(
+            /^(uh+|um+|yeah|yes|sure|it'?s|this is|my name is|i'?m|i am)\s+/i,
+            ""
+          )
+          .replace(
+            /^(it'?s|this is|my name is|i'?m|i am)\s+/i,
+            ""
+          )
+          .split(/[.,!?]/)[0]
+          .trim();
+
+        const words = rawReply.split(/\s+/).filter(Boolean);
+        if (
+          words.length >= 1 &&
+          words.length <= 4 &&
+          words.every((w) => /^[A-Za-z'-]{2,}$/.test(w)) &&
+          !/^(yes|no|sure|okay|calling|about|buy|sell|buyer|seller)$/i.test(
+            words[0]
+          )
+        ) {
+          return words
+            .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+            .join(" ");
+        }
+      }
+    }
+  }
+
+  if (summary) {
+    const summaryMatch = summary.match(
+      /\b(?:caller|user|buyer|seller|agent)\s+([A-Z][a-z]+\s+[A-Z][a-z]+)\b/
+    );
+    if (summaryMatch?.[1]) {
+      return summaryMatch[1].trim();
+    }
+  }
+
+  return "";
+}
+
+function extractAddressFromTranscript(
+  transcript: string,
+  summary: string
+): string {
+  const combined = `${transcript}\n${summary}`;
+  const addrMatch = combined.match(
+    /\b(\d{1,6}\s+[A-Za-z0-9.\s]{2,35}?\s+(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Lane|Ln|Court|Ct|Boulevard|Blvd|Way|Circle|Cir|Place|Pl|Trail|Trl|Parkway|Pkwy))\b/i
+  );
+  return addrMatch?.[1]?.trim() || "";
+}
+
+function cleanLocation(val: unknown): string {
+  const s = typeof val === "string" ? val.trim() : "";
+  if (!s) return "";
+  return s.split(/[.\n]/)[0].trim().slice(0, 80);
 }

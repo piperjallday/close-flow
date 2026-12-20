@@ -4,6 +4,135 @@ import { formatE164 } from "@/lib/formatE164";
 
 export const dynamic = "force-dynamic";
 
+const TENANT_SELECT =
+  "id, name, brokerage, agent_name, agent_transfer_phone, agent_alert_phone, mainline_phone_number, retell_phone_number, retell_from_number, twilio_phone_number, retell_inbound_agent_id, retell_agent_id, mainline_config";
+
+const LEAD_SELECT =
+  "id, full_name, phone, lead_role, status, location, tag, notes, qualification_data";
+
+const LISTING_SELECT =
+  "id, address, status, price, beds, baths, sqft, year_built, roof_age, hvac_age, water_heater_age, electrical_panel, plumbing_type, hoa_cdd_notes, showing_instructions, description";
+
+// Module-level Supabase client avoids re-initializing on warm invocations
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+);
+
+function normalizeStreetQuery(raw: string): string {
+  return raw
+    .split(",")[0]
+    .trim()
+    .replace(/\bStreet\b/gi, "St")
+    .replace(/\bAvenue\b/gi, "Ave")
+    .replace(/\bRoad\b/gi, "Rd")
+    .replace(/\bDrive\b/gi, "Dr")
+    .replace(/\bBoulevard\b/gi, "Blvd")
+    .replace(/\bLane\b/gi, "Ln")
+    .replace(/\bCourt\b/gi, "Ct")
+    .replace(/\bPlace\b/gi, "Pl")
+    .replace(/\bCircle\b/gi, "Cir")
+    .replace(/\bParkway\b/gi, "Pkwy");
+}
+
+function buildCompleteSpokenSummary(item: any): string {
+  const parts: string[] = [];
+  const priceStr = item.price
+    ? `$${Number(item.price).toLocaleString()}`
+    : "call for price";
+
+  let core = `${item.address} is currently ${item.status || "For Sale"} at ${priceStr}`;
+  const specs: string[] = [];
+  if (item.beds != null) specs.push(`${item.beds} bedrooms`);
+  if (item.baths != null) specs.push(`${item.baths} baths`);
+  if (Number(item.sqft) > 0) {
+    specs.push(`${Number(item.sqft).toLocaleString()} square feet`);
+  }
+  if (item.year_built) specs.push(`built in ${item.year_built}`);
+  if (specs.length > 0) core += `, featuring ${specs.join(", ")}`;
+  parts.push(`${core}.`);
+
+  const mech: string[] = [];
+  if (item.roof_age) mech.push(`roof: ${item.roof_age}`);
+  if (item.hvac_age) mech.push(`HVAC: ${item.hvac_age}`);
+  if (item.water_heater_age) mech.push(`water heater: ${item.water_heater_age}`);
+  if (item.electrical_panel) mech.push(`electrical: ${item.electrical_panel}`);
+  if (item.plumbing_type) mech.push(`plumbing: ${item.plumbing_type}`);
+  if (mech.length > 0) {
+    parts.push(`4-Point mechanics on file — ${mech.join("; ")}.`);
+  }
+
+  if (item.hoa_cdd_notes) {
+    parts.push(`HOA/CDD: ${item.hoa_cdd_notes}.`);
+  }
+
+  if (item.description) {
+    parts.push(`Highlights: ${String(item.description).trim()}`);
+  }
+
+  return parts.join(" ");
+}
+
+function formatListing(item: any) {
+  return {
+    address: item.address,
+    status: item.status || "For Sale",
+    price: item.price
+      ? `$${Number(item.price).toLocaleString()}`
+      : "Call for price",
+    beds: item.beds,
+    baths: item.baths,
+    sqft: item.sqft,
+    year_built: item.year_built || "Not specified",
+    complete_spoken_summary: buildCompleteSpokenSummary(item),
+    four_point_mechanics: {
+      roof_age: item.roof_age || "Not listed — offer team callback to confirm",
+      hvac_age: item.hvac_age || "Not listed — offer team callback to confirm",
+      water_heater_age: item.water_heater_age || "Not listed",
+      electrical_panel: item.electrical_panel || "Not listed",
+      plumbing_type: item.plumbing_type || "Not listed",
+    },
+    hoa_cdd_notes: item.hoa_cdd_notes || "None noted",
+    showing_instructions:
+      item.showing_instructions ||
+      "Showings by appointment — offer live transfer or callback.",
+    highlights: item.description || "",
+  };
+}
+
+function filterListingsInMemory(allListings: any[], propertyQuery: string) {
+  if (!propertyQuery) {
+    return { matched: allListings.slice(0, 10), usedFallback: false };
+  }
+
+  const rawStreet = propertyQuery.split(",")[0].trim().toLowerCase();
+  const normStreet = normalizeStreetQuery(propertyQuery).toLowerCase();
+  const houseNumberMatch = rawStreet.match(/^\d+/);
+  const houseNumber = houseNumberMatch ? houseNumberMatch[0] : "";
+
+  const exact = allListings.filter((item) => {
+    const addr = String(item.address || "").toLowerCase();
+    const normAddr = normalizeStreetQuery(addr).toLowerCase();
+    return (
+      addr.includes(rawStreet) ||
+      normAddr.includes(normStreet) ||
+      (houseNumber &&
+        addr.startsWith(houseNumber) &&
+        normStreet
+          .split(/\s+/)
+          .slice(1, 2)
+          .some((word) => word.length >= 3 && addr.includes(word)))
+    );
+  });
+
+  if (exact.length > 0) {
+    return { matched: exact.slice(0, 5), usedFallback: false };
+  }
+
+  return { matched: allListings.slice(0, 10), usedFallback: true };
+}
+
 export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}));
@@ -21,35 +150,59 @@ export async function POST(request: Request) {
     const propertyQuery = String(
       args.property_address || args.address_query || ""
     ).trim();
-    const tenantId =
+
+    const rawTenantId = String(
       args.tenant_id ||
-      callObj.metadata?.tenantId ||
-      callObj.retell_llm_dynamic_variables?.tenant_id ||
-      "";
+        callObj.metadata?.tenantId ||
+        callObj.retell_llm_dynamic_variables?.tenant_id ||
+        ""
+    ).trim();
 
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY ||
-        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-    );
+    // Guard against unreplaced "{{tenant_id}}" template placeholders
+    const validTenantId =
+      rawTenantId && !rawTenantId.includes("{") ? rawTenantId : "";
 
-    // 1. Resolve exact agent workspace dynamically
     let tenant: any = null;
-    if (tenantId) {
-      const { data } = await supabase
-        .from("tenants")
-        .select("*")
-        .eq("id", tenantId)
-        .maybeSingle();
-      tenant = data;
+    let knownLead: any = null;
+    let allTenantListings: any[] = [];
+
+    if (validTenantId) {
+      // FAST PATH: Run all 3 queries concurrently in a single round-trip!
+      const [tenantRes, leadsRes, listingsRes] = await Promise.all([
+        supabase
+          .from("tenants")
+          .select(TENANT_SELECT)
+          .eq("id", validTenantId)
+          .maybeSingle(),
+        digits10
+          ? supabase
+              .from("leads")
+              .select(LEAD_SELECT)
+              .eq("tenant_id", validTenantId)
+              .or(`phone.eq.${callerPhone},phone.ilike.%${digits10}`)
+              .order("created_at", { ascending: false })
+              .limit(1)
+          : Promise.resolve({ data: [] as any[] }),
+        supabase
+          .from("listings")
+          .select(LISTING_SELECT)
+          .eq("tenant_id", validTenantId)
+          .order("created_at", { ascending: false })
+          .limit(25),
+      ]);
+
+      tenant = tenantRes.data;
+      knownLead = leadsRes.data?.[0] || null;
+      allTenantListings = listingsRes.data || [];
     }
 
+    // FALLBACK PATH: If tenant_id wasn't passed or didn't match, resolve tenant by phone/agent_id, then parallelize lead + listings
     if (!tenant) {
       const { data: allTenants } = await supabase
         .from("tenants")
-        .select("*")
+        .select(TENANT_SELECT)
         .order("created_at", { ascending: true })
-        .limit(100);
+        .limit(50);
       const list = allTenants || [];
 
       if (dialed10) {
@@ -58,6 +211,7 @@ export async function POST(request: Request) {
             [
               t.mainline_phone_number,
               t.retell_phone_number,
+              t.retell_from_number,
               t.twilio_phone_number,
             ]
               .filter(Boolean)
@@ -66,7 +220,40 @@ export async function POST(request: Request) {
               )
           ) || null;
       }
+
+      if (!tenant && callObj.agent_id) {
+        tenant =
+          list.find(
+            (t: any) =>
+              t.retell_inbound_agent_id === callObj.agent_id ||
+              t.retell_agent_id === callObj.agent_id
+          ) || null;
+      }
+
       if (!tenant && list.length > 0) tenant = list[0];
+
+      if (tenant?.id) {
+        const [leadsRes, listingsRes] = await Promise.all([
+          digits10
+            ? supabase
+                .from("leads")
+                .select(LEAD_SELECT)
+                .eq("tenant_id", tenant.id)
+                .or(`phone.eq.${callerPhone},phone.ilike.%${digits10}`)
+                .order("created_at", { ascending: false })
+                .limit(1)
+            : Promise.resolve({ data: [] as any[] }),
+          supabase
+            .from("listings")
+            .select(LISTING_SELECT)
+            .eq("tenant_id", tenant.id)
+            .order("created_at", { ascending: false })
+            .limit(25),
+        ]);
+
+        knownLead = leadsRes.data?.[0] || null;
+        allTenantListings = listingsRes.data || [];
+      }
     }
 
     const cfg = tenant?.mainline_config || {};
@@ -93,78 +280,11 @@ export async function POST(request: Request) {
       });
     }
 
-    // 2. Caller ID verification against this workspace's leads
-    let knownLead: any = null;
-    if (digits10 && tenant?.id) {
-      const { data: leads } = await supabase
-        .from("leads")
-        .select("*")
-        .eq("tenant_id", tenant.id)
-        .or(`phone.eq.${callerPhone},phone.ilike.%${digits10}`)
-        .order("created_at", { ascending: false })
-        .limit(1);
-      knownLead = leads?.[0] || null;
-    }
-
-    // 3. Listing + 4-Point Mechanics lookup with smart fallback for misheard addresses
-    let matchedListings: any[] = [];
-    let usedFallbackListings = false;
-
-    const formatListing = (item: any) => ({
-      address: item.address,
-      status: item.status,
-      price: item.price
-        ? `$${Number(item.price).toLocaleString()}`
-        : "Call for price",
-      beds: item.beds,
-      baths: item.baths,
-      sqft: item.sqft,
-      property_type: item.property_type || "Residential",
-      year_built: item.year_built || "Not specified",
-      four_point_mechanics: {
-        roof_age: item.roof_age || "Not listed — offer team callback to confirm",
-        hvac_age: item.hvac_age || "Not listed — offer team callback to confirm",
-        water_heater_age: item.water_heater_age || "Not listed",
-        electrical_panel: item.electrical_panel || "Not listed",
-        plumbing_type: item.plumbing_type || "Not listed",
-      },
-      hoa_cdd_notes: item.hoa_cdd_notes || "None noted",
-      showing_instructions:
-        item.showing_instructions ||
-        "Showings by appointment — offer live transfer or callback.",
-      highlights: item.description || "",
-    });
-
-    if (tenant?.id) {
-      let listings: any[] = [];
-
-      if (propertyQuery) {
-        const streetToken = propertyQuery.split(",")[0].trim();
-        const { data: exactMatches } = await supabase
-          .from("listings")
-          .select("*")
-          .eq("tenant_id", tenant.id)
-          .ilike("address", `%${streetToken}%`)
-          .order("created_at", { ascending: false })
-          .limit(5);
-        listings = exactMatches || [];
-      }
-
-      // If no exact match (e.g. voice-to-text misheard "2121 Flesher" as "1221 Fletcher"),
-      // return top 10 active listings so the AI can spot the closest-sounding property.
-      if (listings.length === 0) {
-        usedFallbackListings = Boolean(propertyQuery);
-        const { data: fallbackList } = await supabase
-          .from("listings")
-          .select("*")
-          .eq("tenant_id", tenant.id)
-          .order("created_at", { ascending: false })
-          .limit(10);
-        listings = fallbackList || [];
-      }
-
-      matchedListings = listings.map(formatListing);
-    }
+    const { matched, usedFallback } = filterListingsInMemory(
+      allTenantListings,
+      propertyQuery
+    );
+    const matchedListings = matched.map(formatListing);
 
     return NextResponse.json({
       workspace_name:
@@ -190,7 +310,9 @@ export async function POST(request: Request) {
         : null,
       active_team_roster: activeRoster,
       listings_on_file: matchedListings,
-      listing_match_note: usedFallbackListings
+      response_instruction:
+        "When answering about a matched property, share ALL details from `complete_spoken_summary` (price, beds/baths, sqft, 4-point mechanics, and HOA) in ONE smooth response, then immediately ask: 'Are you a real estate agent calling for a client, or are you looking at this home for yourself?'",
+      listing_match_note: usedFallback
         ? `No exact match for "${propertyQuery}". Check listings_on_file for similar-sounding street names or numbers (voice-to-text often mishears street names) and ask the caller to confirm if they meant one of those properties.`
         : "Listings matched successfully.",
       prospecting_callback_guidance:
