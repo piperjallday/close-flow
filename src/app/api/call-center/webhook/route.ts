@@ -208,17 +208,71 @@ export async function POST(request: Request) {
         (/lender|pre-approv/i.test(summary) &&
           /transfer|connect|routed/i.test(summary));
 
+      const isDeadAir =
+        !inVoicemail &&
+        !wasTransferredToLender &&
+        (/inactivity|no_answer|dial_no_answer/i.test(
+          String(call.disconnection_reason || "")
+        ) ||
+          transcript.length < 25);
+
       const outcome = wasTransferredToLender
         ? "Lender Transfer"
         : custom.call_outcome ||
           custom.outcome ||
           (inVoicemail
             ? "Voicemail + SMS"
+            : isDeadAir
+            ? "No Response / Dead Air"
             : /offer/i.test(summary)
             ? "Offer Ready"
             : /tour|saturday|sunday|appointment|booked|showing/i.test(summary)
             ? "Hot Appointment"
             : "Nurture Drip");
+
+      const nowMs = Date.now();
+      const nextStep =
+        outcome === "Hot Appointment"
+          ? {
+              label: "Agent Tour Confirmation",
+              channel: "Agent",
+              scheduled_at: new Date(nowMs + 15 * 60 * 1000).toISOString(),
+              status: "scheduled",
+            }
+          : outcome === "Offer Ready"
+          ? {
+              label: "Send OperDeal Offer Package",
+              channel: "Agent",
+              scheduled_at: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+              status: "scheduled",
+            }
+          : outcome === "Lender Transfer"
+          ? {
+              label: "Follow Up on Pre-Approval",
+              channel: "SMS",
+              scheduled_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
+              status: "scheduled",
+            }
+          : outcome === "Voicemail + SMS"
+          ? {
+              label: "AI Follow-Up Call (if no SMS reply)",
+              channel: "Call",
+              scheduled_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
+              status: "scheduled",
+            }
+          : outcome === "No Response / Dead Air"
+          ? {
+              label: "AI Follow-Up SMS",
+              channel: "SMS",
+              scheduled_at: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+              status: "scheduled",
+            }
+          : {
+              label: "AI Nurture SMS Check-In",
+              channel: "SMS",
+              scheduled_at: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+              status: "scheduled",
+            };
 
       const finalCallStatus = inVoicemail
         ? "voicemail"
@@ -340,7 +394,7 @@ export async function POST(request: Request) {
             transcript,
             summary,
             recording_url: call.recording_url || null,
-            extracted_data: custom,
+            extracted_data: { ...custom, next_step: nextStep },
             updated_at: new Date().toISOString(),
           })
           .eq("id", callLogId);
@@ -359,7 +413,7 @@ export async function POST(request: Request) {
               transcript,
               summary,
               recording_url: call.recording_url || null,
-              extracted_data: custom,
+              extracted_data: { ...custom, next_step: nextStep },
             },
           ])
           .select("id")
@@ -482,6 +536,13 @@ export async function POST(request: Request) {
               fulfillment.criteria.maxPrice)
         );
 
+        // Detect Voice DNC / Opt-Out request from caller
+        const VOICE_DNC_REGEX =
+          /\b(do not call|take me off|remove my number|stop calling|put me on the dnc|never call again)\b/i;
+        const callerAskedToStop = VOICE_DNC_REGEX.test(
+          `${summary} ${transcript}`
+        );
+
         const prevQual = lead.qualification_data || {};
         const nextQual = {
           ...prevQual,
@@ -508,6 +569,14 @@ export async function POST(request: Request) {
               : outcome === "Lender Transfer"
               ? "LENDER_WARM_TRANSFER"
               : "NURTURE_DRIP",
+          next_step: callerAskedToStop
+            ? {
+                label: "Archived / Do Not Contact",
+                channel: "None",
+                scheduled_at: null,
+                status: "stopped",
+              }
+            : nextStep,
           routing_reason: summary,
           summary,
         };
@@ -535,13 +604,6 @@ export async function POST(request: Request) {
         } else if (nextStage === "New Leads") {
           nextStage = "Contacted";
         }
-
-        // Detect Voice DNC / Opt-Out request from caller
-        const VOICE_DNC_REGEX =
-          /\b(do not call|take me off|remove my number|stop calling|put me on the dnc|never call again)\b/i;
-        const callerAskedToStop = VOICE_DNC_REGEX.test(
-          `${summary} ${transcript}`
-        );
 
         const prevHistory = Array.isArray(lead.conversation_history)
           ? lead.conversation_history
@@ -608,8 +670,9 @@ export async function POST(request: Request) {
           lead.estimated_value ||
           0;
 
-        // Prepend timestamped call note so prior notes are preserved and newest call appears at top
+        // Prepend timestamped call note in tenant's local timezone (default EST/EDT)
         const stamp = new Date().toLocaleString("en-US", {
+          timeZone: tenant?.timezone || "America/New_York",
           month: "short",
           day: "numeric",
           hour: "numeric",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   BedDouble,
   Bath,
@@ -14,8 +14,26 @@ import {
   Sparkles,
   Loader2,
   Building2,
+  X,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { matchBrokeragePreset } from "@/lib/brokeragePresets";
+
+function getLocalDateString(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+const TIME_SLOTS = [
+  { label: "Morning (9–12)", value: "Morning (9am - 12pm)" },
+  { label: "Afternoon (12–4)", value: "Afternoon (12pm - 4pm)" },
+  { label: "Evening (4–7)", value: "Evening (4pm - 7pm)" },
+];
 
 export default function PropertySiteClient({
   listing,
@@ -38,10 +56,12 @@ export default function PropertySiteClient({
       : [];
 
   const [galleryUnlocked, setGalleryUnlocked] = useState(photos.length <= 1);
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submittedMsg, setSubmittedMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
+  const [minDate, setMinDate] = useState("");
   const [form, setForm] = useState({
     fullName: "",
     phone: "",
@@ -50,6 +70,23 @@ export default function PropertySiteClient({
     preferredDate: "",
     preferredTime: "Afternoon (12pm - 4pm)",
   });
+
+  useEffect(() => {
+    const today = getLocalDateString(0);
+    const tomorrow = getLocalDateString(1);
+    setMinDate(today);
+    setForm((prev) =>
+      prev.preferredDate ? prev : { ...prev, preferredDate: tomorrow }
+    );
+
+    try {
+      if (localStorage.getItem(`operreach_unlocked_${listing.id}`) === "1") {
+        setGalleryUnlocked(true);
+      }
+    } catch {
+      // Ignore storage errors in private browsing
+    }
+  }, [listing.id]);
 
   const handleSubmit = async (
     e: React.FormEvent,
@@ -76,6 +113,12 @@ export default function PropertySiteClient({
       if (!res.ok) throw new Error(data.error || "Could not submit request.");
 
       setGalleryUnlocked(true);
+      try {
+        localStorage.setItem(`operreach_unlocked_${listing.id}`, "1");
+      } catch {
+        // Ignore storage errors
+      }
+
       setSubmittedMsg(
         requestType === "tour"
           ? "Tour request received! Our team will text/call you shortly to confirm your private showing."
@@ -122,6 +165,8 @@ export default function PropertySiteClient({
     : "bg-[#0D0F12] border-white/15 text-white placeholder:text-gray-500 focus:border-white/40";
   const mutedText = isLight ? "text-slate-600" : "text-gray-400";
   const bodyText = isLight ? "text-slate-700" : "text-gray-300";
+
+  const hasLockedPhotos = !galleryUnlocked && photos.length > 1;
 
   return (
     <div
@@ -188,16 +233,19 @@ export default function PropertySiteClient({
           <img
             src={photos[0]}
             alt={listing.address}
-            className="w-full h-full object-cover"
+            onClick={() => galleryUnlocked && setLightboxIdx(0)}
+            className={`w-full h-full object-cover ${
+              galleryUnlocked ? "cursor-pointer" : ""
+            }`}
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-gray-400 text-sm">
             Property Hero Photo
           </div>
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/15" />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/15 pointer-events-none" />
 
-        <div className="absolute bottom-0 inset-x-0 max-w-6xl mx-auto px-5 pb-8">
+        <div className="absolute bottom-0 inset-x-0 max-w-6xl mx-auto px-5 pb-8 pointer-events-none">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div className="space-y-2">
               <span
@@ -291,9 +339,13 @@ export default function PropertySiteClient({
                 <h2 className="text-lg font-semibold">
                   Interior Photo Gallery ({photos.length} Photos)
                 </h2>
-                {!galleryUnlocked && (
+                {!galleryUnlocked ? (
                   <span className="text-xs font-semibold text-amber-500 inline-flex items-center gap-1">
                     <Lock size={13} /> Locked
+                  </span>
+                ) : (
+                  <span className={`text-xs ${mutedText}`}>
+                    Click any photo to enlarge
                   </span>
                 )}
               </div>
@@ -307,13 +359,19 @@ export default function PropertySiteClient({
                   }`}
                 >
                   {photos.slice(1).map((url, idx) => (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
+                    <button
                       key={idx}
-                      src={url}
-                      alt={`${listing.address} photo ${idx + 2}`}
-                      className="w-full h-48 object-cover rounded-xl"
-                    />
+                      type="button"
+                      onClick={() => galleryUnlocked && setLightboxIdx(idx + 1)}
+                      className="overflow-hidden rounded-xl group cursor-pointer focus:outline-none"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={url}
+                        alt={`${listing.address} photo ${idx + 2}`}
+                        className="w-full h-48 object-cover rounded-xl group-hover:scale-105 transition duration-300"
+                      />
+                    </button>
                   ))}
                 </div>
 
@@ -360,7 +418,7 @@ export default function PropertySiteClient({
             </p>
 
             {errorMsg && (
-              <div className="bg-red-500/15 border border-red-500/40 text-red-500 text-xs p-3 rounded-xl">
+              <div className="bg-red-500/15 border border-red-500/40 text-red-400 text-xs p-3 rounded-xl">
                 {errorMsg}
               </div>
             )}
@@ -409,22 +467,27 @@ export default function PropertySiteClient({
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="date"
+                    min={minDate}
                     value={form.preferredDate}
                     onChange={(e) =>
                       setForm({ ...form, preferredDate: e.target.value })
                     }
-                    className={`border rounded-lg px-3 py-2 outline-none ${inputBg}`}
+                    style={{ colorScheme: themeMode }}
+                    className={`w-full min-w-0 border rounded-lg px-2.5 py-2 outline-none ${inputBg}`}
                   />
                   <select
                     value={form.preferredTime}
                     onChange={(e) =>
                       setForm({ ...form, preferredTime: e.target.value })
                     }
-                    className={`border rounded-lg px-2.5 py-2 outline-none ${inputBg}`}
+                    style={{ colorScheme: themeMode }}
+                    className={`w-full min-w-0 border rounded-lg px-2 py-2 outline-none ${inputBg}`}
                   >
-                    <option>Morning (9am - 12pm)</option>
-                    <option>Afternoon (12pm - 4pm)</option>
-                    <option>Evening (4pm - 7pm)</option>
+                    {TIME_SLOTS.map((slot) => (
+                      <option key={slot.value} value={slot.value}>
+                        {slot.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -466,7 +529,11 @@ export default function PropertySiteClient({
                     <Sparkles size={15} />
                   )}
                   <span>
-                    {submitting ? "Booking..." : "Request Tour & Unlock Photos"}
+                    {submitting
+                      ? "Booking..."
+                      : hasLockedPhotos
+                      ? "Request Tour & Unlock Photos"
+                      : "Request Private Tour"}
                   </span>
                 </button>
               </form>
@@ -474,6 +541,64 @@ export default function PropertySiteClient({
           </div>
         </aside>
       </main>
+
+      {/* Full-Screen Photo Lightbox */}
+      {lightboxIdx !== null && photos[lightboxIdx] && (
+        <div
+          onClick={() => setLightboxIdx(null)}
+          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxIdx(null)}
+            className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+          >
+            <X size={20} />
+          </button>
+
+          {photos.length > 1 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxIdx((prev) =>
+                  prev === null ? 0 : (prev - 1 + photos.length) % photos.length
+                );
+              }}
+              className="absolute left-4 p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+            >
+              <ChevronLeft size={22} />
+            </button>
+          )}
+
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={photos[lightboxIdx]}
+            alt={`${listing.address} photo ${lightboxIdx + 1}`}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[85vh] max-w-[90vw] object-contain rounded-xl shadow-2xl"
+          />
+
+          {photos.length > 1 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxIdx((prev) =>
+                  prev === null ? 0 : (prev + 1) % photos.length
+                );
+              }}
+              className="absolute right-4 p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+            >
+              <ChevronRight size={22} />
+            </button>
+          )}
+
+          <div className="absolute bottom-5 text-xs text-gray-300 bg-black/60 px-3 py-1 rounded-full">
+            Photo {lightboxIdx + 1} of {photos.length}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

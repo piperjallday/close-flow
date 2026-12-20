@@ -12,6 +12,7 @@ export async function PATCH(request: Request) {
       phone,
       location,
       estimated_value,
+      lead_role,
       status,
       tag,
       notes,
@@ -42,20 +43,26 @@ export async function PATCH(request: Request) {
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
     );
 
+    const updatePayload: Record<string, any> = {
+      full_name: full_name.trim(),
+      email: email?.trim() || null,
+      phone: formattedPhone,
+      location: location?.trim() || null,
+      estimated_value: Number(estimated_value) || 0,
+      status: status || "New Leads",
+      tag: tag?.trim() || "New",
+      notes: notes ?? null,
+      assigned_agent_email: cleanAssignee,
+      claimed_at: cleanAssignee ? new Date().toISOString() : null,
+    };
+
+    if (lead_role) {
+      updatePayload.lead_role = String(lead_role).trim();
+    }
+
     const { data, error } = await supabase
       .from("leads")
-      .update({
-        full_name: full_name.trim(),
-        email: email?.trim() || null,
-        phone: formattedPhone,
-        location: location?.trim() || null,
-        estimated_value: Number(estimated_value) || 0,
-        status: status || "New Leads",
-        tag: tag?.trim() || "New",
-        notes: notes ?? null,
-        assigned_agent_email: cleanAssignee,
-        claimed_at: cleanAssignee ? new Date().toISOString() : null,
-      })
+      .update(updatePayload)
       .eq("id", leadId)
       .select()
       .single();

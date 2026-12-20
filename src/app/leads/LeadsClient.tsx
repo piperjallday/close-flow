@@ -30,6 +30,8 @@ import {
   UserCheck,
   UserX,
   Clock,
+  Copy,
+  Check,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -175,6 +177,7 @@ export default function LeadsClient({
   const [savingNote, setSavingNote] = useState(false);
   const [refreshingMemory, setRefreshingMemory] = useState(false);
   const [voiceError, setVoiceError] = useState("");
+  const [copiedNotes, setCopiedNotes] = useState(false);
   const recognitionRef = useRef<any>(null);
 
   // Instant AI Call state
@@ -582,6 +585,17 @@ export default function LeadsClient({
     setNoteText("");
     setVoiceError("");
     setIsRecording(false);
+    setCopiedNotes(false);
+  };
+
+  const handleCopyNotes = async (lead: any) => {
+    if (!lead?.notes) return;
+    const header = `Lead: ${lead.full_name || lead.name || "Prospect"}${
+      lead.phone ? ` (${lead.phone})` : ""
+    }\nRole: ${resolveLeadRole(lead)} | Stage: ${lead.status || "New Leads"}\n\n`;
+    await navigator.clipboard.writeText(`${header}${lead.notes}`);
+    setCopiedNotes(true);
+    setTimeout(() => setCopiedNotes(false), 2000);
   };
 
   const stopRecording = () => {
@@ -1252,6 +1266,24 @@ export default function LeadsClient({
                       <div className="text-[10px] text-gray-500 truncate max-w-[180px]">
                         Via: {addedViaLabel}
                       </div>
+                      {lead.qualification_data?.next_step?.label && (
+                        <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-semibold text-sky-300">
+                          <span>
+                            Next: {lead.qualification_data.next_step.label}
+                          </span>
+                          {lead.qualification_data.next_step.scheduled_at && (
+                            <span className="opacity-80 font-normal">
+                              •{" "}
+                              {new Date(
+                                lead.qualification_data.next_step.scheduled_at
+                              ).toLocaleTimeString([], {
+                                hour: "numeric",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="py-4 px-6">{renderTierBadge(lead)}</td>
                     <td className="py-4 px-6 text-green-400 font-medium">
@@ -1973,8 +2005,27 @@ export default function LeadsClient({
 
             {noteLead.notes && (
               <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 max-h-44 overflow-y-auto space-y-1.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-gray-500">
-                  Timeline &amp; Saved Notes
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-gray-500">
+                    Timeline &amp; Saved Notes
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyNotes(noteLead)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-400 hover:text-sky-300 cursor-pointer"
+                  >
+                    {copiedNotes ? (
+                      <>
+                        <Check size={12} className="text-emerald-400" />
+                        <span className="text-emerald-400">Copied!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy size={12} />
+                        <span>Copy Notes</span>
+                      </>
+                    )}
+                  </button>
                 </div>
                 <p className="text-xs text-gray-300 whitespace-pre-line leading-relaxed">
                   {noteLead.notes}

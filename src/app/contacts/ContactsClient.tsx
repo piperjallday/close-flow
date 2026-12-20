@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import {
   Plus,
   Mail,
@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   Link2,
   Unlink,
+  Pencil,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -20,9 +21,40 @@ const STAGES = [
   "New Leads",
   "Contacted",
   "Property Tours",
-  "Fav Offers",
+  "Active Offers",
   "Closed Deals",
+  "Archived / DNC",
 ];
+
+const LEAD_ROLES = [
+  "Buyer",
+  "Seller",
+  "Buyer & Seller",
+  "Investor",
+] as const;
+
+type LeadRole = (typeof LEAD_ROLES)[number];
+
+function resolveLeadRole(contact: any): LeadRole {
+  const raw = String(
+    contact?.lead_role ||
+      contact?.qualification_data?.asset_type ||
+      contact?.tag ||
+      ""
+  ).toLowerCase();
+
+  if (
+    raw.includes("buyer & seller") ||
+    raw.includes("buyer and seller") ||
+    (raw.includes("buyer") && raw.includes("seller")) ||
+    raw === "both"
+  ) {
+    return "Buyer & Seller";
+  }
+  if (raw.includes("seller") || raw.includes("listing")) return "Seller";
+  if (raw.includes("invest")) return "Investor";
+  return "Buyer";
+}
 
 function normalizeEmail(email?: string | null): string {
   return (email || "").trim().toLowerCase();
@@ -43,8 +75,12 @@ export default function ContactsClient({
   initialGmailConnected: boolean;
   initialContacts: any[];
 }) {
-  const supabase = createClient();
-  const [contacts, setContacts] = useState(initialContacts);
+  const supabase = useMemo(() => createClient(), []);
+  const [contacts, setContacts] = useState(
+    (initialContacts || []).map((c) =>
+      c.status === "Fav Offers" ? { ...c, status: "Active Offers" } : c
+    )
+  );
   const [gmailConnected, setGmailConnected] = useState(initialGmailConnected);
   const [gmailBusy, setGmailBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -56,10 +92,52 @@ export default function ContactsClient({
     full_name: "",
     email: "",
     phone: "",
+    lead_role: "Buyer",
     tag: "Client",
     status: "New Leads",
     estimated_value: "",
   });
+
+  // Edit Contact Modal state
+  const [editingContact, setEditingContact] = useState<any | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState("");
+
+  // Live sync with Leads Directory changes
+  useEffect(() => {
+    const channel = supabase
+      .channel("operreach-contacts-live")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "leads" },
+        (payload) => {
+          if (payload.eventType === "INSERT") {
+            const row =
+              payload.new.status === "Fav Offers"
+                ? { ...payload.new, status: "Active Offers" }
+                : payload.new;
+            setContacts((prev) =>
+              prev.some((c) => c.id === row.id) ? prev : [row, ...prev]
+            );
+          } else if (payload.eventType === "UPDATE") {
+            const row =
+              payload.new.status === "Fav Offers"
+                ? { ...payload.new, status: "Active Offers" }
+                : payload.new;
+            setContacts((prev) =>
+              prev.map((c) => (c.id === row.id ? { ...c, ...row } : c))
+            );
+          } else if (payload.eventType === "DELETE") {
+            setContacts((prev) => prev.filter((c) => c.id !== payload.old?.id));
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [supabase]);
 
   // Deduplicate contacts by email or phone (keeps the most recently updated/created record)
   const { dedupedContacts, duplicatesHidden } = useMemo(() => {
@@ -158,6 +236,7 @@ export default function ContactsClient({
       full_name: newContact.full_name.trim(),
       email: newContact.email.trim() || null,
       phone: newContact.phone.trim() || null,
+      lead_role: newContact.lead_role || "Buyer",
       tag: newContact.tag.trim() || "Client",
       status: newContact.status,
       estimated_value: Number(newContact.estimated_value) || 0,
@@ -172,11 +251,14 @@ export default function ContactsClient({
 
     setIsSaving(false);
     if (!error && data) {
-      setContacts((prev) => [...prev, data]);
+      setContacts((prev) =>
+        prev.some((c) => c.id === data.id) ? prev : [...prev, data]
+      );
       setNewContact({
         full_name: "",
         email: "",
         phone: "",
+        lead_role: "Buyer",
         tag: "Client",
         status: "New Leads",
         estimated_value: "",
@@ -185,16 +267,104 @@ export default function ContactsClient({
     }
   };
 
+  const handleOpenEdit = (contact: any) => {
+    setEditError("");
+    setEditingContact({
+      id: contact.id,
+      full_name: contact.full_name || contact.name || "",
+      email: contact.email || "",
+      phone: contact.phone || "",
+      location: contact.location || "",
+      estimated_value: contact.estimated_value || "",
+      lead_role: resolveLeadRole(contact),
+      tag: contact.tag || "Client",
+      status:
+        contact.status === "Fav Offers"
+          ? "Active Offers"
+          : contact.status || "New Leads",
+      notes: contact.notes || "",
+      assigned_agent_email: contact.assigned_agent_email || "",
+    });
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingContact) return;
+    setSavingEdit(true);
+    setEditError("");
+
+    try {
+      const res = await fetch("/api/leads/update", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leadId: editingContact.id,
+          ...editingContact,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setEditError(data.error || "Could not update contact.");
+        return;
+      }
+
+      setContacts((prev) =>
+        prev.map((c) =>
+          c.id === editingContact.id
+            ? { ...c, ...data.lead, lead_role: editingContact.lead_role }
+            : c
+        )
+      );
+      setEditingContact(null);
+    } catch {
+      setEditError("Network error while updating contact.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const handleDelete = async (id: string) => {
     setContacts((prev) => prev.filter((c) => c.id !== id));
     await supabase.from("leads").delete().eq("id", id);
   };
 
+  const renderRoleBadge = (contact: any) => {
+    const role = resolveLeadRole(contact);
+    if (role === "Buyer & Seller") {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30">
+          Buyer &amp; Seller
+        </span>
+      );
+    }
+    if (role === "Seller") {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+          Seller
+        </span>
+      );
+    }
+    if (role === "Investor") {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+          Investor
+        </span>
+      );
+    }
+    return (
+      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+        Buyer
+      </span>
+    );
+  };
+
   const filtered = dedupedContacts.filter((c) => {
     const name = (c.full_name || c.name || "").toLowerCase();
+    const role = resolveLeadRole(c).toLowerCase();
     const q = searchQuery.toLowerCase();
     const matchesSearch =
       name.includes(q) ||
+      role.includes(q) ||
       c.email?.toLowerCase().includes(q) ||
       c.phone?.toLowerCase().includes(q) ||
       c.tag?.toLowerCase().includes(q);
@@ -208,7 +378,7 @@ export default function ContactsClient({
       userEmail={userEmail}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
-      searchPlaceholder="Search contacts by name, email, phone, or tag..."
+      searchPlaceholder="Search contacts by name, role, email, phone, or tag..."
     >
       <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
         <div>
@@ -284,7 +454,7 @@ export default function ContactsClient({
               <th className="py-3.5 px-6">Contact</th>
               <th className="py-3.5 px-6">Email</th>
               <th className="py-3.5 px-6">Phone</th>
-              <th className="py-3.5 px-6">Tag</th>
+              <th className="py-3.5 px-6">Role &amp; Tag</th>
               <th className="py-3.5 px-6">Pipeline Stage</th>
               <th className="py-3.5 px-6 text-right">Actions</th>
             </tr>
@@ -308,7 +478,14 @@ export default function ContactsClient({
                       <div className="w-8 h-8 rounded-full bg-green-600/20 border border-green-500/30 flex items-center justify-center text-green-400 text-xs font-bold uppercase shrink-0">
                         {displayName.charAt(0) || "?"}
                       </div>
-                      <span>{displayName}</span>
+                      <div>
+                        <div>{displayName}</div>
+                        {contact.assigned_agent_email && (
+                          <div className="text-[10px] text-gray-400">
+                            Owner: {contact.assigned_agent_email.split("@")[0]}
+                          </div>
+                        )}
+                      </div>
                     </td>
                     <td className="py-4 px-6 text-gray-300">
                       {contact.email ? (
@@ -344,10 +521,15 @@ export default function ContactsClient({
                       )}
                     </td>
                     <td className="py-4 px-6">
-                      <span className="inline-flex items-center gap-1 bg-green-500/15 text-green-400 text-xs px-2.5 py-0.5 rounded">
-                        <Tag size={11} />
-                        {contact.tag || "Client"}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {renderRoleBadge(contact)}
+                        {contact.tag && (
+                          <span className="inline-flex items-center gap-1 bg-green-500/15 text-green-400 text-xs px-2 py-0.5 rounded">
+                            <Tag size={10} />
+                            {contact.tag}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-4 px-6 text-xs text-gray-400">
                       <span className="inline-flex items-center gap-1.5 bg-[#111315] border border-gray-800 px-2.5 py-1 rounded">
@@ -356,13 +538,24 @@ export default function ContactsClient({
                       </span>
                     </td>
                     <td className="py-4 px-6 text-right">
-                      <button
-                        onClick={() => handleDelete(contact.id)}
-                        className="text-gray-500 hover:text-red-400 p-1.5 rounded transition-colors cursor-pointer"
-                        title="Delete contact"
-                      >
-                        <Trash2 size={16} />
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEdit(contact)}
+                          className="text-gray-300 hover:text-white bg-gray-800 hover:bg-gray-700 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
+                          title="Edit contact"
+                        >
+                          <Pencil size={13} />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          onClick={() => handleDelete(contact.id)}
+                          className="text-gray-500 hover:text-red-400 p-1.5 rounded transition-colors cursor-pointer"
+                          title="Delete contact"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -372,6 +565,136 @@ export default function ContactsClient({
         </table>
       </div>
 
+      {/* Edit Contact Modal */}
+      {editingContact && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6 text-white">
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-lg font-semibold">Edit Contact</h3>
+              <button
+                onClick={() => setEditingContact(null)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEdit} className="space-y-3.5 text-sm">
+              <div className="grid grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Full Name *"
+                  value={editingContact.full_name}
+                  onChange={(e) =>
+                    setEditingContact({
+                      ...editingContact,
+                      full_name: e.target.value,
+                    })
+                  }
+                  className="col-span-2 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                />
+                <select
+                  value={editingContact.lead_role || "Buyer"}
+                  onChange={(e) =>
+                    setEditingContact({
+                      ...editingContact,
+                      lead_role: e.target.value,
+                    })
+                  }
+                  className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-sm text-white outline-none focus:border-green-500 cursor-pointer"
+                >
+                  {LEAD_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <input
+                  type="email"
+                  placeholder="Email Address"
+                  value={editingContact.email}
+                  onChange={(e) =>
+                    setEditingContact({
+                      ...editingContact,
+                      email: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                />
+                <input
+                  type="text"
+                  placeholder="Phone Number"
+                  value={editingContact.phone}
+                  onChange={(e) =>
+                    setEditingContact({
+                      ...editingContact,
+                      phone: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  placeholder="Tag (VIP, Referral, etc.)"
+                  value={editingContact.tag}
+                  onChange={(e) =>
+                    setEditingContact({
+                      ...editingContact,
+                      tag: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                />
+                <select
+                  value={editingContact.status}
+                  onChange={(e) =>
+                    setEditingContact({
+                      ...editingContact,
+                      status: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500 cursor-pointer"
+                >
+                  {STAGES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {editError && (
+                <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
+                  {editError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingContact(null)}
+                  className="px-4 py-2 text-sm text-gray-400 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="bg-green-600 hover:bg-green-500 text-white text-sm font-semibold px-4 py-2 rounded-lg cursor-pointer"
+                >
+                  {savingEdit ? "Saving..." : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Contact Modal */}
       {isModalOpen && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6">
@@ -390,16 +713,31 @@ export default function ContactsClient({
               </div>
             )}
             <form onSubmit={handleAddContact} className="space-y-4">
-              <input
-                type="text"
-                required
-                placeholder="Full Name *"
-                value={newContact.full_name}
-                onChange={(e) =>
-                  setNewContact({ ...newContact, full_name: e.target.value })
-                }
-                className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
-              />
+              <div className="grid grid-cols-3 gap-3">
+                <input
+                  type="text"
+                  required
+                  placeholder="Full Name *"
+                  value={newContact.full_name}
+                  onChange={(e) =>
+                    setNewContact({ ...newContact, full_name: e.target.value })
+                  }
+                  className="col-span-2 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                />
+                <select
+                  value={newContact.lead_role}
+                  onChange={(e) =>
+                    setNewContact({ ...newContact, lead_role: e.target.value })
+                  }
+                  className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-sm text-white outline-none focus:border-green-500"
+                >
+                  {LEAD_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <input
                   type="email"
@@ -423,7 +761,7 @@ export default function ContactsClient({
               <div className="grid grid-cols-2 gap-3">
                 <input
                   type="text"
-                  placeholder="Tag (Buyer, Seller, VIP)"
+                  placeholder="Tag (VIP, Referral, etc.)"
                   value={newContact.tag}
                   onChange={(e) =>
                     setNewContact({ ...newContact, tag: e.target.value })

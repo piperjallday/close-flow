@@ -22,7 +22,7 @@ export async function POST(request: Request) {
 
     const { data: existing, error: fetchErr } = await supabase
       .from("leads")
-      .select("notes")
+      .select("notes, tenant_id")
       .eq("id", leadId)
       .single();
 
@@ -30,8 +30,19 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: fetchErr.message }, { status: 404 });
     }
 
+    let timeZone = "America/New_York";
+    if (existing?.tenant_id) {
+      const { data: tenant } = await supabase
+        .from("tenants")
+        .select("timezone")
+        .eq("id", existing.tenant_id)
+        .maybeSingle();
+      if (tenant?.timezone) timeZone = tenant.timezone;
+    }
+
     const now = new Date();
     const stamp = now.toLocaleString("en-US", {
+      timeZone,
       month: "short",
       day: "numeric",
       hour: "numeric",

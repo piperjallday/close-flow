@@ -33,6 +33,18 @@ interface CallCenterClientProps {
   initialCallLogs: any[];
 }
 
+function formatNextStepTime(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 export default function CallCenterClient({
   userEmail,
   tenantId,
@@ -741,6 +753,21 @@ export default function CallCenterClient({
                             ? ` • ${lead.last_call_summary}`
                             : ""}
                         </div>
+                        {lead.qualification_data?.next_step?.label && (
+                          <div className="mt-1 inline-flex items-center gap-1.5 text-[10px] font-semibold px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                            <span>
+                              Next: {lead.qualification_data.next_step.label}
+                            </span>
+                            {lead.qualification_data.next_step.scheduled_at && (
+                              <span className="opacity-80">
+                                •{" "}
+                                {formatNextStepTime(
+                                  lead.qualification_data.next_step.scheduled_at
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className="shrink-0">
@@ -806,6 +833,22 @@ export default function CallCenterClient({
                   >
                     {log.summary || "Waiting for call update..."}
                   </p>
+
+                  {log.extracted_data?.next_step?.label && (
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                      <span>
+                        Next Step: {log.extracted_data.next_step.label}
+                      </span>
+                      {log.extracted_data.next_step.scheduled_at && (
+                        <span className="opacity-80 font-normal">
+                          •{" "}
+                          {formatNextStepTime(
+                            log.extracted_data.next_step.scheduled_at
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   <div
                     className={`flex items-center justify-between text-[11px] pt-1 ${mutedText}`}
