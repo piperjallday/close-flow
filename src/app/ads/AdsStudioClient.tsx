@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import {
   Wallet,
   Megaphone,
@@ -20,6 +20,10 @@ import {
   Share2,
   Palette,
   ExternalLink,
+  RefreshCw,
+  Power,
+  Users,
+  MousePointerClick,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import MetaAdAccountCard, {
@@ -57,7 +61,7 @@ const BANNER_TEMPLATES: Array<{
 }> = [
   {
     id: "classic_ribbon",
-    name: "Classic L2L Ribbon",
+    name: "Classic Ribbon",
     subtitle: "Full brand bar + large right circle",
   },
   {
@@ -240,6 +244,48 @@ function buildTransitionCopy(params: {
   }
 }
 
+function getCampaignLeads(c: any): number {
+  const liveLeads = Number(c?.live_metrics?.leads ?? 0);
+  const storedLeads = Number(c?.leads_count ?? 0);
+  return Math.max(liveLeads, storedLeads);
+}
+
+function getCampaignImpressions(c: any): number {
+  const liveImp = Number(c?.live_metrics?.impressions ?? 0);
+  const storedImp = Number(c?.impressions_count ?? 0);
+  return Math.max(liveImp, storedImp);
+}
+
+function getCampaignReach(c: any): number {
+  const liveReach = Number(c?.live_metrics?.reach ?? 0);
+  const storedReach = Number(c?.reach_count ?? 0);
+  return Math.max(liveReach, storedReach);
+}
+
+function getCampaignClicks(c: any): number {
+  const liveClicks = Number(c?.live_metrics?.clicks ?? 0);
+  const storedClicks = Number(c?.clicks_count ?? 0);
+  return Math.max(liveClicks, storedClicks);
+}
+
+function getCampaignBudgetDollars(c: any): number {
+  const cents =
+    c?.billing_mode === "ad_bank"
+      ? Number(c?.total_charged_cents || 0)
+      : Number(c?.media_spend_cents || c?.total_charged_cents || 0);
+  return cents / 100;
+}
+
+function getCampaignSpendDollars(c: any): number {
+  if (typeof c?.live_metrics?.spendDollars === "number") {
+    return c.live_metrics.spendDollars;
+  }
+  if (typeof c?.spend_cents === "number") {
+    return c.spend_cents / 100;
+  }
+  return 0;
+}
+
 export default function AdsStudioClient({
   userEmail,
   initialTenant,
@@ -260,6 +306,12 @@ export default function AdsStudioClient({
   const [searchQuery, setSearchQuery] = useState("");
   const [toppingUp, setToppingUp] = useState<number | null>(null);
   const [launching, setLaunching] = useState(false);
+  const [syncingCampaigns, setSyncingCampaigns] = useState(false);
+  const [syncingSingleId, setSyncingSingleId] = useState<string | null>(null);
+  const [togglingCampaignId, setTogglingCampaignId] = useState<string | null>(
+    null
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [banner, setBanner] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -368,6 +420,117 @@ export default function AdsStudioClient({
     return Array.from(urls);
   }, [selectedListing, selectedMediaUrls]);
 
+  // Live Sync Handler (all campaigns or a single campaign card)
+  const syncLiveCampaigns = useCallback(
+    async (opts?: { silent?: boolean; singleCampaignId?: string }) => {
+      const silent = Boolean(opts?.silent);
+      const singleId = opts?.singleCampaignId;
+
+      if (singleId) {
+        setSyncingSingleId(singleId);
+      } else {
+        setSyncingCampaigns(true);
+      }
+      if (!silent) {
+        setErrorMsg("");
+      }
+
+      try {
+        const qs = singleId
+          ? `?campaignId=${encodeURIComponent(singleId)}`
+          : "";
+        const res = await fetch(`/api/ads/campaigns${qs}`, {
+          method: "GET",
+          cache: "no-store",
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Could not sync Meta campaign stats.");
+        }
+
+        if (Array.isArray(data.campaigns)) {
+          if (singleId) {
+            const updatedOne = data.campaigns[0];
+            if (updatedOne) {
+              setCampaigns((prev) =>
+                prev.map((c) => (c.id === singleId ? updatedOne : c))
+              );
+            }
+          } else {
+            setCampaigns(data.campaigns);
+          }
+        }
+        if (data.syncedAt) {
+          setLastSyncedAt(data.syncedAt);
+        }
+        if (!silent && !singleId) {
+          setBanner("Synced live views, spend, leads, and status from Meta!");
+        }
+      } catch (err: any) {
+        if (!silent) {
+          setErrorMsg(err.message || "Failed to sync campaign metrics.");
+        }
+      } finally {
+        setSyncingCampaigns(false);
+        setSyncingSingleId(null);
+      }
+    },
+    []
+  );
+
+  // Turn Ad OFF (PAUSED) or ON (ACTIVE) directly from the card
+  const handleToggleCampaignStatus = async (
+    campaign: any,
+    nextAction: "PAUSED" | "ACTIVE"
+  ) => {
+    setTogglingCampaignId(campaign.id);
+    setErrorMsg("");
+    setBanner("");
+    try {
+      const res = await fetch("/api/ads/campaigns", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          campaignId: campaign.id,
+          action: nextAction,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to update ad status.");
+      }
+
+      setCampaigns((prev) =>
+        prev.map((c) =>
+          c.id === campaign.id
+            ? {
+                ...c,
+                ...(data.campaign || {}),
+                status: nextAction,
+                live_metrics: c.live_metrics
+                  ? {
+                      ...c.live_metrics,
+                      metaStatus: nextAction,
+                      effectiveStatus: nextAction,
+                    }
+                  : undefined,
+              }
+            : c
+        )
+      );
+
+      setBanner(
+        nextAction === "PAUSED"
+          ? `Turned OFF "${campaign.name}" — Meta spend is now paused.`
+          : `Turned ON "${campaign.name}" — Ad is active on Meta.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err.message || "Could not update ad status.");
+    } finally {
+      setTogglingCampaignId(null);
+    }
+  };
+
   const applyAutoCopy = (
     nextListing: any | null,
     nextTransition: ListingTransition,
@@ -430,6 +593,24 @@ export default function AdsStudioClient({
         `Stripe payment received! $${topupAmount} is being credited to your Prepaid Ad Bank.`
       );
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Auto-sync live Meta stats when opening /ads and whenever the agent switches back to the tab
+  useEffect(() => {
+    if ((initialCampaigns || []).length > 0) {
+      syncLiveCampaigns({ silent: true });
+    }
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncLiveCampaigns({ silent: true });
+      }
+    };
+    window.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("visibilitychange", handleVisibility);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -604,25 +785,31 @@ export default function AdsStudioClient({
   const kpis = useMemo(() => {
     let buyerLeads = 0;
     let sellerLeads = 0;
-    let totalSpendCents = 0;
+    let totalSpendDollars = 0;
     let totalClicks = 0;
     let totalImpressions = 0;
     let activeCount = 0;
 
     campaigns.forEach((c) => {
-      const lCount = Number(c.leads_count || 0);
+      const lCount = getCampaignLeads(c);
       if (c.lead_target_type === "Seller") sellerLeads += lCount;
       else buyerLeads += lCount;
-      totalSpendCents += Number(c.total_charged_cents || 0);
-      totalClicks += Number(c.clicks_count || 0);
-      totalImpressions += Number(c.impressions_count || 0);
+
+      if (c.live_metrics && typeof c.live_metrics.spendDollars === "number") {
+        totalSpendDollars += c.live_metrics.spendDollars;
+      } else if (c.billing_mode === "ad_bank") {
+        totalSpendDollars += Number(c.total_charged_cents || 0) / 100;
+      }
+
+      totalClicks += getCampaignClicks(c);
+      totalImpressions += getCampaignImpressions(c);
       if (c.status === "ACTIVE" || c.status === "IN_REVIEW") activeCount += 1;
     });
 
     return {
       buyerLeads,
       sellerLeads,
-      spendDollars: (totalSpendCents / 100).toFixed(2),
+      spendDollars: totalSpendDollars.toFixed(2),
       clicks: totalClicks,
       impressions: totalImpressions,
       totalCampaigns: campaigns.length,
@@ -693,24 +880,39 @@ export default function AdsStudioClient({
             Pick a listing, choose your transition &amp; banner template, and publish Housing-compliant Facebook &amp; Instagram ads
           </p>
         </div>
-        <span
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border ${
-            metaState.connected && metaState.adAccountId
-              ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-              : "bg-amber-500/15 text-amber-300 border-amber-500/30"
-          }`}
-        >
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={syncingCampaigns}
+            onClick={() => syncLiveCampaigns({ silent: false })}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#24282B] hover:bg-gray-800 border border-gray-700 text-gray-200 cursor-pointer transition disabled:opacity-50"
+          >
+            <RefreshCw
+              size={13}
+              className={syncingCampaigns ? "animate-spin text-blue-400" : "text-blue-400"}
+            />
+            <span>{syncingCampaigns ? "Syncing Meta..." : "Sync Live Stats"}</span>
+          </button>
+
           <span
-            className={`w-2 h-2 rounded-full ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border ${
               metaState.connected && metaState.adAccountId
-                ? "bg-emerald-400"
-                : "bg-amber-400"
+                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                : "bg-amber-500/15 text-amber-300 border-amber-500/30"
             }`}
-          />
-          {metaState.connected && metaState.adAccountId
-            ? `Ad Account: ${metaState.adAccountId}`
-            : "Ad Account Not Connected Yet"}
-        </span>
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                metaState.connected && metaState.adAccountId
+                  ? "bg-emerald-400"
+                  : "bg-amber-400"
+              }`}
+            />
+            {metaState.connected && metaState.adAccountId
+              ? `Ad Account: ${metaState.adAccountId}`
+              : "Ad Account Not Connected Yet"}
+          </span>
+        </div>
       </div>
 
       {/* Top KPI Strip */}
@@ -718,9 +920,9 @@ export default function AdsStudioClient({
         {[
           { label: "Buyer Leads", value: kpis.buyerLeads },
           { label: "Seller Leads", value: kpis.sellerLeads },
-          { label: "Total Spend", value: `$${kpis.spendDollars}` },
+          { label: "Live Ad Spend", value: `$${kpis.spendDollars}` },
           { label: "Clicks", value: kpis.clicks.toLocaleString() },
-          { label: "Impressions", value: kpis.impressions.toLocaleString() },
+          { label: "Views / Impressions", value: kpis.impressions.toLocaleString() },
           {
             label: "Campaigns",
             value: `${kpis.totalCampaigns} (${kpis.activeCount} Active)`,
@@ -1365,7 +1567,7 @@ export default function AdsStudioClient({
                 </span>
               )}
 
-              {/* TEMPLATE 1: Classic L2L Ribbon */}
+              {/* TEMPLATE 1: Classic Ribbon */}
               {bannerTemplate === "classic_ribbon" && (
                 <div className="absolute inset-x-0 bottom-2 flex items-end justify-between pointer-events-none">
                   <div
@@ -1603,15 +1805,41 @@ export default function AdsStudioClient({
         </div>
       </div>
 
-      {/* Visual Campaign Grid */}
+      {/* Visual Campaign Grid with Live Sync & Turn Off Ad Controls */}
       <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white mb-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <h2 className="text-base font-semibold">
-            Campaigns ({filteredCampaigns.length})
-          </h2>
-          <span className="text-xs text-gray-400">
-            Housing Special Ad Category • Instant AI Follow-Up Enabled
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-base font-semibold">
+              Campaigns ({filteredCampaigns.length})
+            </h2>
+            <p className="text-xs text-gray-400">
+              Housing Special Ad Category • Live Meta Views, Spend &amp; 1-Click Ad Controls
+              {lastSyncedAt && (
+                <span className="ml-2 text-emerald-400">
+                  • Synced{" "}
+                  {new Date(lastSyncedAt).toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+                </span>
+              )}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={syncingCampaigns}
+            onClick={() => syncLiveCampaigns({ silent: false })}
+            className="px-3.5 py-2 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-xs font-semibold text-gray-200 inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+          >
+            <RefreshCw
+              size={13}
+              className={
+                syncingCampaigns ? "animate-spin text-emerald-400" : "text-emerald-400"
+              }
+            />
+            <span>{syncingCampaigns ? "Refreshing..." : "Sync Live Stats"}</span>
+          </button>
         </div>
 
         {filteredCampaigns.length === 0 ? (
@@ -1621,20 +1849,53 @@ export default function AdsStudioClient({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             {filteredCampaigns.map((c) => {
-              const budget = Number(c.total_charged_cents || 0) / 100;
-              const leads = Number(c.leads_count || 0);
-              const cpl = leads > 0 ? (budget / leads).toFixed(2) : "0.00";
+              const budget = getCampaignBudgetDollars(c);
+              const spent = getCampaignSpendDollars(c);
+              const leads = getCampaignLeads(c);
+              const views = getCampaignImpressions(c);
+              const reach = getCampaignReach(c);
+              const clicks = getCampaignClicks(c);
+              const cplBasis = spent > 0 ? spent : leads > 0 ? budget : 0;
+              const cpl =
+                leads > 0 ? (cplBasis / leads).toFixed(2) : "0.00";
+
+              const statusUpper = String(c.status || "PAUSED").toUpperCase();
+              const isCompleted =
+                statusUpper === "COMPLETED" || statusUpper === "ARCHIVED";
               const isOn =
-                c.status === "ACTIVE" ||
-                c.status === "IN_REVIEW" ||
-                c.status === "QUEUED_AD_BANK";
+                statusUpper === "ACTIVE" ||
+                statusUpper === "IN_REVIEW" ||
+                statusUpper === "QUEUED_AD_BANK";
+
+              const createdDate = c.created_at
+                ? new Date(c.created_at)
+                : null;
+              const endDate = createdDate
+                ? new Date(
+                    createdDate.getTime() +
+                      Number(c.duration_days || 7) * 86400 * 1000
+                  )
+                : null;
+              const isEnded =
+                isCompleted ||
+                (endDate !== null && Date.now() > endDate.getTime()) ||
+                (budget > 0 && spent >= budget - 0.05);
+
+              const spendPct =
+                budget > 0
+                  ? Math.min(100, Math.max(0, (spent / budget) * 100))
+                  : 0;
+
+              const isToggling = togglingCampaignId === c.id;
+              const isSyncingCard = syncingSingleId === c.id;
 
               return (
                 <div
                   key={c.id}
-                  className="bg-[#181B1D] border border-gray-800 rounded-xl overflow-hidden flex flex-col justify-between"
+                  className="bg-[#181B1D] border border-gray-800 rounded-xl overflow-hidden flex flex-col justify-between shadow-sm"
                 >
                   <div>
+                    {/* Thumbnail + Top Controls */}
                     <div className="h-36 bg-[#111315] relative">
                       {c.image_url ? (
                         // eslint-disable-next-line @next/next/no-img-element
@@ -1648,41 +1909,201 @@ export default function AdsStudioClient({
                           <ImageIcon size={24} />
                         </div>
                       )}
-                      <span
-                        className={`absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+
+                      {/* Top-Left Interactive ON / OFF Pill */}
+                      <button
+                        type="button"
+                        disabled={isToggling || isCompleted}
+                        onClick={() =>
+                          handleToggleCampaignStatus(
+                            c,
+                            isOn ? "PAUSED" : "ACTIVE"
+                          )
+                        }
+                        title={
                           isOn
-                            ? "bg-emerald-500 text-white"
-                            : "bg-gray-700 text-gray-200"
+                            ? "Click to turn ad OFF (Pause on Meta)"
+                            : "Click to turn ad ON (Activate on Meta)"
+                        }
+                        className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase inline-flex items-center gap-1.5 shadow-md cursor-pointer transition disabled:opacity-60 ${
+                          isOn
+                            ? "bg-emerald-500 hover:bg-emerald-600 text-white"
+                            : "bg-gray-800/95 hover:bg-gray-700 text-gray-200 border border-gray-600"
                         }`}
                       >
-                        {isOn ? "ON" : "OFF"} • {c.status}
-                      </span>
+                        {isToggling ? (
+                          <Loader2 size={11} className="animate-spin" />
+                        ) : (
+                          <span
+                            className={`w-2 h-2 rounded-full ${
+                              isOn ? "bg-white" : "bg-gray-400"
+                            }`}
+                          />
+                        )}
+                        <span>{isOn ? "ON" : "OFF"}</span>
+                      </button>
+
+                      {/* Top-Right Quick Actions: Preview & Single-Card Refresh */}
+                      <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                        {c.destination_url && (
+                          <a
+                            href={c.destination_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Open landing page"
+                            className="w-7 h-7 rounded-full bg-white/90 hover:bg-white text-slate-800 flex items-center justify-center shadow"
+                          >
+                            <Eye size={13} />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isSyncingCard || syncingCampaigns}
+                          onClick={() =>
+                            syncLiveCampaigns({
+                              silent: false,
+                              singleCampaignId: c.id,
+                            })
+                          }
+                          title="Refresh live Meta views & cost"
+                          className="w-7 h-7 rounded-full bg-white/90 hover:bg-white text-slate-800 flex items-center justify-center shadow cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            size={12}
+                            className={isSyncingCard ? "animate-spin" : ""}
+                          />
+                        </button>
+                      </div>
                     </div>
 
+                    {/* Metrics Body */}
                     <div className="p-3.5 space-y-2 text-xs">
-                      <div className="font-semibold text-white truncate">
+                      <div className="font-semibold text-blue-400 truncate">
                         {c.name}
                       </div>
-                      <div className="flex items-center justify-between text-[11px] text-gray-400">
-                        <span>
-                          👥 {leads} {c.lead_target_type || "Leads"}
+
+                      {/* Row 1: Leads, CPL, End Date / Ended Badge */}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-gray-300">
+                        <span className="inline-flex items-center gap-1 font-semibold">
+                          <Users size={12} className="text-blue-400" />
+                          <span>{leads}</span>
                         </span>
+
                         <span>${cpl} CPL</span>
+
+                        <span className="inline-flex items-center gap-1 text-gray-400">
+                          <Calendar size={11} />
+                          <span>
+                            {endDate
+                              ? endDate.toLocaleDateString("en-US", {
+                                  month: "2-digit",
+                                  day: "2-digit",
+                                  year: "2-digit",
+                                })
+                              : `${c.duration_days || 7}d`}
+                          </span>
+                          {isEnded ? (
+                            <span className="ml-0.5 px-1.5 py-0.5 rounded bg-red-600 text-white text-[9px] font-bold">
+                              Ended
+                            </span>
+                          ) : statusUpper === "IN_REVIEW" ? (
+                            <span className="ml-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold">
+                              In Review
+                            </span>
+                          ) : null}
+                        </span>
                       </div>
-                      <div className="text-[11px] text-gray-500 truncate">
-                        {c.location_label} ({c.radius_miles}mi)
+
+                      {/* Row 2: Reach, Views/Impressions & Clicks */}
+                      <div className="flex items-center justify-between text-[11px] text-gray-400 pt-0.5">
+                        <span
+                          className="inline-flex items-center gap-1"
+                          title="Unique Reach"
+                        >
+                          <Eye size={12} className="text-gray-400" />
+                          <span>{reach.toLocaleString()} reach</span>
+                        </span>
+                        <span
+                          className="inline-flex items-center gap-1"
+                          title="Total Ad Views / Impressions"
+                        >
+                          <Eye size={12} className="text-emerald-400" />
+                          <span>{views.toLocaleString()} views</span>
+                        </span>
+                        <span
+                          className="inline-flex items-center gap-1"
+                          title="Clicks"
+                        >
+                          <MousePointerClick
+                            size={11}
+                            className="text-blue-400"
+                          />
+                          <span>{clicks.toLocaleString()}</span>
+                        </span>
+                      </div>
+
+                      <div className="text-[10px] text-gray-500 truncate">
+                        {c.location_label} (+{c.radius_miles}mi)
                       </div>
                     </div>
                   </div>
 
-                  <div className="px-3.5 pb-3.5">
-                    <div className="flex justify-between text-[10px] text-gray-400 mb-1">
-                      <span>Budget: ${budget.toFixed(2)}</span>
-                      <span>{c.duration_days || 7}d</span>
+                  {/* Spend Bar + Direct Turn Off / Turn On Button */}
+                  <div className="px-3.5 pb-3.5 pt-2 border-t border-gray-800/80 space-y-2.5">
+                    <div>
+                      <div className="flex justify-between text-[11px] mb-1">
+                        <span>
+                          <strong className="text-white">
+                            ${spent.toFixed(2)}
+                          </strong>{" "}
+                          <span className="text-gray-400">
+                            of ${budget.toFixed(2)}
+                          </span>
+                        </span>
+                        <span className="text-[10px] text-gray-400 uppercase">
+                          {statusUpper}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-gray-800 overflow-hidden">
+                        <div
+                          style={{ width: `${spendPct}%` }}
+                          className={`h-full transition-all ${
+                            isOn ? "bg-emerald-500" : "bg-gray-500"
+                          }`}
+                        />
+                      </div>
                     </div>
-                    <div className="w-full h-1.5 rounded-full bg-gray-800 overflow-hidden">
-                      <div className="h-full bg-emerald-500 w-full" />
-                    </div>
+
+                    {!isCompleted && (
+                      <button
+                        type="button"
+                        disabled={isToggling}
+                        onClick={() =>
+                          handleToggleCampaignStatus(
+                            c,
+                            isOn ? "PAUSED" : "ACTIVE"
+                          )
+                        }
+                        className={`w-full py-1.5 px-3 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 border cursor-pointer transition disabled:opacity-50 ${
+                          isOn
+                            ? "bg-red-500/15 hover:bg-red-500/25 text-red-300 border-red-500/30"
+                            : "bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/30"
+                        }`}
+                      >
+                        {isToggling ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Power size={12} />
+                        )}
+                        <span>
+                          {isToggling
+                            ? "Updating Meta..."
+                            : isOn
+                            ? "Turn Off Ad"
+                            : "Turn Ad On"}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );

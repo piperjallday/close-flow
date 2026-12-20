@@ -11,6 +11,12 @@ const ALLOWED_CTAS = new Set([
   "APPLY_NOW",
 ]);
 
+const LEAD_ACTION_TYPES = new Set([
+  "lead",
+  "onsite_conversion.lead_grouped",
+  "offsite_conversion.fb_pixel_lead",
+]);
+
 async function resolveWorkspace() {
   const supabase = await createClient();
   const {
@@ -54,6 +60,86 @@ async function resolveWorkspace() {
     .maybeSingle();
 
   return { tenantId, tenant, db, userEmail: user.email || "" };
+}
+
+function resolveCampaignAccessToken(campaign: any, tenant: any): string | null {
+  if (campaign?.billing_mode === "ad_bank") {
+    return (
+      process.env.META_SYSTEM_USER_TOKEN ||
+      tenant?.meta_access_token ||
+      null
+    );
+  }
+  return (
+    tenant?.meta_access_token ||
+    process.env.META_SYSTEM_USER_TOKEN ||
+    null
+  );
+}
+
+async function fetchMetaCampaignLiveSnapshot(
+  metaCampaignId: string,
+  accessToken: string
+) {
+  const fields =
+    "status,effective_status,stop_time,insights.date_preset(maximum){spend,impressions,reach,clicks,actions}";
+  const url = `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+    metaCampaignId
+  )}?fields=${encodeURIComponent(fields)}&access_token=${encodeURIComponent(
+    accessToken
+  )}`;
+
+  const res = await fetch(url, { cache: "no-store" });
+  const json = await res.json();
+  if (!res.ok || json?.error) {
+    throw new Error(
+      json?.error?.error_user_msg ||
+        json?.error?.message ||
+        "Unable to fetch Meta campaign insights."
+    );
+  }
+
+  const insightRow = json?.insights?.data?.[0] || {};
+  const spendDollars = Number(insightRow.spend || 0);
+  const spendCents = Math.round(spendDollars * 100);
+  const impressions = Number(insightRow.impressions || 0);
+  const reach = Number(insightRow.reach || 0);
+  const clicks = Number(insightRow.clicks || 0);
+
+  let leads = 0;
+  if (Array.isArray(insightRow.actions)) {
+    // Prefer 'lead' if present to avoid double-counting grouped actions
+    const primaryLead = insightRow.actions.find(
+      (a: any) => a?.action_type === "lead"
+    );
+    if (primaryLead) {
+      leads = Number(primaryLead.value || 0);
+    } else {
+      for (const act of insightRow.actions) {
+        if (LEAD_ACTION_TYPES.has(String(act?.action_type || ""))) {
+          leads += Number(act?.value || 0);
+        }
+      }
+    }
+  }
+
+  const cplDollars = leads > 0 ? Number((spendDollars / leads).toFixed(2)) : 0;
+  const rawEffective = String(
+    json?.effective_status || json?.status || "UNKNOWN"
+  ).toUpperCase();
+
+  return {
+    metaStatus: String(json?.status || "").toUpperCase(),
+    effectiveStatus: rawEffective,
+    spendCents,
+    spendDollars,
+    impressions,
+    reach,
+    clicks,
+    leads,
+    cplDollars,
+    syncedAt: new Date().toISOString(),
+  };
 }
 
 async function resolveCoordinates(
@@ -330,7 +416,6 @@ async function publishToMetaMarketingApi(params: {
     ? params.ctaType
     : "LEARN_MORE";
 
-  // Step 0: If Instant Lead Form selected, generate native Facebook Lead Form on the Page
   let metaFormId: string | null = null;
   let instantFormNote: string | null = null;
 
@@ -360,7 +445,6 @@ async function publishToMetaMarketingApi(params: {
 
   const useNativeLeadObjective = Boolean(metaFormId);
 
-  // 1. Create Special Ad Category (HOUSING) Campaign
   const campBody = new URLSearchParams();
   campBody.set("name", params.campaignName);
   campBody.set(
@@ -387,7 +471,6 @@ async function publishToMetaMarketingApi(params: {
   }
   const metaCampaignId: string = campData.id;
 
-  // 2. Create Fair-Housing Compliant Ad Set (15+ mile pin drop)
   const safeRadius = Math.max(
     15,
     Math.min(50, Number(params.radiusMiles) || 15)
@@ -446,7 +529,6 @@ async function publishToMetaMarketingApi(params: {
   }
   const metaAdSetId: string = adSetData.id;
 
-  // 3. Build Single-Image or Multi-Card Carousel Creative
   const validCarousel = (params.carouselUrls || []).filter((u) =>
     /^https?:\/\//i.test(u)
   );
@@ -519,7 +601,6 @@ async function publishToMetaMarketingApi(params: {
   }
   const metaCreativeId: string = creativeData.id;
 
-  // 4. Create Ad
   const adBody = new URLSearchParams();
   adBody.set("name", `${params.campaignName} — Ad`);
   adBody.set("adset_id", metaAdSetId);
@@ -549,6 +630,221 @@ async function publishToMetaMarketingApi(params: {
     instantFormNote,
     status: initialStatus === "PAUSED" ? "PAUSED" : "IN_REVIEW",
   };
+}
+
+// GET /api/ads/campaigns -> Sync live Meta status, spend, views/impressions, reach, clicks & leads
+export async function GET(req: NextRequest) {
+  const ctx = await resolveWorkspace();
+  if ("error" in ctx) {
+    return NextResponse.json({ error: ctx.error }, { status: ctx.status });
+  }
+
+  const { tenantId, tenant, db } = ctx;
+  const targetCampaignId = req.nextUrl.searchParams.get("campaignId");
+
+  let query = db
+    .from("ad_campaigns")
+    .select("*")
+    .eq("tenant_id", tenantId)
+    .order("created_at", { ascending: false })
+    .limit(30);
+
+  if (targetCampaignId) {
+    query = query.eq("id", targetCampaignId);
+  }
+
+  const { data: campaigns, error } = await query;
+  if (error) {
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+
+  const rows = campaigns || [];
+  const enriched = await Promise.all(
+    rows.map(async (camp: any) => {
+      if (!camp.meta_campaign_id) {
+        return camp;
+      }
+
+      const token = resolveCampaignAccessToken(camp, tenant);
+      if (!token) {
+        return camp;
+      }
+
+      try {
+        const live = await fetchMetaCampaignLiveSnapshot(
+          String(camp.meta_campaign_id),
+          token
+        );
+
+        let nextStatus = camp.status;
+        if (live.effectiveStatus === "PAUSED" || live.metaStatus === "PAUSED") {
+          nextStatus = "PAUSED";
+        } else if (live.effectiveStatus === "ACTIVE") {
+          nextStatus = "ACTIVE";
+        } else if (
+          live.effectiveStatus.includes("REVIEW") ||
+          live.effectiveStatus === "PENDING_REVIEW"
+        ) {
+          nextStatus = "IN_REVIEW";
+        } else if (
+          live.effectiveStatus === "ARCHIVED" ||
+          live.effectiveStatus === "COMPLETED"
+        ) {
+          nextStatus = "COMPLETED";
+        } else if (live.effectiveStatus === "DISAPPROVED") {
+          nextStatus = "DISAPPROVED";
+        }
+
+        // Check if budget or duration is exhausted so we can flag Ended clearly
+        const budgetCapCents = Number(
+          camp.media_spend_cents || camp.total_charged_cents || 0
+        );
+        const createdMs = camp.created_at
+          ? new Date(camp.created_at).getTime()
+          : 0;
+        const durationMs = Number(camp.duration_days || 7) * 86400 * 1000;
+        const isPastDuration =
+          createdMs > 0 && Date.now() > createdMs + durationMs;
+        const isBudgetSpent =
+          budgetCapCents > 0 && live.spendCents >= budgetCapCents - 5;
+
+        if ((isPastDuration || isBudgetSpent) && nextStatus !== "PAUSED") {
+          nextStatus = "COMPLETED";
+        }
+
+        if (nextStatus && nextStatus !== camp.status) {
+          await db
+            .from("ad_campaigns")
+            .update({ status: nextStatus })
+            .eq("id", camp.id)
+            .eq("tenant_id", tenantId);
+        }
+
+        return {
+          ...camp,
+          status: nextStatus,
+          live_metrics: live,
+        };
+      } catch (syncErr: any) {
+        return {
+          ...camp,
+          live_sync_error: syncErr?.message || "Sync unavailable",
+        };
+      }
+    })
+  );
+
+  return NextResponse.json({
+    success: true,
+    syncedAt: new Date().toISOString(),
+    campaigns: enriched,
+  });
+}
+
+// PATCH /api/ads/campaigns -> Turn Ad OFF (PAUSED) or ON (ACTIVE) on Meta & Supabase
+export async function PATCH(req: NextRequest) {
+  const ctx = await resolveWorkspace();
+  if ("error" in ctx) {
+    return NextResponse.json({ error: ctx.error }, { status: ctx.status });
+  }
+
+  const { tenantId, tenant, db } = ctx;
+  const body = await req.json();
+  const campaignId = String(body.campaignId || "").trim();
+  const desiredAction =
+    String(body.action || body.status || "PAUSED").toUpperCase() === "ACTIVE"
+      ? "ACTIVE"
+      : "PAUSED";
+
+  if (!campaignId) {
+    return NextResponse.json(
+      { error: "campaignId is required." },
+      { status: 400 }
+    );
+  }
+
+  const { data: camp, error: findErr } = await db
+    .from("ad_campaigns")
+    .select("*")
+    .eq("id", campaignId)
+    .eq("tenant_id", tenantId)
+    .maybeSingle();
+
+  if (findErr || !camp) {
+    return NextResponse.json(
+      { error: "Campaign not found." },
+      { status: 404 }
+    );
+  }
+
+  if (camp.meta_campaign_id) {
+    const token = resolveCampaignAccessToken(camp, tenant);
+    if (!token) {
+      return NextResponse.json(
+        {
+          error:
+            "Facebook access token missing. Reconnect your Facebook Ad Account above.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const updateEntityStatus = async (entityId: string, required: boolean) => {
+      const form = new URLSearchParams();
+      form.set("status", desiredAction);
+      form.set("access_token", token);
+      const res = await fetch(
+        `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+          entityId
+        )}`,
+        { method: "POST", body: form }
+      );
+      const json = await res.json();
+      if (!res.ok || json?.error) {
+        if (required) {
+          throw new Error(
+            json?.error?.error_user_msg ||
+              json?.error?.message ||
+              `Meta failed to set campaign status to ${desiredAction}.`
+          );
+        }
+      }
+    };
+
+    try {
+      await updateEntityStatus(String(camp.meta_campaign_id), true);
+      // Also update Ad Set & Ad so nothing stays locally paused if originally launched with META_LAUNCH_PAUSED=true
+      if (camp.meta_adset_id) {
+        await updateEntityStatus(String(camp.meta_adset_id), false);
+      }
+      if (camp.meta_ad_id) {
+        await updateEntityStatus(String(camp.meta_ad_id), false);
+      }
+    } catch (err: any) {
+      return NextResponse.json(
+        { error: err?.message || "Failed to update status on Meta." },
+        { status: 500 }
+      );
+    }
+  }
+
+  const { data: updated, error: updErr } = await db
+    .from("ad_campaigns")
+    .update({ status: desiredAction })
+    .eq("id", campaignId)
+    .eq("tenant_id", tenantId)
+    .select()
+    .single();
+
+  if (updErr) {
+    return NextResponse.json({ error: updErr.message }, { status: 500 });
+  }
+
+  return NextResponse.json({
+    success: true,
+    status: desiredAction,
+    campaign: updated,
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -637,7 +933,6 @@ export async function POST(req: NextRequest) {
   );
 
   try {
-    // Pre-render flattened 1200x628 HD banner PNG to Supabase Storage
     const flattenedHeroUrl = await renderAndStoreFlattenedBanner({
       origin,
       db,
@@ -659,7 +954,6 @@ export async function POST(req: NextRequest) {
         ? [flattenedHeroUrl]
         : rawMediaUrls;
 
-    // MODE A: Direct Agent Facebook Ad Account
     if (useDirectAgentMeta) {
       const coords = await resolveCoordinates(db, listingId, locationLabel);
       const published = await publishToMetaMarketingApi({
@@ -741,7 +1035,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // MODE B: Prepaid Ad Bank Wallet Mode
     const currentBalance = Number(tenant?.ad_bank_balance_cents || 0);
     if (currentBalance < totalChargedCents) {
       return NextResponse.json(
