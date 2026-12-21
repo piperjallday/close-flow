@@ -77,6 +77,7 @@ function normalizeAddrKey(addr: string): string {
 function sanitizeCourtesyText(raw: string): string {
   const cleaned = String(raw || "")
     .replace(/,\s*(active|for sale|new)$/i, "")
+    .replace(/^MLS\s*#?[A-Z0-9-]+$/i, "")
     .trim();
   if (/^(active|for sale|new|pending|mls)$/i.test(cleaned)) return "";
   return cleaned;
@@ -642,7 +643,7 @@ export default function ListingsClient({
     fetchAiCourtesySuggestions();
   };
 
-  // Automatically pulls ALL real MLS photos, full Agent + Brokerage attribution, and full Description using propertyId + listingId
+  // Automatically pulls ALL real MLS photos, full Agent + Brokerage attribution, and full Description using propertyId + listingId + dataSourceId + mlsNumber
   const handlePickAiSuggestion = async (sug: any) => {
     setSelectingSuggestionId(sug.id);
     setExtractingZillow(true);
@@ -680,7 +681,7 @@ export default function ListingsClient({
       baths: String(sug.baths || "2"),
       sqft: sug.sqft ? String(sug.sqft) : "",
       description: "",
-      imageUrls: "",
+      imageUrls: sug.imageUrl ? sug.imageUrl : "",
       autoPostSocial: autoPostEnabled,
       textMatchedBuyers: buyerBlastEnabled,
       openAdStudioAfter: true,
@@ -699,6 +700,9 @@ export default function ListingsClient({
           listingUrl: sourceUrl,
           propertyId: sug.propertyId || "",
           listingId: sug.listingId || "",
+          dataSourceId: sug.dataSourceId || 0,
+          mlsNumber: sug.mlsNumber || "",
+          photoKeys: sug.photoKeys || [],
           address: fullAddr,
         }),
       });
@@ -712,7 +716,6 @@ export default function ListingsClient({
           : [];
 
         const pulledCourtesy = sanitizeCourtesyText(ex.courtesyOf || "");
-        // Merge agent + brokerage cleanly if initialCourtesy had agent name and pulledCourtesy has brokerage
         let mergedCourtesy = pulledCourtesy || initialCourtesy;
         if (
           initialCourtesy &&
@@ -825,7 +828,7 @@ export default function ListingsClient({
     const courtesyCredit = sanitizeCourtesyText(courtesyForm.courtesy_of);
     if (!fullAddress.trim() || !courtesyCredit) {
       alert(
-        "Please enter the Listing Agent & Brokerage in 'Listing Courtesy Of' (not 'Active') before saving."
+        "Please enter the Listing Agent & Brokerage in 'Listing Courtesy Of' (not an MLS # or 'Active') before saving."
       );
       return;
     }
@@ -2580,7 +2583,7 @@ export default function ListingsClient({
                         courtesy_of: e.target.value,
                       }))
                     }
-                    placeholder={`e.g. Brenda Miller, Redfin Corporation`}
+                    placeholder={`e.g. Denise Demico, Florida Homes Realty & Mtg LLC`}
                     className="w-full bg-[#111315] border border-amber-500/50 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-400"
                   />
                 </div>
