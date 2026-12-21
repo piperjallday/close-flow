@@ -96,6 +96,7 @@ interface SavedFarmSearch {
 }
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const RESULTS_PER_PAGE = 25;
 
 function normalizeAddrKey(addr: string): string {
   return String(addr || "")
@@ -309,16 +310,11 @@ export default function ListingsClient({
     "criteria" | "results" | "import" | "saved"
   >("criteria");
 
-  // Search Criteria State (Zip Codes + Cities + Multi-Select Property Type & Status)
-  const [savedSearchName, setSavedSearchName] = useState(
-    "My Zip Farm 3 bed+ $200,000+"
-  );
-  const [locationTags, setLocationTags] = useState<string[]>([
-    "32256",
-    "32221",
-    "32065",
-  ]);
+  // Search Criteria State (Starts empty with NO default hardcoded zip codes!)
+  const [savedSearchName, setSavedSearchName] = useState("");
+  const [locationTags, setLocationTags] = useState<string[]>([]);
   const [locationInput, setLocationInput] = useState("");
+  const [resultsPage, setResultsPage] = useState<number>(1);
   const [selectedPropTypes, setSelectedPropTypes] = useState<string[]>([
     ...FARM_PROPERTY_TYPES,
   ]);
@@ -451,6 +447,72 @@ export default function ListingsClient({
       ),
     [aiSuggestions, existingAddressKeys, rejectedIds]
   );
+
+  const totalResultPages = Math.max(
+    1,
+    Math.ceil(visibleAiSuggestions.length / RESULTS_PER_PAGE)
+  );
+
+  // Clamp resultsPage if rejecting/importing shrinks total pages
+  useEffect(() => {
+    if (resultsPage > totalResultPages) {
+      setResultsPage(totalResultPages);
+    }
+  }, [resultsPage, totalResultPages]);
+
+  const paginatedSuggestions = useMemo(() => {
+    const start = (resultsPage - 1) * RESULTS_PER_PAGE;
+    return visibleAiSuggestions.slice(start, start + RESULTS_PER_PAGE);
+  }, [visibleAiSuggestions, resultsPage]);
+
+  // Background brokerage enricher when browsing Page 2, 3, 4...
+  const enrichedAttemptedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (courtesyTab !== "results" || paginatedSuggestions.length === 0) return;
+    const missingCourtesy = paginatedSuggestions.filter(
+      (s) =>
+        s.mlsNumber &&
+        !s.courtesyOf &&
+        !enrichedAttemptedRef.current.has(s.id)
+    );
+    if (missingCourtesy.length === 0) return;
+
+    missingCourtesy.forEach((m) => enrichedAttemptedRef.current.add(m.id));
+    let cancelled = false;
+
+    fetch("/api/listings/suggested-courtesy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "enrich_batch",
+        items: missingCourtesy.map((m) => ({
+          id: m.id,
+          mlsNumber: m.mlsNumber,
+          street: m.street,
+        })),
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.enriched) return;
+        setAiSuggestions((prev) =>
+          prev.map((item) => {
+            const hit = data.enriched[item.id];
+            if (!hit) return item;
+            return {
+              ...item,
+              courtesyOf: hit.courtesyOf || item.courtesyOf,
+              description: hit.description || item.description,
+            };
+          })
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [courtesyTab, paginatedSuggestions]);
 
   const courtesyPreviewPhotos = useMemo(
     () =>
@@ -725,18 +787,18 @@ export default function ListingsClient({
       : 20;
   const remainingQuota = Number.isFinite(maxListings)
     ? Math.max(0, maxListings - listings.length)
-    : 20;
+    : 999;
   const isAtListingLimit =
     Number.isFinite(maxListings) && listings.length >= maxListings;
 
   const handleAddLocationTag = (rawVal?: string) => {
     const val = String(rawVal ?? locationInput).trim();
     if (!val) return;
-    // Allow user to paste multiple zip codes separated by spaces or commas (e.g. "32256 32221 32065")
+    // Allow pasting multiple zip codes separated by spaces, commas, or semicolons (up to 20 locations)
     const zipOnlyTokens = val.split(/[\s,;]+/).filter((t) => /^\d{5}$/.test(t));
     if (zipOnlyTokens.length > 1) {
       setLocationTags((prev) =>
-        Array.from(new Set([...prev, ...zipOnlyTokens])).slice(0, 8)
+        Array.from(new Set([...prev, ...zipOnlyTokens])).slice(0, 20)
       );
       setLocationInput("");
       return;
@@ -745,7 +807,7 @@ export default function ListingsClient({
     setLocationTags((prev) =>
       prev.some((p) => p.toLowerCase() === val.toLowerCase())
         ? prev
-        : [...prev, val].slice(0, 8)
+        : [...prev, val].slice(0, 20)
     );
     setLocationInput("");
   };
@@ -753,20 +815,24 @@ export default function ListingsClient({
   const runFarmSearch = useCallback(
     async (overrideCriteria?: Partial<SavedFarmSearch>, saveSearch = false) => {
       const pendingLoc = locationInput.trim();
-      const activeLocs =
-        overrideCriteria?.locations ||
-        (pendingLoc
-          ? Array.from(new Set([...locationTags, pendingLoc]))
-          : locationTags);
-
-      if (pendingLoc && !overrideCriteria?.locations) {
-        setLocationTags(activeLocs);
-        setLocationInput("");
-      }
-
-      if (activeLocs.length === 0) {
-        alert("Add at least one Zip Code or City, State first.");
-        return;
+      let activeLocs = overrideCriteria?.locations;
+      if (!activeLocs) {
+        if (pendingLoc) {
+          const splitZips = pendingLoc
+            .split(/[\s,;]+/)
+            .filter((t) => /^\d{5}$/.test(t));
+          activeLocs =
+            splitZips.length > 1
+              ? Array.from(new Set([...locationTags, ...splitZips])).slice(
+                  0,
+                  20
+                )
+              : Array.from(new Set([...locationTags, pendingLoc])).slice(0, 20);
+          setLocationTags(activeLocs);
+          setLocationInput("");
+        } else {
+          activeLocs = locationTags;
+        }
       }
 
       const pTypes = overrideCriteria?.propertyTypes ?? selectedPropTypes;
@@ -779,10 +845,23 @@ export default function ListingsClient({
         overrideCriteria?.prioritizeOffice ?? prioritizeOwnOffice;
       const useOwnAgent = overrideCriteria?.ownMlsOnly ?? ownMlsOnlyMode;
 
-      if (saveSearch && savedSearchName.trim()) {
+      if (activeLocs.length === 0 && !useOwnAgent) {
+        alert("Enter at least one 5-digit Zip Code or City, State to search.");
+        return;
+      }
+
+      if (saveSearch) {
+        const computedName =
+          savedSearchName.trim() ||
+          (useOwnAgent
+            ? "My Active MLS Listings"
+            : `${activeLocs.join(", ")} Search`);
+        if (!savedSearchName.trim()) {
+          setSavedSearchName(computedName);
+        }
         const newSaved: SavedFarmSearch = {
           id: `srch_${Date.now()}`,
-          name: savedSearchName.trim(),
+          name: computedName,
           locations: activeLocs,
           propertyTypes: pTypes,
           statuses: stList,
@@ -799,18 +878,22 @@ export default function ListingsClient({
           ...savedSearches.filter(
             (s) => s.name.toLowerCase() !== newSaved.name.toLowerCase()
           ),
-        ].slice(0, 12);
+        ].slice(0, 15);
         persistSavedSearches(updatedList);
         setActiveSavedSearchId(newSaved.id);
       }
 
+      enrichedAttemptedRef.current.clear();
+      setResultsPage(1);
       setLoadingSuggestions(true);
       setCheckedResultIds(new Set());
       setCourtesyTab("results");
 
       try {
         const sp = new URLSearchParams();
-        sp.set("locations", activeLocs.join("; "));
+        if (activeLocs.length > 0) {
+          sp.set("locations", activeLocs.join("; "));
+        }
         if (useOffice && officeBrokerageName) {
           sp.set("office", officeBrokerageName);
         }
@@ -943,14 +1026,13 @@ export default function ListingsClient({
     setCheckedResultIds(new Set());
   };
 
-  // Multi-select Batch Import from Results Table (Pulls all 45-60 MLS photos, Agent + Brokerage, and full Description for every checked row!)
+  // Multi-select Batch Import from Results Table
   const handleBatchImportChecked = async () => {
     const picked = visibleAiSuggestions.filter((s) =>
       checkedResultIds.has(s.id)
     );
     if (picked.length === 0) return;
 
-    // If only 1 listing is checked and it's still missing courtesyOf, open Tab 3 so they can inspect/confirm in 1 click
     setBatchImporting(true);
     const newlySaved: any[] = [];
 
@@ -1002,7 +1084,9 @@ export default function ListingsClient({
         const finalCourtesy =
           pulledCourtesy ||
           initialCourtesy ||
-          (sug.mlsNumber ? `MLS #${sug.mlsNumber} Listing Brokerage` : "Active MLS Brokerage");
+          (sug.mlsNumber
+            ? `MLS #${sug.mlsNumber} Listing Brokerage`
+            : "Active MLS Brokerage");
 
         const fullAddress = composeFullAddress(
           ex.street || sug.street,
@@ -1094,7 +1178,7 @@ export default function ListingsClient({
     }
   };
 
-  // Single-row Eye / Inspect button -> pulls all 60 photos, Agent + Brokerage, and full Remarks into Review screen
+  // Single-row Eye / Inspect button -> pulls full photo gallery, Agent + Brokerage, and Remarks into Review screen
   const handlePickAiSuggestion = async (sug: any) => {
     setSelectingSuggestionId(sug.id);
     setExtractingZillow(true);
@@ -1917,6 +2001,10 @@ export default function ListingsClient({
   const allStatusesSelected =
     selectedFarmStatuses.length === FARM_STATUS_OPTIONS.length;
 
+  const currentPageAllChecked =
+    paginatedSuggestions.length > 0 &&
+    paginatedSuggestions.every((s) => checkedResultIds.has(s.id));
+
   return (
     <AppShell
       userEmail={userEmail}
@@ -2080,7 +2168,7 @@ export default function ListingsClient({
         </div>
       </div>
 
-      {/* Saved Courtesy Search Notification Banner (Matches Screenshot 2!) */}
+      {/* Saved Courtesy Search Notification Banner */}
       {savedSearches.length > 0 && !savedSearchBannerDismissed && (
         <div className="mb-4 bg-emerald-500/12 border border-emerald-500/35 text-emerald-200 text-xs px-4 py-3 rounded-xl flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -2089,7 +2177,14 @@ export default function ListingsClient({
               New active MLS listings match your saved search criteria for{" "}
               <strong className="text-white">
                 {savedSearches
-                  .map((s) => `${s.name} (${s.locations.join(", ")})`)
+                  .map(
+                    (s) =>
+                      `${s.name}${
+                        s.locations.length > 0
+                          ? ` (${s.locations.join(", ")})`
+                          : ""
+                      }`
+                  )
                   .join(" • ")}
               </strong>{" "}
               — do you want to review &amp; import to your account?
@@ -2713,7 +2808,7 @@ export default function ListingsClient({
         adKit={adKitModal?.adKit || null}
       />
 
-      {/* ZIP-CODE & CITY COURTESY FARM FINDER MODAL (BETA) — Criteria + Results Table + Single Review/Import + Saved Searches */}
+      {/* ZIP-CODE & CITY COURTESY FARM FINDER MODAL (BETA) — Criteria + Multi-Page Results Table + Single Review/Import + Saved Searches */}
       {isCourtesyModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-amber-500/40 rounded-2xl p-6 w-full max-w-4xl shadow-2xl overflow-y-auto max-h-[92vh] text-white space-y-4">
@@ -2803,7 +2898,7 @@ export default function ListingsClient({
               </button>
             </div>
 
-            {/* TAB 1: SEARCH CRITERIA (Zip Code / City Pills + Multi-Select Property Type & Status + Beds/Baths/Price) */}
+            {/* TAB 1: SEARCH CRITERIA */}
             {courtesyTab === "criteria" && (
               <div className="bg-[#111315] border border-gray-800 rounded-xl p-5 space-y-4 text-xs">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
@@ -2813,7 +2908,7 @@ export default function ListingsClient({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-gray-300 font-semibold mb-1">
-                      Saved Search Name *
+                      Saved Search Name (Optional)
                     </label>
                     <input
                       type="text"
@@ -2826,7 +2921,7 @@ export default function ListingsClient({
 
                   <div>
                     <label className="block text-gray-300 font-semibold mb-1">
-                      Add Location (5-Digit Zip Code or City, State)
+                      Add Location (Any 5-Digit Zip Code or City, State)
                     </label>
                     <div className="flex gap-2">
                       <input
@@ -2839,7 +2934,7 @@ export default function ListingsClient({
                             handleAddLocationTag();
                           }
                         }}
-                        placeholder="Type Zip (e.g. 32221, 32065) or City, FL + Enter"
+                        placeholder="Enter any Zip Code (or multiple zips) + Enter"
                         className="flex-1 bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
                       />
                       <button
@@ -2855,13 +2950,26 @@ export default function ListingsClient({
 
                 {/* Active Zip Code & City Pills */}
                 <div>
-                  <div className="text-[11px] text-gray-400 mb-1.5">
-                    Active Zip Codes &amp; Cities (Results mix evenly across all locations below):
+                  <div className="flex items-center justify-between text-[11px] text-gray-400 mb-1.5">
+                    <span>
+                      Active Zip Codes &amp; Cities (Enter one or multiple — results paginate across all matching properties):
+                    </span>
+                    {locationTags.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setLocationTags([])}
+                        className="text-red-400 hover:text-red-300 underline cursor-pointer"
+                      >
+                        Clear All
+                      </button>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {locationTags.length === 0 ? (
                       <span className="text-gray-500 italic">
-                        No zip codes added yet — type a 5-digit Zip Code above and click + Add.
+                        {ownMlsOnlyMode
+                          ? "Leave blank to search metro-wide for your own MLS listings, or add specific Zip Codes above."
+                          : "No zip codes added yet — type any 5-digit Zip Code or City, State above and click + Add (or Search)."}
                       </span>
                     ) : (
                       locationTags.map((loc) => (
@@ -3140,7 +3248,7 @@ export default function ListingsClient({
               </div>
             )}
 
-            {/* TAB 2: RESULTS TABLE (Matches Screenshot 5 — Checkboxes, Thumbnails, Price, Beds, Baths, Date, Eye Button + Import / Reject / Close) */}
+            {/* TAB 2: UNCAPPED MULTI-PAGE RESULTS TABLE */}
             {courtesyTab === "results" && (
               <div className="space-y-4 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111315] border border-gray-800 rounded-xl p-3">
@@ -3160,19 +3268,32 @@ export default function ListingsClient({
                         className="bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-1.5 text-white outline-none"
                       >
                         <option value="">
-                          Current ({locationTags.join(", ")} —{" "}
-                          {visibleAiSuggestions.length} listings)
+                          Current (
+                          {locationTags.length > 0
+                            ? locationTags.join(", ")
+                            : ownMlsOnlyMode
+                            ? "Metro-Wide Own MLS"
+                            : "No Zip Selected"}{" "}
+                          — {visibleAiSuggestions.length} listings)
                         </option>
                         {savedSearches.map((s) => (
                           <option key={s.id} value={s.id}>
-                            {s.name} ({s.locations.join(", ")})
+                            {s.name}
+                            {s.locations.length > 0
+                              ? ` (${s.locations.join(", ")})`
+                              : ""}
                           </option>
                         ))}
                       </select>
                     ) : (
                       <span className="font-semibold text-amber-300">
-                        {locationTags.join(", ")} ({visibleAiSuggestions.length}{" "}
-                        new listings)
+                        {locationTags.length > 0
+                          ? `${locationTags.join(", ")} (${
+                              visibleAiSuggestions.length
+                            } active listings)`
+                          : ownMlsOnlyMode
+                          ? `My MLS Search (${visibleAiSuggestions.length} active listings)`
+                          : "Enter a Zip Code in Tab 1 to search"}
                       </span>
                     )}
                   </div>
@@ -3204,20 +3325,29 @@ export default function ListingsClient({
                     />
                     <div>
                       Searching live MLS listings across{" "}
-                      <strong>{locationTags.join(", ")}</strong>...
+                      <strong>
+                        {locationTags.length > 0
+                          ? locationTags.join(", ")
+                          : "your MLS market"}
+                      </strong>
+                      ...
                     </div>
                   </div>
                 ) : visibleAiSuggestions.length === 0 ? (
                   <div className="bg-[#111315] border border-gray-800 rounded-xl p-8 text-center space-y-3">
                     <p className="text-gray-300 font-medium">
-                      No un-imported active listings matched those exact filters. Try broadening your price range or adding another Zip Code.
+                      {locationTags.length === 0 && !ownMlsOnlyMode
+                        ? "Enter any 5-digit Zip Code or City in Tab 1 to pull all matching active properties."
+                        : "No un-imported active listings matched those exact filters. Try broadening your price range or adding another Zip Code."}
                     </p>
                     <button
                       type="button"
                       onClick={() => setCourtesyTab("criteria")}
                       className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
                     >
-                      Adjust Zip Codes &amp; Criteria
+                      {locationTags.length === 0 && !ownMlsOnlyMode
+                        ? "Enter Zip Code / City"
+                        : "Adjust Zip Codes & Criteria"}
                     </button>
                   </div>
                 ) : (
@@ -3229,30 +3359,33 @@ export default function ListingsClient({
                             <th className="py-3 px-3.5 w-9">
                               <input
                                 type="checkbox"
-                                checked={
-                                  visibleAiSuggestions.length > 0 &&
-                                  checkedResultIds.size ===
-                                    Math.min(
-                                      visibleAiSuggestions.length,
-                                      remainingQuota
-                                    )
-                                }
+                                checked={currentPageAllChecked}
                                 onChange={(e) => {
                                   if (e.target.checked) {
-                                    const maxPick = Number.isFinite(maxListings)
-                                      ? remainingQuota
-                                      : visibleAiSuggestions.length;
-                                    setCheckedResultIds(
-                                      new Set(
-                                        visibleAiSuggestions
-                                          .slice(0, maxPick)
-                                          .map((s) => s.id)
+                                    setCheckedResultIds((prev) => {
+                                      const next = new Set(prev);
+                                      const maxAllowed = Number.isFinite(
+                                        maxListings
                                       )
-                                    );
+                                        ? remainingQuota
+                                        : visibleAiSuggestions.length;
+                                      for (const s of paginatedSuggestions) {
+                                        if (next.size >= maxAllowed) break;
+                                        next.add(s.id);
+                                      }
+                                      return next;
+                                    });
                                   } else {
-                                    setCheckedResultIds(new Set());
+                                    setCheckedResultIds((prev) => {
+                                      const next = new Set(prev);
+                                      paginatedSuggestions.forEach((s) =>
+                                        next.delete(s.id)
+                                      );
+                                      return next;
+                                    });
                                   }
                                 }}
+                                title="Select rows on this page"
                                 className="accent-emerald-500 cursor-pointer"
                               />
                             </th>
@@ -3265,7 +3398,7 @@ export default function ListingsClient({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-800/80 text-xs">
-                          {visibleAiSuggestions.map((sug) => {
+                          {paginatedSuggestions.map((sug) => {
                             const isChecked = checkedResultIds.has(sug.id);
                             const isPullingThis =
                               selectingSuggestionId === sug.id;
@@ -3310,8 +3443,15 @@ export default function ListingsClient({
                                       )}
                                     </div>
                                     <div className="min-w-0">
-                                      <div className="font-bold text-sky-300 truncate max-w-[260px]">
-                                        {sug.street},
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="font-bold text-sky-300 truncate max-w-[240px]">
+                                          {sug.street},
+                                        </span>
+                                        {sug.isSameOffice && (
+                                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-bold shrink-0">
+                                            Office Match
+                                          </span>
+                                        )}
                                       </div>
                                       <div className="text-[11px] text-gray-300">
                                         {sug.city}, {sug.state} {sug.zipCode}
@@ -3368,6 +3508,82 @@ export default function ListingsClient({
                         </tbody>
                       </table>
                     </div>
+
+                    {/* Multi-Page Pagination Controls (Page 1, 2, 3... up to 600+ properties!) */}
+                    {totalResultPages > 1 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#181B1E] border-t border-gray-800 text-xs">
+                        <span className="text-gray-400">
+                          Showing{" "}
+                          <strong className="text-white">
+                            {(resultsPage - 1) * RESULTS_PER_PAGE + 1}–
+                            {Math.min(
+                              resultsPage * RESULTS_PER_PAGE,
+                              visibleAiSuggestions.length
+                            )}
+                          </strong>{" "}
+                          of{" "}
+                          <strong className="text-emerald-400">
+                            {visibleAiSuggestions.length}
+                          </strong>{" "}
+                          properties (Page {resultsPage} of {totalResultPages})
+                        </span>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={resultsPage <= 1}
+                            onClick={() =>
+                              setResultsPage((p) => Math.max(1, p - 1))
+                            }
+                            className="px-2.5 py-1 rounded bg-gray-800 hover:bg-gray-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
+                          >
+                            Prev
+                          </button>
+
+                          {Array.from(
+                            { length: Math.min(7, totalResultPages) },
+                            (_, idx) => {
+                              const startPage = Math.max(
+                                1,
+                                Math.min(
+                                  resultsPage - 3,
+                                  Math.max(1, totalResultPages - 6)
+                                )
+                              );
+                              const pageNum = startPage + idx;
+                              if (pageNum > totalResultPages) return null;
+                              return (
+                                <button
+                                  key={pageNum}
+                                  type="button"
+                                  onClick={() => setResultsPage(pageNum)}
+                                  className={`w-7 h-7 rounded font-bold cursor-pointer ${
+                                    resultsPage === pageNum
+                                      ? "bg-amber-600 text-white"
+                                      : "bg-gray-800 hover:bg-gray-700 text-gray-300"
+                                  }`}
+                                >
+                                  {pageNum}
+                                </button>
+                              );
+                            }
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={resultsPage >= totalResultPages}
+                            onClick={() =>
+                              setResultsPage((p) =>
+                                Math.min(totalResultPages, p + 1)
+                              )
+                            }
+                            className="px-2.5 py-1 rounded bg-gray-800 hover:bg-gray-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
+                          >
+                            Next
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -3408,7 +3624,7 @@ export default function ListingsClient({
                   </div>
 
                   <span className="text-[11px] text-gray-400">
-                    Tip: Check multiple listings and click{" "}
+                    Tip: Check listings across multiple pages and click{" "}
                     <strong>Import</strong>, or click the{" "}
                     <strong>Eye icon</strong> to inspect all photos &amp;
                     remarks first.
@@ -3431,10 +3647,10 @@ export default function ListingsClient({
                     />
                     <div>
                       <div className="font-semibold text-amber-300">
-                        Importing All Real MLS Photos (Up to 60), Full Description &amp; Brokerage Attribution...
+                        Importing All Real MLS Photos (Up to 68), Full Description &amp; Brokerage Attribution...
                       </div>
                       <div className="text-[11px] opacity-90">
-                        Uploading high-res photos to your workspace — this takes ~3–5 seconds.
+                        Uploading high-res photos to your workspace — this typically takes 3–5 seconds.
                       </div>
                     </div>
                   </div>
@@ -3798,8 +4014,8 @@ export default function ListingsClient({
                 {savedSearches.length === 0 ? (
                   <div className="bg-[#111315] border border-gray-800 rounded-xl p-8 text-center space-y-3">
                     <p className="text-gray-400">
-                      No saved searches yet. Set your Zip Codes and price range
-                      in Tab 1 and click{" "}
+                      No saved searches yet. Enter your Zip Codes and price
+                      range in Tab 1 and click{" "}
                       <strong>Save &amp; Find Listings</strong>!
                     </p>
                     <button
@@ -3821,8 +4037,13 @@ export default function ListingsClient({
                           {s.name}
                         </div>
                         <div className="text-gray-400 mt-0.5">
-                          Locations: <strong>{s.locations.join(", ")}</strong> •
-                          Beds: {s.minBeds}+ • Baths: {s.minBaths}+
+                          Locations:{" "}
+                          <strong>
+                            {s.locations.length > 0
+                              ? s.locations.join(", ")
+                              : "Metro-Wide Own MLS"}
+                          </strong>{" "}
+                          • Beds: {s.minBeds}+ • Baths: {s.minBaths}+
                           {s.minPrice ? ` • Min $${s.minPrice}` : ""}
                           {s.maxPrice ? ` • Max $${s.maxPrice}` : ""}
                         </div>
