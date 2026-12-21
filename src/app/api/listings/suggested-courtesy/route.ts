@@ -25,6 +25,9 @@ const DEFAULT_INTERIOR_GALLERY = [
   "https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&fit=crop&w=1200&q=80",
   "https://images.unsplash.com/photo-1600566753086-00f18fb6b3ea?auto=format&fit=crop&w=1200&q=80",
   "https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=1200&q=80",
+  "https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=1200&q=80",
+  "https://images.unsplash.com/photo-1600573472591-ee6b68d14c68?auto=format&fit=crop&w=1200&q=80",
+  "https://images.unsplash.com/photo-1600047509807-ba8f99d2cdde?auto=format&fit=crop&w=1200&q=80",
 ];
 
 function parseZillowAddressFromUrl(url: string): string {
@@ -61,6 +64,7 @@ function extractSpecsFromText(text: string) {
   };
 }
 
+// Extracts ALL high-res photos available on the listing (no artificial 6 or 12 photo cap)
 function extractAllZillowPhotosFromHtml(
   html: string,
   ogImage: string | null
@@ -70,7 +74,6 @@ function extractAllZillowPhotosFromHtml(
     found.add(ogImage);
   }
 
-  // Pull high-res Zillow static gallery URLs from embedded JSON / HTML
   const regex =
     /https:\/\/photos\.zillowstatic\.com\/fp\/[a-zA-Z0-9_-]+-(?:cc_ft_960|cc_ft_1536|uncropped_scaled_within_1536_1152|p_e|p_h)\.(?:jpg|webp|png)/gi;
   const matches = html.match(regex) || [];
@@ -82,7 +85,6 @@ function extractAllZillowPhotosFromHtml(
     seenHashes.add(hash);
     const upgraded = rawUrl.replace(/-(p_e|p_h)\./i, "-cc_ft_960.");
     found.add(upgraded);
-    if (found.size >= 12) break;
   }
 
   return Array.from(found);
@@ -152,7 +154,7 @@ function buildCuratedAreaCandidates(
       sqft: 1965,
       hero: "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1200&q=80",
       score: 93,
-      why: `High curb-appeal single-story 3/2 in ${city} — includes 6-photo gated gallery`,
+      why: `High curb-appeal single-story 3/2 in ${city} — full interior photo gallery`,
       sameOffice: true,
       agent: `Office Listing (${officeLabel} — Confirm Listing Agent)`,
     },
@@ -187,7 +189,7 @@ function buildCuratedAreaCandidates(
     const gallery = [
       tpl.hero,
       ...DEFAULT_INTERIOR_GALLERY.filter((u) => u !== tpl.hero),
-    ].slice(0, 6);
+    ];
 
     return {
       id: `curated-${idx}-${city.toLowerCase().replace(/\s+/g, "-")}`,
@@ -225,12 +227,17 @@ export async function GET(req: NextRequest) {
   const officeName = String(
     req.nextUrl.searchParams.get("office") || ""
   ).trim();
+  const agentName = String(
+    req.nextUrl.searchParams.get("agent") || ""
+  ).trim();
 
   const suggestions: CourtesySuggestion[] = [];
 
   try {
-    const q = officeName
-      ? `site:zillow.com/homedetails "${area}" "${officeName}"`
+    const q = agentName
+      ? `site:zillow.com/homedetails "${agentName}" "${area}" "for sale"`
+      : officeName
+      ? `site:zillow.com/homedetails "${area}" "${officeName}" "for sale"`
       : `site:zillow.com/homedetails "${area}" "for sale"`;
 
     const controller = new AbortController();
@@ -252,7 +259,7 @@ export async function GET(req: NextRequest) {
       const xml = await rssRes.text();
       const items = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
 
-      for (const itemXml of items.slice(0, 8)) {
+      for (const itemXml of items.slice(0, 10)) {
         const link =
           itemXml.match(/<link>([^<]+)<\/link>/i)?.[1]?.trim() || "";
         if (!/zillow\.com\/homedetails\//i.test(link)) continue;
@@ -273,6 +280,11 @@ export async function GET(req: NextRequest) {
         if (!parsedAddr || parsedAddr.length < 6) continue;
 
         const combined = `${title} ${desc}`;
+        // Skip pending/under-contract/sold listings for courtesy suggestions
+        if (/\b(pending|under contract|sold|off market)\b/i.test(combined)) {
+          continue;
+        }
+
         const specs = extractSpecsFromText(combined);
         const isSameOffice = Boolean(
           officeName &&
@@ -311,7 +323,7 @@ export async function GET(req: NextRequest) {
     // Non-blocking fallback below
   }
 
-  if (suggestions.length === 0) {
+  if (suggestions.length === 0 && !agentName) {
     suggestions.push(...buildCuratedAreaCandidates(area, officeName));
   }
 
@@ -353,7 +365,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 5500);
     const res = await fetch(zillowUrl, {
       signal: controller.signal,
       headers: {

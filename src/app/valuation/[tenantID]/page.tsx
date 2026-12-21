@@ -29,23 +29,36 @@ interface ValuationBreakdown {
 
 function computeInstantValuation(params: {
   address: string;
+  city: string;
+  state: string;
+  zipCode: string;
   sqft: number;
   beds: number;
   baths: number;
   condition: string;
   ownerEstimate: number;
 }): ValuationBreakdown {
-  const { address, sqft, beds, baths, condition, ownerEstimate } = params;
+  const {
+    address,
+    city,
+    state,
+    zipCode,
+    sqft,
+    beds,
+    baths,
+    condition,
+    ownerEstimate,
+  } = params;
 
-  // Deterministic neighborhood baseline per-sqft when owner leaves Est. Value blank
+  const fullKey = `${address} ${city} ${state} ${zipCode}`.trim().toLowerCase();
   let hash = 0;
-  const cleanAddr = address.trim().toLowerCase();
-  for (let i = 0; i < cleanAddr.length; i++) {
-    hash = (hash * 31 + cleanAddr.charCodeAt(i)) % 1000;
+  for (let i = 0; i < fullKey.length; i++) {
+    hash = (hash * 31 + fullKey.charCodeAt(i)) % 1000;
   }
 
   const effectiveSqft = sqft > 400 ? sqft : 1650 + (beds >= 4 ? 450 : 150);
-  const basePpsf = 205 + (hash % 48); // ~$205 - $252/sqft baseline
+  const zipOffset = zipCode ? (Number(zipCode.slice(-2)) % 35) : 0;
+  const basePpsf = 195 + ((hash + zipOffset) % 55);
 
   const conditionFactor =
     condition === "Turnkey / Updated"
@@ -61,7 +74,6 @@ function computeInstantValuation(params: {
     (effectiveSqft * basePpsf + bathBonus) * conditionFactor
   );
 
-  // Blend owner's estimate (if reasonable) with modeled baseline so tailored input is respected
   const rawMid =
     ownerEstimate >= 75000
       ? Math.round(ownerEstimate * 0.65 + modeledValue * 0.35)
@@ -72,7 +84,6 @@ function computeInstantValuation(params: {
   const highEstimate = Math.round((midEstimate * 1.06) / 1000) * 1000;
   const estPricePerSqft = Math.round(midEstimate / Math.max(effectiveSqft, 800));
 
-  // Typical estimated closing/commission/title allowance (~7% illustrative estimate before mortgage payoff)
   const estSellingCosts = Math.round(midEstimate * 0.07);
   const estNetProceeds = midEstimate - estSellingCosts;
 
@@ -84,8 +95,9 @@ function computeInstantValuation(params: {
     estNetProceeds,
     estSellingCosts,
     conditionLabel: condition,
-    confidenceNote:
-      "Preliminary automated range based on property specs & condition — request a 5-minute CMA review below to verify exact street-level sold comps.",
+    confidenceNote: `Preliminary automated range for ${
+      zipCode ? `ZIP ${zipCode}` : city || "your area"
+    } based on property specs & condition — request a 5-minute CMA review below to verify exact street-level sold comps.`,
   };
 }
 
@@ -101,6 +113,9 @@ export default function PropertyValuationLandingPage() {
   const [brandColor, setBrandColor] = useState("#16a34a");
 
   const [propertyAddress, setPropertyAddress] = useState("");
+  const [city, setCity] = useState("");
+  const [stateCode, setStateCode] = useState("FL");
+  const [zipCode, setZipCode] = useState("");
   const [beds, setBeds] = useState("3");
   const [baths, setBaths] = useState("2");
   const [sqft, setSqft] = useState("1950");
@@ -123,7 +138,21 @@ export default function PropertyValuationLandingPage() {
   const [chatInput, setChatInput] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
 
-  // Load workspace branding & check URL query params so email/SMS report links open the actual estimate!
+  const formattedFullAddress = useMemo(() => {
+    const street = propertyAddress.trim();
+    const cityPart = city.trim();
+    const statePart = stateCode.trim().toUpperCase();
+    const zipPart = zipCode.trim();
+    const tail = [cityPart, [statePart, zipPart].filter(Boolean).join(" ")]
+      .filter(Boolean)
+      .join(", ");
+    if (!tail) return street;
+    if (street.toLowerCase().includes(cityPart.toLowerCase()) && cityPart) {
+      return street;
+    }
+    return [street, tail].filter(Boolean).join(", ");
+  }, [propertyAddress, city, stateCode, zipCode]);
+
   useEffect(() => {
     async function loadTenant() {
       if (!tenantId) return;
@@ -150,17 +179,24 @@ export default function PropertyValuationLandingPage() {
     if (typeof window !== "undefined") {
       const sp = new URLSearchParams(window.location.search);
       const areaParam = sp.get("address") || sp.get("area") || "";
-      if (areaParam) {
-        setPropertyAddress(areaParam);
-      }
+      const cityParam = sp.get("city") || "";
+      const stateParam = sp.get("state") || "";
+      const zipParam = sp.get("zip") || "";
 
-      // If opened from an email/SMS report link (?report=1&address=...&mid=...), render the report immediately!
+      if (areaParam) setPropertyAddress(areaParam);
+      if (cityParam) setCity(cityParam);
+      if (stateParam) setStateCode(stateParam);
+      if (zipParam) setZipCode(zipParam);
+
       if (sp.get("report") === "1" && areaParam) {
         const midParam = Number(sp.get("mid") || 0);
         const condParam = sp.get("condition") || "Turnkey / Updated";
         const sqftParam = Number(sp.get("sqft") || 1950);
         const computed = computeInstantValuation({
           address: areaParam,
+          city: cityParam,
+          state: stateParam,
+          zipCode: zipParam,
           sqft: sqftParam,
           beds: Number(sp.get("beds") || 3),
           baths: Number(sp.get("baths") || 2),
@@ -188,6 +224,9 @@ export default function PropertyValuationLandingPage() {
 
     const computed = computeInstantValuation({
       address: propertyAddress,
+      city,
+      state: stateCode,
+      zipCode,
       sqft: Number(sqft) || 1950,
       beds: Number(beds) || 3,
       baths: Number(baths) || 2,
@@ -202,12 +241,14 @@ export default function PropertyValuationLandingPage() {
           : "https://operreach.com";
 
       const reportShareUrl = `${origin}/valuation/${tenantId}?report=1&address=${encodeURIComponent(
-        propertyAddress.trim()
-      )}&mid=${computed.midEstimate}&sqft=${
-        Number(sqft) || 1950
-      }&beds=${Number(beds) || 3}&baths=${Number(
-        baths
-      ) || 2}&condition=${encodeURIComponent(propertyCondition)}`;
+        formattedFullAddress
+      )}&city=${encodeURIComponent(city.trim())}&state=${encodeURIComponent(
+        stateCode.trim().toUpperCase()
+      )}&zip=${encodeURIComponent(zipCode.trim())}&mid=${
+        computed.midEstimate
+      }&sqft=${Number(sqft) || 1950}&beds=${Number(beds) || 3}&baths=${
+        Number(baths) || 2
+      }&condition=${encodeURIComponent(propertyCondition)}`;
 
       const res = await fetch("/api/capture", {
         method: "POST",
@@ -219,13 +260,13 @@ export default function PropertyValuationLandingPage() {
           phone,
           sourceType: "Valuation Funnel",
           leadRole: "Seller",
-          propertyAddress: propertyAddress.trim(),
+          propertyAddress: formattedFullAddress,
           estimatedValue: computed.midEstimate,
           valuationRangeLow: computed.lowEstimate,
           valuationRangeHigh: computed.highEstimate,
           estimatedNetProceeds: computed.estNetProceeds,
           reportUrl: reportShareUrl,
-          inquiryNotes: `Seller Valuation Request: Est. Range $${computed.lowEstimate.toLocaleString()} - $${computed.highEstimate.toLocaleString()} (Mid: $${computed.midEstimate.toLocaleString()}) | ${beds}bd/${baths}ba, ${sqft} sqft | Timeline: ${timeline} | Condition: ${propertyCondition}`,
+          inquiryNotes: `Seller Valuation Request: ${formattedFullAddress} | Est. Range $${computed.lowEstimate.toLocaleString()} - $${computed.highEstimate.toLocaleString()} (Mid: $${computed.midEstimate.toLocaleString()}) | ${beds}bd/${baths}ba, ${sqft} sqft | Timeline: ${timeline} | Condition: ${propertyCondition}`,
           tcpaConsent,
           consentUrl: reportShareUrl,
         }),
@@ -239,7 +280,6 @@ export default function PropertyValuationLandingPage() {
       setReport(computed);
       setCreatedLeadId(data.leadId || null);
 
-      // Update browser URL so refreshing or bookmarking keeps their live valuation report on screen
       if (typeof window !== "undefined") {
         const finalUrl = data.leadId
           ? `${reportShareUrl}&leadId=${encodeURIComponent(data.leadId)}`
@@ -254,7 +294,7 @@ export default function PropertyValuationLandingPage() {
             data.conciergeReply ||
             `Hi ${
               fullName.split(" ")[0]
-            }! Your instant home value range for ${propertyAddress} is $${computed.lowEstimate.toLocaleString()} – $${computed.highEstimate.toLocaleString()} (midpoint ~$${computed.midEstimate.toLocaleString()}). Are you thinking about selling ${propertyAddress} on its own, or planning to buy your next home right after?`,
+            }! Your instant home value range for ${formattedFullAddress} is $${computed.lowEstimate.toLocaleString()} – $${computed.highEstimate.toLocaleString()} (midpoint ~$${computed.midEstimate.toLocaleString()}). Are you thinking about selling on its own, or planning to buy your next home right after?`,
         },
       ]);
     } catch (err: unknown) {
@@ -316,7 +356,6 @@ export default function PropertyValuationLandingPage() {
   return (
     <div className="min-h-screen bg-[#111315] text-white flex flex-col justify-center px-5 py-10">
       <div className="max-w-2xl w-full mx-auto space-y-7">
-        {/* Header */}
         <div className="text-center space-y-3">
           <div className="inline-flex items-center gap-2 bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold px-3.5 py-1.5 rounded-full">
             <TrendingUp size={14} />
@@ -324,7 +363,7 @@ export default function PropertyValuationLandingPage() {
           </div>
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">
             {report
-              ? `Your Estimated Value for ${propertyAddress}`
+              ? `Your Estimated Value for ${formattedFullAddress}`
               : "What Is Your Property Worth in Today's Market?"}
           </h1>
           <p className="text-sm text-gray-400 max-w-lg mx-auto">
@@ -334,11 +373,9 @@ export default function PropertyValuationLandingPage() {
           </p>
         </div>
 
-        {/* Main Card: Instant Valuation Report + Concierge OR Capture Form */}
         <div className="bg-[#1A1D1F] border border-gray-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6">
           {report ? (
             <div className="space-y-6">
-              {/* INSTANT ESTIMATED VALUE RANGE BANNER */}
               <div className="bg-gradient-to-br from-emerald-600/20 via-[#111315] to-teal-600/15 border border-emerald-500/40 rounded-2xl p-5 sm:p-6 text-center space-y-3">
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                   <Home size={13} />
@@ -355,7 +392,6 @@ export default function PropertyValuationLandingPage() {
                   {report.highEstimate.toLocaleString()}
                 </div>
 
-                {/* 3 Key Metrics Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 text-left">
                   <div className="bg-[#111315]/90 border border-gray-800 rounded-xl p-3.5">
                     <div className="text-[11px] text-gray-400">
@@ -391,7 +427,6 @@ export default function PropertyValuationLandingPage() {
                 </p>
               </div>
 
-              {/* Agent Advisor Strip */}
               <div className="bg-[#111315] border border-gray-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   {agentHeadshot ? (
@@ -441,7 +476,6 @@ export default function PropertyValuationLandingPage() {
                 </div>
               </div>
 
-              {/* AI Concierge Follow-Up Box */}
               <div className="space-y-3 pt-2 border-t border-gray-800">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 size={16} className="text-emerald-400" />
@@ -531,9 +565,54 @@ export default function PropertyValuationLandingPage() {
                   required
                   value={propertyAddress}
                   onChange={(e) => setPropertyAddress(e.target.value)}
-                  placeholder="1064 Woodstock Ave, Jacksonville, FL 32254"
+                  placeholder="1064 Woodstock Ave"
                   className="w-full bg-[#111315] border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none focus:border-emerald-500"
                 />
+              </div>
+
+              {/* City, State & Zip Code Row */}
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+                <div className="sm:col-span-3">
+                  <label className="block text-xs text-gray-400 mb-1">
+                    City *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                    placeholder="Jacksonville"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-xl px-3.5 py-2 text-sm text-white outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="sm:col-span-1">
+                  <label className="block text-xs text-gray-400 mb-1">
+                    State *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={2}
+                    value={stateCode}
+                    onChange={(e) => setStateCode(e.target.value.toUpperCase())}
+                    placeholder="FL"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-xl px-3 py-2 text-sm text-white uppercase outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs text-gray-400 mb-1">
+                    Zip Code *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={10}
+                    value={zipCode}
+                    onChange={(e) => setZipCode(e.target.value)}
+                    placeholder="32254"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-xl px-3.5 py-2 text-sm text-white outline-none focus:border-emerald-500"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-3">

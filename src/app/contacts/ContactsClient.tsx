@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import {
   Plus,
   Mail,
@@ -66,11 +66,25 @@ function isAiPaused(contact: any): boolean {
 function resolveLeadRole(contact: any): LeadRole {
   if (isBuyersAgentRecord(contact)) return "Buyer's Agent";
 
+  const explicit = String(contact?.lead_role || "").trim().toLowerCase();
+  if (explicit) {
+    if (
+      explicit.includes("buyer & seller") ||
+      explicit.includes("buyer and seller") ||
+      (explicit.includes("buyer") && explicit.includes("seller")) ||
+      explicit === "both"
+    ) {
+      return "Buyer & Seller";
+    }
+    if (explicit.includes("seller") || explicit.includes("listing")) {
+      return "Seller";
+    }
+    if (explicit.includes("invest")) return "Investor";
+    if (explicit.includes("buyer")) return "Buyer";
+  }
+
   const raw = String(
-    contact?.lead_role ||
-      contact?.qualification_data?.asset_type ||
-      contact?.tag ||
-      ""
+    contact?.qualification_data?.asset_type || contact?.tag || ""
   ).toLowerCase();
 
   if (
@@ -135,8 +149,27 @@ export default function ContactsClient({
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState("");
 
-  // Live sync with Leads Directory & Inbound Calls
+  const refreshContacts = useCallback(async () => {
+    const query = supabase
+      .from("leads")
+      .select("*")
+      .order("created_at", { ascending: false });
+    const { data } = tenantId
+      ? await query.eq("tenant_id", tenantId)
+      : await query;
+    if (data) {
+      setContacts(
+        data.map((c) =>
+          c.status === "Fav Offers" ? { ...c, status: "Active Offers" } : c
+        )
+      );
+    }
+  }, [supabase, tenantId]);
+
+  // Live sync with Leads Directory, Dashboard & Inbound Calls (on mount, focus & realtime)
   useEffect(() => {
+    refreshContacts();
+
     const channel = supabase
       .channel("operreach-contacts-live")
       .on(
@@ -166,10 +199,14 @@ export default function ContactsClient({
       )
       .subscribe();
 
+    const onFocus = () => refreshContacts();
+    window.addEventListener("focus", onFocus);
+
     return () => {
       supabase.removeChannel(channel);
+      window.removeEventListener("focus", onFocus);
     };
-  }, [supabase]);
+  }, [supabase, refreshContacts]);
 
   // Deduplicate contacts by email or phone (keeps the most recently updated/created record)
   const { dedupedContacts, duplicatesHidden } = useMemo(() => {
@@ -222,25 +259,84 @@ export default function ContactsClient({
 
   const handleTogglePauseAi = async (contact: any) => {
     const nextPaused = !isAiPaused(contact);
+    const nextQual = {
+      ...(contact.qualification_data || {}),
+      ai_paused: nextPaused,
+    };
+    const nextTrack = nextPaused ? "paused" : "active";
+
     setPausingId(contact.id);
+    // Optimistic UI update so button flips immediately
+    setContacts((prev) =>
+      prev.map((c) =>
+        c.id === contact.id
+          ? { ...c, qualification_data: nextQual, outreach_track: nextTrack }
+          : c
+      )
+    );
+
     try {
       const res = await fetch("/api/leads/update", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           leadId: contact.id,
+          full_name: contact.full_name || contact.name || "Contact",
           ai_paused: nextPaused,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+
       if (res.ok && data.lead) {
         setContacts((prev) =>
           prev.map((c) => (c.id === contact.id ? { ...c, ...data.lead } : c))
         );
+      } else {
+        // Direct Supabase fallback if API route rejected partial payload
+        await supabase
+          .from("leads")
+          .update({
+            qualification_data: nextQual,
+            outreach_track: nextTrack,
+          })
+          .eq("id", contact.id);
       }
+    } catch {
+      await supabase
+        .from("leads")
+        .update({
+          qualification_data: nextQual,
+          outreach_track: nextTrack,
+        })
+        .eq("id", contact.id);
     } finally {
       setPausingId(null);
     }
+  };
+
+  const handleStageChange = async (contact: any, nextStatus: string) => {
+    const nowIso = new Date().toISOString();
+    setContacts((prev) =>
+      prev.map((c) =>
+        c.id === contact.id
+          ? {
+              ...c,
+              status: nextStatus,
+              last_activity_label: `Moved to ${nextStatus}`,
+              last_activity_at: nowIso,
+            }
+          : c
+      )
+    );
+    await supabase
+      .from("leads")
+      .update({
+        status: nextStatus,
+        ...(nextStatus === "Closed Deals" ? { closed_at: nowIso } : {}),
+        last_activity_label: `Moved to ${nextStatus}`,
+        last_activity_at: nowIso,
+      })
+      .eq("id", contact.id);
   };
 
   const handleConnectGmail = async () => {
@@ -489,7 +585,6 @@ export default function ContactsClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          {/* Gmail Sync Status & Connect/Disconnect Control */}
           {gmailConnected ? (
             <div className="inline-flex items-center gap-2 bg-green-500/10 border border-green-500/30 rounded-lg px-3 py-1.5 text-xs">
               <CheckCircle2 size={14} className="text-green-400 shrink-0" />
@@ -544,7 +639,7 @@ export default function ContactsClient({
         </div>
       </div>
 
-      {/* Role Filter Pills (Including Buyer's Agent) */}
+      {/* Role Filter Pills */}
       <div className="flex flex-wrap gap-2 mb-5">
         {ROLE_FILTERS.map((role) => (
           <button
@@ -682,21 +777,28 @@ export default function ContactsClient({
                       </div>
                     </td>
                     <td className="py-4 px-6 text-xs text-gray-400">
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border ${
-                          isAgent
-                            ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-300"
-                            : "bg-[#111315] border-gray-800 text-gray-300"
-                        }`}
-                      >
-                        <UserCheck
-                          size={12}
-                          className={
-                            isAgent ? "text-cyan-400" : "text-green-500"
+                      {isAgent ? (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border bg-cyan-500/10 border-cyan-500/30 text-cyan-300">
+                          <UserCheck size={12} className="text-cyan-400" />
+                          Co-Broke (No Drips)
+                        </span>
+                      ) : (
+                        <select
+                          value={contact.status || "New Leads"}
+                          onChange={(e) =>
+                            handleStageChange(contact, e.target.value)
                           }
-                        />
-                        {isAgent ? "Co-Broke (No Drips)" : contact.status}
-                      </span>
+                          className="bg-[#111315] text-gray-200 text-xs border border-gray-700 rounded-lg px-2.5 py-1.5 outline-none focus:border-green-500 cursor-pointer"
+                        >
+                          {STAGES.filter((s) => s !== "Co-Broke / Agent").map(
+                            (st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      )}
                     </td>
                     <td className="py-4 px-6 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">

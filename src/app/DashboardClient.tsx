@@ -7,7 +7,6 @@ import AppShell from "../components/AppShell";
 import { useState, useEffect, useMemo } from "react";
 import {
   Users,
-  MoreHorizontal,
   Mail,
   Home,
   Star,
@@ -73,9 +72,27 @@ const LISTING_STATUSES = ["For Sale", "Under Contract", "Sold"];
 const normalizeLeadStage = (lead: any) =>
   lead?.status === "Fav Offers" ? { ...lead, status: "Active Offers" } : lead;
 
-export type LeadRole = "Buyer" | "Seller" | "Investor";
+export type LeadRole = "Buyer" | "Seller" | "Buyer & Seller" | "Investor";
 
 export function resolveLeadRole(lead: any): LeadRole {
+  // Always honor explicit lead_role saved from Leads / Contacts first
+  const explicit = String(lead?.lead_role || "").trim().toLowerCase();
+  if (explicit) {
+    if (
+      explicit.includes("buyer & seller") ||
+      explicit.includes("buyer and seller") ||
+      (explicit.includes("buyer") && explicit.includes("seller")) ||
+      explicit === "both"
+    ) {
+      return "Buyer & Seller";
+    }
+    if (explicit.includes("invest")) return "Investor";
+    if (explicit.includes("seller") || explicit.includes("listing")) {
+      return "Seller";
+    }
+    if (explicit.includes("buyer")) return "Buyer";
+  }
+
   const combined = [
     lead?.lead_type,
     lead?.intent_type,
@@ -84,7 +101,6 @@ export function resolveLeadRole(lead: any): LeadRole {
     lead?.qualification_data?.goal,
     lead?.tag,
     lead?.source,
-    lead?.notes,
   ]
     .filter(Boolean)
     .join(" ")
@@ -141,16 +157,13 @@ export default function DashboardClient({
   const [workflows, setWorkflows] = useState<any[]>(initialWorkflows);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Master Workspace Automation Switch (turns all auto-SMS/calls/social ON or OFF)
   const [automationEnabled, setAutomationEnabled] = useState<boolean>(true);
 
-  // Editable Monthly Revenue Quota Target (fixed HTML5 step validation bug)
   const [monthlyQuota, setMonthlyQuota] = useState<number>(500000);
   const [isEditingQuota, setIsEditingQuota] = useState(false);
   const [quotaInput, setQuotaInput] = useState("500000");
   const [quotaError, setQuotaError] = useState("");
 
-  // Toasts
   const [instantLeadToast, setInstantLeadToast] = useState<any | null>(null);
   const [mlsDripToast, setMlsDripToast] = useState<string>("");
   const [workflowToast, setWorkflowToast] = useState<string>("");
@@ -158,15 +171,12 @@ export default function DashboardClient({
     null
   );
 
-  // AI Concierge Drawer State
   const [activeConciergeLead, setActiveConciergeLead] =
     useState<LeadRecord | null>(null);
   const [isConciergeOpen, setIsConciergeOpen] = useState(false);
 
-  // OperDeal Offer Handoff Modal State
   const [operDealOfferLead, setOperDealOfferLead] = useState<any | null>(null);
 
-  // Social Autoposter & FB/IG Ad Kit Modal State
   const [socialListing, setSocialListing] = useState<any | null>(null);
   const [adKitModal, setAdKitModal] = useState<any | null>(null);
   const [blastingMapListingId, setBlastingMapListingId] = useState<
@@ -177,7 +187,6 @@ export default function DashboardClient({
     initialListings[0]?.id || null
   );
 
-  // Drag-and-Drop Kanban State
   const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<string | null>(null);
   const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
@@ -239,7 +248,6 @@ export default function DashboardClient({
     setAutomationEnabled(next);
     if (tenantId) {
       localStorage.setItem(`operreach_automation_${tenantId}`, String(next));
-      // Best-effort DB persist if automation_enabled column exists
       await supabase
         .from("tenants")
         .update({ automation_enabled: next })
@@ -268,7 +276,6 @@ export default function DashboardClient({
     setQuotaInput(String(parsed));
     if (tenantId) {
       localStorage.setItem(`operreach_quota_${tenantId}`, String(parsed));
-      // Best-effort DB persist if monthly_quota column exists on tenants
       await supabase
         .from("tenants")
         .update({ monthly_quota: parsed })
@@ -279,7 +286,7 @@ export default function DashboardClient({
     setTimeout(() => setMlsDripToast(""), 3500);
   };
 
-  // Real-time Team Sync + 15s background refresh across Leads, Listings & Workflows
+  // Real-time Team Sync + immediate mount & focus refresh across Leads, Listings & Workflows
   useEffect(() => {
     if (!tenantId) return;
 
@@ -307,6 +314,8 @@ export default function DashboardClient({
       if (freshWorkflows) setWorkflows(freshWorkflows);
       if (freshListings) setListings(freshListings);
     };
+
+    refreshLiveDashboard();
 
     const channelName = `dashboard-live-${tenantId}`;
     const existingChannel = supabase
@@ -389,9 +398,13 @@ export default function DashboardClient({
       }
     }, 15000);
 
+    const onFocus = () => refreshLiveDashboard();
+    window.addEventListener("focus", onFocus);
+
     return () => {
       supabase.removeChannel(channel);
       clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
     };
   }, [tenantId, supabase]);
 
@@ -429,7 +442,7 @@ export default function DashboardClient({
     subtext: "triggered today",
   });
 
-  // Add Listing Modal State (Auto-Prospecting ON by default when Master Automation is ON)
+  // Add Listing Modal State
   const [isListingModalOpen, setIsListingModalOpen] = useState(false);
   const [isSavingListing, setIsSavingListing] = useState(false);
   const [listingError, setListingError] = useState("");
@@ -526,6 +539,7 @@ export default function DashboardClient({
           email: newLead.email.trim() || null,
           phone: formattedPhone,
           estimated_value: Number(newLead.estimated_value) || 0,
+          lead_role: newLead.lead_role,
           status: newLead.status,
           tag: tagWithRole,
           qualification_data: {
@@ -578,6 +592,7 @@ export default function DashboardClient({
   const handleStageChange = async (leadId: string, newStatus: string) => {
     const previousLeads = [...leads];
     const targetLead = leads.find((l) => l.id === leadId);
+    const nowIso = new Date().toISOString();
 
     setLeads((prev) =>
       prev.map((l) => (l.id === leadId ? { ...l, status: newStatus } : l))
@@ -591,9 +606,9 @@ export default function DashboardClient({
       .from("leads")
       .update({
         status: newStatus,
-        ...(newStatus === "Closed Deals"
-          ? { closed_at: new Date().toISOString() }
-          : {}),
+        last_activity_label: `Moved to ${newStatus}`,
+        last_activity_at: nowIso,
+        ...(newStatus === "Closed Deals" ? { closed_at: nowIso } : {}),
       })
       .eq("id", leadId);
 
@@ -713,7 +728,6 @@ export default function DashboardClient({
         return;
       }
 
-      // Always increment triggers_count in DB + UI when manually executed
       const bump = Math.max(1, firedCount);
       const nextCount = Number(wf.triggers_count || 0) + bump;
 
@@ -867,7 +881,6 @@ export default function DashboardClient({
       setListings((prev) => [data, ...prev]);
       setSelectedListingId(data.id);
 
-      // Automatically kick off social posting + matched-buyer SMS prospecting when enabled
       if (automationEnabled && newListing.autoLaunchMarketing) {
         launchListingProspecting(
           data,
@@ -897,6 +910,28 @@ export default function DashboardClient({
     listingId: string,
     nextStatus: string
   ) => {
+    const target = listings.find((item) => item.id === listingId);
+
+    // Automatically remove borrowed courtesy listings if they go Under Contract or Sold
+    if (
+      target?.is_borrowed &&
+      (nextStatus === "Under Contract" ||
+        nextStatus === "Pending" ||
+        nextStatus === "Sold")
+    ) {
+      const updated = listings.filter((item) => item.id !== listingId);
+      setListings(updated);
+      if (selectedListingId === listingId) {
+        setSelectedListingId(updated[0]?.id || null);
+      }
+      await supabase.from("listings").delete().eq("id", listingId);
+      setMlsDripToast(
+        `Courtesy listing "${target.address}" went ${nextStatus} and was automatically removed from your active listings.`
+      );
+      setTimeout(() => setMlsDripToast(""), 5500);
+      return;
+    }
+
     const previousListings = [...listings];
     const nextTag =
       nextStatus === "Sold"
@@ -952,7 +987,6 @@ export default function DashboardClient({
     );
   });
 
-  // Live Metric Calculations (Closed Revenue + Active Offer Pipeline context)
   const activeLeadsCount = leads.filter(
     (l) => l.status !== "Closed Deals"
   ).length;
@@ -1389,7 +1423,6 @@ export default function DashboardClient({
               </button>
             </div>
 
-            {/* Map Neighborhood Prospecting Bar */}
             {selectedListing && (
               <div className="mb-4 bg-[#1A1D1F] border border-gray-700 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
@@ -1464,7 +1497,10 @@ export default function DashboardClient({
                       isSelected={selectedListing?.id === item.id}
                       isLinkCopied={copiedLinkKey === `listing_${item.id}`}
                       onCopyLink={() =>
-                        copyPublicLink(`listing_${item.id}`, `/p/${item.id}`)
+                        copyPublicLink(
+                          `listing_${item.id}`,
+                          `/p/${item.slug || item.id}`
+                        )
                       }
                       onAutopost={() => setSocialListing(item)}
                       onAdKit={() =>
@@ -1487,7 +1523,7 @@ export default function DashboardClient({
         </div>
       </div>
 
-      {/* Fixed Monthly Revenue Quota Modal (No broken HTML5 step=5000 constraint) */}
+      {/* Monthly Revenue Quota Modal */}
       {isEditingQuota && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-sm p-6 shadow-2xl">
@@ -1790,6 +1826,7 @@ export default function DashboardClient({
                         tag:
                           newLead.tag === "Buyer" ||
                           newLead.tag === "Seller" ||
+                          newLead.tag === "Buyer & Seller" ||
                           newLead.tag === "Investor"
                             ? role
                             : newLead.tag,
@@ -1799,6 +1836,7 @@ export default function DashboardClient({
                   >
                     <option value="Buyer">Buyer</option>
                     <option value="Seller">Seller</option>
+                    <option value="Buyer & Seller">Buyer &amp; Seller</option>
                     <option value="Investor">Investor</option>
                   </select>
                 </div>
@@ -2014,7 +2052,7 @@ export default function DashboardClient({
         </div>
       )}
 
-      {/* Add Listing Modal (Auto-Prospecting ON by default) */}
+      {/* Add Listing Modal */}
       {isListingModalOpen && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
@@ -2212,10 +2250,12 @@ function Metric({
 
 function LeadRoleBadge({ role }: { role: LeadRole }) {
   const styles =
-    role === "Seller"
+    role === "Buyer & Seller"
+      ? "bg-purple-500/15 text-purple-300 border-purple-500/30"
+      : role === "Seller"
       ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
       : role === "Investor"
-      ? "bg-purple-500/15 text-purple-300 border-purple-500/30"
+      ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
       : "bg-sky-500/15 text-sky-300 border-sky-500/30";
 
   return (
