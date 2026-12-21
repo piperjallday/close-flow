@@ -399,43 +399,68 @@ export async function sendTwilioSms(params: {
   const sid = process.env.TWILIO_ACCOUNT_SID;
   const token = process.env.TWILIO_AUTH_TOKEN;
   const to = formatE164(params.to);
-  const from = formatE164(params.from);
-  if (!sid || !token || !to || !from || !params.body.trim()) {
+  const primaryFrom = formatE164(params.from);
+  const envFallbackFrom = formatE164(
+    process.env.TWILIO_FROM_PHONE || process.env.TWILIO_PHONE_NUMBER
+  );
+
+  if (
+    !sid ||
+    !token ||
+    !to ||
+    (!primaryFrom && !envFallbackFrom) ||
+    !params.body.trim()
+  ) {
     console.warn("sendTwilioSms skipped — missing config or invalid phone:", {
       hasSid: Boolean(sid),
       hasToken: Boolean(token),
       to,
-      from,
+      primaryFrom,
+      envFallbackFrom,
     });
     return false;
   }
 
-  try {
-    const res = await fetch(
-      `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString(
-            "base64"
-          )}`,
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: new URLSearchParams({
-          To: to,
-          From: from,
-          Body: params.body.trim(),
-        }),
-      }
-    );
+  const attemptSend = async (fromNum: string) =>
+    fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString(
+          "base64"
+        )}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        To: to,
+        From: fromNum,
+        Body: params.body.trim(),
+      }),
+    });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      console.error("Twilio SMS delivery error:", res.status, errText);
-      return false;
+  try {
+    const firstFrom = primaryFrom || envFallbackFrom!;
+    const res = await attemptSend(firstFrom);
+    if (res.ok) return true;
+
+    const errText = await res.text().catch(() => "");
+    console.error("Twilio SMS delivery error:", res.status, errText);
+
+    // Auto-retry with account's master TWILIO_FROM_PHONE / TWILIO_PHONE_NUMBER on Error 21660
+    if (
+      errText.includes("21660") &&
+      envFallbackFrom &&
+      envFallbackFrom !== firstFrom
+    ) {
+      const retryRes = await attemptSend(envFallbackFrom);
+      if (!retryRes.ok) {
+        const retryErr = await retryRes.text().catch(() => "");
+        console.error("Twilio SMS fallback retry failed:", retryRes.status, retryErr);
+        return false;
+      }
+      return true;
     }
 
-    return true;
+    return false;
   } catch (err) {
     console.error("Twilio SMS network exception:", err);
     return false;
@@ -467,8 +492,9 @@ export async function escalateToAgentOnlyWhenNeeded(params: {
   const twilioFrom =
     formatE164(
       tenant?.twilio_phone_number ||
-        tenant?.mainline_phone_number ||
-        process.env.TWILIO_PHONE_NUMBER
+        process.env.TWILIO_FROM_PHONE ||
+        process.env.TWILIO_PHONE_NUMBER ||
+        tenant?.mainline_phone_number
     ) || "";
 
   const nextQual = {

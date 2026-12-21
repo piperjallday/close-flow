@@ -140,7 +140,6 @@ export default function PropertySiteClient({
   const [errorMsg, setErrorMsg] = useState("");
   const [shareCopied, setShareCopied] = useState(false);
 
-  // Lead Capture / Facebook + Email Gate Modal
   const [captureModal, setCaptureModal] = useState<CaptureModalMode>(null);
   const [showEmailFormInGate, setShowEmailFormInGate] = useState(false);
   const [modalForm, setModalForm] = useState({
@@ -153,7 +152,6 @@ export default function PropertySiteClient({
   const [modalSuccess, setModalSuccess] = useState("");
   const [modalError, setModalError] = useState("");
 
-  // Map & Nearby Directory State (Defaults to Schools so list populates right away!)
   const [activeNearbyCategory, setActiveNearbyCategory] =
     useState<NearbyCategory>("Schools");
   const [nearbyItems, setNearbyItems] = useState<NearbyPlaceItem[]>([]);
@@ -188,7 +186,6 @@ export default function PropertySiteClient({
     } catch {}
   }, [listing.id, day1.iso]);
 
-  // Fetch live Nearby Schools / Restaurants / Coffee / Groceries / Parks whenever filter changes
   useEffect(() => {
     let cancelled = false;
     async function loadNearby() {
@@ -475,13 +472,41 @@ export default function PropertySiteClient({
     },
   ];
 
-  // Photos shown inside the Interior Gallery block (uses blurred placeholders when locked if only 1 photo was uploaded)
-  const interiorGalleryTiles =
-    rawPhotos.length > 1
-      ? rawPhotos.slice(1)
-      : !galleryUnlocked
-      ? LOCKED_PREVIEW_PLACEHOLDERS
-      : rawPhotos;
+  // Show 1–3 unlocked interior preview photos right away, and gatekeep all remaining photos!
+  const interiorPhotos = rawPhotos.slice(1);
+  const previewCount =
+    interiorPhotos.length >= 5
+      ? 3
+      : interiorPhotos.length >= 3
+      ? 2
+      : interiorPhotos.length >= 1
+      ? 1
+      : 0;
+
+  const unlockedPreviewPhotos = interiorPhotos.slice(0, previewCount);
+  const remainingLockedPhotos = interiorPhotos.slice(previewCount);
+  const lockedGridTiles =
+    remainingLockedPhotos.length >= 2
+      ? remainingLockedPhotos.slice(0, 4)
+      : [
+          ...remainingLockedPhotos,
+          ...LOCKED_PREVIEW_PLACEHOLDERS.slice(
+            0,
+            Math.max(2, 4 - remainingLockedPhotos.length)
+          ),
+        ];
+
+  const lockedCountLabel =
+    remainingLockedPhotos.length > 0
+      ? `${remainingLockedPhotos.length} More Photo${
+          remainingLockedPhotos.length === 1 ? "" : "s"
+        }`
+      : "All Interior Photos";
+
+  // Limit lightbox navigation to unlocked photos until lead signs in
+  const maxLightboxCount = galleryUnlocked
+    ? rawPhotos.length
+    : Math.min(rawPhotos.length, 1 + previewCount);
 
   const encodedMapQuery = encodeURIComponent(
     `${activeNearbyCategory} near ${listing.address || "Jacksonville, FL"}`
@@ -508,11 +533,17 @@ export default function PropertySiteClient({
       style={{ "--brand-color": brandColor } as React.CSSProperties}
       className={`min-h-screen transition-colors ${pageBg}`}
     >
-      {/* DEDICATED 1-PAGE EXECUTIVE PRINT BROCHURE (Only renders when printing!) */}
+      {/* DEDICATED 1-PAGE EXECUTIVE PRINT BROCHURE */}
       <div className="hidden print:block bg-white text-slate-900 p-8 max-w-4xl mx-auto space-y-5">
-        <div className="flex items-center justify-between border-b-4 pb-4" style={{ borderColor: brandColor }}>
+        <div
+          className="flex items-center justify-between border-b-4 pb-4"
+          style={{ borderColor: brandColor }}
+        >
           <div>
-            <div className="text-xs font-bold uppercase tracking-widest" style={{ color: brandColor }}>
+            <div
+              className="text-xs font-bold uppercase tracking-widest"
+              style={{ color: brandColor }}
+            >
               {listing.status || "FEATURED PROPERTY"}
             </div>
             <h1 className="text-2xl font-extrabold text-slate-900 mt-0.5">
@@ -520,7 +551,10 @@ export default function PropertySiteClient({
             </h1>
           </div>
           <div className="text-right">
-            <div className="text-3xl font-extrabold" style={{ color: brandColor }}>
+            <div
+              className="text-3xl font-extrabold"
+              style={{ color: brandColor }}
+            >
               ${Number(listing.price || 0).toLocaleString()}
             </div>
             <div className="text-xs font-semibold text-slate-600">
@@ -532,7 +566,6 @@ export default function PropertySiteClient({
           </div>
         </div>
 
-        {/* Hero + 3 Side Photos */}
         <div className="grid grid-cols-12 gap-3 h-72">
           <div className="col-span-8 h-full rounded-xl overflow-hidden bg-slate-100 border border-slate-200">
             {rawPhotos[0] && (
@@ -554,13 +587,16 @@ export default function PropertySiteClient({
                 className="rounded-xl overflow-hidden bg-slate-100 border border-slate-200"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={u} alt="Interior" className="w-full h-full object-cover" />
+                <img
+                  src={u}
+                  alt="Interior"
+                  className="w-full h-full object-cover"
+                />
               </div>
             ))}
           </div>
         </div>
 
-        {/* Two-Column Overview & Specs */}
         <div className="grid grid-cols-12 gap-6 pt-2">
           <div className="col-span-7 space-y-3">
             <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-800">
@@ -581,7 +617,10 @@ export default function PropertySiteClient({
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   {mechanics.map((m) => (
-                    <div key={m.label} className="bg-slate-50 border border-slate-200 rounded p-2">
+                    <div
+                      key={m.label}
+                      className="bg-slate-50 border border-slate-200 rounded p-2"
+                    >
                       <span className="text-slate-500">{m.label}: </span>
                       <strong>{m.value}</strong>
                     </div>
@@ -606,7 +645,6 @@ export default function PropertySiteClient({
           </div>
         </div>
 
-        {/* Branded Agent Footer on Print Flyer */}
         <div className="border-t-2 border-slate-200 pt-4 flex items-center justify-between">
           <div className="flex items-center gap-3.5">
             {agentHeadshot && (
@@ -651,7 +689,7 @@ export default function PropertySiteClient({
         </div>
       </div>
 
-      {/* INTERACTIVE WEB EXPERIENCE (Hidden during print so only the clean brochure prints!) */}
+      {/* INTERACTIVE WEB EXPERIENCE */}
       <div className="print:hidden">
         {/* Floating Social Share Rail */}
         <div className="hidden md:flex fixed left-3 top-1/2 -translate-y-1/2 z-40 flex-col gap-2 bg-black/75 backdrop-blur-md p-2 rounded-2xl border border-white/15 text-white shadow-xl">
@@ -774,9 +812,7 @@ export default function PropertySiteClient({
             <img
               src={rawPhotos[0]}
               alt={listing.address}
-              onClick={() =>
-                galleryUnlocked ? setLightboxIdx(0) : openPhotoUnlockGate()
-              }
+              onClick={() => setLightboxIdx(0)}
               className="w-full h-full object-cover cursor-pointer"
             />
           ) : (
@@ -827,19 +863,17 @@ export default function PropertySiteClient({
                 <button
                   type="button"
                   onClick={() =>
-                    galleryUnlocked
-                      ? document
-                          .getElementById("photo-gallery")
-                          ?.scrollIntoView({ behavior: "smooth" })
-                      : openPhotoUnlockGate()
+                    document
+                      .getElementById("photo-gallery")
+                      ?.scrollIntoView({ behavior: "smooth" })
                   }
                   className="px-4 py-2.5 rounded-lg bg-white/15 hover:bg-white/25 backdrop-blur-xs text-white text-xs font-semibold border border-white/25 transition cursor-pointer inline-flex items-center gap-1.5"
                 >
                   {!galleryUnlocked && <Lock size={13} />}
                   <span>
                     {galleryUnlocked
-                      ? `View Photo Gallery (${rawPhotos.length})`
-                      : `Unlock All ${Math.max(rawPhotos.length, 6)}+ Interior Photos`}
+                      ? `View All ${rawPhotos.length} Photos`
+                      : `View Photos (${rawPhotos.length > 1 ? `${rawPhotos.length} Total` : "Gallery"})`}
                   </span>
                 </button>
               </div>
@@ -1144,7 +1178,7 @@ export default function PropertySiteClient({
               )}
             </div>
 
-            {/* Agent Profile Card (Crisp Native Downsampling — No GPU Blur) */}
+            {/* Agent Profile Card */}
             <div className={`border rounded-2xl p-5 space-y-4 ${cardBg}`}>
               <div className="flex items-start gap-3.5">
                 {agentHeadshot ? (
@@ -1214,93 +1248,146 @@ export default function PropertySiteClient({
 
           {/* RIGHT COLUMN (8 cols) */}
           <div className="lg:col-span-8 space-y-8 order-1 lg:order-2">
-            {/* GATED INTERIOR PHOTO GALLERY (Always Visible Right Below Hero!) */}
+            {/* INTERIOR PHOTO GALLERY: 1–3 UNLOCKED PREVIEW PHOTOS + GATEKEPT REMAINING PHOTOS */}
             <div
               id="photo-gallery"
               className={`border rounded-2xl p-6 space-y-4 ${cardBg}`}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-lg font-bold">
                   Interior Photo Gallery (
-                  {rawPhotos.length > 1 ? `${rawPhotos.length} Photos` : "Full Tour & Photos"}
+                  {rawPhotos.length > 1
+                    ? `${rawPhotos.length} Photos`
+                    : "Full Tour & Photos"}
                   )
                 </h2>
                 {!galleryUnlocked ? (
                   <span className="text-xs font-semibold text-amber-500 inline-flex items-center gap-1">
-                    <Lock size={13} /> Sign In to Unlock
+                    <Lock size={13} />{" "}
+                    {unlockedPreviewPhotos.length > 0
+                      ? `Showing ${unlockedPreviewPhotos.length} Preview${
+                          unlockedPreviewPhotos.length === 1 ? "" : "s"
+                        } • Sign In for ${lockedCountLabel}`
+                      : "Sign In to Unlock All Photos"}
                   </span>
                 ) : (
                   <span className={`text-xs ${mutedText}`}>
-                    Click any photo to enlarge
+                    All {rawPhotos.length} photos unlocked • Click any photo to enlarge
                   </span>
                 )}
               </div>
 
-              <div className="relative">
-                <div
-                  className={`grid grid-cols-2 gap-3 ${
-                    !galleryUnlocked
-                      ? "blur-md select-none pointer-events-none opacity-65"
-                      : ""
-                  }`}
-                >
-                  {interiorGalleryTiles.map((url, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() =>
-                        galleryUnlocked &&
-                        setLightboxIdx(rawPhotos.length > 1 ? idx + 1 : 0)
-                      }
-                      className="overflow-hidden rounded-xl group cursor-pointer focus:outline-none"
-                    >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={url}
-                        alt={`${listing.address} interior ${idx + 1}`}
-                        className="w-full h-48 object-cover rounded-xl group-hover:scale-105 transition duration-300"
-                      />
-                    </button>
-                  ))}
+              {galleryUnlocked ? (
+                /* UNLOCKED: Show ALL interior photos completely crisp & clickable */
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {(interiorPhotos.length > 0 ? interiorPhotos : rawPhotos).map(
+                    (url, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() =>
+                          setLightboxIdx(
+                            interiorPhotos.length > 0 ? idx + 1 : 0
+                          )
+                        }
+                        className="overflow-hidden rounded-xl group cursor-pointer focus:outline-none"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={url}
+                          alt={`${listing.address} photo ${idx + 2}`}
+                          className="w-full h-44 object-cover rounded-xl group-hover:scale-105 transition duration-300"
+                        />
+                      </button>
+                    )
+                  )}
                 </div>
-
-                {!galleryUnlocked && (
-                  <div className="absolute inset-0 flex items-center justify-center p-4">
+              ) : (
+                <div className="space-y-4">
+                  {/* 1–3 CRISP UNLOCKED PREVIEW PHOTOS */}
+                  {unlockedPreviewPhotos.length > 0 && (
                     <div
-                      className={`border rounded-2xl p-6 max-w-sm w-full text-center space-y-3 shadow-2xl ${
-                        isLight
-                          ? "bg-white/95 border-slate-200 text-slate-900"
-                          : "bg-[#0D0F12]/95 border-white/15 text-white"
+                      className={`grid gap-3 ${
+                        unlockedPreviewPhotos.length === 1
+                          ? "grid-cols-1"
+                          : unlockedPreviewPhotos.length === 2
+                          ? "grid-cols-2"
+                          : "grid-cols-1 sm:grid-cols-3"
                       }`}
                     >
-                      <Lock size={22} className="mx-auto text-amber-500" />
-                      <div className="text-base font-bold">
-                        Unlock All Interior Photos &amp; Price Sheet
+                      {unlockedPreviewPhotos.map((url, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setLightboxIdx(idx + 1)}
+                          className="relative overflow-hidden rounded-xl group cursor-pointer focus:outline-none"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={url}
+                            alt={`${listing.address} preview ${idx + 1}`}
+                            className="w-full h-48 object-cover rounded-xl group-hover:scale-105 transition duration-300"
+                          />
+                          <span className="absolute bottom-2 right-2 bg-black/65 text-white text-[10px] font-semibold px-2 py-0.5 rounded-full">
+                            Preview {idx + 1}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* BLURRED / GATEKEPT REMAINING PHOTOS */}
+                  <div className="relative">
+                    <div className="grid grid-cols-2 gap-3 blur-md select-none pointer-events-none opacity-65">
+                      {lockedGridTiles.map((url, idx) => (
+                        <div key={idx} className="overflow-hidden rounded-xl">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={url}
+                            alt="Locked interior"
+                            className="w-full h-44 object-cover rounded-xl"
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="absolute inset-0 flex items-center justify-center p-4">
+                      <div
+                        className={`border rounded-2xl p-6 max-w-sm w-full text-center space-y-3 shadow-2xl ${
+                          isLight
+                            ? "bg-white/95 border-slate-200 text-slate-900"
+                            : "bg-[#0D0F12]/95 border-white/15 text-white"
+                        }`}
+                      >
+                        <Lock size={22} className="mx-auto text-amber-500" />
+                        <div className="text-base font-bold">
+                          Unlock {lockedCountLabel} &amp; Price Sheet
+                        </div>
+                        <p className={`text-xs ${mutedText}`}>
+                          Continue with Facebook or your email to view the rest of the interior gallery and property disclosures.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={openPhotoUnlockGate}
+                          className="w-full py-2.5 px-4 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold transition cursor-pointer"
+                        >
+                          f &nbsp; Continue with Facebook
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            openPhotoUnlockGate();
+                            setShowEmailFormInGate(true);
+                          }}
+                          className={`text-xs underline cursor-pointer ${mutedText}`}
+                        >
+                          or continue with your email instead
+                        </button>
                       </div>
-                      <p className={`text-xs ${mutedText}`}>
-                        Continue with Facebook or your email to view the full interior gallery and property disclosures.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={openPhotoUnlockGate}
-                        className="w-full py-2.5 px-4 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold transition cursor-pointer"
-                      >
-                        f &nbsp; Continue with Facebook
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          openPhotoUnlockGate();
-                          setShowEmailFormInGate(true);
-                        }}
-                        className={`text-xs underline cursor-pointer ${mutedText}`}
-                      >
-                        or continue with your email instead
-                      </button>
                     </div>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
             {/* Property Overview & Details Table */}
@@ -1485,7 +1572,6 @@ export default function PropertySiteClient({
                 </a>
               </div>
 
-              {/* Interactive Category Pills (Populates Both Map & Live Directory Below) */}
               <div className="flex flex-wrap gap-2 text-xs">
                 {(
                   [
@@ -1537,7 +1623,6 @@ export default function PropertySiteClient({
                 />
               </div>
 
-              {/* Live Populated Directory List (With School Rating Badges!) */}
               <div className={`border rounded-xl p-4 space-y-3 ${subCardBg}`}>
                 <div className="flex items-center justify-between">
                   <div className="text-sm font-bold flex items-center gap-2">
@@ -1561,7 +1646,9 @@ export default function PropertySiteClient({
                 {loadingNearby ? (
                   <div className="py-6 text-center text-xs text-gray-400 flex items-center justify-center gap-2">
                     <Loader2 size={14} className="animate-spin" />
-                    <span>Loading nearby {activeNearbyCategory.toLowerCase()}...</span>
+                    <span>
+                      Loading nearby {activeNearbyCategory.toLowerCase()}...
+                    </span>
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-200 dark:divide-white/10 max-h-64 overflow-y-auto">
@@ -1604,7 +1691,6 @@ export default function PropertySiteClient({
                 )}
               </div>
 
-              {/* Clean Executive Print Brochure Bar */}
               <div
                 className={`border rounded-xl p-4 flex items-center justify-between gap-3 ${subCardBg}`}
               >
@@ -1743,7 +1829,7 @@ export default function PropertySiteClient({
           </div>
         </footer>
 
-        {/* Lead Capture Modal (Supports Facebook / Email Gate!) */}
+        {/* Lead Capture Modal */}
         {captureModal && (
           <div
             onClick={() => setCaptureModal(null)}
@@ -1819,10 +1905,14 @@ export default function PropertySiteClient({
                     >
                       or use your email instead
                     </button>
-                    <p className={`text-[11px] pt-2 border-t ${mutedText} ${
-                      isLight ? "border-slate-200" : "border-white/10"
-                    }`}>
-                      If you would like to view all photos &amp; receive updates about this property, click &ldquo;Continue with Facebook&rdquo; or &ldquo;use your email instead&rdquo;.
+                    <p
+                      className={`text-[11px] pt-2 border-t ${mutedText} ${
+                        isLight ? "border-slate-200" : "border-white/10"
+                      }`}
+                    >
+                      If you would like to view all photos &amp; receive updates
+                      about this property, click &ldquo;Continue with
+                      Facebook&rdquo; or &ldquo;use your email instead&rdquo;.
                     </p>
                   </div>
                 ) : (
@@ -1909,7 +1999,7 @@ export default function PropertySiteClient({
               <X size={20} />
             </button>
 
-            {rawPhotos.length > 1 && (
+            {maxLightboxCount > 1 && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -1917,7 +2007,7 @@ export default function PropertySiteClient({
                   setLightboxIdx((prev) =>
                     prev === null
                       ? 0
-                      : (prev - 1 + rawPhotos.length) % rawPhotos.length
+                      : (prev - 1 + maxLightboxCount) % maxLightboxCount
                   );
                 }}
                 className="absolute left-4 p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
@@ -1934,13 +2024,13 @@ export default function PropertySiteClient({
               className="max-h-[85vh] max-w-[90vw] object-contain rounded-xl shadow-2xl"
             />
 
-            {rawPhotos.length > 1 && (
+            {maxLightboxCount > 1 && (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   setLightboxIdx((prev) =>
-                    prev === null ? 0 : (prev + 1) % rawPhotos.length
+                    prev === null ? 0 : (prev + 1) % maxLightboxCount
                   );
                 }}
                 className="absolute right-4 p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
@@ -1950,7 +2040,10 @@ export default function PropertySiteClient({
             )}
 
             <div className="absolute bottom-5 text-xs text-gray-300 bg-black/60 px-3 py-1 rounded-full">
-              Photo {lightboxIdx + 1} of {rawPhotos.length}
+              Photo {lightboxIdx + 1} of {maxLightboxCount}
+              {!galleryUnlocked && remainingLockedPhotos.length > 0
+                ? ` (${remainingLockedPhotos.length} more locked)`
+                : ""}
             </div>
           </div>
         )}
