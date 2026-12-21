@@ -34,6 +34,7 @@ import {
   Check,
   PauseCircle,
   PlayCircle,
+  AlertTriangle,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -167,6 +168,7 @@ export default function LeadsClient({
   const [operDealLead, setOperDealLead] = useState<any | null>(null);
   const [agreementLead, setAgreementLead] = useState<any | null>(null);
   const [signedAlertBanner, setSignedAlertBanner] = useState<string>("");
+  const [pausedAlertBanner, setPausedAlertBanner] = useState<string>("");
   const [isSaving, setIsSaving] = useState(false);
   const [addError, setAddError] = useState("");
   const [pausingLeadId, setPausingLeadId] = useState<string | null>(null);
@@ -217,6 +219,19 @@ export default function LeadsClient({
     () => leads.filter((l) => !isBuyersAgentRecord(l)),
     [leads]
   );
+
+  // Strict Pause AI Gate: blocks all services for paused leads until unpaused
+  const blockIfPaused = (lead: any, serviceName: string): boolean => {
+    if (isAiPaused(lead)) {
+      const name = lead.full_name || lead.name || "This lead";
+      setPausedAlertBanner(
+        `${name} is currently paused. Click "Resume AI" (unpause) first to use ${serviceName}.`
+      );
+      setTimeout(() => setPausedAlertBanner(""), 6500);
+      return true;
+    }
+    return false;
+  };
 
   useEffect(() => {
     async function loadWorkspaceContext() {
@@ -345,22 +360,53 @@ export default function LeadsClient({
 
   const handleTogglePauseAi = async (lead: any) => {
     const nextPaused = !isAiPaused(lead);
+    const nextQual = {
+      ...(lead.qualification_data || {}),
+      ai_paused: nextPaused,
+    };
+    const nextTrack = nextPaused ? "paused" : "active";
+
     setPausingLeadId(lead.id);
+    setLeads((prev) =>
+      prev.map((l) =>
+        l.id === lead.id
+          ? { ...l, qualification_data: nextQual, outreach_track: nextTrack }
+          : l
+      )
+    );
+
     try {
       const res = await fetch("/api/leads/update", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           leadId: lead.id,
+          full_name: lead.full_name || lead.name || "Prospect",
           ai_paused: nextPaused,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.lead) {
         setLeads((prev) =>
           prev.map((l) => (l.id === lead.id ? { ...l, ...data.lead } : l))
         );
+      } else {
+        await supabase
+          .from("leads")
+          .update({
+            qualification_data: nextQual,
+            outreach_track: nextTrack,
+          })
+          .eq("id", lead.id);
       }
+    } catch {
+      await supabase
+        .from("leads")
+        .update({
+          qualification_data: nextQual,
+          outreach_track: nextTrack,
+        })
+        .eq("id", lead.id);
     } finally {
       setPausingLeadId(null);
     }
@@ -387,6 +433,8 @@ export default function LeadsClient({
   };
 
   const handleAiCallLead = async (lead: any) => {
+    if (blockIfPaused(lead, "AI Call")) return;
+
     if (!lead?.phone) {
       handleOpenEdit(lead);
       return;
@@ -531,6 +579,8 @@ export default function LeadsClient({
   };
 
   const handleOpenSms = async (lead: any) => {
+    if (blockIfPaused(lead, "SMS")) return;
+
     setSmsLead(lead);
     setSmsDraft("");
     setSmsError("");
@@ -546,6 +596,8 @@ export default function LeadsClient({
 
   const handleAiDraftSms = async () => {
     if (!smsLead) return;
+    if (blockIfPaused(smsLead, "AI SMS Draft")) return;
+
     setDraftingAiSms(true);
     setSmsError("");
     try {
@@ -567,6 +619,7 @@ export default function LeadsClient({
   const handleSendSms = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!smsLead?.phone || !smsDraft.trim()) return;
+    if (blockIfPaused(smsLead, "SMS")) return;
 
     setSendingSms(true);
     setSmsError("");
@@ -623,6 +676,8 @@ export default function LeadsClient({
   };
 
   const handleOpenVoiceNote = (lead: any) => {
+    if (blockIfPaused(lead, "Call Notes & AI Memory")) return;
+
     setNoteLead(lead);
     setNoteText("");
     setVoiceError("");
@@ -776,6 +831,8 @@ export default function LeadsClient({
   };
 
   const handleToggleAgreement = async (lead: any) => {
+    if (blockIfPaused(lead, "Buyer's Agreement")) return;
+
     const isCurrentlySigned = Boolean(
       lead.agreement_signed || lead.qualification_data?.buyer_agreement?.signedAt
     );
@@ -1086,6 +1143,22 @@ export default function LeadsClient({
         </div>
       )}
 
+      {pausedAlertBanner && (
+        <div className="mb-5 bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-semibold px-4 py-3 rounded-xl flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={16} className="text-amber-400 shrink-0" />
+            <span>{pausedAlertBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPausedAlertBanner("")}
+            className="text-gray-400 hover:text-white cursor-pointer"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
       <WhoToCallCard
         leads={pipelineLeads}
         onCallLead={handleAiCallLead}
@@ -1371,8 +1444,8 @@ export default function LeadsClient({
                             onClick={() => handleTogglePauseAi(lead)}
                             title={
                               paused
-                                ? "AI nurturing is paused for this lead — click to resume"
-                                : "Pause automated AI drips & workflows for this lead while keeping them active"
+                                ? "All services paused for this lead — click to resume"
+                                : "Pause all automated & manual services for this lead"
                             }
                             className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
                               paused
@@ -1405,8 +1478,16 @@ export default function LeadsClient({
 
                         <button
                           onClick={() => handleOpenSms(lead)}
-                          className="text-sky-400 hover:text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
-                          title="View SMS & AI Draft"
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                            paused
+                              ? "bg-gray-800/60 text-gray-500 hover:text-amber-300"
+                              : "text-sky-400 hover:text-sky-300 bg-sky-500/10 hover:bg-sky-500/20"
+                          }`}
+                          title={
+                            paused
+                              ? "Lead is paused — click Resume AI first"
+                              : "View SMS & AI Draft"
+                          }
                         >
                           <MessageSquare size={13} />
                           <span>SMS</span>
@@ -1414,17 +1495,30 @@ export default function LeadsClient({
 
                         <button
                           onClick={() => handleOpenVoiceNote(lead)}
-                          className="text-purple-400 hover:text-purple-300 bg-purple-500/15 hover:bg-purple-500/25 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
-                          title="Client Memory & Voice Call Notes"
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                            paused
+                              ? "bg-gray-800/60 text-gray-500 hover:text-amber-300"
+                              : "text-purple-400 hover:text-purple-300 bg-purple-500/15 hover:bg-purple-500/25"
+                          }`}
+                          title={
+                            paused
+                              ? "Lead is paused — click Resume AI first"
+                              : "Client Memory & Voice Call Notes"
+                          }
                         >
                           <Mic size={13} />
                           <span>Note</span>
                         </button>
 
                         <button
-                          onClick={() => setOperDealLead(lead)}
+                          onClick={() => {
+                            if (blockIfPaused(lead, "OperDeal")) return;
+                            setOperDealLead(lead);
+                          }}
                           className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
-                            hasOperDealSubscription
+                            paused
+                              ? "bg-gray-800/60 text-gray-500 hover:text-amber-300"
+                              : hasOperDealSubscription
                               ? "bg-emerald-600 hover:bg-emerald-500 text-white"
                               : "bg-[#111315] hover:bg-gray-800 text-amber-400 border border-amber-500/40"
                           }`}
@@ -1443,9 +1537,20 @@ export default function LeadsClient({
                         </button>
 
                         <button
-                          onClick={() => setAgreementLead(lead)}
-                          title="Prepare & send Buyer's Agreement for timestamped e-signature"
-                          className="px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-400 text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
+                          onClick={() => {
+                            if (blockIfPaused(lead, "Buyer's Agreement")) return;
+                            setAgreementLead(lead);
+                          }}
+                          title={
+                            paused
+                              ? "Lead is paused — click Resume AI first"
+                              : "Prepare & send Buyer's Agreement for timestamped e-signature"
+                          }
+                          className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                            paused
+                              ? "bg-gray-800/60 border-gray-700 text-gray-500 hover:text-amber-300"
+                              : "bg-indigo-600/20 hover:bg-indigo-600/30 border-indigo-500/30 text-indigo-400"
+                          }`}
                         >
                           <FileSignature size={13} />
                           <span>

@@ -85,6 +85,75 @@ function slugifyListingPath(raw: string): string {
     .slice(0, 64);
 }
 
+function composeFullAddress(
+  street: string,
+  city?: string,
+  state?: string,
+  zip?: string
+): string {
+  const s = String(street || "").trim();
+  const c = String(city || "").trim();
+  const st = String(state || "").trim().toUpperCase();
+  const z = String(zip || "").trim();
+  if (!c && !st && !z) return s;
+  const tail = [c, [st, z].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  if (z && s.includes(z)) return s;
+  if (c && s.toLowerCase().includes(c.toLowerCase())) {
+    return z ? `${s} ${z}`.trim() : s;
+  }
+  return [s, tail].filter(Boolean).join(", ");
+}
+
+function splitFullAddress(full: string): {
+  street: string;
+  city: string;
+  state: string;
+  zip: string;
+} {
+  const clean = String(full || "").trim();
+  const zipMatch = clean.match(/\b(\d{5})\b/);
+  const parts = clean.split(",").map((p) => p.trim());
+  const street = parts[0] || clean;
+  const city =
+    parts[1]?.replace(/\b[A-Z]{2}\b|\d{5}/g, "").trim() || "";
+  const stateMatch = clean.match(/,\s*([A-Z]{2})\b/i);
+  return {
+    street,
+    city,
+    state: stateMatch?.[1]?.toUpperCase() || "FL",
+    zip: zipMatch?.[1] || "",
+  };
+}
+
+// Real address geocoder so map pins land on the exact property instead of dummy offsets
+async function geocodeAddress(
+  fullAddress: string
+): Promise<{ lat: number; lng: number } | null> {
+  if (!fullAddress.trim()) return null;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+        fullAddress
+      )}`,
+      { signal: ctrl.signal }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.[0]?.lat && data?.[0]?.lon) {
+      return {
+        lat: Number(data[0].lat),
+        lng: Number(data[0].lon),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function defaultExpirationDate(daysOut = 180): string {
   const d = new Date();
   d.setDate(d.getDate() + daysOut);
@@ -113,7 +182,6 @@ function formatShortDate(raw?: string | null): string {
   });
 }
 
-// Exact local-calendar day difference (0 = expires TODAY, -1 = expired yesterday)
 function getDaysUntilExpiration(expiresAt?: string | null): number | null {
   if (!expiresAt) return null;
   const match = String(expiresAt)
@@ -167,7 +235,6 @@ export default function ListingsClient({
   const [planTier, setPlanTier] = useState<string>("agent");
   const [isUnlimitedPlan, setIsUnlimitedPlan] = useState<boolean>(false);
 
-  // Separate Auto-Post & Text Matched Buyers toggles
   const [autoPostEnabled, setAutoPostEnabled] = useState<boolean>(true);
   const [buyerBlastEnabled, setBuyerBlastEnabled] = useState<boolean>(true);
   const [defaultRepostCount, setDefaultRepostCount] = useState<string>("3");
@@ -189,15 +256,17 @@ export default function ListingsClient({
   const [isUploading, setIsUploading] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
 
-  // Separate Courtesy Listing Modal & AI Zillow Finder State
+  // Separate Courtesy Listing Modal & Multi-City Finder State
   const [isCourtesyModalOpen, setIsCourtesyModalOpen] = useState(false);
   const [courtesyTab, setCourtesyTab] = useState<"ai_suggestions" | "import">(
     "ai_suggestions"
   );
-  const [courtesySearchArea, setCourtesySearchArea] =
-    useState("Jacksonville, FL");
+  const [courtesySearchArea, setCourtesySearchArea] = useState(
+    "Jacksonville, FL; Orange Park, FL"
+  );
   const [prioritizeOwnOffice, setPrioritizeOwnOffice] = useState(true);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [hasGoogleSearchKey, setHasGoogleSearchKey] = useState(true);
   const [aiSuggestions, setAiSuggestions] = useState<any[]>([]);
   const [zillowBrowseUrl, setZillowBrowseUrl] = useState("");
   const [zillowPasteUrl, setZillowPasteUrl] = useState("");
@@ -207,7 +276,10 @@ export default function ListingsClient({
   const [uploadingCourtesyPhotos, setUploadingCourtesyPhotos] = useState(false);
 
   const [courtesyForm, setCourtesyForm] = useState({
-    address: "",
+    street: "",
+    city: "",
+    state: "FL",
+    zipCode: "",
     slug: "",
     courtesy_of: "",
     price: "",
@@ -235,7 +307,10 @@ export default function ListingsClient({
 
   const [newSlugManuallyChanged, setNewSlugManuallyChanged] = useState(false);
   const [newListing, setNewListing] = useState({
-    address: "",
+    street: "",
+    city: "",
+    state: "FL",
+    zipCode: "",
     slug: "",
     expires_at: defaultExpirationDate(180),
     mls_number: "",
@@ -279,7 +354,6 @@ export default function ListingsClient({
     [listings]
   );
 
-  // Filter out any suggested courtesy listing that is already in the agent's listings
   const visibleAiSuggestions = useMemo(
     () =>
       aiSuggestions.filter(
@@ -507,7 +581,8 @@ export default function ListingsClient({
       setLoadingSuggestions(true);
       try {
         const targetArea =
-          (customArea ?? courtesySearchArea).trim() || "Jacksonville, FL";
+          (customArea ?? courtesySearchArea).trim() ||
+          "Jacksonville, FL; Orange Park, FL";
         const officeParam =
           (useOfficeFilter ?? prioritizeOwnOffice) && officeBrokerageName
             ? `&office=${encodeURIComponent(officeBrokerageName)}`
@@ -519,6 +594,7 @@ export default function ListingsClient({
           { cache: "no-store" }
         );
         const data = await res.json();
+        setHasGoogleSearchKey(Boolean(data.hasGoogleSearchKey));
         setAiSuggestions(
           Array.isArray(data.suggestions) ? data.suggestions : []
         );
@@ -545,7 +621,8 @@ export default function ListingsClient({
     fetchAiCourtesySuggestions();
   };
 
-  const handlePickAiSuggestion = (sug: any) => {
+  // Automatically pulls & uploads all real photos from Zillow/Realtor/Redfin when selecting a suggestion
+  const handlePickAiSuggestion = async (sug: any) => {
     const cleanCourtesy =
       sug.courtesyOf &&
       !/verify listing agent|confirm listing agent|enter listing agent/i.test(
@@ -554,40 +631,79 @@ export default function ListingsClient({
         ? sug.courtesyOf
         : officeBrokerageName || "";
 
-    const galleryLines =
-      Array.isArray(sug.imageUrls) && sug.imageUrls.length > 0
-        ? sug.imageUrls.join("\n")
-        : sug.imageUrl
-        ? sug.imageUrl
-        : "";
+    const split = splitFullAddress(sug.address || "");
+    const street = sug.street || split.street;
+    const city = sug.city || split.city;
+    const state = sug.state || split.state || "FL";
+    const zipCode = sug.zipCode || split.zip;
+    const fullAddr = composeFullAddress(street, city, state, zipCode);
 
-    setZillowPhotoNotice("");
+    setZillowPhotoNotice("Copying & uploading real listing photos...");
     setCourtesyForm({
-      address: sug.address || "",
-      slug: slugifyListingPath(sug.address || ""),
+      street,
+      city,
+      state,
+      zipCode,
+      slug: slugifyListingPath(fullAddr),
       courtesy_of: cleanCourtesy,
-      price: String(sug.price || ""),
+      price: sug.price ? String(sug.price) : "",
       beds: String(sug.beds || "3"),
       baths: String(sug.baths || "2"),
-      sqft: String(sug.sqft || ""),
+      sqft: sug.sqft ? String(sug.sqft) : "",
       description: "",
-      imageUrls: galleryLines,
+      imageUrls: "",
       autoPostSocial: autoPostEnabled,
       textMatchedBuyers: buyerBlastEnabled,
       openAdStudioAfter: true,
     });
-    setZillowPasteUrl(
-      sug.zillowUrl && sug.zillowUrl.includes("/homedetails/")
-        ? sug.zillowUrl
-        : ""
-    );
+    const sourceUrl = sug.listingUrl || sug.zillowUrl || "";
+    setZillowPasteUrl(sourceUrl);
     setCourtesyTab("import");
+
+    // Auto-extract real photos & copy them into Supabase Storage
+    if (sourceUrl || fullAddr) {
+      setExtractingZillow(true);
+      try {
+        const res = await fetch("/api/listings/suggested-courtesy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ listingUrl: sourceUrl, address: fullAddr }),
+        });
+        const data = await res.json();
+        if (res.ok && data.extracted) {
+          const ex = data.extracted;
+          const pulledPhotos: string[] = Array.isArray(ex.imageUrls)
+            ? ex.imageUrls
+            : ex.imageUrl
+            ? [ex.imageUrl]
+            : [];
+          setZillowPhotoNotice(ex.photoNotice || "");
+          setCourtesyForm((prev) => ({
+            ...prev,
+            street: ex.street || prev.street,
+            city: ex.city || prev.city,
+            state: ex.state || prev.state,
+            zipCode: ex.zipCode || prev.zipCode,
+            price: ex.price ? String(ex.price) : prev.price,
+            beds: ex.beds ? String(ex.beds) : prev.beds,
+            baths: ex.baths ? String(ex.baths) : prev.baths,
+            sqft: ex.sqft ? String(ex.sqft) : prev.sqft,
+            courtesy_of: ex.courtesyOf || prev.courtesy_of,
+            description: ex.description || prev.description,
+            imageUrls:
+              pulledPhotos.length > 0 ? pulledPhotos.join("\n") : prev.imageUrls,
+          }));
+        }
+      } finally {
+        setExtractingZillow(false);
+      }
+    }
   };
 
   const handleExtractZillowUrl = async () => {
     if (!zillowPasteUrl.trim()) return;
     setExtractingZillow(true);
-    setZillowPhotoNotice("");
+    setZillowPhotoNotice("Pulling real details & uploading photos...");
     try {
       const res = await fetch("/api/listings/suggested-courtesy", {
         method: "POST",
@@ -604,14 +720,26 @@ export default function ListingsClient({
             ? [ex.imageUrl]
             : [];
 
-        if (ex.photoNotice) {
-          setZillowPhotoNotice(ex.photoNotice);
-        }
+        setZillowPhotoNotice(ex.photoNotice || "");
+        const split = splitFullAddress(ex.address || "");
+        const nextStreet = ex.street || split.street;
+        const nextCity = ex.city || split.city;
+        const nextState = ex.state || split.state || "FL";
+        const nextZip = ex.zipCode || split.zip;
+        const fullAddr = composeFullAddress(
+          nextStreet,
+          nextCity,
+          nextState,
+          nextZip
+        );
 
         setCourtesyForm((prev) => ({
           ...prev,
-          address: ex.address || prev.address,
-          slug: slugifyListingPath(ex.address || prev.address),
+          street: nextStreet || prev.street,
+          city: nextCity || prev.city,
+          state: nextState || prev.state,
+          zipCode: nextZip || prev.zipCode,
+          slug: slugifyListingPath(fullAddr || prev.street),
           price: ex.price ? String(ex.price) : prev.price,
           beds: ex.beds ? String(ex.beds) : prev.beds,
           baths: ex.baths ? String(ex.baths) : prev.baths,
@@ -629,12 +757,17 @@ export default function ListingsClient({
 
   const handleSaveCourtesyListing = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!courtesyForm.address.trim() || !courtesyForm.courtesy_of.trim()) return;
+    const fullAddress = composeFullAddress(
+      courtesyForm.street,
+      courtesyForm.city,
+      courtesyForm.state,
+      courtesyForm.zipCode
+    );
+    if (!fullAddress.trim() || !courtesyForm.courtesy_of.trim()) return;
 
-    // Prevent adding duplicate listings
-    if (existingAddressKeys.has(normalizeAddrKey(courtesyForm.address))) {
+    if (existingAddressKeys.has(normalizeAddrKey(fullAddress))) {
       alert(
-        `"${courtesyForm.address.trim()}" is already in your Listings! Duplicate listings are blocked.`
+        `"${fullAddress}" is already in your Listings! Duplicate listings are blocked.`
       );
       return;
     }
@@ -647,9 +780,7 @@ export default function ListingsClient({
         .map((u) => u.trim())
         .filter(Boolean);
       const primaryPhoto = parsedPhotos[0] || null;
-      const computedSlug = slugifyListingPath(
-        courtesyForm.slug || courtesyForm.address
-      );
+      const computedSlug = slugifyListingPath(courtesyForm.slug || fullAddress);
 
       let activeTenantId = tenantId;
       if (!activeTenantId) {
@@ -663,12 +794,13 @@ export default function ListingsClient({
         if (activeTenantId) setTenantId(activeTenantId);
       }
 
-      const offset = (listings.length + 1) * 0.012;
+      // Geocode exact Street + City + State + Zip so map pins land on the real house
+      const coords = await geocodeAddress(fullAddress);
       const courtesyCredit = courtesyForm.courtesy_of.trim();
 
       const payload: Record<string, any> = {
         ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
-        address: courtesyForm.address.trim(),
+        address: fullAddress,
         ...(computedSlug ? { slug: computedSlug } : {}),
         price: Number(courtesyForm.price) || 0,
         beds: Number(courtesyForm.beds) || 3,
@@ -681,8 +813,8 @@ export default function ListingsClient({
         description: courtesyForm.description.trim() || null,
         image_url: primaryPhoto,
         image_urls: parsedPhotos,
-        latitude: 30.3322 + offset,
-        longitude: -81.6557 - offset,
+        latitude: coords?.lat ?? 30.3322,
+        longitude: coords?.lng ?? -81.6557,
       };
 
       let { data: saved, error } = await supabase
@@ -735,7 +867,10 @@ export default function ListingsClient({
       }
 
       setCourtesyForm({
-        address: "",
+        street: "",
+        city: "",
+        state: "FL",
+        zipCode: "",
         slug: "",
         courtesy_of: "",
         price: "",
@@ -930,7 +1065,13 @@ export default function ListingsClient({
 
   const handleAddListing = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newListing.address.trim()) return;
+    const fullAddress = composeFullAddress(
+      newListing.street,
+      newListing.city,
+      newListing.state,
+      newListing.zipCode
+    );
+    if (!fullAddress.trim()) return;
     if (isAtListingLimit) {
       setToast(
         `You've reached your ${maxListings}-listing limit on the ${planTier} plan. Upgrade in Settings for 50 or Unlimited listings!`
@@ -939,15 +1080,15 @@ export default function ListingsClient({
       return;
     }
 
-    if (existingAddressKeys.has(normalizeAddrKey(newListing.address))) {
+    if (existingAddressKeys.has(normalizeAddrKey(fullAddress))) {
       alert(
-        `"${newListing.address.trim()}" is already in your Listings! Edit the existing listing instead of adding a duplicate.`
+        `"${fullAddress}" is already in your Listings! Edit the existing listing instead of adding a duplicate.`
       );
       return;
     }
 
     setIsSaving(true);
-    setSaveStatus("Saving property & custom link...");
+    setSaveStatus("Geocoding exact pin & saving property...");
 
     try {
       const parsedPhotos = newListing.imageUrls
@@ -956,9 +1097,7 @@ export default function ListingsClient({
         .filter(Boolean);
 
       const primaryPhoto = parsedPhotos[0] || null;
-      const computedSlug = slugifyListingPath(
-        newListing.slug || newListing.address
-      );
+      const computedSlug = slugifyListingPath(newListing.slug || fullAddress);
 
       let activeTenantId = tenantId;
       if (!activeTenantId) {
@@ -972,10 +1111,11 @@ export default function ListingsClient({
         if (activeTenantId) setTenantId(activeTenantId);
       }
 
-      const offset = (listings.length + 1) * 0.012;
+      const coords = await geocodeAddress(fullAddress);
+
       const fullPayload: Record<string, any> = {
         ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
-        address: newListing.address.trim(),
+        address: fullAddress,
         ...(computedSlug ? { slug: computedSlug } : {}),
         expires_at: newListing.expires_at || null,
         mls_number: newListing.mls_number.trim() || null,
@@ -1002,8 +1142,8 @@ export default function ListingsClient({
         showing_instructions: newListing.showing_instructions.trim() || null,
         image_url: primaryPhoto,
         image_urls: parsedPhotos,
-        latitude: 30.3322 + offset,
-        longitude: -81.6557 - offset,
+        latitude: coords?.lat ?? 30.3322,
+        longitude: coords?.lng ?? -81.6557,
       };
 
       let { data: savedListing, error } = await supabase
@@ -1054,7 +1194,10 @@ export default function ListingsClient({
       }
 
       setNewListing({
-        address: "",
+        street: "",
+        city: "",
+        state: "FL",
+        zipCode: "",
         slug: "",
         expires_at: defaultExpirationDate(180),
         mls_number: "",
@@ -1093,9 +1236,13 @@ export default function ListingsClient({
   const handleOpenEdit = (item: any) => {
     setEditErrorMsg("");
     setEditSlugManuallyChanged(Boolean(item.slug));
+    const split = splitFullAddress(item.address || "");
     setEditingListing({
       id: item.id,
-      address: item.address || "",
+      street: split.street,
+      city: split.city,
+      state: split.state || "FL",
+      zipCode: split.zip,
       slug: item.slug || slugifyListingPath(item.address || ""),
       expires_at: item.expires_at ? String(item.expires_at).slice(0, 10) : "",
       mls_number: item.mls_number || "",
@@ -1128,12 +1275,17 @@ export default function ListingsClient({
     setEditErrorMsg("");
 
     try {
-      const cleanSlug = slugifyListingPath(
-        editingListing.slug || editingListing.address
+      const fullAddress = composeFullAddress(
+        editingListing.street,
+        editingListing.city,
+        editingListing.state,
+        editingListing.zipCode
       );
+      const cleanSlug = slugifyListingPath(editingListing.slug || fullAddress);
+      const coords = await geocodeAddress(fullAddress);
 
       const updates: Record<string, any> = {
-        address: editingListing.address.trim(),
+        address: fullAddress,
         slug: cleanSlug || null,
         expires_at: editingListing.expires_at || null,
         mls_number: editingListing.mls_number.trim() || null,
@@ -1161,6 +1313,7 @@ export default function ListingsClient({
         hoa_cdd_notes: editingListing.hoa_cdd_notes.trim() || null,
         showing_instructions:
           editingListing.showing_instructions.trim() || null,
+        ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
       };
 
       const { data, error } = await supabase
@@ -1189,7 +1342,7 @@ export default function ListingsClient({
       );
       setEditingListing(null);
       setToast(
-        `Listing saved! Custom Property Link is now ${siteOrigin}/p/${
+        `Listing saved! Exact map pin updated & Custom Property Link is ${siteOrigin}/p/${
           cleanSlug || editingListing.id
         }`
       );
@@ -1204,7 +1357,6 @@ export default function ListingsClient({
   const handleStatusChange = async (id: string, status: string) => {
     const target = listings.find((item) => item.id === id);
 
-    // Automatically remove borrowed courtesy listings if they go Under Contract, Pending, or Sold
     if (
       target?.is_borrowed &&
       (status === "Under Contract" || status === "Pending" || status === "Sold")
@@ -1250,7 +1402,7 @@ export default function ListingsClient({
       userEmail={userEmail}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
-      searchPlaceholder="Search properties by address..."
+      searchPlaceholder="Search properties by address or zip..."
     >
       <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
         <div>
@@ -1258,7 +1410,7 @@ export default function ListingsClient({
             Property Listings &amp; Auto-Prospecting
           </h1>
           <p className="text-sm text-gray-400">
-            Custom property links, expiration reminders, courtesy listings, 4-Point AI Q&amp;A, and 1-click Meta ads
+            Custom property links, exact zip-geocoded map pins, expiration reminders, courtesy listings, and 1-click Meta ads
           </p>
         </div>
 
@@ -1290,7 +1442,6 @@ export default function ListingsClient({
             </button>
           </div>
 
-          {/* Separate Toggle 1: Auto-Post Social */}
           <button
             type="button"
             onClick={handleToggleAutoPost}
@@ -1304,7 +1455,6 @@ export default function ListingsClient({
             <span>Auto-Post: {autoPostEnabled ? "ON" : "OFF"}</span>
           </button>
 
-          {/* Separate Toggle 2: Text Matched Buyers */}
           <button
             type="button"
             onClick={handleToggleBuyerBlast}
@@ -1438,7 +1588,7 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* Map Territory Bar with SEPARATE Auto-Post & Text Matched Buyers Buttons */}
+      {/* Map Territory Bar */}
       {selectedListing && (
         <div className="mb-3 bg-[#24282B] border border-gray-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-white">
           <div className="flex items-center gap-2 min-w-0">
@@ -1648,7 +1798,6 @@ export default function ListingsClient({
                         </div>
                       </td>
 
-                      {/* Date Added & Expiration Column */}
                       <td className="py-4 px-4 text-xs">
                         <div className="text-gray-300 flex items-center gap-1">
                           <Calendar size={11} className="text-gray-500" />
@@ -1745,7 +1894,7 @@ export default function ListingsClient({
 
                           <button
                             type="button"
-                            title="Edit Listing, Custom Property Link & Expiration"
+                            title="Edit Listing, Zip Code, Custom Property Link & Expiration"
                             onClick={() => handleOpenEdit(item)}
                             className="text-gray-400 hover:text-white p-1.5 rounded-lg hover:bg-gray-800 transition cursor-pointer"
                           >
@@ -1951,7 +2100,7 @@ export default function ListingsClient({
         adKit={adKitModal?.adKit || null}
       />
 
-      {/* DEDICATED COURTESY LISTINGS MODAL */}
+      {/* DEDICATED COURTESY LISTINGS MODAL (Multi-City Google Search + Auto Photo Copy) */}
       {isCourtesyModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-amber-500/40 rounded-2xl p-6 w-full max-w-2xl shadow-2xl overflow-y-auto max-h-[90vh] text-white space-y-4">
@@ -1962,14 +2111,14 @@ export default function ListingsClient({
                   <span>Auto-Compliance Courtesy Listing Engine</span>
                 </div>
                 <h2 className="text-xl font-semibold">
-                  Find &amp; Import a Courtesy Listing for Buyer Leads
+                  Find &amp; Import Courtesy Listings (Up to 25 Active Options)
                 </h2>
                 <p className="text-xs text-gray-400 mt-0.5">
-                  Every property added from here automatically stamps{" "}
+                  Search one or multiple cities (separate with semicolons). Every property added automatically stamps{" "}
                   <strong className="text-amber-300">
                     &ldquo;Listing courtesy of [Listing Agent &amp; Brokerage]&rdquo;
-                  </strong>{" "}
-                  on your property landing page and Facebook/IG ads.
+                  </strong>
+                  .
                 </p>
               </div>
               <button
@@ -2002,7 +2151,7 @@ export default function ListingsClient({
                     : "text-gray-400 hover:text-white"
                 }`}
               >
-                1. AI Suggested High-Lead Listings
+                1. AI Suggested Listings ({visibleAiSuggestions.length})
               </button>
               <button
                 type="button"
@@ -2013,56 +2162,62 @@ export default function ListingsClient({
                     : "text-gray-400 hover:text-white"
                 }`}
               >
-                2. Paste Zillow Link / Confirm &amp; Save
+                2. Paste Zillow / Realtor Link &amp; Save
               </button>
             </div>
 
             {courtesyTab === "ai_suggestions" ? (
               <div className="space-y-4 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={courtesySearchArea}
-                    onChange={(e) => setCourtesySearchArea(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        fetchAiCourtesySuggestions();
-                      }
-                    }}
-                    placeholder="City, State (e.g. Jacksonville, FL)"
-                    className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
-                  />
-                  {officeBrokerageName && (
-                    <label className="inline-flex items-center gap-1.5 text-gray-300 px-2.5 py-2 rounded-lg bg-[#111315] border border-gray-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={prioritizeOwnOffice}
-                        onChange={(e) => {
-                          setPrioritizeOwnOffice(e.target.checked);
-                          fetchAiCourtesySuggestions(
-                            courtesySearchArea,
-                            e.target.checked
-                          );
-                        }}
-                        className="accent-amber-500"
-                      />
-                      <span>Prioritize {officeBrokerageName}</span>
-                    </label>
-                  )}
-                  <button
-                    type="button"
-                    disabled={loadingSuggestions}
-                    onClick={() => fetchAiCourtesySuggestions()}
-                    className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                  >
-                    {loadingSuggestions ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <Search size={13} />
+                <div className="space-y-2">
+                  <label className="block text-gray-400 text-[11px]">
+                    Target Cities (separate multiple cities with a semicolon{" "}
+                    <code>;</code>)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={courtesySearchArea}
+                      onChange={(e) => setCourtesySearchArea(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          fetchAiCourtesySuggestions();
+                        }
+                      }}
+                      placeholder="Jacksonville, FL; Orange Park, FL; St. Augustine, FL"
+                      className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
+                    />
+                    {officeBrokerageName && (
+                      <label className="inline-flex items-center gap-1.5 text-gray-300 px-2.5 py-2 rounded-lg bg-[#111315] border border-gray-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={prioritizeOwnOffice}
+                          onChange={(e) => {
+                            setPrioritizeOwnOffice(e.target.checked);
+                            fetchAiCourtesySuggestions(
+                              courtesySearchArea,
+                              e.target.checked
+                            );
+                          }}
+                          className="accent-amber-500"
+                        />
+                        <span>Prioritize {officeBrokerageName}</span>
+                      </label>
                     )}
-                    <span>Find High-Lead Listings</span>
-                  </button>
+                    <button
+                      type="button"
+                      disabled={loadingSuggestions}
+                      onClick={() => fetchAiCourtesySuggestions()}
+                      className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {loadingSuggestions ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Search size={13} />
+                      )}
+                      <span>Find Listings</span>
+                    </button>
+                  </div>
                 </div>
 
                 {loadingSuggestions ? (
@@ -2072,14 +2227,24 @@ export default function ListingsClient({
                       className="animate-spin mx-auto text-amber-400"
                     />
                     <div>
-                      Finding active listings in {courtesySearchArea}...
+                      Searching Google for active Zillow &amp; Realtor.com
+                      listings across {courtesySearchArea}...
                     </div>
                   </div>
                 ) : visibleAiSuggestions.length === 0 ? (
                   <div className="bg-[#111315] border border-gray-800 rounded-xl p-6 text-center space-y-3">
+                    {!hasGoogleSearchKey && (
+                      <p className="text-amber-300 text-[11px] bg-amber-500/10 border border-amber-500/30 rounded-lg p-2.5">
+                        <strong>Setup Tip:</strong> Add your free{" "}
+                        <code>SERPER_API_KEY</code> in Vercel Environment
+                        Variables to unlock 20–25 live Google-indexed Zillow &amp;
+                        Realtor.com listings automatically.
+                      </p>
+                    )}
                     <p className="text-gray-300 font-medium">
-                      Browse Zillow directly for an active office listing in{" "}
-                      {courtesySearchArea}, then paste its URL in Tab 2 to import the real listing details &amp; photos.
+                      You can also browse Zillow directly and paste any listing
+                      URL in Tab 2 to auto-import its real address, zip code,
+                      and photos.
                     </p>
                     <div className="flex flex-wrap justify-center gap-2">
                       {zillowBrowseUrl && (
@@ -2089,7 +2254,7 @@ export default function ListingsClient({
                           rel="noreferrer"
                           className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold inline-flex items-center gap-1.5"
                         >
-                          <span>Open Zillow ({courtesySearchArea})</span>
+                          <span>Open Zillow</span>
                           <ExternalLink size={12} />
                         </a>
                       )}
@@ -2098,7 +2263,7 @@ export default function ListingsClient({
                         onClick={() => setCourtesyTab("import")}
                         className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
                       >
-                        Paste Zillow Link -&gt;
+                        Paste Zillow / Realtor Link -&gt;
                       </button>
                     </div>
                   </div>
@@ -2115,7 +2280,10 @@ export default function ListingsClient({
                               {sug.address}
                             </span>
                             <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
-                              Lead Score: {sug.leadScore}/99
+                              Score: {sug.leadScore}/99
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[10px] font-semibold">
+                              {sug.sourceSite || "Zillow"}
                             </span>
                             {sug.isSameOffice && (
                               <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-semibold">
@@ -2124,23 +2292,30 @@ export default function ListingsClient({
                             )}
                           </div>
                           <div className="text-gray-300">
-                            <strong className="text-emerald-400">
-                              ${Number(sug.price || 0).toLocaleString()}
-                            </strong>{" "}
-                            • {sug.beds} bd / {sug.baths} ba •{" "}
-                            {Number(sug.sqft || 0).toLocaleString()} sqft
+                            {sug.price > 0 && (
+                              <>
+                                <strong className="text-emerald-400">
+                                  ${Number(sug.price).toLocaleString()}
+                                </strong>{" "}
+                                •{" "}
+                              </>
+                            )}
+                            {sug.beds} bd / {sug.baths} ba
+                            {sug.sqft > 0
+                              ? ` • ${Number(sug.sqft).toLocaleString()} sqft`
+                              : ""}
                           </div>
                           <div className="text-[11px] text-gray-400">
                             {sug.whyGoodLeadMagnet}
                           </div>
-                          {sug.zillowUrl && (
+                          {sug.listingUrl && (
                             <a
-                              href={sug.zillowUrl}
+                              href={sug.listingUrl}
                               target="_blank"
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
                             >
-                              <span>View on Zillow</span>
+                              <span>View on {sug.sourceSite || "Zillow"}</span>
                               <ExternalLink size={10} />
                             </a>
                           )}
@@ -2151,7 +2326,7 @@ export default function ListingsClient({
                           onClick={() => handlePickAiSuggestion(sug)}
                           className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold shrink-0 cursor-pointer"
                         >
-                          Select Listing -&gt;
+                          Select &amp; Pull Photos -&gt;
                         </button>
                       </div>
                     ))}
@@ -2165,7 +2340,8 @@ export default function ListingsClient({
               >
                 <div className="bg-[#111315] border border-gray-800 rounded-xl p-3 space-y-2">
                   <label className="block text-gray-300 font-semibold">
-                    Paste Any Zillow Listing URL to Auto-Fill Details &amp; Real Photos
+                    Paste Zillow, Realtor.com, or Redfin URL to Auto-Fill &amp;
+                    Upload All Real Photos
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -2191,46 +2367,123 @@ export default function ListingsClient({
                   )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
+                {/* Full Address + City + State + Zip Code */}
+                <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+                  <div className="sm:col-span-6">
                     <label className="block text-gray-400 mb-1">
-                      Property Street Address *
+                      Street Address *
                     </label>
                     <input
                       type="text"
                       required
-                      value={courtesyForm.address}
+                      value={courtesyForm.street}
                       onChange={(e) =>
                         setCourtesyForm((prev) => ({
                           ...prev,
-                          address: e.target.value,
-                          slug: slugifyListingPath(e.target.value),
+                          street: e.target.value,
+                          slug: slugifyListingPath(
+                            composeFullAddress(
+                              e.target.value,
+                              prev.city,
+                              prev.state,
+                              prev.zipCode
+                            )
+                          ),
                         }))
                       }
-                      placeholder="e.g. 1428 Canopy Oaks Dr, Orange Park, FL 32065"
+                      placeholder="e.g. 1428 Canopy Oaks Dr"
                       className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
                     />
                   </div>
-                  <div>
-                    <label className="block text-amber-300 font-semibold mb-1">
-                      Listing Courtesy Of (Agent &amp; Brokerage) *
+                  <div className="sm:col-span-3">
+                    <label className="block text-gray-400 mb-1">City *</label>
+                    <input
+                      type="text"
+                      required
+                      value={courtesyForm.city}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          city: e.target.value,
+                          slug: slugifyListingPath(
+                            composeFullAddress(
+                              prev.street,
+                              e.target.value,
+                              prev.state,
+                              prev.zipCode
+                            )
+                          ),
+                        }))
+                      }
+                      placeholder="Orange Park"
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                    />
+                  </div>
+                  <div className="sm:col-span-1">
+                    <label className="block text-gray-400 mb-1">State *</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={2}
+                      value={courtesyForm.state}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          state: e.target.value.toUpperCase(),
+                        }))
+                      }
+                      placeholder="FL"
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white uppercase outline-none"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-gray-400 mb-1">
+                      Zip Code *
                     </label>
                     <input
                       type="text"
                       required
-                      value={courtesyForm.courtesy_of}
+                      maxLength={10}
+                      value={courtesyForm.zipCode}
                       onChange={(e) =>
                         setCourtesyForm((prev) => ({
                           ...prev,
-                          courtesy_of: e.target.value,
+                          zipCode: e.target.value,
+                          slug: slugifyListingPath(
+                            composeFullAddress(
+                              prev.street,
+                              prev.city,
+                              prev.state,
+                              e.target.value
+                            )
+                          ),
                         }))
                       }
-                      placeholder={`e.g. Sarah Jenkins, ${
-                        officeBrokerageName || "RE/MAX Specialists"
-                      }`}
-                      className="w-full bg-[#111315] border border-amber-500/50 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-400"
+                      placeholder="32065"
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label className="block text-amber-300 font-semibold mb-1">
+                    Listing Courtesy Of (Agent &amp; Brokerage) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={courtesyForm.courtesy_of}
+                    onChange={(e) =>
+                      setCourtesyForm((prev) => ({
+                        ...prev,
+                        courtesy_of: e.target.value,
+                      }))
+                    }
+                    placeholder={`e.g. Sarah Jenkins, ${
+                      officeBrokerageName || "RE/MAX Specialists"
+                    }`}
+                    className="w-full bg-[#111315] border border-amber-500/50 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-400"
+                  />
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -2387,7 +2640,7 @@ export default function ListingsClient({
                     className="px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
                   >
                     {savingCourtesy
-                      ? "Saving Courtesy Listing..."
+                      ? "Geocoding & Saving..."
                       : "Save Courtesy Listing"}
                   </button>
                 </div>
@@ -2397,17 +2650,17 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* EDIT LISTING MODAL */}
+      {/* EDIT LISTING MODAL (With City, State & Zip Code + Exact Geocoding) */}
       {editingListing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h2 className="text-lg font-semibold">
-                  Edit Listing, Custom Property Link &amp; 4-Point Mechanics
+                  Edit Listing, Zip Code &amp; Custom Property Link
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Customize your property landing page link, listing expiration date, and 4-point details for AI calls
+                  Updating the address &amp; zip code automatically re-pins the exact house on your map
                 </p>
               </div>
               <button
@@ -2420,53 +2673,108 @@ export default function ListingsClient({
             </div>
 
             <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+                <div className="sm:col-span-6">
                   <label className="block text-gray-400 mb-1">
                     Street Address *
                   </label>
                   <input
                     type="text"
                     required
-                    value={editingListing.address}
+                    value={editingListing.street}
                     onChange={(e) => {
-                      const nextAddr = e.target.value;
+                      const nextStreet = e.target.value;
                       setEditingListing((prev: any) => ({
                         ...prev,
-                        address: nextAddr,
+                        street: nextStreet,
                         slug: editSlugManuallyChanged
                           ? prev.slug
-                          : slugifyListingPath(nextAddr),
+                          : slugifyListingPath(
+                              composeFullAddress(
+                                nextStreet,
+                                prev.city,
+                                prev.state,
+                                prev.zipCode
+                              )
+                            ),
                       }));
                     }}
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
-                <div>
-                  <label className="block text-gray-400 mb-1">
-                    Custom Property Link
-                  </label>
-                  <div className="flex items-center bg-[#111315] border border-gray-700 rounded-lg overflow-hidden focus-within:border-green-500">
-                    <span className="px-2.5 text-gray-500 text-xs">/p/</span>
-                    <input
-                      type="text"
-                      value={editingListing.slug}
-                      onChange={(e) => {
-                        setEditSlugManuallyChanged(true);
-                        setEditingListing({
-                          ...editingListing,
-                          slug: slugifyListingPath(e.target.value),
-                        });
-                      }}
-                      placeholder="mainstreetsbesthouse"
-                      className="flex-1 bg-transparent py-2 pr-2.5 text-sm text-sky-300 outline-none"
-                    />
-                  </div>
-                  <p className="text-[10px] text-gray-500 mt-1 truncate">
-                    Live URL: {siteOrigin}/p/
-                    {editingListing.slug || editingListing.id}
-                  </p>
+                <div className="sm:col-span-3">
+                  <label className="block text-gray-400 mb-1">City *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editingListing.city}
+                    onChange={(e) =>
+                      setEditingListing((prev: any) => ({
+                        ...prev,
+                        city: e.target.value,
+                      }))
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                  />
                 </div>
+                <div className="sm:col-span-1">
+                  <label className="block text-gray-400 mb-1">State *</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={2}
+                    value={editingListing.state}
+                    onChange={(e) =>
+                      setEditingListing((prev: any) => ({
+                        ...prev,
+                        state: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white uppercase outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-gray-400 mb-1">Zip Code *</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={10}
+                    value={editingListing.zipCode}
+                    onChange={(e) =>
+                      setEditingListing((prev: any) => ({
+                        ...prev,
+                        zipCode: e.target.value,
+                      }))
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-gray-400 mb-1">
+                  Custom Property Link
+                </label>
+                <div className="flex items-center bg-[#111315] border border-gray-700 rounded-lg overflow-hidden focus-within:border-green-500">
+                  <span className="px-2.5 text-gray-500 text-xs">/p/</span>
+                  <input
+                    type="text"
+                    value={editingListing.slug}
+                    onChange={(e) => {
+                      setEditSlugManuallyChanged(true);
+                      setEditingListing({
+                        ...editingListing,
+                        slug: slugifyListingPath(e.target.value),
+                      });
+                    }}
+                    placeholder="mainstreetsbesthouse"
+                    className="flex-1 bg-transparent py-2 pr-2.5 text-sm text-sky-300 outline-none"
+                  />
+                </div>
+                <p className="text-[10px] text-gray-500 mt-1 truncate">
+                  Live URL: {siteOrigin}/p/
+                  {editingListing.slug || editingListing.id}
+                </p>
               </div>
 
               {editingListing.is_borrowed && (
@@ -2800,7 +3108,7 @@ export default function ListingsClient({
                   disabled={savingEdit}
                   className="bg-green-600 hover:bg-green-500 text-white font-semibold px-5 py-2 rounded-lg cursor-pointer disabled:opacity-50"
                 >
-                  {savingEdit ? "Saving..." : "Save Listing Updates"}
+                  {savingEdit ? "Geocoding & Saving..." : "Save Listing Updates"}
                 </button>
               </div>
             </form>
@@ -2808,58 +3116,138 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* ADD MY LISTING MODAL */}
+      {/* ADD MY LISTING MODAL (With City, State & Zip Code + Exact Geocoding) */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <h2 className="text-xl font-semibold mb-1">Add My Listing</h2>
             <p className="text-xs text-gray-400 mb-5">
-              Builds your single-property landing page, tracks expiration reminders, and lets you choose Auto-Post and/or Buyer Match Texts independently.
+              Builds your single-property landing page, pins the exact address on your map, and tracks expiration reminders.
             </p>
             <form onSubmit={handleAddListing} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs text-gray-400 mb-1">
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs">
+                <div className="sm:col-span-6">
+                  <label className="block text-gray-400 mb-1">
                     Street Address *
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="e.g., 2121 Flesher Ave, Jacksonville, FL"
-                    value={newListing.address}
+                    placeholder="e.g., 2121 Flesher Ave"
+                    value={newListing.street}
                     onChange={(e) => {
-                      const nextAddr = e.target.value;
+                      const nextStreet = e.target.value;
                       setNewListing((prev) => ({
                         ...prev,
-                        address: nextAddr,
+                        street: nextStreet,
                         slug: newSlugManuallyChanged
                           ? prev.slug
-                          : slugifyListingPath(nextAddr),
+                          : slugifyListingPath(
+                              composeFullAddress(
+                                nextStreet,
+                                prev.city,
+                                prev.state,
+                                prev.zipCode
+                              )
+                            ),
                       }));
                     }}
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs text-gray-400 mb-1">
-                    Custom Property Link
-                  </label>
-                  <div className="flex items-center bg-[#111315] border border-gray-700 rounded-lg overflow-hidden focus-within:border-green-500">
-                    <span className="px-2 text-gray-500 text-xs">/p/</span>
-                    <input
-                      type="text"
-                      placeholder="mainstreetsbesthouse"
-                      value={newListing.slug}
-                      onChange={(e) => {
-                        setNewSlugManuallyChanged(true);
-                        setNewListing({
-                          ...newListing,
-                          slug: slugifyListingPath(e.target.value),
-                        });
-                      }}
-                      className="flex-1 bg-transparent py-2 pr-2.5 text-sm text-sky-300 outline-none"
-                    />
-                  </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-gray-400 mb-1">City *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Jacksonville"
+                    value={newListing.city}
+                    onChange={(e) => {
+                      const nextCity = e.target.value;
+                      setNewListing((prev) => ({
+                        ...prev,
+                        city: nextCity,
+                        slug: newSlugManuallyChanged
+                          ? prev.slug
+                          : slugifyListingPath(
+                              composeFullAddress(
+                                prev.street,
+                                nextCity,
+                                prev.state,
+                                prev.zipCode
+                              )
+                            ),
+                      }));
+                    }}
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-1">
+                  <label className="block text-gray-400 mb-1">State *</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={2}
+                    placeholder="FL"
+                    value={newListing.state}
+                    onChange={(e) =>
+                      setNewListing((prev) => ({
+                        ...prev,
+                        state: e.target.value.toUpperCase(),
+                      }))
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white uppercase outline-none"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-gray-400 mb-1">Zip Code *</label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={10}
+                    placeholder="32207"
+                    value={newListing.zipCode}
+                    onChange={(e) => {
+                      const nextZip = e.target.value;
+                      setNewListing((prev) => ({
+                        ...prev,
+                        zipCode: nextZip,
+                        slug: newSlugManuallyChanged
+                          ? prev.slug
+                          : slugifyListingPath(
+                              composeFullAddress(
+                                prev.street,
+                                prev.city,
+                                prev.state,
+                                nextZip
+                              )
+                            ),
+                      }));
+                    }}
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Custom Property Link
+                </label>
+                <div className="flex items-center bg-[#111315] border border-gray-700 rounded-lg overflow-hidden focus-within:border-green-500">
+                  <span className="px-2 text-gray-500 text-xs">/p/</span>
+                  <input
+                    type="text"
+                    placeholder="mainstreetsbesthouse"
+                    value={newListing.slug}
+                    onChange={(e) => {
+                      setNewSlugManuallyChanged(true);
+                      setNewListing({
+                        ...newListing,
+                        slug: slugifyListingPath(e.target.value),
+                      });
+                    }}
+                    className="flex-1 bg-transparent py-2 pr-2.5 text-sm text-sky-300 outline-none"
+                  />
                 </div>
               </div>
 
@@ -3187,7 +3575,6 @@ export default function ListingsClient({
                 />
               </div>
 
-              {/* Two Independent Checkboxes: Auto-Post Social vs. Text Matched Buyers */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                 <label className="p-3 bg-[#111315] border border-purple-500/30 rounded-lg flex items-center gap-2.5 cursor-pointer">
                   <input
