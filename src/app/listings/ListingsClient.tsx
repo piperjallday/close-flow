@@ -29,6 +29,8 @@ import {
   Search,
   Loader2,
   Building2,
+  Calendar,
+  AlertTriangle,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import SocialAutoposterModal from "../../components/SocialAutoposterModal";
@@ -54,6 +56,15 @@ const LISTING_STATUSES = [
   "Sold",
 ] as const;
 
+const PROPERTY_TYPES = [
+  "Single Family",
+  "Condo / Townhome",
+  "Multi-Family",
+  "Land / Lot",
+  "Manufactured / Mobile",
+  "Commercial",
+] as const;
+
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 function slugifyListingPath(raw: string): string {
@@ -65,6 +76,30 @@ function slugifyListingPath(raw: string): string {
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 64);
+}
+
+function defaultExpirationDate(daysOut = 180): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOut);
+  return d.toISOString().slice(0, 10);
+}
+
+function formatShortDate(raw?: string | null): string {
+  if (!raw) return "—";
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function getDaysUntilExpiration(expiresAt?: string | null): number | null {
+  if (!expiresAt) return null;
+  const expMs = new Date(`${expiresAt.slice(0, 10)}T23:59:59`).getTime();
+  if (Number.isNaN(expMs)) return null;
+  return Math.ceil((expMs - Date.now()) / (24 * 60 * 60 * 1000));
 }
 
 function getStatusSelectClass(status: string): string {
@@ -112,7 +147,7 @@ export default function ListingsClient({
   const [copiedListingId, setCopiedListingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Own Listing Modal State (Strictly Agent's Own Listing — No Borrowed Checkbox Needed)
+  // Own Listing Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
@@ -156,11 +191,18 @@ export default function ListingsClient({
 
   // Edit Listing Modal
   const [editingListing, setEditingListing] = useState<any | null>(null);
+  const [editSlugManuallyChanged, setEditSlugManuallyChanged] = useState(false);
+  const [editErrorMsg, setEditErrorMsg] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
 
+  const [newSlugManuallyChanged, setNewSlugManuallyChanged] = useState(false);
   const [newListing, setNewListing] = useState({
     address: "",
     slug: "",
+    expires_at: defaultExpirationDate(180),
+    mls_number: "",
+    property_type: "Single Family",
+    lot_size: "",
     price: "",
     beds: "3",
     baths: "2",
@@ -192,6 +234,15 @@ export default function ListingsClient({
 
   const getListingShortPath = (item: any) =>
     `/p/${item.slug || String(item.id || "").slice(0, 8)}`;
+
+  // Listings expiring within 14 days (excluding Sold)
+  const expiringAlerts = useMemo(() => {
+    return listings.filter((item) => {
+      if (item.status === "Sold" || item.is_borrowed) return false;
+      const days = getDaysUntilExpiration(item.expires_at);
+      return days !== null && days <= 14;
+    });
+  }, [listings]);
 
   useEffect(() => {
     async function loadWorkspace() {
@@ -401,7 +452,8 @@ export default function ListingsClient({
     async (customArea?: string, useOfficeFilter?: boolean) => {
       setLoadingSuggestions(true);
       try {
-        const targetArea = (customArea ?? courtesySearchArea).trim() || "Jacksonville, FL";
+        const targetArea =
+          (customArea ?? courtesySearchArea).trim() || "Jacksonville, FL";
         const officeParam =
           (useOfficeFilter ?? prioritizeOwnOffice) && officeBrokerageName
             ? `&office=${encodeURIComponent(officeBrokerageName)}`
@@ -413,7 +465,9 @@ export default function ListingsClient({
           { cache: "no-store" }
         );
         const data = await res.json();
-        setAiSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
+        setAiSuggestions(
+          Array.isArray(data.suggestions) ? data.suggestions : []
+        );
         setZillowBrowseUrl(data.zillowSearchUrl || "");
       } catch {
         setAiSuggestions([]);
@@ -438,7 +492,10 @@ export default function ListingsClient({
 
   const handlePickAiSuggestion = (sug: any) => {
     const cleanCourtesy =
-      sug.courtesyOf && !/verify listing agent/i.test(sug.courtesyOf)
+      sug.courtesyOf &&
+      !/verify listing agent|confirm listing agent|enter listing agent/i.test(
+        sug.courtesyOf
+      )
         ? sug.courtesyOf
         : officeBrokerageName || "";
     setCourtesyForm({
@@ -454,7 +511,11 @@ export default function ListingsClient({
       autoPostSocial: true,
       openAdStudioAfter: true,
     });
-    setZillowPasteUrl(sug.zillowUrl || "");
+    setZillowPasteUrl(
+      sug.zillowUrl && sug.zillowUrl.includes("/homedetails/")
+        ? sug.zillowUrl
+        : ""
+    );
     setCourtesyTab("import");
   };
 
@@ -492,7 +553,6 @@ export default function ListingsClient({
     }
   };
 
-  // Automatically stamps is_borrowed: true & courtesy_of — agent never checks a box!
   const handleSaveCourtesyListing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!courtesyForm.address.trim() || !courtesyForm.courtesy_of.trim()) return;
@@ -533,8 +593,8 @@ export default function ListingsClient({
         sqft: Number(courtesyForm.sqft) || 0,
         status: "For Sale",
         tag: "For Sale",
-        is_borrowed: true, // AUTOMATICALLY STAMPED BY TOOL
-        courtesy_of: courtesyCredit, // AUTOMATICALLY STAMPED BY TOOL
+        is_borrowed: true,
+        courtesy_of: courtesyCredit,
         description: courtesyForm.description.trim() || null,
         image_url: primaryPhoto,
         image_urls: parsedPhotos,
@@ -645,14 +705,6 @@ export default function ListingsClient({
     setTimeout(() => setToast(""), 4000);
   };
 
-  const handleRepostSettingChange = (val: string) => {
-    setDefaultRepostCount(val);
-    setNewListing((prev) => ({ ...prev, repostCount: val }));
-    if (tenantId) {
-      localStorage.setItem(`operreach_reposts_${tenantId}`, val);
-    }
-  };
-
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -749,7 +801,6 @@ export default function ListingsClient({
     setTimeout(() => setToast(""), 3500);
   };
 
-  // Strictly saves the agent's OWN listing (is_borrowed: false, courtesy_of: null)
   const handleAddListing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newListing.address.trim()) return;
@@ -762,7 +813,7 @@ export default function ListingsClient({
     }
 
     setIsSaving(true);
-    setSaveStatus("Saving property & generating vanity link...");
+    setSaveStatus("Saving property & custom link...");
 
     try {
       const parsedPhotos = newListing.imageUrls
@@ -792,6 +843,10 @@ export default function ListingsClient({
         ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
         address: newListing.address.trim(),
         ...(computedSlug ? { slug: computedSlug } : {}),
+        expires_at: newListing.expires_at || null,
+        mls_number: newListing.mls_number.trim() || null,
+        property_type: newListing.property_type || "Single Family",
+        lot_size: newListing.lot_size.trim() || null,
         price: Number(newListing.price) || 0,
         beds: Number(newListing.beds) || 0,
         baths: Number(newListing.baths) || 0,
@@ -824,53 +879,28 @@ export default function ListingsClient({
         .single();
 
       if (error && !savedListing) {
-        const {
-          slug: _ignoredSlug,
-          is_borrowed: _ignoredBorrowed,
-          courtesy_of: _ignoredCourtesy,
-          ...withoutOptionalCols
-        } = fullPayload;
-        const retryRes = await supabase
-          .from("listings")
-          .insert([withoutOptionalCols])
-          .select()
-          .single();
-
-        if (!retryRes.error && retryRes.data) {
-          savedListing = retryRes.data;
-        } else {
-          const minimalRes = await supabase
+        if (error.message?.includes("listings_slug_unique_idx")) {
+          fullPayload.slug = `${computedSlug}-${Math.floor(
+            100 + Math.random() * 900
+          )}`;
+          const slugRetry = await supabase
             .from("listings")
-            .insert([
-              {
-                ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
-                address: newListing.address.trim(),
-                price: Number(newListing.price) || 0,
-                beds: Number(newListing.beds) || 0,
-                baths: Number(newListing.baths) || 0,
-                sqft: Number(newListing.sqft) || 0,
-                status: newListing.status,
-                tag: newListing.tag.trim() || newListing.status,
-                description: newListing.description.trim() || null,
-                image_url: primaryPhoto,
-              },
-            ])
+            .insert([fullPayload])
             .select()
             .single();
-          if (minimalRes.error) throw minimalRes.error;
-          savedListing = minimalRes.data;
+          savedListing = slugRetry.data;
+          error = slugRetry.error;
         }
       }
 
-      if (savedListing) {
-        setListings((prev) =>
-          prev.some((item) => item.id === savedListing.id)
-            ? prev
-            : [savedListing, ...prev]
-        );
-        setSelectedListingId(savedListing.id);
+      if (error || !savedListing) {
+        throw new Error(error?.message || "Could not save listing.");
       }
+
+      setListings((prev) => [savedListing, ...prev]);
+      setSelectedListingId(savedListing.id);
       setIsModalOpen(false);
+      setNewSlugManuallyChanged(false);
 
       if (automationEnabled && newListing.autoPostSocial && savedListing) {
         const cycles = Number(newListing.repostCount) || 3;
@@ -888,6 +918,10 @@ export default function ListingsClient({
       setNewListing({
         address: "",
         slug: "",
+        expires_at: defaultExpirationDate(180),
+        mls_number: "",
+        property_type: "Single Family",
+        lot_size: "",
         price: "",
         beds: "3",
         baths: "2",
@@ -908,9 +942,9 @@ export default function ListingsClient({
         repostCount: defaultRepostCount,
         campaignType: "organic_only",
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error("Error saving listing:", err);
-      alert("Failed to save listing. Please try again.");
+      alert(err?.message || "Failed to save listing. Please try again.");
     } finally {
       setIsSaving(false);
       setSaveStatus("");
@@ -918,10 +952,16 @@ export default function ListingsClient({
   };
 
   const handleOpenEdit = (item: any) => {
+    setEditErrorMsg("");
+    setEditSlugManuallyChanged(Boolean(item.slug));
     setEditingListing({
       id: item.id,
       address: item.address || "",
       slug: item.slug || slugifyListingPath(item.address || ""),
+      expires_at: item.expires_at ? String(item.expires_at).slice(0, 10) : "",
+      mls_number: item.mls_number || "",
+      property_type: item.property_type || "Single Family",
+      lot_size: item.lot_size || "",
       price: item.price ?? "",
       beds: item.beds ?? "",
       baths: item.baths ?? "",
@@ -946,13 +986,20 @@ export default function ListingsClient({
     e.preventDefault();
     if (!editingListing) return;
     setSavingEdit(true);
+    setEditErrorMsg("");
+
     try {
       const cleanSlug = slugifyListingPath(
         editingListing.slug || editingListing.address
       );
+
       const updates: Record<string, any> = {
         address: editingListing.address.trim(),
-        ...(cleanSlug ? { slug: cleanSlug } : {}),
+        slug: cleanSlug || null,
+        expires_at: editingListing.expires_at || null,
+        mls_number: editingListing.mls_number.trim() || null,
+        property_type: editingListing.property_type || "Single Family",
+        lot_size: editingListing.lot_size.trim() || null,
         price: Number(editingListing.price) || 0,
         beds: Number(editingListing.beds) || 0,
         baths: Number(editingListing.baths) || 0,
@@ -977,7 +1024,7 @@ export default function ListingsClient({
           editingListing.showing_instructions.trim() || null,
       };
 
-      let { data, error } = await supabase
+      const { data, error } = await supabase
         .from("listings")
         .update(updates)
         .eq("id", editingListing.id)
@@ -985,32 +1032,34 @@ export default function ListingsClient({
         .single();
 
       if (error) {
-        const {
-          slug: _ignoredSlug,
-          is_borrowed: _ignoredBorrowed,
-          courtesy_of: _ignoredCourtesy,
-          ...withoutOptionalCols
-        } = updates;
-        const retry = await supabase
-          .from("listings")
-          .update(withoutOptionalCols)
-          .eq("id", editingListing.id)
-          .select()
-          .single();
-        if (retry.error) throw retry.error;
-        data = retry.data;
+        if (error.message?.includes("listings_slug_unique_idx")) {
+          setEditErrorMsg(
+            `The custom link "/p/${cleanSlug}" is already taken by another listing. Try a different word or phrase.`
+          );
+          return;
+        }
+        throw error;
       }
 
       setListings((prev) =>
         prev.map((item) =>
-          item.id === editingListing.id ? { ...item, ...(data || updates) } : item
+          item.id === editingListing.id
+            ? { ...item, ...(data || updates) }
+            : item
         )
       );
       setEditingListing(null);
-      setToast("Listing updates saved!");
-      setTimeout(() => setToast(""), 3500);
+      setToast(
+        `Listing saved! Custom Property Link is now ${siteOrigin}/p/${
+          cleanSlug || editingListing.id
+        }`
+      );
+      setTimeout(() => setToast(""), 4500);
     } catch (err: any) {
-      alert(err?.message || "Could not update listing.");
+      setEditErrorMsg(
+        err?.message ||
+          "Could not save custom link — make sure you ran the latest Supabase SQL migration."
+      );
     } finally {
       setSavingEdit(false);
     }
@@ -1053,7 +1102,7 @@ export default function ListingsClient({
             Property Listings &amp; Auto-Prospecting
           </h1>
           <p className="text-sm text-gray-400">
-            Add your own listings or use AI Courtesy Listings for buyer leads — vanity links &amp; compliance credits apply automatically
+            Custom property links, expiration reminders, courtesy listings, 4-Point AI Q&amp;A, and 1-click Meta ads
           </p>
         </div>
 
@@ -1112,7 +1161,6 @@ export default function ListingsClient({
               : `${listings.length} Listings (Unlimited)`}
           </span>
 
-          {/* SEPARATE BUTTON 1: AI Courtesy Listings (Auto-stamps "Listing courtesy of...") */}
           <button
             type="button"
             onClick={handleOpenCourtesyModal}
@@ -1122,7 +1170,6 @@ export default function ListingsClient({
             <span>Find Courtesy Listings</span>
           </button>
 
-          {/* SEPARATE BUTTON 2: Add Own Listing (Clean, No Borrowed Checkbox) */}
           <button
             type="button"
             onClick={() => {
@@ -1141,6 +1188,45 @@ export default function ListingsClient({
           </button>
         </div>
       </div>
+
+      {/* Listing Expiration / Seller Extension Alert Banner */}
+      {expiringAlerts.length > 0 && (
+        <div className="mb-4 bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-4 py-3 rounded-xl space-y-1.5">
+          <div className="flex items-center gap-2 font-semibold text-amber-300">
+            <AlertTriangle size={15} className="shrink-0" />
+            <span>
+              Listing Expiration Reminder — Time to Request a Seller Extension:
+            </span>
+          </div>
+          <ul className="space-y-1 pl-5 list-disc">
+            {expiringAlerts.map((item) => {
+              const days = getDaysUntilExpiration(item.expires_at);
+              return (
+                <li key={item.id}>
+                  <strong>{item.address}</strong>{" "}
+                  {days !== null && days < 0
+                    ? `expired ${Math.abs(days)} day(s) ago (${formatShortDate(
+                        item.expires_at
+                      )})`
+                    : days === 0
+                    ? "expires TODAY"
+                    : `expires in ${days} day(s) (${formatShortDate(
+                        item.expires_at
+                      )})`}{" "}
+                  —{" "}
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEdit(item)}
+                    className="underline text-amber-300 hover:text-white font-semibold cursor-pointer"
+                  >
+                    Update Expiration Date
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       {signedAlertBanner && (
         <div className="mb-4 bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-semibold px-4 py-3 rounded-xl flex items-center justify-between">
@@ -1209,24 +1295,6 @@ export default function ListingsClient({
               <Megaphone size={12} />
               <span>Launch FB &amp; IG Ad</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                const url = `${
-                  window.location.origin
-                }/valuation/${tenantId}?area=${encodeURIComponent(
-                  selectedListing.address
-                )}`;
-                navigator.clipboard.writeText(url);
-                setToast(
-                  "Copied Neighborhood Seller Valuation Link for Map Drop / Ads!"
-                );
-                setTimeout(() => setToast(""), 3500);
-              }}
-              className="px-3 py-1.5 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-200 cursor-pointer"
-            >
-              Copy Neighbor Seller Funnel
-            </button>
           </div>
         </div>
       )}
@@ -1247,16 +1315,17 @@ export default function ListingsClient({
             <thead>
               <tr className="border-b border-gray-800 text-xs text-gray-400 uppercase bg-[#1A1D1F]">
                 <th className="py-3.5 px-6">Listings &amp; Property Link</th>
-                <th className="py-3.5 px-6">Status</th>
-                <th className="py-3.5 px-6 text-center">Views</th>
-                <th className="py-3.5 px-6 text-center">Leads</th>
+                <th className="py-3.5 px-4">Added / Expires</th>
+                <th className="py-3.5 px-4">Status</th>
+                <th className="py-3.5 px-4 text-center">Views</th>
+                <th className="py-3.5 px-4 text-center">Leads</th>
                 <th className="py-3.5 px-6 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-800 text-sm">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-10 text-center text-gray-500">
+                  <td colSpan={6} className="py-10 text-center text-gray-500">
                     No properties found matching your search.
                   </td>
                 </tr>
@@ -1268,6 +1337,7 @@ export default function ListingsClient({
                   );
                   const isSelected = selectedListingId === item.id;
                   const listingUrl = getListingUrl(item);
+                  const daysLeft = getDaysUntilExpiration(item.expires_at);
 
                   return (
                     <tr
@@ -1336,7 +1406,7 @@ export default function ListingsClient({
                                 href={listingUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 hover:underline truncate max-w-[240px]"
+                                className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 hover:underline truncate max-w-[260px]"
                                 title={listingUrl}
                               >
                                 <Link2 size={11} className="shrink-0" />
@@ -1349,7 +1419,7 @@ export default function ListingsClient({
                                 type="button"
                                 onClick={() => handleCopyListingLink(item)}
                                 className="text-gray-400 hover:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
-                                title="Copy Property Website Link"
+                                title="Copy Custom Property Link"
                               >
                                 {copiedListingId === item.id ? (
                                   <span className="text-emerald-400 font-semibold">
@@ -1364,8 +1434,40 @@ export default function ListingsClient({
                         </div>
                       </td>
 
+                      {/* Date Added & Expiration Column */}
+                      <td className="py-4 px-4 text-xs">
+                        <div className="text-gray-300 flex items-center gap-1">
+                          <Calendar size={11} className="text-gray-500" />
+                          <span>Added: {formatShortDate(item.created_at)}</span>
+                        </div>
+                        {item.expires_at ? (
+                          <div
+                            className={`mt-1 text-[11px] font-medium ${
+                              daysLeft !== null && daysLeft < 0
+                                ? "text-red-400"
+                                : daysLeft !== null && daysLeft <= 14
+                                ? "text-amber-300"
+                                : "text-gray-400"
+                            }`}
+                          >
+                            Exp: {formatShortDate(item.expires_at)}
+                            {daysLeft !== null && daysLeft <= 14 && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                                {daysLeft < 0
+                                  ? "Expired"
+                                  : `${daysLeft}d left`}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="mt-1 text-[11px] text-gray-500">
+                            No exp. date set
+                          </div>
+                        )}
+                      </td>
+
                       <td
-                        className="py-4 px-6"
+                        className="py-4 px-4"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <select
@@ -1389,14 +1491,14 @@ export default function ListingsClient({
                         </select>
                       </td>
 
-                      <td className="py-4 px-6 text-center">
+                      <td className="py-4 px-4 text-center">
                         <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-gray-200">
                           <Eye size={14} className="text-gray-400" />
                           {viewsVal.toLocaleString()}
                         </span>
                       </td>
 
-                      <td className="py-4 px-6 text-center">
+                      <td className="py-4 px-4 text-center">
                         <span
                           className={`inline-flex items-center gap-1.5 text-sm font-semibold px-2.5 py-0.5 rounded-full ${
                             leadsVal > 0
@@ -1427,7 +1529,7 @@ export default function ListingsClient({
 
                           <button
                             type="button"
-                            title="Edit Listing, Custom Link & 4-Point Mechanics"
+                            title="Edit Listing, Custom Property Link & Expiration"
                             onClick={() => handleOpenEdit(item)}
                             className="text-gray-400 hover:text-white p-1.5 rounded-lg hover:bg-gray-800 transition cursor-pointer"
                           >
@@ -1436,7 +1538,7 @@ export default function ListingsClient({
 
                           <button
                             type="button"
-                            title="Copy Property Capture Page Link"
+                            title="Copy Custom Property Link"
                             onClick={() => handleCopyListingLink(item)}
                             className={`p-1.5 rounded-lg transition cursor-pointer ${
                               copiedListingId === item.id
@@ -1475,18 +1577,12 @@ export default function ListingsClient({
         /* Cards View */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filtered.map((item) => {
-            const hasMechanics = Boolean(
-              item.roof_age ||
-                item.hvac_age ||
-                item.water_heater_age ||
-                item.electrical_panel ||
-                item.plumbing_type
-            );
             const viewsVal = Number(item.views_count || 0);
             const leadsVal = Number(
               leadCounts[item.id] ?? item.leads_count ?? 0
             );
             const listingUrl = getListingUrl(item);
+            const daysLeft = getDaysUntilExpiration(item.expires_at);
 
             return (
               <div
@@ -1494,7 +1590,7 @@ export default function ListingsClient({
                 onClick={() => setSelectedListingId(item.id)}
                 className={`bg-[#24282B] border rounded-xl overflow-hidden cursor-pointer transition-all ${
                   selectedListingId === item.id
-                    ? "border-green-500 ring-1 ring-green-500 shadow-[0_0_15px_rgba(34,197,94,0.1)]"
+                    ? "border-green-500 ring-1 ring-green-500"
                     : "border-gray-800 hover:border-gray-600"
                 }`}
               >
@@ -1549,6 +1645,21 @@ export default function ListingsClient({
                     )}
                   </div>
 
+                  <div className="flex items-center justify-between text-[11px] text-gray-400">
+                    <span>Added: {formatShortDate(item.created_at)}</span>
+                    {item.expires_at && (
+                      <span
+                        className={
+                          daysLeft !== null && daysLeft <= 14
+                            ? "text-amber-300 font-semibold"
+                            : "text-gray-400"
+                        }
+                      >
+                        Exp: {formatShortDate(item.expires_at)}
+                      </span>
+                    )}
+                  </div>
+
                   <div
                     className="flex items-center justify-between gap-2 bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-1.5 text-[11px]"
                     onClick={(e) => e.stopPropagation()}
@@ -1574,49 +1685,28 @@ export default function ListingsClient({
                     </button>
                   </div>
 
-                  <div className="text-xs text-gray-400 flex items-center gap-3 flex-wrap">
-                    <span>{item.beds} Beds</span>
-                    <span>•</span>
-                    <span>{item.baths} Baths</span>
-                    {Number(item.sqft) > 0 && (
-                      <>
-                        <span>•</span>
-                        <span>{Number(item.sqft).toLocaleString()} SqFt</span>
-                      </>
-                    )}
-                  </div>
-
-                  {hasMechanics ? (
-                    <div className="bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-2 text-[11px] text-gray-300 space-y-1">
-                      <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
-                        <Wrench size={11} />
-                        <span>4-Point Mechanics (AI Ready)</span>
-                      </div>
-                    </div>
-                  ) : null}
-
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSocialListing(item);
-                      }}
-                      className="text-[11px] px-2.5 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Sparkles size={11} />
-                      <span>Social Studio</span>
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-800">
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         router.push(`/ads?listingId=${item.id}`);
                       }}
-                      className="text-[11px] px-2.5 py-1 rounded bg-green-600 hover:bg-green-500 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      className="text-xs px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-500 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
                     >
-                      <Megaphone size={11} />
+                      <Megaphone size={12} />
                       <span>Market Listing</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenEdit(item);
+                      }}
+                      className="text-xs text-gray-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Pencil size={13} />
+                      <span>Edit</span>
                     </button>
                   </div>
                 </div>
@@ -1641,7 +1731,7 @@ export default function ListingsClient({
         adKit={adKitModal?.adKit || null}
       />
 
-      {/* DEDICATED COURTESY LISTINGS MODAL (AI ZILLOW FINDER + AUTO "COURTESY OF" STAMPING) */}
+      {/* DEDICATED COURTESY LISTINGS MODAL */}
       {isCourtesyModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-amber-500/40 rounded-2xl p-6 w-full max-w-2xl shadow-2xl overflow-y-auto max-h-[90vh] text-white space-y-4">
@@ -1659,7 +1749,7 @@ export default function ListingsClient({
                   <strong className="text-amber-300">
                     &ldquo;Listing courtesy of [Listing Agent &amp; Brokerage]&rdquo;
                   </strong>{" "}
-                  on your capture page and Facebook/IG ads — nothing extra to check or remember.
+                  on your property landing page and Facebook/IG ads.
                 </p>
               </div>
               <button
@@ -1671,19 +1761,17 @@ export default function ListingsClient({
               </button>
             </div>
 
-            {/* Brokerage Office Recommendation Note */}
             <div className="bg-amber-500/15 border border-amber-500/35 rounded-xl p-3.5 text-xs text-amber-200 flex items-start gap-2.5">
               <Building2 size={16} className="text-amber-400 shrink-0 mt-0.5" />
               <div>
-                <strong>Recommended Best Practice:</strong> We recommend marketing active listings from{" "}
+                <strong>Recommended Best Practice:</strong> Use active listings from{" "}
                 <strong>
                   {officeBrokerageName || "your own brokerage office"}
                 </strong>{" "}
-                whenever possible, and getting quick written/text permission from the listing agent before running ads.
+                whenever possible, and obtain quick written/text permission from the listing agent before advertising.
               </div>
             </div>
 
-            {/* Mode Tabs */}
             <div className="grid grid-cols-2 gap-2 bg-[#111315] p-1 rounded-xl text-xs font-semibold">
               <button
                 type="button"
@@ -1694,7 +1782,7 @@ export default function ListingsClient({
                     : "text-gray-400 hover:text-white"
                 }`}
               >
-                1. AI Suggested Lead-Magnet Listings (Zillow)
+                1. AI Suggested High-Lead Listings
               </button>
               <button
                 type="button"
@@ -1716,6 +1804,12 @@ export default function ListingsClient({
                     type="text"
                     value={courtesySearchArea}
                     onChange={(e) => setCourtesySearchArea(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        fetchAiCourtesySuggestions();
+                      }
+                    }}
                     placeholder="City, State (e.g. Jacksonville, FL)"
                     className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
                   />
@@ -1758,34 +1852,8 @@ export default function ListingsClient({
                       className="animate-spin mx-auto text-amber-400"
                     />
                     <div>
-                      AI is scanning Zillow listings in {courtesySearchArea} for high-converting buyer lead magnets...
-                    </div>
-                  </div>
-                ) : aiSuggestions.length === 0 ? (
-                  <div className="bg-[#111315] border border-gray-800 rounded-xl p-6 text-center space-y-3">
-                    <p className="text-gray-300 font-medium">
-                      Browse Zillow directly for an office listing in{" "}
-                      {courtesySearchArea}, then paste the link in Tab 2 to auto-import!
-                    </p>
-                    <div className="flex flex-wrap justify-center gap-2">
-                      {zillowBrowseUrl && (
-                        <a
-                          href={zillowBrowseUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold inline-flex items-center gap-1.5"
-                        >
-                          <span>Open Zillow ({courtesySearchArea})</span>
-                          <ExternalLink size={12} />
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setCourtesyTab("import")}
-                        className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
-                      >
-                        Paste Zillow Link / Enter Courtesy Listing -&gt;
-                      </button>
+                      Finding high-converting buyer lead listings in{" "}
+                      {courtesySearchArea}...
                     </div>
                   </div>
                 ) : (
@@ -1801,11 +1869,11 @@ export default function ListingsClient({
                               {sug.address}
                             </span>
                             <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
-                              AI Lead Score: {sug.leadScore}/99
+                              Lead Score: {sug.leadScore}/99
                             </span>
                             {sug.isSameOffice && (
                               <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-semibold">
-                                Your Office
+                                Office Priority
                               </span>
                             )}
                           </div>
@@ -1817,17 +1885,19 @@ export default function ListingsClient({
                             {Number(sug.sqft || 0).toLocaleString()} sqft
                           </div>
                           <div className="text-[11px] text-gray-400">
-                            Why AI picked it: {sug.whyGoodLeadMagnet}
+                            {sug.whyGoodLeadMagnet}
                           </div>
-                          <a
-                            href={sug.zillowUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
-                          >
-                            <span>View on Zillow (check photos &amp; listing agent)</span>
-                            <ExternalLink size={10} />
-                          </a>
+                          {sug.zillowUrl && (
+                            <a
+                              href={sug.zillowUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
+                            >
+                              <span>Browse Zillow in {courtesySearchArea}</span>
+                              <ExternalLink size={10} />
+                            </a>
+                          )}
                         </div>
 
                         <button
@@ -1835,7 +1905,7 @@ export default function ListingsClient({
                           onClick={() => handlePickAiSuggestion(sug)}
                           className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold shrink-0 cursor-pointer"
                         >
-                          Use Courtesy Listing -&gt;
+                          Select Listing -&gt;
                         </button>
                       </div>
                     ))}
@@ -1843,7 +1913,6 @@ export default function ListingsClient({
                 )}
               </div>
             ) : (
-              /* TAB 2: PASTE ZILLOW LINK OR CONFIRM DETAILS -> AUTO-STAMPS COURTESY OF */
               <form
                 onSubmit={handleSaveCourtesyListing}
                 className="space-y-3.5 text-xs"
@@ -2039,7 +2108,7 @@ export default function ListingsClient({
                     >
                       {savingCourtesy
                         ? "Saving Courtesy Listing..."
-                        : "Save Courtesy Listing (Auto-Stamps Credit)"}
+                        : "Save Courtesy Listing"}
                     </button>
                   </div>
                 </div>
@@ -2049,17 +2118,17 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* Edit Listing Modal */}
+      {/* EDIT LISTING MODAL (Clean "Custom Property Link" + Expiration Date) */}
       {editingListing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h2 className="text-lg font-semibold">
-                  Edit Listing, Vanity Link &amp; 4-Point Mechanics
+                  Edit Listing, Custom Property Link &amp; 4-Point Mechanics
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Customize your $0 vanity landing page link and 4-point details for AI calls
+                  Customize your property landing page link, listing expiration date, and 4-point details for AI calls
                 </p>
               </div>
               <button
@@ -2081,34 +2150,43 @@ export default function ListingsClient({
                     type="text"
                     required
                     value={editingListing.address}
-                    onChange={(e) =>
-                      setEditingListing({
-                        ...editingListing,
-                        address: e.target.value,
-                      })
-                    }
+                    onChange={(e) => {
+                      const nextAddr = e.target.value;
+                      setEditingListing((prev: any) => ({
+                        ...prev,
+                        address: nextAddr,
+                        slug: editSlugManuallyChanged
+                          ? prev.slug
+                          : slugifyListingPath(nextAddr),
+                      }));
+                    }}
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                   />
                 </div>
                 <div>
                   <label className="block text-gray-400 mb-1">
-                    Custom Property Link Slug (Free)
+                    Custom Property Link
                   </label>
-                  <div className="flex items-center bg-[#111315] border border-gray-700 rounded-lg overflow-hidden">
+                  <div className="flex items-center bg-[#111315] border border-gray-700 rounded-lg overflow-hidden focus-within:border-green-500">
                     <span className="px-2.5 text-gray-500 text-xs">/p/</span>
                     <input
                       type="text"
                       value={editingListing.slug}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        setEditSlugManuallyChanged(true);
                         setEditingListing({
                           ...editingListing,
                           slug: slugifyListingPath(e.target.value),
-                        })
-                      }
-                      placeholder="best-beach-home"
+                        });
+                      }}
+                      placeholder="mainstreetsbesthouse"
                       className="flex-1 bg-transparent py-2 pr-2.5 text-sm text-sky-300 outline-none"
                     />
                   </div>
+                  <p className="text-[10px] text-gray-500 mt-1 truncate">
+                    Live URL: {siteOrigin}/p/
+                    {editingListing.slug || editingListing.id}
+                  </p>
                 </div>
               </div>
 
@@ -2132,6 +2210,76 @@ export default function ListingsClient({
                 </div>
               )}
 
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block text-gray-400 mb-1">
+                    Listing Expires On
+                  </label>
+                  <input
+                    type="date"
+                    value={editingListing.expires_at}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        expires_at: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">MLS #</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 2152106"
+                    value={editingListing.mls_number}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        mls_number: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">
+                    Property Type
+                  </label>
+                  <select
+                    value={editingListing.property_type}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        property_type: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2 py-2 text-white outline-none"
+                  >
+                    {PROPERTY_TYPES.map((pt) => (
+                      <option key={pt} value={pt}>
+                        {pt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">Lot Size</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 0.28 acres"
+                    value={editingListing.lot_size}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        lot_size: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                 <div>
                   <label className="block text-gray-400 mb-1">Price ($)</label>
@@ -2144,7 +2292,7 @@ export default function ListingsClient({
                         price: e.target.value,
                       })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                 </div>
                 <div>
@@ -2158,7 +2306,7 @@ export default function ListingsClient({
                         beds: e.target.value,
                       })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                 </div>
                 <div>
@@ -2173,7 +2321,7 @@ export default function ListingsClient({
                         baths: e.target.value,
                       })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                 </div>
                 <div>
@@ -2187,7 +2335,7 @@ export default function ListingsClient({
                         sqft: e.target.value,
                       })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                 </div>
                 <div>
@@ -2202,7 +2350,7 @@ export default function ListingsClient({
                         year_built: e.target.value,
                       })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                 </div>
               </div>
@@ -2218,7 +2366,7 @@ export default function ListingsClient({
                         status: e.target.value,
                       })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                   >
                     {LISTING_STATUSES.map((st) => (
                       <option key={st} value={st}>
@@ -2238,12 +2386,11 @@ export default function ListingsClient({
                         tag: e.target.value,
                       })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                   />
                 </div>
               </div>
 
-              {/* 4-Point Mechanics Section */}
               <div className="bg-[#111315] border border-emerald-500/30 rounded-xl p-3.5 space-y-3">
                 <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
                   <Wrench size={13} />
@@ -2340,10 +2487,10 @@ export default function ListingsClient({
 
               <div>
                 <label className="block text-gray-400 mb-1">
-                  Broker Notes &amp; Description
+                  Property Description &amp; Notes
                 </label>
                 <textarea
-                  rows={2}
+                  rows={3}
                   value={editingListing.description}
                   onChange={(e) =>
                     setEditingListing({
@@ -2351,9 +2498,15 @@ export default function ListingsClient({
                       description: e.target.value,
                     })
                   }
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-green-500"
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                 />
               </div>
+
+              {editErrorMsg && (
+                <div className="bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-3 py-2 rounded-lg">
+                  {editErrorMsg}
+                </div>
+              )}
 
               <div className="flex justify-end gap-3 pt-2 border-t border-gray-800">
                 <button
@@ -2376,13 +2529,13 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* ADD MY LISTING MODAL (Strictly Own Listings — Clean, Zero Courtesy Checkboxes) */}
+      {/* ADD MY LISTING MODAL */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <h2 className="text-xl font-semibold mb-1">Add My Listing</h2>
             <p className="text-xs text-gray-400 mb-5">
-              For your own active or coming-soon listings. Builds your custom vanity website and auto-posts to all ON social channels.
+              Builds your single-property landing page, tracks expiration reminders, and auto-posts to your enabled social channels.
             </p>
             <form onSubmit={handleAddListing} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2400,7 +2553,9 @@ export default function ListingsClient({
                       setNewListing((prev) => ({
                         ...prev,
                         address: nextAddr,
-                        slug: slugifyListingPath(nextAddr),
+                        slug: newSlugManuallyChanged
+                          ? prev.slug
+                          : slugifyListingPath(nextAddr),
                       }));
                     }}
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
@@ -2408,23 +2563,94 @@ export default function ListingsClient({
                 </div>
                 <div>
                   <label className="block text-xs text-gray-400 mb-1">
-                    Custom Vanity Link (Free)
+                    Custom Property Link
                   </label>
-                  <div className="flex items-center bg-[#111315] border border-gray-700 rounded-lg overflow-hidden">
+                  <div className="flex items-center bg-[#111315] border border-gray-700 rounded-lg overflow-hidden focus-within:border-green-500">
                     <span className="px-2 text-gray-500 text-xs">/p/</span>
                     <input
                       type="text"
-                      placeholder="auto-generated-from-address"
+                      placeholder="mainstreetsbesthouse"
                       value={newListing.slug}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        setNewSlugManuallyChanged(true);
                         setNewListing({
                           ...newListing,
                           slug: slugifyListingPath(e.target.value),
-                        })
-                      }
+                        });
+                      }}
                       className="flex-1 bg-transparent py-2 pr-2.5 text-sm text-sky-300 outline-none"
                     />
                   </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div>
+                  <label className="block text-gray-400 mb-1">
+                    Listing Expires On
+                  </label>
+                  <input
+                    type="date"
+                    value={newListing.expires_at}
+                    onChange={(e) =>
+                      setNewListing({
+                        ...newListing,
+                        expires_at: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">MLS #</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 2152106"
+                    value={newListing.mls_number}
+                    onChange={(e) =>
+                      setNewListing({
+                        ...newListing,
+                        mls_number: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">
+                    Property Type
+                  </label>
+                  <select
+                    value={newListing.property_type}
+                    onChange={(e) =>
+                      setNewListing({
+                        ...newListing,
+                        property_type: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2 py-2 text-white outline-none"
+                  >
+                    {PROPERTY_TYPES.map((pt) => (
+                      <option key={pt} value={pt}>
+                        {pt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">Lot Size</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. 1.52 acres"
+                    value={newListing.lot_size}
+                    onChange={(e) =>
+                      setNewListing({
+                        ...newListing,
+                        lot_size: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
                 </div>
               </div>
 
@@ -2440,7 +2666,7 @@ export default function ListingsClient({
                     onChange={(e) =>
                       setNewListing({ ...newListing, price: e.target.value })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none"
                   />
                 </div>
                 <div>
@@ -2453,7 +2679,7 @@ export default function ListingsClient({
                     onChange={(e) =>
                       setNewListing({ ...newListing, beds: e.target.value })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none"
                   />
                 </div>
                 <div>
@@ -2467,7 +2693,7 @@ export default function ListingsClient({
                     onChange={(e) =>
                       setNewListing({ ...newListing, baths: e.target.value })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none"
                   />
                 </div>
                 <div>
@@ -2481,7 +2707,7 @@ export default function ListingsClient({
                     onChange={(e) =>
                       setNewListing({ ...newListing, sqft: e.target.value })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none"
                   />
                 </div>
                 <div>
@@ -2498,7 +2724,7 @@ export default function ListingsClient({
                         year_built: e.target.value,
                       })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none"
                   />
                 </div>
               </div>
@@ -2517,7 +2743,7 @@ export default function ListingsClient({
                         tag: e.target.value,
                       })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none"
                   >
                     {LISTING_STATUSES.map((st) => (
                       <option key={st} value={st}>
@@ -2537,12 +2763,11 @@ export default function ListingsClient({
                     onChange={(e) =>
                       setNewListing({ ...newListing, tag: e.target.value })
                     }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none"
                   />
                 </div>
               </div>
 
-              {/* 4-Point Mechanics */}
               <div className="p-3.5 bg-[#111315] border border-emerald-500/30 rounded-lg space-y-3 text-xs">
                 <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
                   <Wrench size={13} />
@@ -2632,7 +2857,7 @@ export default function ListingsClient({
 
               <div>
                 <label className="block text-xs text-gray-400 mb-1">
-                  Broker Notes &amp; Description
+                  Property Description
                 </label>
                 <textarea
                   rows={2}
@@ -2644,7 +2869,7 @@ export default function ListingsClient({
                       description: e.target.value,
                     })
                   }
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none"
                 />
               </div>
 
@@ -2679,11 +2904,11 @@ export default function ListingsClient({
                   onChange={(e) =>
                     setNewListing({ ...newListing, imageUrls: e.target.value })
                   }
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-[11px] text-white outline-none focus:border-green-500 leading-relaxed font-mono"
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-[11px] text-white outline-none leading-relaxed font-mono"
                 />
               </div>
 
-              <div className="p-3.5 bg-[#111315] border border-purple-500/30 rounded-lg space-y-3">
+              <div className="p-3.5 bg-[#111315] border border-purple-500/30 rounded-lg">
                 <label className="flex items-start gap-3 cursor-pointer">
                   <input
                     type="checkbox"
@@ -2696,11 +2921,9 @@ export default function ListingsClient({
                     }
                     className="mt-1 shrink-0 accent-purple-500 w-4 h-4"
                   />
-                  <div>
-                    <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-200">
-                      <Sparkles size={14} className="text-purple-400" />
-                      Auto-Post to Connected Social Media &amp; Text Matched Buyers
-                    </div>
+                  <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-200">
+                    <Sparkles size={14} className="text-purple-400" />
+                    Auto-Post to Connected Social Media &amp; Text Matched Buyers
                   </div>
                 </label>
               </div>
