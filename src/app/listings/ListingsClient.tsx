@@ -67,6 +67,13 @@ const PROPERTY_TYPES = [
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+function normalizeAddrKey(addr: string): string {
+  return String(addr || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .trim();
+}
+
 function slugifyListingPath(raw: string): string {
   return String(raw || "")
     .toLowerCase()
@@ -81,12 +88,23 @@ function slugifyListingPath(raw: string): string {
 function defaultExpirationDate(daysOut = 180): string {
   const d = new Date();
   d.setDate(d.getDate() + daysOut);
-  return d.toISOString().slice(0, 10);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function formatShortDate(raw?: string | null): string {
   if (!raw) return "—";
-  const d = new Date(raw);
+  const str = String(raw).trim();
+  const dateOnlyMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const d = dateOnlyMatch
+    ? new Date(
+        Number(dateOnlyMatch[1]),
+        Number(dateOnlyMatch[2]) - 1,
+        Number(dateOnlyMatch[3])
+      )
+    : new Date(str);
   if (Number.isNaN(d.getTime())) return "—";
   return d.toLocaleDateString("en-US", {
     month: "short",
@@ -95,11 +113,23 @@ function formatShortDate(raw?: string | null): string {
   });
 }
 
+// Exact local-calendar day difference (0 = expires TODAY, -1 = expired yesterday)
 function getDaysUntilExpiration(expiresAt?: string | null): number | null {
   if (!expiresAt) return null;
-  const expMs = new Date(`${expiresAt.slice(0, 10)}T23:59:59`).getTime();
-  if (Number.isNaN(expMs)) return null;
-  return Math.ceil((expMs - Date.now()) / (24 * 60 * 60 * 1000));
+  const match = String(expiresAt)
+    .trim()
+    .slice(0, 10)
+    .match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+
+  const expLocal = new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3])
+  );
+  const now = new Date();
+  const todayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((expLocal.getTime() - todayLocal.getTime()) / 86400000);
 }
 
 function getStatusSelectClass(status: string): string {
@@ -136,12 +166,14 @@ export default function ListingsClient({
   const [officeBrokerageName, setOfficeBrokerageName] = useState<string>("");
   const [planTier, setPlanTier] = useState<string>("agent");
   const [isUnlimitedPlan, setIsUnlimitedPlan] = useState<boolean>(false);
-  const [automationEnabled, setAutomationEnabled] = useState<boolean>(true);
+
+  // Separate Auto-Post & Text Matched Buyers toggles
+  const [autoPostEnabled, setAutoPostEnabled] = useState<boolean>(true);
+  const [buyerBlastEnabled, setBuyerBlastEnabled] = useState<boolean>(true);
   const [defaultRepostCount, setDefaultRepostCount] = useState<string>("3");
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
   const [leadCounts, setLeadCounts] = useState<Record<string, number>>({});
 
-  // Allows closing the Listing Expiration Reminder banner during the current visit
   const [expirationBannerDismissed, setExpirationBannerDismissed] =
     useState<boolean>(false);
 
@@ -170,6 +202,7 @@ export default function ListingsClient({
   const [zillowBrowseUrl, setZillowBrowseUrl] = useState("");
   const [zillowPasteUrl, setZillowPasteUrl] = useState("");
   const [extractingZillow, setExtractingZillow] = useState(false);
+  const [zillowPhotoNotice, setZillowPhotoNotice] = useState("");
   const [savingCourtesy, setSavingCourtesy] = useState(false);
   const [uploadingCourtesyPhotos, setUploadingCourtesyPhotos] = useState(false);
 
@@ -184,6 +217,7 @@ export default function ListingsClient({
     description: "",
     imageUrls: "",
     autoPostSocial: true,
+    textMatchedBuyers: false,
     openAdStudioAfter: false,
   });
 
@@ -224,6 +258,7 @@ export default function ListingsClient({
     showing_instructions: "",
     imageUrls: "",
     autoPostSocial: true,
+    textMatchedBuyers: true,
     repostCount: "3",
     campaignType: "organic_only",
   });
@@ -239,7 +274,20 @@ export default function ListingsClient({
   const getListingShortPath = (item: any) =>
     `/p/${item.slug || String(item.id || "").slice(0, 8)}`;
 
-  // Listings expiring within 14 days (excluding Sold & Courtesy Listings)
+  const existingAddressKeys = useMemo(
+    () => new Set(listings.map((l) => normalizeAddrKey(l.address || ""))),
+    [listings]
+  );
+
+  // Filter out any suggested courtesy listing that is already in the agent's listings
+  const visibleAiSuggestions = useMemo(
+    () =>
+      aiSuggestions.filter(
+        (sug) => !existingAddressKeys.has(normalizeAddrKey(sug.address || ""))
+      ),
+    [aiSuggestions, existingAddressKeys]
+  );
+
   const expiringAlerts = useMemo(() => {
     return listings.filter((item) => {
       if (item.status === "Sold" || item.is_borrowed) return false;
@@ -275,11 +323,16 @@ export default function ListingsClient({
       if (resolvedId) {
         if (resolvedId !== tenantId) setTenantId(resolvedId);
 
-        const savedAuto = localStorage.getItem(
-          `operreach_automation_${resolvedId}`
+        const savedAutoPost = localStorage.getItem(
+          `operreach_autopost_${resolvedId}`
         );
-        if (savedAuto !== null) {
-          setAutomationEnabled(savedAuto !== "false");
+        if (savedAutoPost !== null) setAutoPostEnabled(savedAutoPost !== "false");
+
+        const savedBuyerBlast = localStorage.getItem(
+          `operreach_buyerblast_${resolvedId}`
+        );
+        if (savedBuyerBlast !== null) {
+          setBuyerBlastEnabled(savedBuyerBlast !== "false");
         }
 
         const savedReposts = localStorage.getItem(
@@ -297,9 +350,6 @@ export default function ListingsClient({
           .maybeSingle();
 
         if (tenantRow) {
-          if (typeof tenantRow.automation_enabled === "boolean") {
-            setAutomationEnabled(tenantRow.automation_enabled);
-          }
           setPlanTier(String(tenantRow.plan_tier || "agent").toLowerCase());
           setIsUnlimitedPlan(Boolean(tenantRow.is_unlimited));
           setOfficeBrokerageName(
@@ -489,12 +539,12 @@ export default function ListingsClient({
       );
       return;
     }
+    setZillowPhotoNotice("");
     setIsCourtesyModalOpen(true);
     setCourtesyTab("ai_suggestions");
     fetchAiCourtesySuggestions();
   };
 
-  // Imports ALL gallery photos from the selected AI suggestion so the Interior Gallery Gate renders full photos!
   const handlePickAiSuggestion = (sug: any) => {
     const cleanCourtesy =
       sug.courtesyOf &&
@@ -511,6 +561,7 @@ export default function ListingsClient({
         ? sug.imageUrl
         : "";
 
+    setZillowPhotoNotice("");
     setCourtesyForm({
       address: sug.address || "",
       slug: slugifyListingPath(sug.address || ""),
@@ -521,7 +572,8 @@ export default function ListingsClient({
       sqft: String(sug.sqft || ""),
       description: "",
       imageUrls: galleryLines,
-      autoPostSocial: true,
+      autoPostSocial: autoPostEnabled,
+      textMatchedBuyers: buyerBlastEnabled,
       openAdStudioAfter: true,
     });
     setZillowPasteUrl(
@@ -532,10 +584,10 @@ export default function ListingsClient({
     setCourtesyTab("import");
   };
 
-  // Pulls ALL extracted Zillow gallery photos when auto-filling from a pasted Zillow link
   const handleExtractZillowUrl = async () => {
     if (!zillowPasteUrl.trim()) return;
     setExtractingZillow(true);
+    setZillowPhotoNotice("");
     try {
       const res = await fetch("/api/listings/suggested-courtesy", {
         method: "POST",
@@ -552,6 +604,10 @@ export default function ListingsClient({
             ? [ex.imageUrl]
             : [];
 
+        if (ex.photoNotice) {
+          setZillowPhotoNotice(ex.photoNotice);
+        }
+
         setCourtesyForm((prev) => ({
           ...prev,
           address: ex.address || prev.address,
@@ -563,17 +619,7 @@ export default function ListingsClient({
           courtesy_of: ex.courtesyOf || prev.courtesy_of,
           description: ex.description || prev.description,
           imageUrls:
-            pulledPhotos.length > 0
-              ? Array.from(
-                  new Set([
-                    ...pulledPhotos,
-                    ...prev.imageUrls
-                      .split("\n")
-                      .map((u) => u.trim())
-                      .filter(Boolean),
-                  ])
-                ).join("\n")
-              : prev.imageUrls,
+            pulledPhotos.length > 0 ? pulledPhotos.join("\n") : prev.imageUrls,
         }));
       }
     } finally {
@@ -584,6 +630,15 @@ export default function ListingsClient({
   const handleSaveCourtesyListing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!courtesyForm.address.trim() || !courtesyForm.courtesy_of.trim()) return;
+
+    // Prevent adding duplicate listings
+    if (existingAddressKeys.has(normalizeAddrKey(courtesyForm.address))) {
+      alert(
+        `"${courtesyForm.address.trim()}" is already in your Listings! Duplicate listings are blocked.`
+      );
+      return;
+    }
+
     setSavingCourtesy(true);
 
     try {
@@ -655,17 +710,26 @@ export default function ListingsClient({
       setSelectedListingId(saved.id);
       setIsCourtesyModalOpen(false);
       setToast(
-        `Courtesy Listing added with ${parsedPhotos.length || 1} photo(s)! "Listing courtesy of ${courtesyCredit}" is automatically stamped on your landing page and ads.`
+        `Courtesy Listing added! "Listing courtesy of ${courtesyCredit}" is automatically stamped on your landing page and ads.`
       );
       setTimeout(() => setToast(""), 5500);
 
-      if (automationEnabled && courtesyForm.autoPostSocial) {
+      if (courtesyForm.autoPostSocial && courtesyForm.textMatchedBuyers) {
         await runListingProspecting(
           saved,
           "organic_and_matched_buyers",
           Number(defaultRepostCount) || 3
         );
+      } else if (courtesyForm.autoPostSocial) {
+        await runListingProspecting(
+          saved,
+          "organic_only",
+          Number(defaultRepostCount) || 3
+        );
+      } else if (courtesyForm.textMatchedBuyers) {
+        await runListingProspecting(saved, "buyer_blast_only", 1);
       }
+
       if (courtesyForm.openAdStudioAfter) {
         router.push(`/ads?listingId=${saved.id}`);
       }
@@ -680,10 +744,12 @@ export default function ListingsClient({
         sqft: "",
         description: "",
         imageUrls: "",
-        autoPostSocial: true,
+        autoPostSocial: autoPostEnabled,
+        textMatchedBuyers: buyerBlastEnabled,
         openAdStudioAfter: false,
       });
       setZillowPasteUrl("");
+      setZillowPhotoNotice("");
     } catch (err: any) {
       alert(err?.message || "Failed to save courtesy listing.");
     } finally {
@@ -726,22 +792,32 @@ export default function ListingsClient({
     }
   };
 
-  const handleToggleAutomation = async () => {
-    const next = !automationEnabled;
-    setAutomationEnabled(next);
+  const handleToggleAutoPost = () => {
+    const next = !autoPostEnabled;
+    setAutoPostEnabled(next);
     if (tenantId) {
-      localStorage.setItem(`operreach_automation_${tenantId}`, String(next));
-      await supabase
-        .from("tenants")
-        .update({ automation_enabled: next })
-        .eq("id", tenantId);
+      localStorage.setItem(`operreach_autopost_${tenantId}`, String(next));
     }
     setToast(
       next
-        ? "Listing Auto-Marketing ON — New listings auto-post to your enabled social channels & text matched buyers."
-        : "Listing Auto-Marketing OFF — Automated posts & buyer blasts are paused."
+        ? "Auto-Post Social: ON — New listings will auto-post to connected social channels."
+        : "Auto-Post Social: OFF — Social auto-posting is paused."
     );
-    setTimeout(() => setToast(""), 4000);
+    setTimeout(() => setToast(""), 3500);
+  };
+
+  const handleToggleBuyerBlast = () => {
+    const next = !buyerBlastEnabled;
+    setBuyerBlastEnabled(next);
+    if (tenantId) {
+      localStorage.setItem(`operreach_buyerblast_${tenantId}`, String(next));
+    }
+    setToast(
+      next
+        ? "Text Matched Buyers: ON — Matched buyers will be texted automatically."
+        : "Text Matched Buyers: OFF — Buyer match texts are paused."
+    );
+    setTimeout(() => setToast(""), 3500);
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -793,7 +869,11 @@ export default function ListingsClient({
 
   const runListingProspecting = async (
     listingObj: any,
-    mode: "organic_and_matched_buyers" | "buyer_blast_only" | "fb_ig_ad_kit",
+    mode:
+      | "organic_and_matched_buyers"
+      | "organic_only"
+      | "buyer_blast_only"
+      | "fb_ig_ad_kit",
     reposts = 3
   ) => {
     setProspectingId(listingObj.id);
@@ -816,11 +896,19 @@ export default function ListingsClient({
         setTimeout(() => setToast(""), 4500);
       } else if (data.success) {
         setToast(
-          `Auto-posted ${listingObj.address}: ${
-            data.socialPublished || 0
-          } social channel(s) + ${
-            data.buyersNotified || 0
-          } matched buyer(s) texted!`
+          mode === "buyer_blast_only"
+            ? `Texted ${data.buyersNotified || 0} matched buyer(s) for ${
+                listingObj.address
+              }!`
+            : mode === "organic_only"
+            ? `Auto-posted ${listingObj.address} to ${
+                data.socialPublished || 0
+              } social channel(s)!`
+            : `Auto-posted ${listingObj.address}: ${
+                data.socialPublished || 0
+              } social channel(s) + ${
+                data.buyersNotified || 0
+              } matched buyer(s) texted!`
         );
         setTimeout(() => setToast(""), 5500);
       }
@@ -848,6 +936,13 @@ export default function ListingsClient({
         `You've reached your ${maxListings}-listing limit on the ${planTier} plan. Upgrade in Settings for 50 or Unlimited listings!`
       );
       setIsModalOpen(false);
+      return;
+    }
+
+    if (existingAddressKeys.has(normalizeAddrKey(newListing.address))) {
+      alert(
+        `"${newListing.address.trim()}" is already in your Listings! Edit the existing listing instead of adding a duplicate.`
+      );
       return;
     }
 
@@ -941,17 +1036,21 @@ export default function ListingsClient({
       setIsModalOpen(false);
       setNewSlugManuallyChanged(false);
 
-      if (automationEnabled && newListing.autoPostSocial && savedListing) {
-        const cycles = Number(newListing.repostCount) || 3;
-        setSaveStatus("Auto-posting to connected social channels...");
+      const cycles = Number(newListing.repostCount) || 3;
+      const shouldAutoPost = autoPostEnabled && newListing.autoPostSocial;
+      const shouldTextBuyers =
+        buyerBlastEnabled && newListing.textMatchedBuyers;
+
+      if (shouldAutoPost && shouldTextBuyers) {
         await runListingProspecting(
           savedListing,
           "organic_and_matched_buyers",
           cycles
         );
-        if (newListing.campaignType === "organic_plus_ads") {
-          router.push(`/ads?listingId=${savedListing.id}`);
-        }
+      } else if (shouldAutoPost) {
+        await runListingProspecting(savedListing, "organic_only", cycles);
+      } else if (shouldTextBuyers) {
+        await runListingProspecting(savedListing, "buyer_blast_only", 1);
       }
 
       setNewListing({
@@ -977,7 +1076,8 @@ export default function ListingsClient({
         hoa_cdd_notes: "",
         showing_instructions: "",
         imageUrls: "",
-        autoPostSocial: true,
+        autoPostSocial: autoPostEnabled,
+        textMatchedBuyers: buyerBlastEnabled,
         repostCount: defaultRepostCount,
         campaignType: "organic_only",
       });
@@ -1095,16 +1195,33 @@ export default function ListingsClient({
       );
       setTimeout(() => setToast(""), 4500);
     } catch (err: any) {
-      setEditErrorMsg(
-        err?.message ||
-          "Could not save custom link — make sure you ran the latest Supabase SQL migration."
-      );
+      setEditErrorMsg(err?.message || "Could not save listing.");
     } finally {
       setSavingEdit(false);
     }
   };
 
   const handleStatusChange = async (id: string, status: string) => {
+    const target = listings.find((item) => item.id === id);
+
+    // Automatically remove borrowed courtesy listings if they go Under Contract, Pending, or Sold
+    if (
+      target?.is_borrowed &&
+      (status === "Under Contract" || status === "Pending" || status === "Sold")
+    ) {
+      const updated = listings.filter((item) => item.id !== id);
+      setListings(updated);
+      if (selectedListingId === id) {
+        setSelectedListingId(updated[0]?.id || null);
+      }
+      await supabase.from("listings").delete().eq("id", id);
+      setToast(
+        `Courtesy listing "${target.address}" went ${status} and was automatically removed from your active listings.`
+      );
+      setTimeout(() => setToast(""), 5500);
+      return;
+    }
+
     const tag = status === "For Sale" ? "Active" : status;
     setListings((prev) =>
       prev.map((item) => (item.id === id ? { ...item, status, tag } : item))
@@ -1173,19 +1290,32 @@ export default function ListingsClient({
             </button>
           </div>
 
+          {/* Separate Toggle 1: Auto-Post Social */}
           <button
             type="button"
-            onClick={handleToggleAutomation}
+            onClick={handleToggleAutoPost}
             className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition ${
-              automationEnabled
-                ? "bg-emerald-600/15 border-emerald-500/30 text-emerald-400"
-                : "bg-amber-500/15 border-amber-500/30 text-amber-400"
+              autoPostEnabled
+                ? "bg-purple-600/20 border-purple-500/40 text-purple-300"
+                : "bg-[#24282B] border-gray-700 text-gray-400"
             }`}
           >
-            <Power size={14} />
-            <span>
-              {automationEnabled ? "Auto-Marketing: ON" : "Auto-Marketing: OFF"}
-            </span>
+            <Power size={13} />
+            <span>Auto-Post: {autoPostEnabled ? "ON" : "OFF"}</span>
+          </button>
+
+          {/* Separate Toggle 2: Text Matched Buyers */}
+          <button
+            type="button"
+            onClick={handleToggleBuyerBlast}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+              buyerBlastEnabled
+                ? "bg-emerald-600/15 border-emerald-500/30 text-emerald-400"
+                : "bg-[#24282B] border-gray-700 text-gray-400"
+            }`}
+          >
+            <Send size={13} />
+            <span>Text Buyers: {buyerBlastEnabled ? "ON" : "OFF"}</span>
           </button>
 
           <span
@@ -1228,7 +1358,7 @@ export default function ListingsClient({
         </div>
       </div>
 
-      {/* Dismissible Listing Expiration / Seller Extension Alert Banner */}
+      {/* Dismissible Listing Expiration Reminder Banner */}
       {expiringAlerts.length > 0 && !expirationBannerDismissed && (
         <div className="mb-4 bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-4 py-3 rounded-xl flex items-start justify-between gap-3">
           <div className="space-y-1.5">
@@ -1249,7 +1379,7 @@ export default function ListingsClient({
                           item.expires_at
                         )})`
                       : days === 0
-                      ? "expires TODAY"
+                      ? `expires TODAY (${formatShortDate(item.expires_at)})`
                       : `expires in ${days} day(s) (${formatShortDate(
                           item.expires_at
                         )})`}{" "}
@@ -1308,16 +1438,26 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* Map Lead-Generation Control Bar */}
+      {/* Map Territory Bar with SEPARATE Auto-Post & Text Matched Buyers Buttons */}
       {selectedListing && (
         <div className="mb-3 bg-[#24282B] border border-gray-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-white">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <MapPin size={15} className="text-green-400 shrink-0" />
-            <span>
-              <strong>Map Territory Prospecting:</strong>{" "}
-              {selectedListing.address} ($
+            <span className="truncate">
+              <strong>Selected Property:</strong> {selectedListing.address} ($
               {Number(selectedListing.price || 0).toLocaleString()})
             </span>
+            <a
+              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                selectedListing.address || ""
+              )}`}
+              target="_blank"
+              rel="noreferrer"
+              className="text-sky-400 hover:text-sky-300 hover:underline inline-flex items-center gap-1 shrink-0 ml-1"
+            >
+              <span>Map Pin</span>
+              <ExternalLink size={11} />
+            </a>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -1326,15 +1466,26 @@ export default function ListingsClient({
               onClick={() =>
                 runListingProspecting(
                   selectedListing,
-                  "organic_and_matched_buyers",
+                  "organic_only",
                   Number(defaultRepostCount) || 3
                 )
               }
               className="px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-300 font-medium cursor-pointer disabled:opacity-50"
             >
               {prospectingId === selectedListing.id
-                ? "Running..."
-                : `Auto-Post (${defaultRepostCount}x) & Text Matched Buyers`}
+                ? "Posting..."
+                : `Auto-Post (${defaultRepostCount}x)`}
+            </button>
+            <button
+              type="button"
+              disabled={prospectingId === selectedListing.id}
+              onClick={() =>
+                runListingProspecting(selectedListing, "buyer_blast_only", 1)
+              }
+              className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <Send size={11} />
+              <span>Text Matched Buyers</span>
             </button>
             <button
               type="button"
@@ -1450,14 +1601,14 @@ export default function ListingsClient({
                             </div>
 
                             <div
-                              className="flex items-center gap-2 mt-1 text-[11px]"
+                              className="flex flex-wrap items-center gap-3 mt-1 text-[11px]"
                               onClick={(e) => e.stopPropagation()}
                             >
                               <a
                                 href={listingUrl}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 hover:underline truncate max-w-[260px]"
+                                className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 hover:underline truncate max-w-[220px]"
                                 title={listingUrl}
                               >
                                 <Link2 size={11} className="shrink-0" />
@@ -1480,6 +1631,18 @@ export default function ListingsClient({
                                   <Copy size={11} />
                                 )}
                               </button>
+                              <a
+                                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                                  item.address || ""
+                                )}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 hover:underline"
+                                title="View exact property pin & nearby places on Google Maps"
+                              >
+                                <MapPin size={11} className="shrink-0" />
+                                <span>Map Pin</span>
+                              </a>
                             </div>
                           </div>
                         </div>
@@ -1506,6 +1669,8 @@ export default function ListingsClient({
                               <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
                                 {daysLeft < 0
                                   ? "Expired"
+                                  : daysLeft === 0
+                                  ? "Today"
                                   : `${daysLeft}d left`}
                               </span>
                             )}
@@ -1727,13 +1892,17 @@ export default function ListingsClient({
                       </span>
                       <ExternalLink size={10} className="shrink-0" />
                     </a>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyListingLink(item)}
-                      className="text-gray-400 hover:text-emerald-400 font-semibold shrink-0 cursor-pointer"
+                    <a
+                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                        item.address || ""
+                      )}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-emerald-400 hover:underline inline-flex items-center gap-1 shrink-0"
                     >
-                      {copiedListingId === item.id ? "Copied!" : "Copy"}
-                    </button>
+                      <MapPin size={11} />
+                      <span>Map</span>
+                    </a>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-800">
@@ -1903,13 +2072,39 @@ export default function ListingsClient({
                       className="animate-spin mx-auto text-amber-400"
                     />
                     <div>
-                      Finding high-converting buyer lead listings in{" "}
-                      {courtesySearchArea}...
+                      Finding active listings in {courtesySearchArea}...
+                    </div>
+                  </div>
+                ) : visibleAiSuggestions.length === 0 ? (
+                  <div className="bg-[#111315] border border-gray-800 rounded-xl p-6 text-center space-y-3">
+                    <p className="text-gray-300 font-medium">
+                      Browse Zillow directly for an active office listing in{" "}
+                      {courtesySearchArea}, then paste its URL in Tab 2 to import the real listing details &amp; photos.
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-2">
+                      {zillowBrowseUrl && (
+                        <a
+                          href={zillowBrowseUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <span>Open Zillow ({courtesySearchArea})</span>
+                          <ExternalLink size={12} />
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setCourtesyTab("import")}
+                        className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
+                      >
+                        Paste Zillow Link -&gt;
+                      </button>
                     </div>
                   </div>
                 ) : (
                   <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-                    {aiSuggestions.map((sug) => (
+                    {visibleAiSuggestions.map((sug) => (
                       <div
                         key={sug.id}
                         className="bg-[#111315] border border-gray-800 hover:border-amber-500/50 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
@@ -1945,7 +2140,7 @@ export default function ListingsClient({
                               rel="noreferrer"
                               className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
                             >
-                              <span>Browse Zillow in {courtesySearchArea}</span>
+                              <span>View on Zillow</span>
                               <ExternalLink size={10} />
                             </a>
                           )}
@@ -1970,7 +2165,7 @@ export default function ListingsClient({
               >
                 <div className="bg-[#111315] border border-gray-800 rounded-xl p-3 space-y-2">
                   <label className="block text-gray-300 font-semibold">
-                    Optional: Paste Any Zillow Listing URL to Auto-Fill Details &amp; Gallery Photos
+                    Paste Any Zillow Listing URL to Auto-Fill Details &amp; Real Photos
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -1989,6 +2184,11 @@ export default function ListingsClient({
                       {extractingZillow ? "Pulling..." : "Auto-Fill"}
                     </button>
                   </div>
+                  {zillowPhotoNotice && (
+                    <p className="text-[11px] text-amber-300 pt-1">
+                      {zillowPhotoNotice}
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2007,7 +2207,7 @@ export default function ListingsClient({
                           slug: slugifyListingPath(e.target.value),
                         }))
                       }
-                      placeholder="e.g. 412 Oceanfront Ave, Jacksonville Beach, FL"
+                      placeholder="e.g. 1428 Canopy Oaks Dr, Orange Park, FL 32065"
                       className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
                     />
                   </div>
@@ -2096,7 +2296,7 @@ export default function ListingsClient({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-gray-400">
-                      Gallery Photos (1st photo public hero; remaining photos unlock on lead capture)
+                      Real Listing Photos (Upload or paste URLs — 1 per line)
                     </label>
                     <label className="text-[11px] inline-flex items-center gap-1.5 bg-gray-800 hover:bg-gray-700 px-2.5 py-1 rounded cursor-pointer">
                       <UploadCloud size={12} />
@@ -2123,12 +2323,40 @@ export default function ListingsClient({
                         imageUrls: e.target.value,
                       }))
                     }
-                    placeholder="Upload photos or paste image URLs (one per line)..."
+                    placeholder="Upload photos or paste real image URLs (one per line)..."
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-[11px] font-mono text-white outline-none"
                   />
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-800">
+                <div className="flex flex-wrap items-center gap-4 pt-1">
+                  <label className="inline-flex items-center gap-2 text-gray-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={courtesyForm.autoPostSocial}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          autoPostSocial: e.target.checked,
+                        }))
+                      }
+                      className="accent-purple-500"
+                    />
+                    <span>Auto-Post to Social</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-gray-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={courtesyForm.textMatchedBuyers}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          textMatchedBuyers: e.target.checked,
+                        }))
+                      }
+                      className="accent-emerald-500"
+                    />
+                    <span>Text Matched Buyers</span>
+                  </label>
                   <label className="inline-flex items-center gap-2 text-gray-300 cursor-pointer">
                     <input
                       type="checkbox"
@@ -2141,27 +2369,27 @@ export default function ListingsClient({
                       }
                       className="accent-amber-500"
                     />
-                    <span>Jump straight to Ad Studio after saving</span>
+                    <span>Open Ad Studio</span>
                   </label>
+                </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsCourtesyModalOpen(false)}
-                      className="px-4 py-2 text-gray-400 hover:text-white cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={savingCourtesy}
-                      className="px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
-                    >
-                      {savingCourtesy
-                        ? "Saving Courtesy Listing..."
-                        : "Save Courtesy Listing"}
-                    </button>
-                  </div>
+                <div className="flex justify-end gap-2 pt-2 border-t border-gray-800">
+                  <button
+                    type="button"
+                    onClick={() => setIsCourtesyModalOpen(false)}
+                    className="px-4 py-2 text-gray-400 hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingCourtesy}
+                    className="px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
+                  >
+                    {savingCourtesy
+                      ? "Saving Courtesy Listing..."
+                      : "Save Courtesy Listing"}
+                  </button>
                 </div>
               </form>
             )}
@@ -2586,7 +2814,7 @@ export default function ListingsClient({
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <h2 className="text-xl font-semibold mb-1">Add My Listing</h2>
             <p className="text-xs text-gray-400 mb-5">
-              Builds your single-property landing page, tracks expiration reminders, and auto-posts to your enabled social channels.
+              Builds your single-property landing page, tracks expiration reminders, and lets you choose Auto-Post and/or Buyer Match Texts independently.
             </p>
             <form onSubmit={handleAddListing} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2959,8 +3187,9 @@ export default function ListingsClient({
                 />
               </div>
 
-              <div className="p-3.5 bg-[#111315] border border-purple-500/30 rounded-lg">
-                <label className="flex items-start gap-3 cursor-pointer">
+              {/* Two Independent Checkboxes: Auto-Post Social vs. Text Matched Buyers */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <label className="p-3 bg-[#111315] border border-purple-500/30 rounded-lg flex items-center gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={newListing.autoPostSocial}
@@ -2970,12 +3199,30 @@ export default function ListingsClient({
                         autoPostSocial: e.target.checked,
                       })
                     }
-                    className="mt-1 shrink-0 accent-purple-500 w-4 h-4"
+                    className="accent-purple-500 w-4 h-4 shrink-0"
                   />
-                  <div className="flex items-center gap-1.5 text-sm font-semibold text-gray-200">
-                    <Sparkles size={14} className="text-purple-400" />
-                    Auto-Post to Connected Social Media &amp; Text Matched Buyers
-                  </div>
+                  <span className="font-semibold text-gray-200 flex items-center gap-1.5">
+                    <Sparkles size={13} className="text-purple-400" />
+                    Auto-Post to Social Media
+                  </span>
+                </label>
+
+                <label className="p-3 bg-[#111315] border border-emerald-500/30 rounded-lg flex items-center gap-2.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newListing.textMatchedBuyers}
+                    onChange={(e) =>
+                      setNewListing({
+                        ...newListing,
+                        textMatchedBuyers: e.target.checked,
+                      })
+                    }
+                    className="accent-emerald-500 w-4 h-4 shrink-0"
+                  />
+                  <span className="font-semibold text-gray-200 flex items-center gap-1.5">
+                    <Send size={13} className="text-emerald-400" />
+                    Text Matched Buyers
+                  </span>
                 </label>
               </div>
 
@@ -2993,9 +3240,7 @@ export default function ListingsClient({
                   disabled={isSaving || isUploading}
                   className="bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-5 py-2 rounded-lg cursor-pointer flex items-center gap-2 transition-colors disabled:opacity-70"
                 >
-                  {isSaving
-                    ? saveStatus || "Launching..."
-                    : "Save & Auto-Post Listing"}
+                  {isSaving ? saveStatus || "Saving..." : "Save Listing"}
                 </button>
               </div>
             </form>

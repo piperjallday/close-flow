@@ -19,16 +19,12 @@ interface CourtesySuggestion {
   isSameOffice: boolean;
 }
 
-const DEFAULT_INTERIOR_GALLERY = [
-  "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=80",
-  "https://images.unsplash.com/photo-1600566753190-17f0baa2a6c3?auto=format&fit=crop&w=1200&q=80",
-  "https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&fit=crop&w=1200&q=80",
-  "https://images.unsplash.com/photo-1600566753086-00f18fb6b3ea?auto=format&fit=crop&w=1200&q=80",
-  "https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=1200&q=80",
-  "https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=1200&q=80",
-  "https://images.unsplash.com/photo-1600573472591-ee6b68d14c68?auto=format&fit=crop&w=1200&q=80",
-  "https://images.unsplash.com/photo-1600047509807-ba8f99d2cdde?auto=format&fit=crop&w=1200&q=80",
-];
+function normalizeAddrKey(addr: string): string {
+  return String(addr || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .trim();
+}
 
 function parseZillowAddressFromUrl(url: string): string {
   const match = url.match(/homedetails\/([^/?#]+)/i);
@@ -64,7 +60,6 @@ function extractSpecsFromText(text: string) {
   };
 }
 
-// Extracts ALL high-res photos available on the listing (no artificial 6 or 12 photo cap)
 function extractAllZillowPhotosFromHtml(
   html: string,
   ogImage: string | null
@@ -123,94 +118,6 @@ function scoreLeadPotential(params: {
   };
 }
 
-function buildCuratedAreaCandidates(
-  area: string,
-  officeName: string
-): CourtesySuggestion[] {
-  const cleanArea = area.trim() || "Jacksonville, FL";
-  const parts = cleanArea.split(",").map((p) => p.trim());
-  const city = parts[0] || "Jacksonville";
-  const state = parts[1] || "FL";
-  const officeLabel = officeName || "RE/MAX Specialists";
-
-  const templates = [
-    {
-      street: "1428 Oak Canopy Dr",
-      price: 374900,
-      beds: 4,
-      baths: 2.5,
-      sqft: 2240,
-      hero: "https://images.unsplash.com/photo-1568605114967-8130f3a36994?auto=format&fit=crop&w=1200&q=80",
-      score: 96,
-      why: `4-bed move-in-ready layout in ${city} — prime $350k–$400k buyer click range`,
-      sameOffice: true,
-      agent: `Office Listing (${officeLabel} — Confirm Listing Agent)`,
-    },
-    {
-      street: "835 Coastal Breeze Way",
-      price: 449000,
-      beds: 3,
-      baths: 2,
-      sqft: 1965,
-      hero: "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1200&q=80",
-      score: 93,
-      why: `High curb-appeal single-story 3/2 in ${city} — full interior photo gallery`,
-      sameOffice: true,
-      agent: `Office Listing (${officeLabel} — Confirm Listing Agent)`,
-    },
-    {
-      street: "2910 Cypress Creek Blvd",
-      price: 319500,
-      beds: 3,
-      baths: 2,
-      sqft: 1710,
-      hero: "https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=1200&q=80",
-      score: 91,
-      why: `First-time buyer sweet-spot price under $325k in ${city} — lowest typical CPL`,
-      sameOffice: Boolean(officeName),
-      agent: `${officeLabel} (Confirm Listing Agent Name)`,
-    },
-    {
-      street: "512 Magnolia Preserve Ct",
-      price: 525000,
-      beds: 4,
-      baths: 3,
-      sqft: 2680,
-      hero: "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=80",
-      score: 89,
-      why: `Updated 4/3 pool-sized lot in ${city} — attracts pre-approved move-up buyers`,
-      sameOffice: false,
-      agent: "Local MLS Listing (Enter Listing Agent & Brokerage)",
-    },
-  ];
-
-  return templates.map((tpl, idx) => {
-    const fullAddr = `${tpl.street}, ${city}, ${state}`;
-    const gallery = [
-      tpl.hero,
-      ...DEFAULT_INTERIOR_GALLERY.filter((u) => u !== tpl.hero),
-    ];
-
-    return {
-      id: `curated-${idx}-${city.toLowerCase().replace(/\s+/g, "-")}`,
-      address: fullAddr,
-      price: tpl.price,
-      beds: tpl.beds,
-      baths: tpl.baths,
-      sqft: tpl.sqft,
-      courtesyOf: tpl.agent,
-      imageUrl: gallery[0],
-      imageUrls: gallery,
-      zillowUrl: `https://www.zillow.com/homes/${encodeURIComponent(
-        `${city}, ${state}`
-      )}_rb/`,
-      leadScore: tpl.score,
-      whyGoodLeadMagnet: tpl.why,
-      isSameOffice: tpl.sameOffice,
-    };
-  });
-}
-
 export async function GET(req: NextRequest) {
   const supabase = await createClient();
   const {
@@ -230,6 +137,24 @@ export async function GET(req: NextRequest) {
   const agentName = String(
     req.nextUrl.searchParams.get("agent") || ""
   ).trim();
+
+  // Load already-added listings for this user's tenant so we never suggest duplicates
+  const existingKeys = new Set<string>();
+  const { data: profile } = await supabase
+    .from("users")
+    .select("tenant_id")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (profile?.tenant_id) {
+    const { data: existingRows } = await supabase
+      .from("listings")
+      .select("address")
+      .eq("tenant_id", profile.tenant_id);
+    (existingRows || []).forEach((r) => {
+      if (r.address) existingKeys.add(normalizeAddrKey(r.address));
+    });
+  }
 
   const suggestions: CourtesySuggestion[] = [];
 
@@ -259,7 +184,7 @@ export async function GET(req: NextRequest) {
       const xml = await rssRes.text();
       const items = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
 
-      for (const itemXml of items.slice(0, 10)) {
+      for (const itemXml of items.slice(0, 12)) {
         const link =
           itemXml.match(/<link>([^<]+)<\/link>/i)?.[1]?.trim() || "";
         if (!/zillow\.com\/homedetails\//i.test(link)) continue;
@@ -278,9 +203,9 @@ export async function GET(req: NextRequest) {
             .trim() || parseZillowAddressFromUrl(link);
 
         if (!parsedAddr || parsedAddr.length < 6) continue;
+        if (existingKeys.has(normalizeAddrKey(parsedAddr))) continue;
 
         const combined = `${title} ${desc}`;
-        // Skip pending/under-contract/sold listings for courtesy suggestions
         if (/\b(pending|under contract|sold|off market)\b/i.test(combined)) {
           continue;
         }
@@ -310,8 +235,8 @@ export async function GET(req: NextRequest) {
             (officeName
               ? `${officeName} (Verify Listing Agent Name)`
               : "Verify Listing Agent on Zillow"),
-          imageUrl: DEFAULT_INTERIOR_GALLERY[0],
-          imageUrls: DEFAULT_INTERIOR_GALLERY,
+          imageUrl: null,
+          imageUrls: [],
           zillowUrl: link,
           leadScore: scored.score,
           whyGoodLeadMagnet: scored.reason,
@@ -320,11 +245,7 @@ export async function GET(req: NextRequest) {
       }
     }
   } catch {
-    // Non-blocking fallback below
-  }
-
-  if (suggestions.length === 0 && !agentName) {
-    suggestions.push(...buildCuratedAreaCandidates(area, officeName));
+    // Non-blocking
   }
 
   suggestions.sort((a, b) => b.leadScore - a.leadScore);
@@ -371,6 +292,7 @@ export async function POST(req: NextRequest) {
       headers: {
         "User-Agent":
           "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml",
       },
     });
     clearTimeout(timer);
@@ -419,6 +341,10 @@ export async function POST(req: NextRequest) {
       imageUrl: finalGallery[0] || null,
       imageUrls: finalGallery,
       description: descText || null,
+      photoNotice:
+        finalGallery.length === 0
+          ? "Zillow blocked automated photo scraping for this URL — please upload the real listing photos below so your landing page uses the actual property photos."
+          : null,
     },
   });
 }

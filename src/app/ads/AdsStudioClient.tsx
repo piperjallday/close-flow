@@ -127,6 +127,22 @@ const CTA_OPTIONS = [
   { label: "Apply Now", value: "APPLY_NOW" },
 ];
 
+function getLocalIsoDate(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function diffDaysInclusive(startIso: string, endIso: string): number {
+  const s = new Date(`${startIso}T00:00:00`);
+  const e = new Date(`${endIso}T00:00:00`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 7;
+  return Math.max(1, Math.round((e.getTime() - s.getTime()) / 86400000));
+}
+
 function extractCityName(
   listing?: any | null,
   fallbackLocation?: string
@@ -379,11 +395,6 @@ export default function AdsStudioClient({
   const [citySuggestions, setCitySuggestions] = useState<string[]>([]);
   const [loadingCities, setLoadingCities] = useState(false);
 
-  const [headshotDims, setHeadshotDims] = useState<{
-    w: number;
-    h: number;
-  } | null>(null);
-
   const [metaState, setMetaState] = useState<MetaSelectionState>({
     connected: Boolean(initialTenant?.meta_access_token),
     userName: initialTenant?.meta_user_name || "",
@@ -453,14 +464,17 @@ export default function AdsStudioClient({
   const [newLocationInput, setNewLocationInput] = useState("");
   const [radiusMiles, setRadiusMiles] = useState<number>(15);
 
-  // Budget & Schedule
+  // Budget & Schedule (Start Date + End Date!)
   const [budgetType, setBudgetType] = useState<"lifetime" | "daily">(
     "lifetime"
   );
   const [budgetDollars, setBudgetDollars] = useState<number>(35);
-  const [durationDays, setDurationDays] = useState<number>(7);
-  const [startDate, setStartDate] = useState<string>(() =>
-    new Date().toISOString().slice(0, 10)
+  const [startDate, setStartDate] = useState<string>(() => getLocalIsoDate(0));
+  const [endDate, setEndDate] = useState<string>(() => getLocalIsoDate(7));
+
+  const durationDays = useMemo(
+    () => diffDaysInclusive(startDate, endDate),
+    [startDate, endDate]
   );
 
   const selectedListing = useMemo(
@@ -513,7 +527,6 @@ export default function AdsStudioClient({
     return () => clearTimeout(timer);
   }, [newLocationInput]);
 
-  // Upload local photos directly from computer/phone into Supabase Storage
   const handleUploadCarouselPhotos = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -566,7 +579,6 @@ export default function AdsStudioClient({
     }
   };
 
-  // Live Sync Handler
   const syncLiveCampaigns = useCallback(
     async (opts?: { silent?: boolean; singleCampaignId?: string }) => {
       const silent = Boolean(opts?.silent);
@@ -624,7 +636,6 @@ export default function AdsStudioClient({
     []
   );
 
-  // Turn Ad OFF (PAUSED) or ON (ACTIVE)
   const handleToggleCampaignStatus = async (
     campaign: any,
     nextAction: "PAUSED" | "ACTIVE"
@@ -681,7 +692,6 @@ export default function AdsStudioClient({
     }
   };
 
-  // Save Campaign Edit / Budget & Date Extension
   const handleSaveCampaignEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCampaign || !isWorkspaceAdmin) return;
@@ -728,7 +738,6 @@ export default function AdsStudioClient({
     }
   };
 
-  // Delete Campaign
   const handleDeleteCampaign = async (campaign: any) => {
     if (!isWorkspaceAdmin) {
       setErrorMsg("Admin Only: Only the workspace owner can delete campaigns.");
@@ -851,6 +860,9 @@ export default function AdsStudioClient({
 
   const totalChargedDollars =
     budgetType === "daily" ? budgetDollars * durationDays : budgetDollars;
+  const requiredMinTotal = durationDays >= 7 ? 35 : 25;
+  const isBelowMinBudget = totalChargedDollars < requiredMinTotal;
+
   const isLowBalance = balanceCents < lowAlertCents;
   const platformFeeDollars = Number(
     ((totalChargedDollars * marginPct) / 100).toFixed(2)
@@ -945,6 +957,16 @@ export default function AdsStudioClient({
       );
       return;
     }
+
+    if (isBelowMinBudget) {
+      setErrorMsg(
+        durationDays >= 7
+          ? `Minimum budget for a ${durationDays}-day ad is $35 total (recommended $35+ so Meta can optimize lead delivery).`
+          : `Minimum budget for a ${durationDays}-day ad is $25 total ($35 recommended for 7+ days).`
+      );
+      return;
+    }
+
     setLaunching(true);
     setErrorMsg("");
     setBanner("");
@@ -973,6 +995,8 @@ export default function AdsStudioClient({
           budgetType,
           budgetDollars: totalChargedDollars,
           durationDays,
+          startDate,
+          endDate,
           radiusMiles,
           locationLabel: locations.join(" • "),
           headline,
@@ -1027,12 +1051,6 @@ export default function AdsStudioClient({
     initialTenant?.business_phone ||
     "904-746-4643";
 
-  const isLowResHeadshot =
-    headshotDims !== null && (headshotDims.w < 250 || headshotDims.h < 250);
-
-  // Clean native browser bicubic downsampling (no translateZ GPU texture blur!)
-  const crispHeadshotClass = "object-cover object-top select-none";
-
   const kpis = useMemo(() => {
     let buyerLeads = 0;
     let sellerLeads = 0;
@@ -1080,8 +1098,6 @@ export default function AdsStudioClient({
 
   const activePreviewImage =
     selectedMediaUrls[0] || selectedListing?.image_url || "";
-  const previewImage2 = selectedMediaUrls[1] || activePreviewImage;
-  const previewImage3 = selectedMediaUrls[2] || activePreviewImage;
 
   const ctaDisplayLabel =
     CTA_OPTIONS.find((c) => c.value === ctaType)?.label || "Learn More";
@@ -1118,6 +1134,15 @@ export default function AdsStudioClient({
     transition,
     userEmail,
   ]);
+
+  // Debounce the HD 1200x628 preview image so the main preview matches the crisp PNG output
+  const [debouncedBannerSrc, setDebouncedBannerSrc] =
+    useState<string>(flattenedPreviewHref);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedBannerSrc(flattenedPreviewHref), 350);
+    return () => clearTimeout(t);
+  }, [flattenedPreviewHref]);
 
   return (
     <AppShell
@@ -1656,9 +1681,15 @@ export default function AdsStudioClient({
             </div>
           </div>
 
-          {/* Section 5: Budget & Schedule */}
+          {/* Section 5: Budget & Schedule (Start Date + End Date + $35/$25 Minimum Validation) */}
           <div className="space-y-3">
-            <h3 className="text-sm font-semibold">Budget &amp; Schedule</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">Budget &amp; Schedule</h3>
+              <span className="text-[11px] text-emerald-400 font-medium">
+                Recommended: $35+ total (Min $25 for 5d • $35 for 7+d)
+              </span>
+            </div>
+
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
                 <label className="block text-gray-400 mb-1">Budget Type</label>
@@ -1679,44 +1710,59 @@ export default function AdsStudioClient({
                 </label>
                 <input
                   type="number"
-                  min={budgetType === "daily" ? 5 : 15}
+                  min={1}
                   value={budgetDollars}
                   onChange={(e) =>
-                    setBudgetDollars(Math.max(5, Number(e.target.value) || 5))
+                    setBudgetDollars(Math.max(0, Number(e.target.value) || 0))
                   }
+                  className={`w-full bg-[#111315] border rounded-lg px-2.5 py-2 text-white outline-none ${
+                    isBelowMinBudget ? "border-red-500" : "border-gray-700"
+                  }`}
+                />
+              </div>
+              <div>
+                <label className="block text-gray-400 mb-1">Start Date</label>
+                <input
+                  type="date"
+                  min={getLocalIsoDate(0)}
+                  value={startDate}
+                  onChange={(e) => {
+                    const nextStart = e.target.value;
+                    setStartDate(nextStart);
+                    if (endDate <= nextStart) {
+                      const d = new Date(`${nextStart}T00:00:00`);
+                      d.setDate(d.getDate() + 7);
+                      setEndDate(d.toISOString().slice(0, 10));
+                    }
+                  }}
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                 />
               </div>
               <div>
-                <label className="block text-gray-400 mb-1">Duration</label>
-                <select
-                  value={durationDays}
-                  onChange={(e) => setDurationDays(Number(e.target.value))}
+                <label className="block text-gray-400 mb-1">
+                  End Date ({durationDays}d)
+                </label>
+                <input
+                  type="date"
+                  min={startDate}
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
-                >
-                  <option value={5}>5 Days</option>
-                  <option value={7}>7 Days</option>
-                  <option value={10}>10 Days</option>
-                  <option value={14}>14 Days</option>
-                  <option value={30}>30 Days</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-gray-400 mb-1">Start Date</label>
-                <div className="relative">
-                  <Calendar
-                    size={12}
-                    className="absolute left-2.5 top-2.5 text-gray-500"
-                  />
-                  <input
-                    type="date"
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg pl-7 pr-2 py-2 text-white outline-none"
-                  />
-                </div>
+                />
               </div>
             </div>
+
+            {isBelowMinBudget && (
+              <div className="bg-red-500/15 border border-red-500/40 text-red-300 text-[11px] px-3 py-2 rounded-lg flex items-center gap-2">
+                <AlertTriangle size={14} className="shrink-0" />
+                <span>
+                  Minimum budget for a {durationDays}-day campaign is{" "}
+                  <strong>${requiredMinTotal} total</strong> ($25 min for 5-day
+                  ads; $35 recommended/min for 7+ day ads). Increase your budget
+                  to publish.
+                </span>
+              </div>
+            )}
 
             {metaState.connected && metaState.adAccountId ? (
               <div className="bg-[#111315] border border-blue-500/30 rounded-lg p-3 space-y-1 text-[11px] text-gray-300">
@@ -1760,7 +1806,7 @@ export default function AdsStudioClient({
 
             <button
               type="submit"
-              disabled={launching || !isWorkspaceAdmin}
+              disabled={launching || !isWorkspaceAdmin || isBelowMinBudget}
               className="w-full py-3 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
             >
               {launching ? (
@@ -1779,7 +1825,7 @@ export default function AdsStudioClient({
           </div>
         </form>
 
-        {/* RIGHT COLUMN (5 cols): Sticky Live Preview */}
+        {/* RIGHT COLUMN (5 cols): Sticky Live Preview Rendering the Exact Crisp 1200x628 HD Banner */}
         <div className="lg:col-span-5 lg:sticky lg:top-6 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
@@ -1791,7 +1837,7 @@ export default function AdsStudioClient({
               rel="noreferrer"
               className="inline-flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 font-medium"
             >
-              <span>Preview 1200×628 PNG</span>
+              <span>Open Full 1200×628 PNG</span>
               <ExternalLink size={11} />
             </a>
           </div>
@@ -1805,16 +1851,7 @@ export default function AdsStudioClient({
                   <img
                     src={agentHeadshot}
                     alt={agentNameRaw}
-                    onLoad={(e) => {
-                      const img = e.currentTarget;
-                      if (img.naturalWidth && img.naturalHeight) {
-                        setHeadshotDims({
-                          w: img.naturalWidth,
-                          h: img.naturalHeight,
-                        });
-                      }
-                    }}
-                    className={`w-full h-full ${crispHeadshotClass}`}
+                    className="w-full h-full object-cover object-top"
                   />
                 </div>
               ) : (
@@ -1840,323 +1877,30 @@ export default function AdsStudioClient({
               {primaryText}
             </div>
 
-            {/* Photo Canvas + Switchable Layouts */}
-            {bannerTemplate === "photo_collage" ? (
-              <div className="bg-white">
-                <div className="h-52 grid grid-cols-12 gap-1 bg-white relative">
-                  <div className="col-span-8 h-full bg-slate-900 overflow-hidden">
-                    {activePreviewImage ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={activePreviewImage}
-                        alt="Hero"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-slate-400">
-                        <ImageIcon size={24} />
-                      </div>
-                    )}
+            {/* Exact Crisp 1200x628 Rendered Banner Image (Matches Published Meta Ad 1:1!) */}
+            <div className="w-full aspect-[1200/628] bg-slate-900 relative overflow-hidden">
+              {activePreviewImage ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={debouncedBannerSrc}
+                  alt="HD Ad Preview"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 space-y-1">
+                  <ImageIcon size={28} />
+                  <div className="text-xs">
+                    Select a listing or click Change Image
                   </div>
-                  <div className="col-span-4 h-full grid grid-rows-2 gap-1">
-                    <div className="bg-slate-800 overflow-hidden">
-                      {previewImage2 && (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={previewImage2}
-                          alt="Photo 2"
-                          className="w-full h-full object-cover"
-                        />
-                      )}
-                    </div>
-                    <div className="bg-slate-800 overflow-hidden">
-                      {previewImage3 && (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={previewImage3}
-                          alt="Photo 3"
-                          className="w-full h-full object-cover"
-                        />
-                      )}
-                    </div>
-                  </div>
-                  <span
-                    style={{ backgroundColor: bannerColor }}
-                    className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded text-white text-[10px] font-extrabold uppercase shadow"
-                  >
-                    {bannerTitle}
-                  </span>
                 </div>
-                <div
-                  style={{ borderTopColor: bannerColor }}
-                  className="border-t-2 px-3 py-2 flex items-center justify-between bg-white"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {agentHeadshot && (
-                      <div
-                        style={{ borderColor: bannerColor }}
-                        className="w-9 h-9 rounded-full overflow-hidden border-2 shrink-0"
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={agentHeadshot}
-                          alt={agentNameRaw}
-                          className={`w-full h-full ${crispHeadshotClass}`}
-                        />
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-extrabold text-slate-900 truncate">
-                        {agentNameRaw}
-                      </div>
-                      <div className="text-[9px] text-slate-500 truncate">
-                        {brokerageDisplay} · {agentPhone}
-                      </div>
-                    </div>
-                  </div>
-                  {brokerageLogo && (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={brokerageLogo}
-                      alt={brokerageDisplay}
-                      className="h-6 max-w-16 object-contain shrink-0"
-                    />
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="h-64 bg-slate-900 relative flex items-center justify-center overflow-hidden">
-                {activePreviewImage ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={activePreviewImage}
-                    alt="Ad Preview"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="text-center text-slate-400 space-y-1">
-                    <ImageIcon size={30} className="mx-auto" />
-                    <div className="text-xs">
-                      Select a listing or click Change Image
-                    </div>
-                  </div>
-                )}
+              )}
 
-                {selectedMediaUrls.length > 1 && (
-                  <span className="absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold">
-                    Carousel: 1 of {selectedMediaUrls.length}
-                  </span>
-                )}
-
-                {/* TEMPLATE: Framed Showcase */}
-                {bannerTemplate === "framed_showcase" && (
-                  <div className="absolute inset-2 border-2 border-white/90 flex flex-col justify-between pointer-events-none">
-                    <div className="flex justify-center pt-2">
-                      <span
-                        style={{ backgroundColor: bannerColor }}
-                        className="px-3 py-0.5 rounded-full text-white text-[10px] font-extrabold uppercase border border-white shadow"
-                      >
-                        {transition}
-                      </span>
-                    </div>
-                    <div className="bg-slate-950/90 px-3 py-2 flex items-center justify-between gap-2 text-white">
-                      <div className="min-w-0">
-                        <div className="text-xs font-extrabold uppercase truncate">
-                          {bannerTitle}
-                        </div>
-                        <div className="text-[10px] text-slate-300 truncate">
-                          {bannerSubtitle} · {agentPhone}
-                        </div>
-                      </div>
-                      {agentHeadshot && (
-                        <div
-                          style={{ borderColor: bannerColor }}
-                          className="w-11 h-11 rounded-full overflow-hidden border-2 shrink-0"
-                        >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={agentHeadshot}
-                            alt={agentNameRaw}
-                            className={`w-full h-full ${crispHeadshotClass}`}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* TEMPLATE: Classic Ribbon */}
-                {bannerTemplate === "classic_ribbon" && (
-                  <div className="absolute inset-x-0 bottom-2 flex items-end justify-between pointer-events-none">
-                    <div
-                      style={{ backgroundColor: `${bannerColor}EB` }}
-                      className="w-full py-2.5 pl-3.5 pr-20 text-white shadow-lg"
-                    >
-                      <div className="text-[13px] font-extrabold tracking-wide uppercase truncate">
-                        {bannerTitle}
-                      </div>
-                      <div className="text-[10px] font-bold uppercase tracking-wider truncate opacity-95">
-                        {bannerSubtitle}
-                      </div>
-                      <div className="text-[10px] opacity-90 mt-0.5 truncate">
-                        {agentPhone} &nbsp; {userEmail}
-                      </div>
-                    </div>
-
-                    {agentHeadshot && (
-                      <div className="w-16 h-16 rounded-full overflow-hidden ring-2 ring-white shadow-xl absolute right-3 bottom-1 bg-slate-200">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={agentHeadshot}
-                          alt={agentNameRaw}
-                          className={`w-full h-full ${crispHeadshotClass}`}
-                        />
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* TEMPLATE: Modern Floating Pill */}
-                {bannerTemplate === "floating_card" && (
-                  <div className="absolute inset-x-3 bottom-3 pointer-events-none">
-                    <div className="bg-slate-950/85 backdrop-blur-md border border-white/20 rounded-2xl p-2.5 flex items-center gap-3 text-white shadow-2xl">
-                      {agentHeadshot && (
-                        <div
-                          style={{ borderColor: bannerColor }}
-                          className="w-14 h-14 rounded-xl overflow-hidden border-2 shrink-0 bg-slate-800"
-                        >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={agentHeadshot}
-                            alt={agentNameRaw}
-                            className={`w-full h-full ${crispHeadshotClass}`}
-                          />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <span
-                          style={{ backgroundColor: bannerColor }}
-                          className="inline-block px-2 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wider mb-1"
-                        >
-                          {transition}
-                        </span>
-                        <div className="text-xs font-extrabold uppercase truncate">
-                          {bannerTitle}
-                        </div>
-                        <div className="text-[10px] text-slate-300 truncate">
-                          {agentNameRaw} • {agentPhone}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* TEMPLATE: Luxury Dark & Gold Editorial */}
-                {bannerTemplate === "luxury_editorial" && (
-                  <>
-                    <div className="absolute top-3 left-3 pointer-events-none">
-                      <span className="px-3 py-1 rounded-sm bg-black/85 border border-amber-400/70 text-amber-300 text-[10px] font-bold uppercase tracking-widest shadow-lg">
-                        {transition}
-                      </span>
-                    </div>
-                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/85 to-transparent pt-8 pb-3 px-3.5 flex items-end justify-between gap-3 text-white pointer-events-none">
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold tracking-wider uppercase text-amber-300 truncate">
-                          {bannerTitle}
-                        </div>
-                        <div className="text-[10px] text-slate-200 truncate mt-0.5">
-                          {bannerSubtitle}
-                        </div>
-                        <div className="text-[10px] text-slate-400 mt-0.5 truncate">
-                          {agentNameRaw} · {brokerageDisplay} · {agentPhone}
-                        </div>
-                      </div>
-                      {agentHeadshot && (
-                        <div className="w-14 h-14 rounded-full overflow-hidden ring-2 ring-amber-400/80 shrink-0 bg-slate-800">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={agentHeadshot}
-                            alt={agentNameRaw}
-                            className={`w-full h-full ${crispHeadshotClass}`}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {/* TEMPLATE: Bold Angled Split */}
-                {bannerTemplate === "split_badge" && (
-                  <>
-                    <div
-                      style={{ backgroundColor: bannerColor }}
-                      className="absolute top-3 left-0 pl-3.5 pr-5 py-1.5 text-white text-[11px] font-extrabold uppercase tracking-wider rounded-r-full shadow-lg pointer-events-none"
-                    >
-                      {bannerTitle}
-                    </div>
-                    <div className="absolute inset-x-0 bottom-0 bg-slate-950/90 border-t-2 border-white/20 px-3.5 py-2 flex items-center justify-between gap-2 text-white pointer-events-none">
-                      <div className="min-w-0">
-                        <div className="text-[10px] font-bold uppercase text-amber-300 truncate">
-                          {bannerSubtitle}
-                        </div>
-                        <div className="text-[10px] text-slate-300 truncate">
-                          {agentNameRaw} • {agentPhone}
-                        </div>
-                      </div>
-                      {agentHeadshot && (
-                        <div className="w-11 h-11 rounded-full overflow-hidden ring-2 ring-white shrink-0 bg-slate-800">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={agentHeadshot}
-                            alt={agentNameRaw}
-                            className={`w-full h-full ${crispHeadshotClass}`}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {/* TEMPLATE: Minimal Top Pill + Slim Agent Strip */}
-                {bannerTemplate === "minimal_bar" && (
-                  <>
-                    <div className="absolute top-3 left-3 pointer-events-none">
-                      <span
-                        style={{ backgroundColor: bannerColor }}
-                        className="px-2.5 py-1 rounded-md text-white text-[10px] font-extrabold uppercase tracking-wide shadow"
-                      >
-                        {transition}
-                      </span>
-                    </div>
-                    <div className="absolute inset-x-0 bottom-0 bg-black/75 backdrop-blur-sm px-3 py-1.5 flex items-center justify-between text-white pointer-events-none">
-                      <div className="flex items-center gap-2 min-w-0">
-                        {agentHeadshot && (
-                          <div className="w-8 h-8 rounded-full overflow-hidden ring-1 ring-white shrink-0">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={agentHeadshot}
-                              alt={agentNameRaw}
-                              className={`w-full h-full ${crispHeadshotClass}`}
-                            />
-                          </div>
-                        )}
-                        <div className="truncate text-[10px] font-semibold">
-                          {agentNameRaw} · {agentPhone}
-                        </div>
-                      </div>
-                      {brokerageLogo && (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={brokerageLogo}
-                          alt={brokerageDisplay}
-                          className="h-5 max-w-20 object-contain shrink-0"
-                        />
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+              {selectedMediaUrls.length > 1 && (
+                <span className="absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold">
+                  Carousel: 1 of {selectedMediaUrls.length}
+                </span>
+              )}
+            </div>
 
             {/* Link Preview Footer */}
             <div className="p-3 bg-slate-100 flex items-center justify-between gap-2 border-t border-slate-200">
@@ -2192,21 +1936,6 @@ export default function AdsStudioClient({
             </div>
           </div>
 
-          {isLowResHeadshot && (
-            <div className="bg-amber-500/15 border border-amber-500/30 rounded-lg p-2.5 text-[11px] text-amber-200">
-              <strong>Low-resolution headshot detected:</strong> Your current
-              headshot file is{" "}
-              <strong>
-                {headshotDims?.w}×{headshotDims?.h}px
-              </strong>
-              . Upload a <strong>500×500px+</strong> portrait in{" "}
-              <a href="/settings" className="underline font-semibold">
-                Settings → Upload Headshot
-              </a>{" "}
-              for crisp HD previews.
-            </div>
-          )}
-
           {!agentHeadshot && (
             <p className="text-[11px] text-amber-300 text-center">
               Tip: Upload a <strong>500×500px+ Agent Headshot</strong> in{" "}
@@ -2219,7 +1948,7 @@ export default function AdsStudioClient({
         </div>
       </div>
 
-      {/* Visual Campaign Grid with Live Sync, Edit/Extend, Turn Off & Delete */}
+      {/* Visual Campaign Grid */}
       <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white mb-6">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
@@ -2283,7 +2012,7 @@ export default function AdsStudioClient({
                 statusUpper === "QUEUED_AD_BANK";
 
               const createdDate = c.created_at ? new Date(c.created_at) : null;
-              const endDate = createdDate
+              const campEndDate = createdDate
                 ? new Date(
                     createdDate.getTime() +
                       Number(c.duration_days || 7) * 86400 * 1000
@@ -2291,7 +2020,7 @@ export default function AdsStudioClient({
                 : null;
               const isEnded =
                 isCompleted ||
-                (endDate !== null && Date.now() > endDate.getTime()) ||
+                (campEndDate !== null && Date.now() > campEndDate.getTime()) ||
                 (budget > 0 && spent >= budget - 0.05);
 
               const spendPct =
@@ -2309,7 +2038,6 @@ export default function AdsStudioClient({
                   className="bg-[#181B1D] border border-gray-800 rounded-xl overflow-hidden flex flex-col justify-between shadow-sm"
                 >
                   <div>
-                    {/* Thumbnail + Top Controls */}
                     <div className="h-36 bg-[#111315] relative">
                       {c.image_url ? (
                         // eslint-disable-next-line @next/next/no-img-element
@@ -2324,7 +2052,6 @@ export default function AdsStudioClient({
                         </div>
                       )}
 
-                      {/* Top-Left Interactive ON / OFF Pill */}
                       <button
                         type="button"
                         disabled={!isWorkspaceAdmin || isToggling || isCompleted}
@@ -2333,13 +2060,6 @@ export default function AdsStudioClient({
                             c,
                             isOn ? "PAUSED" : "ACTIVE"
                           )
-                        }
-                        title={
-                          !isWorkspaceAdmin
-                            ? "Admin only"
-                            : isOn
-                            ? "Click to turn ad OFF (Pause on Meta)"
-                            : "Click to turn ad ON (Activate on Meta)"
                         }
                         className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase inline-flex items-center gap-1.5 shadow-md cursor-pointer transition disabled:opacity-60 ${
                           isOn
@@ -2359,7 +2079,6 @@ export default function AdsStudioClient({
                         <span>{isOn ? "ON" : "OFF"}</span>
                       </button>
 
-                      {/* Top-Right Quick Actions: Edit, Preview, Refresh, Delete */}
                       <div className="absolute top-2.5 right-2.5 flex items-center gap-1">
                         {isWorkspaceAdmin && (
                           <button
@@ -2369,7 +2088,7 @@ export default function AdsStudioClient({
                               setEditingCampaign({
                                 id: c.id,
                                 name: c.name || "",
-                                budgetDollars: Math.max(15, Math.round(budget)),
+                                budgetDollars: Math.max(25, Math.round(budget)),
                                 durationDays: Number(c.duration_days || 7),
                                 headline: c.headline || "",
                                 primaryText: c.primary_text || "",
@@ -2428,13 +2147,11 @@ export default function AdsStudioClient({
                       </div>
                     </div>
 
-                    {/* Metrics Body */}
                     <div className="p-3.5 space-y-2 text-xs">
                       <div className="font-semibold text-blue-400 truncate">
                         {c.name}
                       </div>
 
-                      {/* Row 1: Leads, CPL, End Date / Status Badge */}
                       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-gray-300">
                         <span className="inline-flex items-center gap-1 font-semibold">
                           <Users size={12} className="text-blue-400" />
@@ -2446,8 +2163,8 @@ export default function AdsStudioClient({
                         <span className="inline-flex items-center gap-1 text-gray-400">
                           <Calendar size={11} />
                           <span>
-                            {endDate
-                              ? endDate.toLocaleDateString("en-US", {
+                            {campEndDate
+                              ? campEndDate.toLocaleDateString("en-US", {
                                   month: "2-digit",
                                   day: "2-digit",
                                   year: "2-digit",
@@ -2474,26 +2191,16 @@ export default function AdsStudioClient({
                         </span>
                       </div>
 
-                      {/* Row 2: Reach, Views/Impressions & Clicks */}
                       <div className="flex items-center justify-between text-[11px] text-gray-400 pt-0.5">
-                        <span
-                          className="inline-flex items-center gap-1"
-                          title="Unique Reach"
-                        >
+                        <span className="inline-flex items-center gap-1">
                           <Eye size={12} className="text-gray-400" />
                           <span>{reach.toLocaleString()} reach</span>
                         </span>
-                        <span
-                          className="inline-flex items-center gap-1"
-                          title="Total Ad Views / Impressions"
-                        >
+                        <span className="inline-flex items-center gap-1">
                           <Eye size={12} className="text-emerald-400" />
                           <span>{views.toLocaleString()} views</span>
                         </span>
-                        <span
-                          className="inline-flex items-center gap-1"
-                          title="Clicks"
-                        >
+                        <span className="inline-flex items-center gap-1">
                           <MousePointerClick
                             size={11}
                             className="text-blue-400"
@@ -2508,7 +2215,6 @@ export default function AdsStudioClient({
                     </div>
                   </div>
 
-                  {/* Spend Bar + Direct Action Buttons */}
                   <div className="px-3.5 pb-3.5 pt-2 border-t border-gray-800/80 space-y-2.5">
                     <div>
                       <div className="flex justify-between text-[11px] mb-1">
@@ -2545,7 +2251,7 @@ export default function AdsStudioClient({
                                 id: c.id,
                                 name: c.name || "",
                                 budgetDollars: Math.max(
-                                  15,
+                                  35,
                                   Math.round(budget) + 25
                                 ),
                                 durationDays: Number(c.duration_days || 7) + 7,
@@ -2696,12 +2402,12 @@ export default function AdsStudioClient({
                   </label>
                   <input
                     type="number"
-                    min={15}
+                    min={25}
                     value={editingCampaign.budgetDollars}
                     onChange={(e) =>
                       setEditingCampaign({
                         ...editingCampaign,
-                        budgetDollars: Math.max(15, Number(e.target.value) || 15),
+                        budgetDollars: Math.max(25, Number(e.target.value) || 25),
                       })
                     }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
@@ -2822,7 +2528,6 @@ export default function AdsStudioClient({
               </button>
             </div>
 
-            {/* Direct Device Upload Button */}
             <div className="bg-[#111315] border border-dashed border-gray-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-semibold text-white">
@@ -2857,7 +2562,6 @@ export default function AdsStudioClient({
               </button>
             </div>
 
-            {/* Optional Paste URL */}
             <div className="flex gap-2 text-xs">
               <input
                 type="url"
