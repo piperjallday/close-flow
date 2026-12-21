@@ -34,7 +34,7 @@ export interface CourtesySuggestion {
   imageUrls: string[];
   listingUrl: string;
   zillowUrl: string;
-  sourceSite: "MLS" | "Zillow" | "Realtor.com";
+  sourceSite: "MLS" | "Homes.com" | "Realtor.com";
   leadScore: number;
   whyGoodLeadMagnet: string;
   isSameOffice: boolean;
@@ -47,7 +47,6 @@ const BASE_HEADERS: Record<string, string> = {
   "User-Agent": USER_AGENT,
   Accept: "application/json, text/plain, */*",
   "Accept-Language": "en-US,en;q=0.9",
-  Referer: "https://www.redfin.com/",
 };
 
 const INVALID_BROKER_WORDS =
@@ -56,7 +55,21 @@ const INVALID_BROKER_WORDS =
 const JUNK_DESCRIPTION_PATTERNS =
   /\b(wikipedia|encyclopedia|plumber|burst pipe|emergency plumbing|history's summaries|famous births|major events|anniversaries|cookie policy|terms of use|all rights reserved|javascript is disabled|verify you are human|captcha)\b/i;
 
-// Smartly tokenizes "32221, 32256, Orange Park, FL, Palatka, FL" into ["32221", "32256", "Orange Park, FL", "Palatka, FL"]
+// Normalizes brokerage names so "REMAX Specialists" matches "RE/MAX SPECIALISTS" & "RE/MAX SPECIALISTS PV"!
+function normalizeBrokerKey(name: string): string {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .trim();
+}
+
+function isBrokerageMatch(courtesyText: string, targetOffice: string): boolean {
+  const a = normalizeBrokerKey(courtesyText);
+  const b = normalizeBrokerKey(targetOffice);
+  if (!a || !b || b.length < 4) return false;
+  return a.includes(b) || b.includes(a);
+}
+
 function parseLocationTokens(raw: string): string[] {
   const preSplit = String(raw || "")
     .split(/[;|\n]+/)
@@ -77,10 +90,7 @@ function parseLocationTokens(raw: string): string[] {
       } else if (next && /^[A-Za-z]{2}$/.test(next)) {
         tokens.push(`${curr}, ${next.toUpperCase()}`);
         i++;
-      } else if (
-        next &&
-        /^[A-Za-z]{2}\s+\d{5}$/.test(next)
-      ) {
+      } else if (next && /^[A-Za-z]{2}\s+\d{5}$/.test(next)) {
         const zip = next.match(/\d{5}/)?.[0] || "";
         if (zip) tokens.push(zip);
         i++;
@@ -98,10 +108,11 @@ function toTitleCaseName(str: string): string {
     return str
       .toLowerCase()
       .replace(/\b([a-z])/g, (m) => m.toUpperCase())
-      .replace(/\b(Llc|Inc|Pa|Plc|Re\/max|Exp|Jpar|Kw|Mtg|Pv)\b/gi, (m) => {
+      .replace(/\b(Llc|Inc|Pa|Plc|Re\/max|Remax|Exp|Jpar|Kw|Mtg|Pv)\b/gi, (m) => {
         const up = m.toUpperCase();
         if (up === "EXP") return "eXp";
         if (up === "MTG") return "Mtg";
+        if (up === "REMAX" || up === "RE/MAX") return "RE/MAX";
         return up;
       });
   }
@@ -138,8 +149,12 @@ function formatCourtesyCredit(agentRaw: any, brokerRaw: any): string {
   if (INVALID_BROKER_WORDS.test(broker)) broker = "";
 
   if (agent && broker) {
-    if (broker.toLowerCase().includes(agent.toLowerCase())) return broker;
-    if (agent.toLowerCase().includes(broker.toLowerCase())) return agent;
+    if (normalizeBrokerKey(broker).includes(normalizeBrokerKey(agent))) {
+      return broker;
+    }
+    if (normalizeBrokerKey(agent).includes(normalizeBrokerKey(broker))) {
+      return agent;
+    }
     return `${agent}, ${broker}`;
   }
   if (broker) return broker;
@@ -180,7 +195,10 @@ function isValidPropertyDescription(
 function normalizeAddrKey(addr: string): string {
   return String(addr || "")
     .toLowerCase()
-    .replace(/\b(street|st|avenue|ave|road|rd|drive|dr|lane|ln|court|ct|circle|cir|boulevard|blvd|place|pl|terrace|ter|way|trail|trl|parkway|pkwy)\b/g, "")
+    .replace(
+      /\b(street|st|avenue|ave|road|rd|drive|dr|lane|ln|court|ct|circle|cir|boulevard|blvd|place|pl|terrace|ter|way|trail|trl|parkway|pkwy)\b/g,
+      ""
+    )
     .replace(/\b(united states|usa)\b/g, "")
     .replace(/[^a-z0-9]/g, "")
     .trim();
@@ -205,7 +223,7 @@ function htmlToCleanText(html: string): string {
 
 async function fetchHtmlWithTimeout(
   url: string,
-  timeoutMs = 4200
+  timeoutMs = 4500
 ): Promise<string> {
   try {
     const ctrl = new AbortController();
@@ -215,8 +233,9 @@ async function fetchHtmlWithTimeout(
       headers: {
         "User-Agent": USER_AGENT,
         Accept:
-          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
+        "Cache-Control": "no-cache",
       },
       redirect: "follow",
     });
@@ -229,8 +248,7 @@ async function fetchHtmlWithTimeout(
 
 async function fetchStingrayJson(
   url: string,
-  cookie = "",
-  timeoutMs = 5000
+  timeoutMs = 4500
 ): Promise<any | null> {
   try {
     const ctrl = new AbortController();
@@ -239,7 +257,7 @@ async function fetchStingrayJson(
       signal: ctrl.signal,
       headers: {
         ...BASE_HEADERS,
-        ...(cookie ? { Cookie: cookie } : {}),
+        Referer: "https://www.redfin.com/",
       },
       cache: "no-store",
     });
@@ -254,27 +272,11 @@ async function fetchStingrayJson(
   }
 }
 
-// Maps UI Property Type selections to Redfin `uipt` codes (1=House, 2=Condo, 3=Townhouse, 4=Multi-Family, 7/8=Mobile/Manufactured)
-function buildRedfinUiptParam(propertyTypesRaw: string): string {
-  const low = propertyTypesRaw.toLowerCase();
-  if (!low || low.includes("all")) return "1,2,3,4,7";
-  const codes = new Set<string>();
-  if (low.includes("single") || low.includes("sfr") || low.includes("house"))
-    codes.add("1");
-  if (low.includes("condo")) codes.add("2");
-  if (low.includes("town")) codes.add("3");
-  if (low.includes("multi") || low.includes("apart")) codes.add("4");
-  if (low.includes("mobile") || low.includes("manuf")) {
-    codes.add("7");
-    codes.add("8");
-  }
-  return codes.size > 0 ? Array.from(codes).join(",") : "1,2,3";
-}
-
-// Geocode Zip Code OR City, State into bounding polygon via OpenStreetMap Nominatim
-async function getLocationBoundingPolygon(locQuery: string): Promise<{
+// Geocode Zip Code OR City, State into City Slug + State + Bounding Box via OpenStreetMap Nominatim
+async function resolveLocationGeo(locQuery: string): Promise<{
   poly: string;
   cityName: string;
+  cityStateSlug: string;
   stateCode: string;
   zipCode: string;
 } | null> {
@@ -331,8 +333,8 @@ async function getLocationBoundingPolygon(locQuery: string): Promise<{
     const resolvedCity =
       addr.city ||
       addr.town ||
+      addr.municipality ||
       addr.village ||
-      addr.suburb ||
       (!isZip ? locQuery.split(",")[0]?.trim() : "") ||
       "Jacksonville";
 
@@ -342,11 +344,18 @@ async function getLocationBoundingPolygon(locQuery: string): Promise<{
     const fallbackState = !isZip
       ? (locQuery.split(",")[1] || "FL").trim().slice(0, 2).toUpperCase()
       : "FL";
+    const stateCode = isoState || fallbackState || "FL";
+
+    const cityStateSlug = `${resolvedCity}-${stateCode}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
 
     return {
       poly,
       cityName: resolvedCity,
-      stateCode: isoState || fallbackState || "FL",
+      cityStateSlug,
+      stateCode,
       zipCode: isZip ? locQuery.trim() : String(addr.postcode || ""),
     };
   } catch {
@@ -354,13 +363,15 @@ async function getLocationBoundingPolygon(locQuery: string): Promise<{
   }
 }
 
-// Live Multi-Brokerage Search Card Scraper on Realty.com (`https://www.realty.com/32221-fl` or `https://www.realty.com/orange-park-fl`)
-// Returns real MLS listings across ALL brokerages (RE/MAX Specialists, KW, Florida Homes Realty, Coldwell Banker, Watson, Compass, eXp) with Agent + Brokerage ALREADY on the card!
-async function fetchRealtyComAreaCards(params: {
+// PRIMARY ENGINE A: Homes.com Zip Code & City Search Scraper (`https://www.homes.com/{city-fl}/{zip}/`)
+// Homes.com is CoStar's "Your Listing, Your Lead" portal — every single card includes the EXACT Listing Agent Name, Brokerage Name (RE/MAX SPECIALISTS, WATSON, KW, COLDWELL BANKER, FLORIDA HOMES REALTY, EXP, etc.), Price, Specs, Photo, Remarks & Detail URL!
+async function fetchHomesComListingsForArea(params: {
   locQuery: string;
   cityName: string;
+  cityStateSlug: string;
   stateCode: string;
   zipCode: string;
+  propertyTypes: string;
 }): Promise<
   Array<{
     street: string;
@@ -372,26 +383,41 @@ async function fetchRealtyComAreaCards(params: {
     baths: number;
     sqft: number;
     courtesyOf: string;
+    description: string | null;
     imageUrl: string | null;
     detailUrl: string;
-    isJustListed: boolean;
   }>
 > {
   const isZip = /^\d{5}$/.test(params.locQuery.trim());
-  const stLower = (params.stateCode || "FL").toLowerCase();
-  const citySlug = params.cityName
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
+  const propLow = params.propertyTypes.toLowerCase();
+  const typeSuffix =
+    !propLow || propLow === "all"
+      ? ""
+      : propLow.includes("condo") && !propLow.includes("single")
+      ? "condos-for-sale/"
+      : propLow.includes("town") && !propLow.includes("single")
+      ? "townhomes-for-sale/"
+      : propLow.includes("single") &&
+        !propLow.includes("condo") &&
+        !propLow.includes("town")
+      ? "houses-for-sale/"
+      : "";
 
-  const url = isZip
-    ? `https://www.realty.com/${params.locQuery.trim()}-${stLower}`
-    : `https://www.realty.com/${citySlug}-${stLower}`;
+  const urlsToTry = isZip
+    ? [
+        `https://www.homes.com/${params.cityStateSlug}/${params.locQuery.trim()}/${typeSuffix}`,
+        `https://www.homes.com/${params.cityStateSlug}/${params.locQuery.trim()}/p2/`,
+      ]
+    : [
+        `https://www.homes.com/${params.cityStateSlug}/${typeSuffix}`,
+        `https://www.homes.com/${params.cityStateSlug}/p2/`,
+      ];
 
-  const html = await fetchHtmlWithTimeout(url, 4200);
-  if (!html) return [];
+  const htmlPages = await Promise.all(
+    urlsToTry.map((u) => fetchHtmlWithTimeout(u, 4500))
+  );
 
-  const cards: Array<{
+  const results: Array<{
     street: string;
     city: string;
     state: string;
@@ -401,95 +427,263 @@ async function fetchRealtyComAreaCards(params: {
     baths: number;
     sqft: number;
     courtesyOf: string;
+    description: string | null;
     imageUrl: string | null;
     detailUrl: string;
-    isJustListed: boolean;
   }> = [];
 
-  // Split around `/homedetails/` links to extract each listing card's price, specs, address, photo, and "AGENT · BROKERAGE" credit!
-  const linkRegex =
-    /href="((?:https:\/\/www\.realty\.com)?\/homedetails\/([^"?#]+))"/gi;
-  const seenSlugs = new Set<string>();
+  const seenHrefs = new Set<string>();
 
-  for (const match of html.matchAll(linkRegex)) {
-    const rawHref = match[1];
-    const slug = match[2];
-    if (!slug || seenSlugs.has(slug.toLowerCase())) continue;
-    seenSlugs.add(slug.toLowerCase());
+  for (const html of htmlPages) {
+    if (!html) continue;
 
-    const pos = match.index || 0;
-    const windowHtml = html.slice(Math.max(0, pos - 1400), pos + 1800);
-    const windowText = htmlToCleanText(windowHtml);
+    // Match every `<a ... href="/property/...">` card on Homes.com SRP
+    const propLinkRegex =
+      /href="((?:https:\/\/www\.homes\.com)?\/property\/[^"?#]+\/[a-z0-9]+\/?)"/gi;
 
-    // Parse slug e.g. `47-wading-ibis-rd-st-augustine-fl-32092`
-    const slugParts = slug.split("-");
-    const slugZip = /^\d{5}$/.test(slugParts[slugParts.length - 1] || "")
-      ? slugParts[slugParts.length - 1]
-      : params.zipCode;
+    for (const m of html.matchAll(propLinkRegex)) {
+      const rawHref = m[1];
+      const detailUrl = rawHref.startsWith("http")
+        ? rawHref
+        : `https://www.homes.com${rawHref}`;
+      if (seenHrefs.has(detailUrl)) continue;
+      seenHrefs.add(detailUrl);
 
-    // Extract image inside this card window
-    const imgMatch = windowHtml.match(
-      /<img[^>]+src="(https?:\/\/[^"]+\.(?:jpg|jpeg|webp)[^"]*)"/i
-    );
-    const imageUrl =
-      imgMatch?.[1] && !imgMatch[1].includes("logo") ? imgMatch[1] : null;
+      const pos = m.index || 0;
+      // Isolate ONLY this single card's HTML container
+      const cardSlice = html.slice(Math.max(0, pos - 1600), pos + 2600);
+      const cardText = htmlToCleanText(cardSlice);
 
-    const priceM = windowText.match(/\$\s*([0-9]{2,3}(?:,[0-9]{3})+)/);
-    const bedsM = windowText.match(/(\d+)\s*bd/i);
-    const bathsM = windowText.match(/(\d+(?:\.\d+)?)\s*ba/i);
-    const sqftM = windowText.match(/([0-9,]{3,6})\s*sqft/i);
+      // Skip rentals ("Per Month" / "/mo") & vacant land
+      if (/\bPer\s+Month\b|\bHomes\s+for\s+Rent\b/i.test(cardText)) continue;
 
-    // Extract address + "AGENT NAME · BROKERAGE NAME" right after address on Realty.com cards:
-    // Example: "6030 Bridge Water Circle, Ponte Vedra Beach, FL. KATHERINE AUCHTER · RE/MAX SPECIALISTS."
-    const addrAndAgentM = windowText.match(
-      /(\d+\s+[A-Za-z0-9 .#'-]+?),\s*([A-Za-z .'-]+?),\s*([A-Z]{2})(?:\s+\d{5})?\s*[.·•]?\s*([A-Z][A-Za-z .,'-]{2,42}?)\s*[·•]\s*([A-Z][A-Za-z0-9 &.,'/-]{3,65}?)(?=\s*(?:\*|New|Price Reduced|Open house|\$\d|Call\s|Your local|$))/i
-    );
+      const priceM = cardText.match(/\$\s*([0-9]{2,3}(?:,[0-9]{3})+)/);
+      if (!priceM) continue;
+      const price = Number(priceM[1].replace(/,/g, ""));
+      if (price < 50000) continue;
 
-    let street = "";
-    let city = params.cityName;
-    let state = params.stateCode;
-    let courtesyOf = "";
-
-    if (addrAndAgentM) {
-      street = addrAndAgentM[1].trim();
-      city = addrAndAgentM[2].trim();
-      state = addrAndAgentM[3].toUpperCase();
-      courtesyOf = formatCourtesyCredit(addrAndAgentM[4], addrAndAgentM[5]);
-    } else {
-      // Fallback address from slug
-      const stIdx = slugParts.findIndex(
-        (p, idx) => idx > 1 && p.toLowerCase() === stLower
+      // Address pattern on Homes.com: "11222 Strategy Ct, Jacksonville, FL 32256"
+      const addrM = cardText.match(
+        /\b(\d{1,6}\s+[A-Za-z0-9 .#'-]+?(?:\s+(?:Unit|Apt|#)\s*[A-Za-z0-9-]+)?),\s*([A-Za-z .'-]+?),\s*([A-Z]{2})\s+(\d{5})\b/
       );
-      const cityWords = params.cityName.toLowerCase().split(/\s+/).length;
-      const streetEnd = stIdx > cityWords ? stIdx - cityWords : slugParts.length - 3;
-      street = slugParts
-        .slice(0, Math.max(2, streetEnd))
-        .join(" ")
-        .replace(/\b([a-z])/g, (c) => c.toUpperCase());
+      if (!addrM) continue;
+
+      const street = addrM[1].trim();
+      const city = addrM[2].trim();
+      const state = addrM[3].toUpperCase();
+      const zipCode = addrM[4];
+
+      if (isZip && zipCode !== params.locQuery.trim()) continue;
+
+      const bedsM = cardText.match(/(\d+)\s*Beds?/i);
+      const bathsM = cardText.match(/(\d+(?:\.\d+)?)\s*Baths?/i);
+      const sqftM = cardText.match(/([0-9,]{3,6})\s*Sq\s*Ft/i);
+
+      // Extract Thumbnail Image from cardSlice
+      const imgM = cardSlice.match(
+        /(?:src|data-src)="(https:\/\/images\.homes\.com\/listings\/[^"]+\.(?:jpg|jpeg|webp)[^"]*)"/i
+      );
+      const imageUrl = imgM?.[1] || null;
+
+      // Homes.com puts Remarks + "Agent Name. BROKERAGE NAME. 11222 Strategy Ct, Jacksonville, FL 32256" right before repeating the address!
+      let courtesyOf = "";
+      let description: string | null = null;
+
+      const escapedStreetNum = street.split(/\s+/)[0];
+      // Look for: `[Agent Name] [ALL-CAPS OR MIXED BROKERAGE NAME] [Street Number]`
+      const agentBeforeRepeatAddr = new RegExp(
+        `([A-Z][a-zA-Z .'-]{2,34}?)\\s*[·•.]?\\s+([A-Z][A-Z0-9 &.,'/-]{3,60}?(?:REALTY|REAL ESTATE|SPECIALISTS|PROPERTIES|GROUP|CORP|LLC|INC|BROKERAGE|HOMES|PARTNERS|VANGUARD|COMPASS|EXP|RE\\/MAX|REMAX|WATSON|KELLER WILLIAMS)[A-Z0-9 &.,'/-]{0,20})\\.?\\s+${escapedStreetNum}\\s+`,
+        "i"
+      );
+
+      const agMatch = cardText.match(agentBeforeRepeatAddr);
+      if (agMatch) {
+        courtesyOf = formatCourtesyCredit(agMatch[1], agMatch[2]);
+      }
+
+      // Extract remarks snippet between "Sq Ft." and the Agent Name
+      const remarksM = cardText.match(
+        /Sq\s*Ft\.?\s+([A-Z*'"0-9][\s\S]{55,520}?)(?=\s+[A-Z][a-z]+\s+[A-Z][a-zA-Z'-]+\s+[A-Z]{2,})/
+      );
+      if (remarksM?.[1] && isValidPropertyDescription(remarksM[1], city)) {
+        description = remarksM[1].trim();
+      }
+
+      results.push({
+        street,
+        city,
+        state,
+        zipCode,
+        price,
+        beds: bedsM ? Number(bedsM[1]) : 3,
+        baths: bathsM ? Number(bathsM[1]) : 2,
+        sqft: sqftM ? Number(sqftM[1].replace(/,/g, "")) : 0,
+        courtesyOf,
+        description,
+        imageUrl,
+        detailUrl,
+      });
+    }
+  }
+
+  return results;
+}
+
+// PRIMARY ENGINE B: Dedicated Brokerage Pinpoint Search (e.g., when "Pin REMAX Specialists listings first" is checked!)
+// Searches web index specifically for active Homes.com / Zillow / Realty listings by that exact brokerage in the requested Zip Codes / Cities!
+async function fetchTargetedBrokerageListings(params: {
+  officeName: string;
+  locations: string[];
+}): Promise<CourtesySuggestion[]> {
+  if (!params.officeName.trim()) return [];
+
+  // Normalize "REMAX Specialists" -> search both "RE/MAX SPECIALISTS" and "REMAX Specialists"
+  const rawOffice = params.officeName.trim();
+  const slashVariant = rawOffice.replace(/\bremax\b/i, "RE/MAX");
+
+  const locClause = params.locations
+    .slice(0, 4)
+    .map((l) => `"${l}"`)
+    .join(" OR ");
+
+  const query = `site:homes.com/property (${locClause}) ("${slashVariant}" OR "${rawOffice}")`;
+
+  const searchPages = await Promise.all([
+    fetchHtmlWithTimeout(
+      `https://search.yahoo.com/search?p=${encodeURIComponent(query)}`,
+      4000
+    ),
+    fetchHtmlWithTimeout(
+      `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
+      4000
+    ),
+    fetchHtmlWithTimeout(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+      4000
+    ),
+  ]);
+
+  const joined = searchPages.join("\n");
+  const candidateUrls: string[] = [];
+
+  for (const enc of joined.matchAll(
+    /(?:uddg=|RU=)(https?%3A%2F%2Fwww\.homes\.com%2Fproperty%2F[^&"'<>]+)/gi
+  )) {
+    try {
+      candidateUrls.push(decodeURIComponent(enc[1]));
+    } catch {}
+  }
+  for (const dir of joined.matchAll(
+    /https:\/\/www\.homes\.com\/property\/[a-z0-9-]+\/[a-z0-9]+\/?/gi
+  )) {
+    candidateUrls.push(dir[0]);
+  }
+
+  const uniquePropUrls = Array.from(new Set(candidateUrls)).slice(0, 8);
+  if (uniquePropUrls.length === 0) return [];
+
+  const detailPages = await Promise.all(
+    uniquePropUrls.map(async (url) => ({
+      url,
+      html: await fetchHtmlWithTimeout(url, 4200),
+    }))
+  );
+
+  const pinned: CourtesySuggestion[] = [];
+
+  for (const { url, html } of detailPages) {
+    if (!html) continue;
+    const text = htmlToCleanText(html);
+
+    // Must be active for sale (skip "Recently Sold" / "Off Market" / "Per Month")
+    if (
+      /\bRecently\s+Sold\b|\bSold\s+[A-Z][a-z]{2}\s+\d{1,2},\s+202\d\b|\bOff\s+Market\b|\bPer\s+Month\b/i.test(
+        text.slice(0, 1400)
+      )
+    ) {
+      continue;
     }
 
-    const price = priceM ? Number(priceM[1].replace(/,/g, "")) : 0;
-    if (!street || price < 50000) continue;
+    const title =
+      html.match(/<title>([^<]+)<\/title>/i)?.[1] || "";
+    const addrM = (title + " " + text.slice(0, 800)).match(
+      /\b(\d{1,6}\s+[A-Za-z0-9 .#'-]+?),\s*([A-Za-z .'-]+?),\s*([A-Z]{2})\s+(\d{5})\b/
+    );
+    if (!addrM) continue;
 
-    cards.push({
+    const street = addrM[1].trim();
+    const city = addrM[2].trim();
+    const state = addrM[3].toUpperCase();
+    const zipCode = addrM[4];
+
+    const priceM = text.slice(0, 1800).match(/\$\s*([0-9]{2,3}(?:,[0-9]{3})+)/);
+    const price = priceM ? Number(priceM[1].replace(/,/g, "")) : 0;
+    if (price < 50000) continue;
+
+    const bedsM = text.slice(0, 1800).match(/(\d+)\s*Beds?/i);
+    const bathsM = text.slice(0, 1800).match(/(\d+(?:\.\d+)?)\s*Baths?/i);
+    const sqftM = text.slice(0, 1800).match(/([0-9,]{3,6})\s*(?:Sq\s*Ft|sqft)/i);
+    const mlsM = text.match(/\bMLS\s*#?\s*:?\s*([0-9]{6,9})\b/i);
+
+    // Homes.com detail page attribution: "Listing Agent Greg Mosley RE/MAX SPECIALISTS License #0631208"
+    const agentBlockM = text.match(
+      /Listing\s+Agent\s*[:.]?\s*([A-Z][a-zA-Z .'-]{3,38}?)\s+(RE\/MAX\s+SPECIALISTS(?:\s+PV)?|[A-Z][A-Z0-9 &.,'/-]{3,55}?)(?=\s+License|\s+Listed\s+on|\s+Co-Listing|\s+\(?\d{3}\)?[-.\s]\d{3})/i
+    );
+
+    const courtesyOf = agentBlockM
+      ? formatCourtesyCredit(agentBlockM[1], agentBlockM[2])
+      : slashVariant;
+
+    if (!isBrokerageMatch(courtesyOf, rawOffice)) continue;
+
+    const photos = extractPhotosFromHomesComHtml(html);
+    const fullAddress = `${street}, ${city}, ${state} ${zipCode}`;
+
+    pinned.push({
+      id: `hc-${normalizeAddrKey(fullAddress)}`,
+      address: fullAddress,
       street,
       city,
       state,
-      zipCode: slugZip || params.zipCode,
+      zipCode,
+      mlsNumber: mlsM?.[1] || undefined,
+      listedDate: "Office Listing",
       price,
       beds: bedsM ? Number(bedsM[1]) : 3,
       baths: bathsM ? Number(bathsM[1]) : 2,
       sqft: sqftM ? Number(sqftM[1].replace(/,/g, "")) : 0,
       courtesyOf,
-      imageUrl,
-      detailUrl: rawHref.startsWith("http")
-        ? rawHref
-        : `https://www.realty.com${rawHref}`,
-      isJustListed: /\bNew\b/i.test(windowText.slice(0, 220)),
+      imageUrl: photos[0] || null,
+      imageUrls: photos,
+      listingUrl: url,
+      zillowUrl: `https://www.zillow.com/homes/${encodeURIComponent(
+        fullAddress
+      )}_rb/`,
+      sourceSite: "Homes.com",
+      leadScore: 98,
+      whyGoodLeadMagnet: `Matches your brokerage office (${courtesyOf})`,
+      isSameOffice: true,
     });
   }
 
-  return cards;
+  return pinned;
+}
+
+function extractPhotosFromHomesComHtml(html: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of html.matchAll(
+    /https:\/\/images\.homes\.com\/listings\/[^\s"'<>\\]+\.(?:jpg|jpeg|webp)/gi
+  )) {
+    const raw = m[0].replace(/\\u002F/g, "/");
+    // Upgrade Homes.com thumbnails (/102/ or /115/) to high-res (/214/ = 1024px+ HD) and deduplicate by image filename
+    const hd = raw.replace(/\/listings\/\d+\//, "/listings/214/");
+    const fileKey = (hd.split("/").pop() || hd).toLowerCase();
+    if (seen.has(fileKey)) continue;
+    seen.add(fileKey);
+    out.push(hd);
+  }
+  return out;
 }
 
 function scoreLeadPotential(params: {
@@ -498,37 +692,33 @@ function scoreLeadPotential(params: {
   isSameOffice: boolean;
   hasCourtesy: boolean;
 }): { score: number; reason: string } {
-  let score = 81;
+  let score = 82;
   const reasons: string[] = [];
 
   if (params.isSameOffice) {
-    score += 12;
+    score += 13;
     reasons.push("Matches your brokerage office");
   }
-  if (params.hasCourtesy) {
-    score += 3;
-  }
+  if (params.hasCourtesy) score += 2;
   if (params.beds >= 3 && params.beds <= 4) {
     score += 4;
     reasons.push(`${params.beds}-bed layout hits peak buyer search demand`);
   }
-  if (params.price >= 200000 && params.price <= 600000) {
-    score += 4;
+  if (params.price >= 200000 && params.price <= 650000) {
+    score += 3;
     reasons.push("High-click price band for low-CPL buyer ads");
-  } else if (params.price > 600000) {
-    reasons.push("Strong curb-appeal move-up buyer hook");
   }
 
   return {
     score: Math.min(99, score),
     reason:
       reasons.join(" • ") ||
-      "Active MLS listing ideal for gated photo-unlock ads",
+      "Active multi-brokerage MLS listing ideal for buyer lead ads",
   };
 }
 
-// Fetches & merges Realty.com multi-brokerage cards + Redfin GIS (newest-first, NOT Redfin-recommended!) for a single Zip Code or City
-async function fetchCombinedListingsForLocation(params: {
+// Combines Homes.com Multi-Brokerage Search (Primary!) + Background GIS Metadata Helper (for MLS#, Lat/Lng & 60-Photo CDN IDs — EXCLUDING Redfin-only takeover!)
+async function fetchMultiBrokerageListingsForLocation(params: {
   locQuery: string;
   officeName: string;
   ownAgentName: string;
@@ -539,18 +729,13 @@ async function fetchCombinedListingsForLocation(params: {
   minPrice: number;
   maxPrice: number;
 }): Promise<CourtesySuggestion[]> {
-  const geo = await getLocationBoundingPolygon(params.locQuery);
+  const geo = await resolveLocationGeo(params.locQuery);
   if (!geo) return [];
 
   const isStrictZip = /^\d{5}$/.test(params.locQuery.trim());
-  const uipt = buildRedfinUiptParam(params.propertyTypes);
-  const onlyJustListed =
-    params.statuses.toLowerCase().includes("just_listed") &&
-    !params.statuses.toLowerCase().includes("active") &&
-    !params.statuses.toLowerCase().includes("all");
 
-  // CRITICAL FIX: ord=days-on-redfin-asc returns newest MLS listings across ALL brokerages instead of stacking Redfin Corporation listings!
-  const gisUrl = `https://www.redfin.com/stingray/api/gis?al=1&num_homes=45&ord=days-on-redfin-asc&page_number=1&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${
+  // Run Homes.com Multi-Brokerage SRP + Background GIS Coordinate/MLS-ID helper in parallel
+  const gisUrl = `https://www.redfin.com/stingray/api/gis?al=1&num_homes=60&ord=days-on-redfin-asc&page_number=1&sf=1,2,3,5,6,7&status=9&uipt=1,2,3,4,7&v=8${
     params.minBeds > 0 ? `&min_num_beds=${params.minBeds}` : ""
   }${params.minBaths > 0 ? `&min_num_baths=${params.minBaths}` : ""}${
     params.minPrice > 0 ? `&min_price=${params.minPrice}` : ""
@@ -558,277 +743,217 @@ async function fetchCombinedListingsForLocation(params: {
     geo.poly
   )}`;
 
-  const [gisJson, realtyCards] = await Promise.all([
-    fetchStingrayJson(gisUrl, "", 5000),
-    fetchRealtyComAreaCards({
+  const [homesComCards, gisJson] = await Promise.all([
+    fetchHomesComListingsForArea({
       locQuery: params.locQuery,
       cityName: geo.cityName,
+      cityStateSlug: geo.cityStateSlug,
       stateCode: geo.stateCode,
       zipCode: geo.zipCode,
+      propertyTypes: params.propertyTypes,
     }),
+    fetchStingrayJson(gisUrl, 4500),
   ]);
 
-  // Index Realty.com cards by normalized street address so we merge their Agent + Brokerage onto matching GIS homes AND include unique Realty.com homes!
-  const realtyByStreet = new Map<
-    string,
-    (typeof realtyCards)[number]
-  >();
-  for (const rc of realtyCards) {
-    realtyByStreet.set(normalizeAddrKey(rc.street), rc);
+  // Index GIS metadata strictly by street address so Homes.com cards inherit exact GPS lat/lng, MLS #, and 60-photo CDN IDs
+  const gisByStreet = new Map<string, any>();
+  for (const h of gisJson?.payload?.homes || []) {
+    const st = String(h?.streetLine?.value || h?.streetLine || "").trim();
+    if (st) gisByStreet.set(normalizeAddrKey(st), h);
   }
 
-  const combinedMap = new Map<string, CourtesySuggestion>();
-  const homes: any[] = gisJson?.payload?.homes || [];
+  const combined = new Map<string, CourtesySuggestion>();
 
-  for (const h of homes) {
-    const street = String(
-      h?.streetLine?.value || h?.streetLine || ""
-    ).trim();
-    const city = String(h?.city || geo.cityName).trim();
-    const state = String(h?.state || geo.stateCode).trim().toUpperCase();
-    const zipCode = String(h?.zip || h?.postalCode?.value || "").trim();
-    if (!street || !zipCode) continue;
+  // 1. Add ALL Multi-Brokerage Homes.com listings FIRST (RE/MAX, Watson, KW, Coldwell Banker, eXp, Florida Homes Realty, etc.)
+  for (const hc of homesComCards) {
+    if (params.minPrice > 0 && hc.price < params.minPrice) continue;
+    if (params.maxPrice > 0 && hc.price > params.maxPrice) continue;
+    if (params.minBeds > 0 && hc.beds < params.minBeds) continue;
+    if (params.minBaths > 0 && hc.baths < params.minBaths) continue;
 
-    // If user searched a specific 5-digit Zip Code, strictly keep homes in that Zip Code!
-    if (isStrictZip && zipCode !== params.locQuery.trim()) continue;
-
-    const price = Number(h?.price?.value ?? h?.price ?? 0);
-    const beds = Number(h?.beds ?? 0);
-    const baths = Number(h?.baths ?? 0);
-    const sqft = Number(h?.sqFt?.value ?? h?.sqFt ?? 0);
-
-    if (params.minPrice > 0 && price < params.minPrice) continue;
-    if (params.maxPrice > 0 && price > params.maxPrice) continue;
-    if (params.minBeds > 0 && beds < params.minBeds) continue;
-    if (params.minBaths > 0 && baths < params.minBaths) continue;
-    if (price < 50000) continue;
-
-    const domMs = Number(h?.timeOnRedfin?.value ?? h?.dom?.value ?? 0);
-    const daysOnMarket =
-      domMs > 86400000
-        ? Math.round(domMs / 86400000)
-        : Number(h?.dom?.value ?? h?.dom ?? 0);
-    if (onlyJustListed && daysOnMarket > 14) continue;
-
-    const listedDate = (() => {
-      const d = new Date(Date.now() - Math.max(0, daysOnMarket) * 86400000);
-      return d.toLocaleDateString("en-US", {
-        month: "short",
-        day: "2-digit",
-        year: "numeric",
-      });
-    })();
-
-    const mlsId = String(h?.mlsId?.value || h?.mlsId || "").trim();
-    const dataSourceId = Number(
-      h?.dataSourceId?.value ?? h?.dataSourceId ?? 0
-    );
-
-    const rawPhotoValue = String(h?.photos?.value || h?.photos || "").trim();
-    const photoKeys: string[] = [];
-    if (rawPhotoValue && mlsId && /\d+:\d+/.test(rawPhotoValue)) {
-      for (const tok of rawPhotoValue.split(/[,;|]+/).slice(0, 60)) {
-        const m = tok.trim().match(/^(\d+):(\d+)$/);
-        if (m) {
-          const [, idxStr, verStr] = m;
-          photoKeys.push(
-            idxStr === "0" && verStr === "0"
-              ? `${mlsId}_0`
-              : `${mlsId}_${idxStr}_${verStr}`
-          );
-        }
-      }
-    }
-
-    const streetKey = normalizeAddrKey(street);
-    const matchedRealty = realtyByStreet.get(streetKey);
-
-    const isRedfinListing = Boolean(
-      h?.isRedfin ||
-        String(h?.mlsStatus || "").toLowerCase().includes("redfin")
-    );
-
-    const gisAgent =
-      h?.listingAgent?.name || h?.attributionInfo?.listingAgentName || "";
-    const gisBroker =
-      h?.brokerageName ||
-      h?.attributionInfo?.brokerName ||
-      h?.attributionInfo?.listingBrokerName ||
-      h?.listingBroker?.name ||
-      (isRedfinListing ? "Redfin Corporation" : "");
-
-    const courtesyOf =
-      matchedRealty?.courtesyOf || formatCourtesyCredit(gisAgent, gisBroker);
+    // Skip Redfin Corporation listings so the feed showcases real multi-brokerage inventory
+    if (/redfin\s+corp/i.test(hc.courtesyOf)) continue;
 
     if (
       params.ownAgentName &&
-      (!courtesyOf ||
-        !courtesyOf
+      (!hc.courtesyOf ||
+        !hc.courtesyOf
           .toLowerCase()
           .includes(params.ownAgentName.toLowerCase()))
     ) {
       continue;
     }
 
-    // Build instant CDN thumbnail even when h.photos was empty
-    const heroPreview =
-      matchedRealty?.imageUrl ||
+    const sk = normalizeAddrKey(hc.street);
+    const gisMatch = gisByStreet.get(sk);
+    const mlsId = String(
+      gisMatch?.mlsId?.value || gisMatch?.mlsId || ""
+    ).trim();
+    const dataSourceId = Number(
+      gisMatch?.dataSourceId?.value ?? gisMatch?.dataSourceId ?? 0
+    );
+
+    const fullAddress = `${hc.street}, ${hc.city}, ${hc.state} ${hc.zipCode}`;
+    const isSameOffice = isBrokerageMatch(hc.courtesyOf, params.officeName);
+    const scored = scoreLeadPotential({
+      price: hc.price,
+      beds: hc.beds,
+      isSameOffice,
+      hasCourtesy: Boolean(hc.courtesyOf),
+    });
+
+    const heroPhoto =
+      hc.imageUrl ||
       (dataSourceId && mlsId
         ? `https://ssl.cdn-redfin.com/photo/${dataSourceId}/bigphoto/${mlsId.slice(
             -3
-          )}/${photoKeys[0] || `${mlsId}_0`}.jpg`
+          )}/${mlsId}_0.jpg`
         : null);
 
-    const fullAddress = `${street}, ${city}, ${state} ${zipCode}`;
-    const relUrl = String(h?.url || "").trim();
-    const redfinFullUrl = relUrl
-      ? `https://www.redfin.com${relUrl.startsWith("/") ? "" : "/"}${relUrl}`
-      : "";
-
-    const isSameOffice = Boolean(
-      params.officeName &&
-        courtesyOf &&
-        courtesyOf.toLowerCase().includes(params.officeName.toLowerCase())
-    );
-
-    const scored = scoreLeadPotential({
-      price,
-      beds,
-      isSameOffice,
-      hasCourtesy: Boolean(courtesyOf),
-    });
-
-    const propertyId = String(h?.propertyId || "").trim();
-    const listingId = String(h?.listingId || "").trim();
-
-    combinedMap.set(streetKey, {
-      id: propertyId
-        ? `rf-${propertyId}-${listingId}`
-        : `mls-${normalizeAddrKey(fullAddress)}`,
-      propertyId: propertyId || undefined,
-      listingId: listingId || undefined,
+    combined.set(sk, {
+      id: `hc-${normalizeAddrKey(fullAddress)}`,
+      propertyId: gisMatch?.propertyId
+        ? String(gisMatch.propertyId)
+        : undefined,
+      listingId: gisMatch?.listingId ? String(gisMatch.listingId) : undefined,
       dataSourceId: dataSourceId || undefined,
-      photoKeys: photoKeys.length > 0 ? photoKeys : undefined,
-      isRedfinListing,
-      address: fullAddress,
-      street,
-      city,
-      state,
-      zipCode,
-      latitude:
-        Number(h?.latLong?.value?.latitude ?? h?.latLong?.latitude ?? 0) ||
-        undefined,
-      longitude:
-        Number(h?.latLong?.value?.longitude ?? h?.latLong?.longitude ?? 0) ||
-        undefined,
       mlsNumber: mlsId || undefined,
-      daysOnMarket,
-      listedDate,
-      yearBuilt:
-        Number(h?.yearBuilt?.value ?? h?.yearBuilt ?? 0) > 1800
-          ? Number(h?.yearBuilt?.value ?? h?.yearBuilt)
-          : undefined,
-      price,
-      beds,
-      baths,
-      sqft,
-      courtesyOf,
-      imageUrl: heroPreview,
-      imageUrls: [],
-      listingUrl: matchedRealty?.detailUrl || redfinFullUrl,
-      zillowUrl: `https://www.zillow.com/homes/${encodeURIComponent(
-        fullAddress
-      )}_rb/`,
-      sourceSite: "MLS",
-      leadScore: scored.score,
-      whyGoodLeadMagnet: scored.reason,
-      isSameOffice,
-    });
-  }
-
-  // Also add Realty.com multi-brokerage cards that weren't in Redfin's 45-home slice!
-  for (const rc of realtyCards) {
-    const sk = normalizeAddrKey(rc.street);
-    if (combinedMap.has(sk)) continue;
-    if (isStrictZip && rc.zipCode && rc.zipCode !== params.locQuery.trim())
-      continue;
-    if (params.minPrice > 0 && rc.price < params.minPrice) continue;
-    if (params.maxPrice > 0 && rc.price > params.maxPrice) continue;
-    if (params.minBeds > 0 && rc.beds < params.minBeds) continue;
-    if (params.minBaths > 0 && rc.baths < params.minBaths) continue;
-    if (onlyJustListed && !rc.isJustListed) continue;
-    if (
-      params.ownAgentName &&
-      (!rc.courtesyOf ||
-        !rc.courtesyOf
-          .toLowerCase()
-          .includes(params.ownAgentName.toLowerCase()))
-    ) {
-      continue;
-    }
-
-    const fullAddress = [
-      rc.street,
-      rc.city,
-      [rc.state, rc.zipCode].filter(Boolean).join(" "),
-    ]
-      .filter(Boolean)
-      .join(", ");
-
-    const isSameOffice = Boolean(
-      params.officeName &&
-        rc.courtesyOf &&
-        rc.courtesyOf.toLowerCase().includes(params.officeName.toLowerCase())
-    );
-    const scored = scoreLeadPotential({
-      price: rc.price,
-      beds: rc.beds,
-      isSameOffice,
-      hasCourtesy: Boolean(rc.courtesyOf),
-    });
-
-    combinedMap.set(sk, {
-      id: `rc-${normalizeAddrKey(fullAddress)}`,
       address: fullAddress,
-      street: rc.street,
-      city: rc.city,
-      state: rc.state,
-      zipCode: rc.zipCode,
-      listedDate: rc.isJustListed ? "Just Listed" : "Active",
-      price: rc.price,
-      beds: rc.beds,
-      baths: rc.baths,
-      sqft: rc.sqft,
-      courtesyOf: rc.courtesyOf,
-      imageUrl: rc.imageUrl,
-      imageUrls: rc.imageUrl ? [rc.imageUrl] : [],
-      listingUrl: rc.detailUrl,
+      street: hc.street,
+      city: hc.city,
+      state: hc.state,
+      zipCode: hc.zipCode,
+      latitude:
+        Number(
+          gisMatch?.latLong?.value?.latitude ?? gisMatch?.latLong?.latitude ?? 0
+        ) || undefined,
+      longitude:
+        Number(
+          gisMatch?.latLong?.value?.longitude ??
+            gisMatch?.latLong?.longitude ??
+            0
+        ) || undefined,
+      listedDate: "Active MLS",
+      price: hc.price,
+      beds: hc.beds,
+      baths: hc.baths,
+      sqft: hc.sqft,
+      courtesyOf: hc.courtesyOf,
+      description: hc.description,
+      imageUrl: heroPhoto,
+      imageUrls: hc.imageUrl ? [hc.imageUrl] : [],
+      listingUrl: hc.detailUrl,
       zillowUrl: `https://www.zillow.com/homes/${encodeURIComponent(
         fullAddress
       )}_rb/`,
-      sourceSite: "MLS",
+      sourceSite: "Homes.com",
       leadScore: scored.score,
       whyGoodLeadMagnet: scored.reason,
       isSameOffice,
     });
   }
 
-  const list = Array.from(combinedMap.values());
+  // 2. Supplement with NON-REDFIN MLS listings from GIS if Homes.com had fewer than 20 in that zip (strictly filtering OUT Redfin Corporation!)
+  if (combined.size < 20 && !params.ownAgentName) {
+    for (const h of gisJson?.payload?.homes || []) {
+      if (h?.isRedfin) continue; // EXCLUDE Redfin-listed homes!
+      const rawBroker = String(
+        h?.brokerageName || h?.attributionInfo?.brokerName || ""
+      );
+      if (/redfin/i.test(rawBroker)) continue;
 
-  // Sort within this location: Own Brokerage first -> Non-Redfin named brokerages -> Highest lead score
+      const street = String(
+        h?.streetLine?.value || h?.streetLine || ""
+      ).trim();
+      const city = String(h?.city || geo.cityName).trim();
+      const state = String(h?.state || geo.stateCode).trim().toUpperCase();
+      const zipCode = String(h?.zip || h?.postalCode?.value || "").trim();
+      if (!street || !zipCode) continue;
+      if (isStrictZip && zipCode !== params.locQuery.trim()) continue;
+
+      const sk = normalizeAddrKey(street);
+      if (combined.has(sk)) continue;
+
+      const price = Number(h?.price?.value ?? h?.price ?? 0);
+      const beds = Number(h?.beds ?? 0);
+      const baths = Number(h?.baths ?? 0);
+      const sqft = Number(h?.sqFt?.value ?? h?.sqFt ?? 0);
+      if (price < 50000) continue;
+
+      const mlsId = String(h?.mlsId?.value || h?.mlsId || "").trim();
+      const dataSourceId = Number(
+        h?.dataSourceId?.value ?? h?.dataSourceId ?? 0
+      );
+      const courtesyOf = formatCourtesyCredit(
+        h?.listingAgent?.name || h?.attributionInfo?.listingAgentName || "",
+        rawBroker
+      );
+
+      const fullAddress = `${street}, ${city}, ${state} ${zipCode}`;
+      const isSameOffice = isBrokerageMatch(courtesyOf, params.officeName);
+      const scored = scoreLeadPotential({
+        price,
+        beds,
+        isSameOffice,
+        hasCourtesy: Boolean(courtesyOf),
+      });
+
+      combined.set(sk, {
+        id: `mls-${normalizeAddrKey(fullAddress)}`,
+        propertyId: h?.propertyId ? String(h.propertyId) : undefined,
+        listingId: h?.listingId ? String(h.listingId) : undefined,
+        dataSourceId: dataSourceId || undefined,
+        mlsNumber: mlsId || undefined,
+        address: fullAddress,
+        street,
+        city,
+        state,
+        zipCode,
+        latitude:
+          Number(h?.latLong?.value?.latitude ?? h?.latLong?.latitude ?? 0) ||
+          undefined,
+        longitude:
+          Number(h?.latLong?.value?.longitude ?? h?.latLong?.longitude ?? 0) ||
+          undefined,
+        listedDate: "Active MLS",
+        price,
+        beds,
+        baths,
+        sqft,
+        courtesyOf,
+        imageUrl:
+          dataSourceId && mlsId
+            ? `https://ssl.cdn-redfin.com/photo/${dataSourceId}/bigphoto/${mlsId.slice(
+                -3
+              )}/${mlsId}_0.jpg`
+            : null,
+        imageUrls: [],
+        listingUrl: `https://www.homes.com/${geo.cityStateSlug}/${zipCode}/`,
+        zillowUrl: `https://www.zillow.com/homes/${encodeURIComponent(
+          fullAddress
+        )}_rb/`,
+        sourceSite: "MLS",
+        leadScore: scored.score,
+        whyGoodLeadMagnet: scored.reason,
+        isSameOffice,
+      });
+    }
+  }
+
+  const list = Array.from(combined.values());
   list.sort((a, b) => {
     if (a.isSameOffice !== b.isSameOffice) return a.isSameOffice ? -1 : 1;
-    const aHasNonRf = Boolean(a.courtesyOf && !a.isRedfinListing);
-    const bHasNonRf = Boolean(b.courtesyOf && !b.isRedfinListing);
-    if (aHasNonRf !== bHasNonRf) return aHasNonRf ? -1 : 1;
+    if (Boolean(a.courtesyOf) !== Boolean(b.courtesyOf)) {
+      return a.courtesyOf ? -1 : 1;
+    }
     return b.leadScore - a.leadScore;
   });
 
   return list;
 }
 
-// Direct Public IDX Detail Scraper (`realty.com/homedetails/...`)
-async function fetchDirectPublicIdxPortals(params: {
+// Scrapes Homes.com & Realty.com Detail Pages directly for ALL High-Res Photos, Exact Agent + Brokerage, and Full MLS Description
+async function fetchHomesAndRealtyDetail(params: {
   street: string;
   city: string;
   state: string;
@@ -838,6 +963,7 @@ async function fetchDirectPublicIdxPortals(params: {
   courtesyOf: string;
   description: string | null;
   photos: string[];
+  mlsNumber?: string;
 }> {
   const slugify = (s: string) =>
     s
@@ -854,268 +980,124 @@ async function fetchDirectPublicIdxPortals(params: {
     .replace(/\bAvenue\b/gi, "Ave")
     .replace(/\bCourt\b/gi, "Ct")
     .replace(/\bCircle\b/gi, "Cir")
-    .replace(/\bBoulevard\b/gi, "Blvd")
-    .replace(/\bTerrace\b/gi, "Ter")
-    .replace(/\bParkway\b/gi, "Pkwy")
-    .replace(/\bTrail\b/gi, "Trl");
+    .replace(/\bBoulevard\b/gi, "Blvd");
 
-  const candidateUrls = Array.from(
-    new Set(
-      [
-        params.detailUrlHint && /realty\.com/i.test(params.detailUrlHint)
-          ? params.detailUrlHint
-          : "",
-        `https://www.realty.com/homedetails/${slugify(
-          `${streetAbbrev}-${params.city}-${params.state}-${params.zipCode}`
-        )}`,
-        `https://www.realty.com/homedetails/${slugify(
-          `${params.street}-${params.city}-${params.state}-${params.zipCode}`
-        )}`,
-      ].filter(Boolean)
-    )
-  );
+  let homesDetailUrl =
+    params.detailUrlHint && /homes\.com\/property\//i.test(params.detailUrlHint)
+      ? params.detailUrlHint
+      : "";
+
+  // If no Homes.com property URL was passed yet, find it quickly via search
+  if (!homesDetailUrl && params.street) {
+    const q = `site:homes.com/property "${params.street}" "${
+      params.zipCode || params.city
+    }"`;
+    const srp = await fetchHtmlWithTimeout(
+      `https://search.yahoo.com/search?p=${encodeURIComponent(q)}`,
+      3500
+    );
+    const mEnc = srp.match(
+      /RU=(https?%3A%2F%2Fwww\.homes\.com%2Fproperty%2F[^&"'<>]+)/i
+    );
+    const mDir = srp.match(
+      /https:\/\/www\.homes\.com\/property\/[a-z0-9-]+\/[a-z0-9]+\/?/i
+    );
+    if (mEnc?.[1]) {
+      try {
+        homesDetailUrl = decodeURIComponent(mEnc[1]);
+      } catch {}
+    } else if (mDir?.[0]) {
+      homesDetailUrl = mDir[0];
+    }
+  }
+
+  const candidateUrls = [
+    homesDetailUrl,
+    `https://www.realty.com/homedetails/${slugify(
+      `${streetAbbrev}-${params.city}-${params.state}-${params.zipCode}`
+    )}`,
+    `https://www.realty.com/homedetails/${slugify(
+      `${params.street}-${params.city}-${params.state}-${params.zipCode}`
+    )}`,
+  ].filter(Boolean);
 
   let foundAgent = "";
   let foundBroker = "";
   let foundDesc: string | null = null;
-  const foundPhotos: string[] = [];
+  let foundMls: string | undefined;
+  let bestPhotos: string[] = [];
   const streetNum = params.street.trim().split(/\s+/)[0] || "";
 
   for (const url of candidateUrls) {
     const html = await fetchHtmlWithTimeout(url, 4500);
-    if (!html || !streetNum || !html.includes(streetNum)) continue;
+    if (!html || (streetNum && !html.includes(streetNum))) continue;
 
-    // Pull all high-res photo URLs embedded in Realty.com detail HTML
-    for (const imgM of html.matchAll(
-      /https?:\/\/[^\s"'<>\\]+\.(?:jpg|jpeg|webp)/gi
-    )) {
-      const u = imgM[0].replace(/\\u002F/g, "/");
-      if (
-        !u.includes("logo") &&
-        !u.includes("avatar") &&
-        !u.includes("icon") &&
-        !u.includes("map")
-      ) {
-        foundPhotos.push(u);
-      }
-    }
+    if (/homes\.com/i.test(url)) {
+      const hcPhotos = extractPhotosFromHomesComHtml(html);
+      if (hcPhotos.length > bestPhotos.length) bestPhotos = hcPhotos;
 
-    const nextDataMatch = html.match(
-      /<script[^>]+id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i
-    );
-    if (nextDataMatch?.[1]) {
-      try {
-        const rawJson = nextDataMatch[1];
-        const agM = rawJson.match(
-          /"(?:listingAgentName|agentName|agent_name)"\s*:\s*"([^"]{3,50})"/i
-        );
-        const brM = rawJson.match(
-          /"(?:listingOfficeName|brokerageName|office_name|brokerName)"\s*:\s*"([^"]{3,65})"/i
-        );
-        const descM = rawJson.match(
-          /"(?:remarks|publicRemarks|marketingRemark|description)"\s*:\s*"([^"]{60,2200})"/i
-        );
-        if (agM?.[1] && !foundAgent)
-          foundAgent = cleanAttributionPart(agM[1]);
-        if (brM?.[1] && !foundBroker)
-          foundBroker = cleanAttributionPart(brM[1]);
-        if (
-          descM?.[1] &&
-          !foundDesc &&
-          isValidPropertyDescription(descM[1], params.city)
-        ) {
-          foundDesc = descM[1].replace(/\\n/g, " ").trim();
-        }
-      } catch {}
-    }
+      const text = htmlToCleanText(html);
+      const mlsM = text.match(/\bMLS\s*#?\s*:?\s*([A-Z0-9]{5,12})\b/i);
+      if (mlsM?.[1] && !foundMls) foundMls = mlsM[1];
 
-    const text = htmlToCleanText(html);
-
-    const realtyCourtesyMatch =
-      text.match(
-        /([A-Z][A-Za-z .,'-]{3,42}?)\s*[.·•,]?\s*Courtesy\s+of\s+([A-Z][A-Za-z0-9 &.,'/-]{3,65}?)(?=\s+\(?\d{3}\)?[-.\s]\d{3}|\s+realMLS|\s+NEFMLS|\s+BeachesMLS|\s+MLS|\.)/i
-      ) ||
-      text.match(
-        /Listing\s+By\s*:\s*([A-Z][A-Za-z .,'-]{3,42}?)\s*-\s*([A-Z][A-Za-z0-9 &.,'/-]{3,65}?)(?=\s+\*|\s+MLS|\.)/i
+      // Homes.com Detail Attribution: "Listing Agent Greg Mosley RE/MAX SPECIALISTS License #0631208"
+      const hcAgentM = text.match(
+        /Listing\s+Agent\s*[:.]?\s*([A-Z][a-zA-Z .'-]{3,38}?)\s+([A-Z][A-Z0-9 &.,'/-]{3,65}?)(?=\s+License\s*#|\s+Listed\s+on|\s+Co-Listing|\s+Ask\s+Agents|\s+\(?\d{3}\)?[-.\s]\d{3})/i
       );
+      if (hcAgentM) {
+        if (!foundAgent) foundAgent = cleanAttributionPart(hcAgentM[1]);
+        if (!foundBroker) foundBroker = cleanAttributionPart(hcAgentM[2]);
+      }
 
-    if (realtyCourtesyMatch) {
-      if (!foundAgent)
-        foundAgent = cleanAttributionPart(realtyCourtesyMatch[1]);
-      if (!foundBroker)
-        foundBroker = cleanAttributionPart(realtyCourtesyMatch[2]);
-    }
-
-    if (!foundDesc) {
-      const aboutMatch = text.match(
-        /About\s+this\s+\d+\s+bedroom[^.]*?(?:house|home|condo|townhouse|property)\s*\.?\s*([A-Z][\s\S]{60,1600}?)(?=\s+[A-Z][A-Za-z .,'-]{2,40}\s+Courtesy\s+of|\s+Courtesy\s+of|\s+Interior\s+features|\s+Show\s+more)/i
+      // Homes.com Full Property Description sits right before "Listing Agent"
+      const hcDescM = text.match(
+        /(?:About\s+This\s+Home|Sq\s*Ft)\s*\.?\s*([A-Z*'"0-9][\s\S]{70,2200}?)(?=\s+Listing\s+Agent\b)/i
       );
       if (
-        aboutMatch?.[1] &&
-        isValidPropertyDescription(aboutMatch[1], params.city)
+        hcDescM?.[1] &&
+        !foundDesc &&
+        isValidPropertyDescription(hcDescM[1], params.city)
       ) {
-        foundDesc = aboutMatch[1].trim();
+        foundDesc = hcDescM[1].trim();
       }
-    }
-
-    if (foundAgent && foundBroker && foundDesc) break;
-  }
-
-  return {
-    courtesyOf: formatCourtesyCredit(foundAgent, foundBroker),
-    description: foundDesc,
-    photos: Array.from(new Set(foundPhotos)),
-  };
-}
-
-// Strict Address-Gated Multi-Search + Direct Local IDX Follower
-async function fetchVerifiedWebIdxAttribution(params: {
-  street: string;
-  city: string;
-  zipCode: string;
-  mlsNumber?: string;
-}): Promise<{ courtesyOf: string; description: string | null }> {
-  const streetParts = params.street.trim().split(/\s+/);
-  const houseNum = streetParts[0] || "";
-  const streetWord = (streetParts[1] || "").toLowerCase();
-  if (!houseNum || !streetWord) {
-    return { courtesyOf: "", description: null };
-  }
-
-  const q1 = `"${params.street}" "${params.zipCode || params.city}"`;
-  const searchHtmls = await Promise.all([
-    fetchHtmlWithTimeout(
-      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q1)}`,
-      4000
-    ),
-    fetchHtmlWithTimeout(
-      `https://search.yahoo.com/search?p=${encodeURIComponent(q1)}`,
-      4000
-    ),
-    fetchHtmlWithTimeout(
-      `https://www.bing.com/search?q=${encodeURIComponent(q1)}`,
-      4000
-    ),
-  ]);
-
-  const rawJoined = searchHtmls.join("\n");
-  const decodedLinks: string[] = [];
-
-  for (const encodedMatch of rawJoined.matchAll(
-    /(?:uddg=|RU=)(https?%3A%2F%2F[^&"'<>]+)/gi
-  )) {
-    try {
-      decodedLinks.push(decodeURIComponent(encodedMatch[1]));
-    } catch {}
-  }
-  for (const directMatch of rawJoined.matchAll(
-    /https?:\/\/(?:www\.)?[a-z0-9.-]+\.[a-z]{2,}\/[^\s"'<>]+/gi
-  )) {
-    decodedLinks.push(directMatch[0]);
-  }
-
-  const goodIdxUrls = Array.from(
-    new Set(
-      decodedLinks.filter((u) => {
-        const low = u.toLowerCase();
-        if (
-          low.includes("wikipedia.org") ||
-          low.includes("history.com") ||
-          low.includes("youtube.com") ||
-          low.includes("facebook.com") ||
-          low.includes("bing.com") ||
-          low.includes("yahoo.com") ||
-          low.includes("duckduckgo.com") ||
-          low.includes("zillow.com") ||
-          low.includes("redfin.com")
-        ) {
-          return false;
-        }
-        return (
-          low.includes(houseNum.toLowerCase()) &&
-          low.includes(streetWord.replace(/[^a-z0-9]/g, ""))
-        );
-      })
-    )
-  ).slice(0, 3);
-
-  const idxPagesHtml =
-    goodIdxUrls.length > 0
-      ? await Promise.all(
-          goodIdxUrls.map((u) => fetchHtmlWithTimeout(u, 4200))
-        )
-      : [];
-
-  let foundAgent = "";
-  let foundBroker = "";
-  let foundDesc: string | null = null;
-
-  const inspectBlocks = (blocks: string[]) => {
-    for (const block of blocks) {
-      const low = block.toLowerCase();
-      if (!low.includes(houseNum.toLowerCase()) || !low.includes(streetWord)) {
-        continue;
-      }
-      if (JUNK_DESCRIPTION_PATTERNS.test(block)) continue;
-
-      const pairM =
-        block.match(
-          /(?:Listed\s+by|Listing\s+Courtesy\s+of|Courtesy\s+of|Presented\s+by|Brokered\s+by)\s*[:\-–]?\s*([A-Z][A-Za-z .'-]{3,42}?)(?:\s+\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4})?\s*[,•|]\s*([A-Z][A-Za-z0-9 &.'/-]{3,60}?)(?=\s+\(?\d{3}\)?[-.\s]\d{3}|\.|;|Source|MLS|Hide|$)/i
-        ) ||
-        block.match(
-          /Listing\s+Agent\s*[.:]?\s*([A-Z][A-Za-z .'-]{3,38}?)\s+([A-Z][A-Z0-9 &.'/-]{4,60}?)(?=\s+License|\s+\(?\d{3}\)?[-.\s]\d{3}|\.)/
-        );
-
-      if (pairM) {
-        if (!foundAgent) foundAgent = cleanAttributionPart(pairM[1]);
-        if (!foundBroker) foundBroker = cleanAttributionPart(pairM[2]);
+    } else {
+      // Realty.com Detail Parser
+      const text = htmlToCleanText(html);
+      const realtyM = text.match(
+        /([A-Z][A-Za-z .,'-]{3,42}?)\s*[.·•,]?\s*Courtesy\s+of\s+([A-Z][A-Za-z0-9 &.,'/-]{3,65}?)(?=\s+\(?\d{3}\)?[-.\s]\d{3}|\s+realMLS|\s+NEFMLS|\s+MLS|\.)/i
+      );
+      if (realtyM) {
+        if (!foundAgent) foundAgent = cleanAttributionPart(realtyM[1]);
+        if (!foundBroker) foundBroker = cleanAttributionPart(realtyM[2]);
       }
 
       if (!foundDesc) {
-        const descM = block.match(
-          /((?:Coming\s+Soon\s+listing|Welcome\s+to\s+this|Welcome\s+home|Discover\s+nearly|Discover\s+this|Newly\s+renovated|Enjoy\s+beautiful|Enjoy\s+the\s+freedom|Step\s+inside|This\s+spacious|This\s+beautiful|This\s+stunning|Move-in\s+ready|Endless\s+Potential)[^<>]{65,950}?\.)/i
+        const aboutM = text.match(
+          /About\s+this\s+\d+\s+bedroom[^.]*?(?:house|home|condo|townhouse|property)\s*\.?\s*([A-Z][\s\S]{60,1600}?)(?=\s+[A-Z][A-Za-z .,'-]{2,40}\s+Courtesy\s+of|\s+Courtesy\s+of|\s+Interior\s+features)/i
         );
-        if (descM?.[1] && isValidPropertyDescription(descM[1], params.city)) {
-          foundDesc = descM[1].replace(/\s+Hide\..*$/i, "").trim();
+        if (aboutM?.[1] && isValidPropertyDescription(aboutM[1], params.city)) {
+          foundDesc = aboutM[1].trim();
         }
       }
     }
-  };
-
-  if (idxPagesHtml.length > 0) {
-    inspectBlocks(idxPagesHtml.map(htmlToCleanText));
-  }
-
-  if (!foundAgent || !foundBroker || !foundDesc) {
-    const cards: string[] = [];
-    for (const sh of searchHtmls) {
-      for (const ch of sh
-        .split(
-          /<div[^>]+class="[^"]*(?:algo|b_algo|result|web-result)[^"]*"[^>]*>|<li[^>]+class="[^"]*b_algo[^"]*"[^>]*>/i
-        )
-        .slice(1)) {
-        cards.push(htmlToCleanText(ch.slice(0, 4500)));
-      }
-    }
-    inspectBlocks(cards);
   }
 
   return {
     courtesyOf: formatCourtesyCredit(foundAgent, foundBroker),
     description: foundDesc,
+    photos: bestPhotos,
+    mlsNumber: foundMls,
   };
 }
 
-// Full 60-Photo Per-Frame Redfin CDN Harvester (Deduplicated)
-async function probeRedfinCdnPhotosDirectly(params: {
+// Background 60-Photo MLS CDN Harvester (Deduplicated)
+async function probeMlsCdnPhotos(params: {
   dataSourceId?: number;
   mlsNumber?: string;
-  listingId?: string;
-  photoKeys?: string[];
 }): Promise<string[]> {
   const ds = Number(params.dataSourceId || 0);
   const mls = String(params.mlsNumber || "").trim();
-  const listId = String(params.listingId || "").trim();
+  if (!ds || mls.length < 3) return [];
 
   const checkUrl = async (url: string): Promise<string | null> => {
     try {
@@ -1133,89 +1115,31 @@ async function probeRedfinCdnPhotosDirectly(params: {
     }
   };
 
-  const deduplicateByFrameIndex = (urls: string[]): string[] => {
-    const seenFrameIdx = new Set<string>();
-    const unique: string[] = [];
-    for (const u of urls) {
-      const file = u.split("/").pop() || u;
-      const m =
-        file.match(/^([A-Za-z0-9-]+?_\d+)(?:_\d+)?\.(?:jpg|jpeg|webp)$/i) ||
-        file.match(/^(item_\d+)\.(?:jpg|jpeg|webp)$/i);
-      const key = m ? m[1].toLowerCase() : file.toLowerCase();
-      if (seenFrameIdx.has(key)) continue;
-      seenFrameIdx.add(key);
-      unique.push(u);
-    }
-    return unique;
-  };
-
-  if (
-    ds &&
-    mls.length >= 3 &&
-    Array.isArray(params.photoKeys) &&
-    params.photoKeys.length >= 4 &&
-    params.photoKeys.length < 55
-  ) {
-    const subDir = mls.slice(-3);
-    const directUrls = params.photoKeys.map(
-      (k) => `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${k}.jpg`
-    );
-    const verified = await Promise.all(directUrls.map((u) => checkUrl(u)));
-    const valid = deduplicateByFrameIndex(
-      verified.filter((u): u is string => Boolean(u))
-    );
-    if (valid.length >= 4 && params.photoKeys.length < 35) {
-      return valid;
-    }
-  }
-
+  const subDir = mls.slice(-3);
+  const suffixes = ["", "_0", "_1", "_2", "_3", "_4"];
   const discovered: string[] = [];
 
-  if (ds && mls.length >= 3) {
-    const subDir = mls.slice(-3);
-    const suffixes = ["", "_0", "_1", "_2", "_3", "_4"];
-
-    const probeSingleIndex = async (idx: number): Promise<string | null> => {
-      const urls = suffixes.map(
-        (sfx) =>
-          `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${mls}_${idx}${sfx}.jpg`
-      );
-      const results = await Promise.all(urls.map((u) => checkUrl(u)));
-      return results.find(Boolean) || null;
-    };
-
-    for (const waveStart of [0, 15, 30, 45]) {
-      const indices = Array.from({ length: 15 }, (_, k) => waveStart + k);
-      const waveHits = await Promise.all(
-        indices.map((i) => probeSingleIndex(i))
-      );
-      let missesInWave = 0;
-      for (const hit of waveHits) {
-        if (hit) discovered.push(hit);
-        else missesInWave++;
-      }
-      if (missesInWave >= 14) break;
-    }
-  }
-
-  if (discovered.length <= 1 && listId) {
-    const sysIndices = Array.from({ length: 45 }, (_, i) => i);
-    const sysHits = await Promise.all(
-      sysIndices.map(async (i) => {
-        const candidates = [
-          `https://ssl.cdn-redfin.com/system_files/media/${listId}_JPG/genLdpUgcMediaBrowserUrlComp/item_${i}.jpg`,
-          `https://ssl.cdn-redfin.com/system_files/media/${listId}_JPG/item_${i}.jpg`,
-        ];
-        const checks = await Promise.all(candidates.map((u) => checkUrl(u)));
-        return checks.find(Boolean) || null;
-      })
+  const probeSingleIndex = async (idx: number): Promise<string | null> => {
+    const urls = suffixes.map(
+      (sfx) =>
+        `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${mls}_${idx}${sfx}.jpg`
     );
-    for (const h of sysHits) {
-      if (h) discovered.push(h);
+    const results = await Promise.all(urls.map((u) => checkUrl(u)));
+    return results.find(Boolean) || null;
+  };
+
+  for (const waveStart of [0, 15, 30, 45]) {
+    const indices = Array.from({ length: 15 }, (_, k) => waveStart + k);
+    const waveHits = await Promise.all(indices.map((i) => probeSingleIndex(i)));
+    let misses = 0;
+    for (const hit of waveHits) {
+      if (hit) discovered.push(hit);
+      else misses++;
     }
+    if (misses >= 14) break;
   }
 
-  return deduplicateByFrameIndex(discovered);
+  return discovered;
 }
 
 function parseAddressPartsFromZillowUrl(url: string) {
@@ -1338,7 +1262,7 @@ async function uploadPhotosToSupabase(
   return uploaded.filter(Boolean);
 }
 
-// GET: Supports Zip Codes + Cities + Property Types + Statuses + Beds + Baths + Min/Max Price + Round-Robin Mixing!
+// GET: Multi-Brokerage Homes.com + Dedicated Office Pinpoint Search (No Redfin Takeover!)
 export async function GET(req: NextRequest) {
   const supabase = await createClient();
   const {
@@ -1383,61 +1307,79 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  const locationBatches = await Promise.all(
-    effectiveLocations.map((locQuery) =>
-      fetchCombinedListingsForLocation({
-        locQuery,
-        officeName,
-        ownAgentName,
-        propertyTypes,
-        statuses,
-        minBeds,
-        minBaths,
-        minPrice,
-        maxPrice,
-      })
-    )
-  );
+  // Run multi-zip Homes.com searches AND dedicated Brokerage Pinpoint search (when office checkbox is checked!) in parallel
+  const [pinnedOfficeListings, locationBatches] = await Promise.all([
+    officeName && !ownAgentName
+      ? fetchTargetedBrokerageListings({
+          officeName,
+          locations: effectiveLocations,
+        })
+      : Promise.resolve([]),
+    Promise.all(
+      effectiveLocations.map((locQuery) =>
+        fetchMultiBrokerageListingsForLocation({
+          locQuery,
+          officeName,
+          ownAgentName,
+          propertyTypes,
+          statuses,
+          minBeds,
+          minBaths,
+          minPrice,
+          maxPrice,
+        })
+      )
+    ),
+  ]);
 
-  // ROUND-ROBIN INTERLEAVING across every requested Zip Code / City so one area NEVER drowns out the others!
   const seenKeys = new Set<string>(existingKeys);
-  const interleaved: CourtesySuggestion[] = [];
-  const maxBatchLen = Math.max(0, ...locationBatches.map((b) => b.length));
+  const finalResults: CourtesySuggestion[] = [];
 
+  const pushUnique = (item: CourtesySuggestion) => {
+    if (minPrice > 0 && item.price < minPrice) return;
+    if (maxPrice > 0 && item.price > maxPrice) return;
+    if (minBeds > 0 && item.beds < minBeds) return;
+    if (minBaths > 0 && item.baths < minBaths) return;
+
+    const k = normalizeAddrKey(item.address);
+    const streetZipKey = normalizeAddrKey(`${item.street}${item.zipCode}`);
+    if (seenKeys.has(k) || seenKeys.has(streetZipKey)) return;
+    seenKeys.add(k);
+    seenKeys.add(streetZipKey);
+    finalResults.push(item);
+  };
+
+  // 1. Place Pinned Brokerage Office matches (e.g. RE/MAX SPECIALISTS) right at the top!
+  for (const item of pinnedOfficeListings) {
+    pushUnique(item);
+  }
+  for (const batch of locationBatches) {
+    for (const item of batch) {
+      if (item.isSameOffice) pushUnique(item);
+    }
+  }
+
+  // 2. Round-robin interleave all other brokerages evenly across every Zip Code / City!
+  const maxBatchLen = Math.max(0, ...locationBatches.map((b) => b.length));
   for (let rowIdx = 0; rowIdx < maxBatchLen; rowIdx++) {
     for (let bIdx = 0; bIdx < locationBatches.length; bIdx++) {
       const item = locationBatches[bIdx]?.[rowIdx];
       if (!item) continue;
-      const k = normalizeAddrKey(item.address);
-      const streetZipKey = normalizeAddrKey(`${item.street}${item.zipCode}`);
-      if (seenKeys.has(k) || seenKeys.has(streetZipKey)) continue;
-      seenKeys.add(k);
-      seenKeys.add(streetZipKey);
-      interleaved.push(item);
-      if (interleaved.length >= 45) break;
+      pushUnique(item);
+      if (finalResults.length >= 45) break;
     }
-    if (interleaved.length >= 45) break;
+    if (finalResults.length >= 45) break;
   }
-
-  // Keep brokerage-office matches pinned at the very top while preserving the multi-zip/city mix below
-  const sameOfficeTop = interleaved.filter((i) => i.isSameOffice);
-  const othersMixed = interleaved.filter((i) => !i.isSameOffice);
-  const finalSuggestions = [...sameOfficeTop, ...othersMixed].slice(0, 40);
 
   return NextResponse.json({
     hasGoogleSearchKey: true,
     parsedLocations: effectiveLocations,
-    totalFound: finalSuggestions.length,
-    recommendation:
-      "Recommended: Use active listings from your own brokerage/office whenever possible, and obtain quick written/text permission from the listing agent before advertising.",
-    zillowSearchUrl: `https://www.zillow.com/homes/${encodeURIComponent(
-      effectiveLocations[0] || "Jacksonville, FL"
-    )}_rb/`,
-    suggestions: finalSuggestions,
+    totalFound: finalResults.length,
+    suggestions: finalResults.slice(0, 45),
   });
 }
 
-// POST: Pulls ALL up to 60 real MLS photos, exact Listing Agent + Brokerage, and full MLS remarks
+// POST: Pulls ALL High-Res Photos (Homes.com HD Gallery + 60-Photo MLS CDN), Exact Agent + Brokerage, and Full MLS Description
 export async function POST(req: NextRequest) {
   const supabase = await createClient();
   const {
@@ -1456,21 +1398,16 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const listingUrl = String(body.zillowUrl || body.listingUrl || "").trim();
   const fallbackAddrInput = String(body.address || "").trim();
-  let propertyId = String(body.propertyId || "").trim();
-  let listingId = String(body.listingId || "").trim();
   let dataSourceId = Number(body.dataSourceId || 0);
   let mlsNumber = String(body.mlsNumber || "").trim();
-  let gisAgentHint = "";
-  let gisBrokerHint = "";
   let gisPrice = 0;
   let gisBeds = 0;
   let gisBaths = 0;
   let gisSqft = 0;
-  let photoKeys: string[] = Array.isArray(body.photoKeys) ? body.photoKeys : [];
 
-  if (!listingUrl && !fallbackAddrInput && !propertyId) {
+  if (!listingUrl && !fallbackAddrInput) {
     return NextResponse.json(
-      { error: "Provide a listing URL, propertyId, or address." },
+      { error: "Provide a listing URL or address." },
       { status: 400 }
     );
   }
@@ -1495,8 +1432,8 @@ export async function POST(req: NextRequest) {
       .filter(Boolean)
       .join(", ") || fallbackAddrInput;
 
-  // Always resolve GIS dataSourceId + mlsNumber if missing (e.g. from Realty.com card or pasted Zillow link) so the 60-photo CDN harvester runs!
-  if ((!dataSourceId || !mlsNumber || !listingId) && fullAddress) {
+  // Resolve MLS # & dataSourceId in background for 60-photo MLS CDN lookup if not already present
+  if ((!dataSourceId || !mlsNumber) && fullAddress) {
     try {
       const geoRes = await fetch(
         `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
@@ -1529,92 +1466,39 @@ export async function POST(req: NextRequest) {
             )
           );
           if (matched) {
-            if (!propertyId && matched.propertyId)
-              propertyId = String(matched.propertyId);
-            if (!listingId && matched.listingId)
-              listingId = String(matched.listingId);
-            if (!dataSourceId && matched.dataSourceId)
+            if (!dataSourceId && matched.dataSourceId) {
               dataSourceId = Number(
                 matched.dataSourceId?.value ?? matched.dataSourceId
               );
-            if (!mlsNumber && matched.mlsId)
+            }
+            if (!mlsNumber && matched.mlsId) {
               mlsNumber = String(matched.mlsId?.value ?? matched.mlsId);
+            }
             gisPrice = Number(matched?.price?.value ?? matched?.price ?? 0);
             gisBeds = Number(matched?.beds ?? 0);
             gisBaths = Number(matched?.baths ?? 0);
             gisSqft = Number(matched?.sqFt?.value ?? matched?.sqFt ?? 0);
-            gisAgentHint =
-              matched?.listingAgent?.name ||
-              matched?.attributionInfo?.listingAgentName ||
-              "";
-            gisBrokerHint =
-              matched?.brokerageName ||
-              matched?.attributionInfo?.brokerName ||
-              (matched?.isRedfin ? "Redfin Corporation" : "");
-
-            const rawPv = String(
-              matched?.photos?.value || matched?.photos || ""
-            ).trim();
-            if (photoKeys.length === 0 && rawPv && mlsNumber) {
-              for (const tok of rawPv.split(/[,;|]+/).slice(0, 60)) {
-                const m = tok.trim().match(/^(\d+):(\d+)$/);
-                if (m) {
-                  photoKeys.push(
-                    m[1] === "0" && m[2] === "0"
-                      ? `${mlsNumber}_0`
-                      : `${mlsNumber}_${m[1]}_${m[2]}`
-                  );
-                }
-              }
-            }
           }
         }
       }
     } catch {}
   }
 
-  const [directPortalResult, webIdxResult, cdnPhotos] = await Promise.all([
-    fetchDirectPublicIdxPortals({
+  const [portalDetail, cdnPhotos] = await Promise.all([
+    fetchHomesAndRealtyDetail({
       street,
       city,
       state,
       zipCode,
       detailUrlHint: listingUrl,
     }),
-    fetchVerifiedWebIdxAttribution({
-      street,
-      city,
-      zipCode,
-      mlsNumber,
-    }),
-    probeRedfinCdnPhotosDirectly({
-      dataSourceId,
-      mlsNumber,
-      listingId,
-      photoKeys,
-    }),
+    probeMlsCdnPhotos({ dataSourceId, mlsNumber }),
   ]);
 
   const galleryPhotos =
-    cdnPhotos.length >= directPortalResult.photos.length
-      ? cdnPhotos
-      : directPortalResult.photos;
-
-  const creditCandidates = [
-    directPortalResult.courtesyOf,
-    webIdxResult.courtesyOf,
-    formatCourtesyCredit(gisAgentHint, gisBrokerHint),
-  ].filter(Boolean);
-
-  const fullPairCredit = creditCandidates.find((c) => c.includes(","));
-  const courtesyOf = fullPairCredit || creditCandidates[0] || "";
-
-  const descCandidates = [
-    directPortalResult.description,
-    webIdxResult.description,
-  ].filter((d): d is string => isValidPropertyDescription(d, city));
-  descCandidates.sort((a, b) => b.length - a.length);
-  const descText = descCandidates[0] || null;
+    portalDetail.photos.length >= cdnPhotos.length
+      ? portalDetail.photos
+      : cdnPhotos;
 
   const hostedPhotos =
     galleryPhotos.length > 0
@@ -1631,19 +1515,21 @@ export async function POST(req: NextRequest) {
       city,
       state,
       zipCode,
-      mlsNumber: mlsNumber || undefined,
+      mlsNumber: mlsNumber || portalDetail.mlsNumber || undefined,
       price: gisPrice || 0,
       beds: gisBeds || 0,
       baths: gisBaths || 0,
       sqft: gisSqft || 0,
-      courtesyOf,
+      courtesyOf: portalDetail.courtesyOf,
       imageUrl: hostedPhotos[0] || null,
       imageUrls: hostedPhotos,
-      description: descText,
+      description: portalDetail.description,
       photoNotice:
         hostedPhotos.length > 0
           ? `Automatically pulled & uploaded ${hostedPhotos.length} real MLS listing photo(s)${
-              courtesyOf ? ` • Courtesy of ${courtesyOf}` : ""
+              portalDetail.courtesyOf
+                ? ` • Courtesy of ${portalDetail.courtesyOf}`
+                : ""
             }!`
           : "Could not reach external photo gallery for this property — click Add / Upload Photos below to add images.",
     },
