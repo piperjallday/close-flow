@@ -18,8 +18,13 @@ export async function POST(request: Request) {
       email,
       phone,
       sourceType = "Property Capture",
+      leadRole = "",
       propertyAddress = "",
       estimatedValue = 0,
+      valuationRangeLow = 0,
+      valuationRangeHigh = 0,
+      estimatedNetProceeds = 0,
+      reportUrl = "",
       inquiryNotes = "",
       tcpaConsent = false,
       consentUrl = "",
@@ -96,13 +101,45 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     const workspaceName =
-      tenant?.brokerage?.trim() || tenant?.name?.trim() || "OperReach Real Estate";
+      tenant?.brokerage?.trim() ||
+      tenant?.name?.trim() ||
+      "OperReach Real Estate";
+    const agentName = tenant?.agent_name?.trim() || "Your Listing Specialist";
+    const brandColor = tenant?.brand_color || "#16a34a";
     const targetTenantId = tenant?.id || resolvedTenantId || null;
     const firstName = fullName.trim().split(" ")[0];
     const now = new Date().toISOString();
 
+    const isValuation =
+      sourceType === "Valuation Funnel" ||
+      String(leadRole).toLowerCase() === "seller";
+
+    const origin =
+      process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
+      process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+      new URL(request.url).origin;
+
+    // Resolve valuation figures & live report URL (never links back to a blank form!)
+    const midEst = Number(estimatedValue) || 0;
+    const lowEst =
+      Number(valuationRangeLow) || (midEst > 0 ? Math.round((midEst * 0.94) / 1000) * 1000 : 0);
+    const highEst =
+      Number(valuationRangeHigh) || (midEst > 0 ? Math.round((midEst * 1.06) / 1000) * 1000 : 0);
+    const netEst =
+      Number(estimatedNetProceeds) || (midEst > 0 ? Math.round(midEst * 0.93) : 0);
+
+    const resolvedReportUrl =
+      String(reportUrl || "").trim() ||
+      (targetTenantId && propertyAddress
+        ? `${origin}/valuation/${targetTenantId}?report=1&address=${encodeURIComponent(
+            propertyAddress.trim()
+          )}${midEst > 0 ? `&mid=${midEst}` : ""}`
+        : `${origin}/valuation/${targetTenantId || ""}`);
+
     const initialContext = propertyAddress
-      ? `Inquired about ${propertyAddress}${inquiryNotes ? ` — "${inquiryNotes}"` : ""}`
+      ? `Inquired about ${propertyAddress}${
+          inquiryNotes ? ` — "${inquiryNotes}"` : ""
+        }`
       : inquiryNotes || `Submitted ${sourceType} landing page`;
 
     const initialHistory: ConciergeMessage[] = [
@@ -123,7 +160,7 @@ export async function POST(request: Request) {
       history: initialHistory,
       sourceType,
       existingData: {
-        asset_type: sourceType === "Valuation Funnel" ? "Seller" : "Buyer",
+        asset_type: isValuation ? "Seller" : "Buyer",
         location: propertyAddress || undefined,
         timeline: timelineMatch ? timelineMatch[0] : undefined,
         summary: initialContext,
@@ -131,7 +168,6 @@ export async function POST(request: Request) {
       listingsContext: propertyAddress,
     });
 
-    // Check if the inquiry itself asked for a valuation, sold comps, or active listings
     const fulfillment = await runAutonomousFulfillment({
       supabase,
       tenant,
@@ -141,11 +177,22 @@ export async function POST(request: Request) {
         location: propertyAddress,
         qualification_data: concierge.qualificationData,
       },
-      messageText: `${sourceType === "Valuation Funnel" ? "what is my home worth " : ""}${propertyAddress} ${inquiryNotes}`,
+      messageText: `${
+        isValuation ? "what is my home worth " : ""
+      }${propertyAddress} ${inquiryNotes}`,
+      reportUrl: isValuation ? resolvedReportUrl : undefined,
+      estimateRange:
+        isValuation && lowEst > 0 && highEst > 0
+          ? { low: lowEst, mid: midEst, high: highEst }
+          : undefined,
     });
 
     const finalReply =
-      fulfillment.handledAutonomously && fulfillment.reply
+      isValuation && lowEst > 0 && highEst > 0
+        ? `Hi ${firstName}! Your preliminary home value estimate for ${
+            propertyAddress || "your property"
+          } with ${workspaceName} is $${lowEst.toLocaleString()} – $${highEst.toLocaleString()} (midpoint ~$${midEst.toLocaleString()}). View your full equity breakdown here: ${resolvedReportUrl} — reply anytime if you'd like recent sold comps or a quick 5-minute pricing call!`
+        : fulfillment.handledAutonomously && fulfillment.reply
         ? fulfillment.reply
         : concierge.reply;
 
@@ -184,6 +231,15 @@ export async function POST(request: Request) {
     const mergedQualData = {
       ...(existingLead?.qualification_data || {}),
       ...concierge.qualificationData,
+      ...(isValuation
+        ? {
+            valuation_low: lowEst,
+            valuation_mid: midEst,
+            valuation_high: highEst,
+            valuation_net: netEst,
+            valuation_report_url: resolvedReportUrl,
+          }
+        : {}),
       ...(fulfillment.criteria && Object.keys(fulfillment.criteria).length > 0
         ? { saved_search: { ...fulfillment.criteria, updated_at: now } }
         : {}),
@@ -198,8 +254,7 @@ export async function POST(request: Request) {
           email: email?.trim() || existingLead.email,
           phone: formattedPhone || existingLead.phone,
           location: propertyAddress || existingLead.location,
-          estimated_value:
-            Number(estimatedValue) || existingLead.estimated_value || 0,
+          estimated_value: midEst || existingLead.estimated_value || 0,
           qualification_score: Math.max(
             Number(existingLead.qualification_score || 0),
             concierge.score
@@ -217,7 +272,8 @@ export async function POST(request: Request) {
           ],
           notes: concierge.qualificationData.summary || initialContext,
           last_contacted_at: now,
-          tcpa_consent: Boolean(tcpaConsent) || Boolean(existingLead.tcpa_consent),
+          tcpa_consent:
+            Boolean(tcpaConsent) || Boolean(existingLead.tcpa_consent),
           tcpa_consent_at: tcpaConsent ? now : existingLead.tcpa_consent_at,
           tcpa_consent_url: consentUrl || existingLead.tcpa_consent_url,
           sms_opted_out: false,
@@ -240,12 +296,9 @@ export async function POST(request: Request) {
             email: email?.trim() || null,
             phone: formattedPhone,
             location: propertyAddress || null,
-            estimated_value: Number(estimatedValue) || 0,
+            estimated_value: midEst,
             status: "New Leads",
-            tag:
-              sourceType === "Valuation Funnel"
-                ? "Seller / Valuation"
-                : "Property Inquiry",
+            tag: isValuation ? "Seller / Valuation" : "Property Inquiry",
             lead_source: sourceType,
             qualification_score: concierge.score,
             intent_score: concierge.score,
@@ -271,32 +324,91 @@ export async function POST(request: Request) {
     const cleanPhone = formattedPhone || "";
     const cleanEmail = String(email || "").trim();
     const twilioFrom =
-      formatE164(tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER) || "";
+      formatE164(
+        tenant?.twilio_phone_number ||
+          tenant?.mainline_phone_number ||
+          tenant?.retell_from_number ||
+          process.env.TWILIO_PHONE_NUMBER
+      ) || "";
 
     // 1. Instant Autonomous SMS Speed-to-Lead (logged to lead_messages)
+    let smsSent = false;
     if (Boolean(tcpaConsent) && cleanPhone && twilioFrom) {
-      const sent = await sendTwilioSms({
+      const smsText = isValuation && lowEst > 0 && highEst > 0
+        ? `Hi ${firstName}! Your ${workspaceName} home value estimate for ${propertyAddress} is $${lowEst.toLocaleString()}-$${highEst.toLocaleString()}. Full report: ${resolvedReportUrl} (Reply STOP to opt out)`
+        : `${finalReply}\n\n(Reply STOP to opt out)`;
+
+      smsSent = await sendTwilioSms({
         to: cleanPhone,
         from: twilioFrom,
-        body: `${finalReply}\n\n(Reply STOP to opt out)`,
+        body: smsText,
       });
 
-      if (sent && createdLead?.id) {
+      if (smsSent && createdLead?.id) {
         await supabase.from("lead_messages").insert([
           {
             lead_id: createdLead.id,
             direction: "OUTBOUND",
-            body: finalReply,
+            body: smsText,
           },
         ]);
       }
     }
 
-    // 2. Instant Email Speed-to-Lead via Resend
+    // 2. Instant Branded Email Speed-to-Lead via Resend
     if (cleanEmail && process.env.RESEND_API_KEY) {
-      const subject = propertyAddress
+      const emailSubject = isValuation
+        ? propertyAddress
+          ? `Your Home Value Estimate for ${propertyAddress}${
+              lowEst > 0 && highEst > 0
+                ? ` ($${lowEst.toLocaleString()} – $${highEst.toLocaleString()})`
+                : ""
+            }`
+          : `Your ${workspaceName} Home Value Estimate`
+        : propertyAddress
         ? `Info & Showing Times for ${propertyAddress}`
         : `Your ${workspaceName} Request`;
+
+      const emailHtml = isValuation
+        ? `
+          <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;color:#0f172a;">
+            <div style="background:${brandColor};padding:22px 26px;color:#ffffff;">
+              <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;opacity:0.9;">${workspaceName} • Home Valuation Report</div>
+              <h2 style="margin:6px 0 0 0;font-size:20px;">Estimated Value for ${
+                propertyAddress || "Your Property"
+              }</h2>
+            </div>
+            <div style="padding:26px;font-size:15px;line-height:1.6;">
+              <p style="margin:0 0 14px 0;">Hi ${firstName},</p>
+              <p style="margin:0 0 18px 0;">Here is your preliminary home value and net-proceeds breakdown prepared by <strong>${agentName}</strong> with <strong>${workspaceName}</strong>:</p>
+              ${
+                midEst > 0
+                  ? `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;padding:20px;margin-bottom:20px;text-align:center;">
+                      <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#64748b;letter-spacing:0.8px;">Estimated Market Value</div>
+                      <div style="font-size:34px;font-weight:800;color:#0f172a;margin:6px 0;">$${midEst.toLocaleString()}</div>
+                      <div style="font-size:14px;font-weight:700;color:${brandColor};">Estimated Range: $${lowEst.toLocaleString()} – $${highEst.toLocaleString()}</div>
+                      <div style="margin-top:12px;padding-top:12px;border-top:1px solid #e2e8f0;font-size:13px;color:#475569;">
+                        Est. Sale Proceeds (Before Mortgage Payoff): <strong style="color:#0f172a;">$${netEst.toLocaleString()}</strong>
+                      </div>
+                    </div>`
+                  : ""
+              }
+              <p style="margin:0 0 18px 0;font-size:14px;color:#334155;">Click below anytime to view your saved report, adjust property upgrades, or request recent street-level sold comps:</p>
+              <a href="${resolvedReportUrl}" style="display:inline-block;background:${brandColor};color:#ffffff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px;font-size:14px;">
+                View My Full Valuation Report
+              </a>
+              <p style="margin:22px 0 0 0;font-size:13px;color:#475569;">Reply directly to this email if you'd like the 3 closest recently sold homes or a quick 5-minute equity call.</p>
+              <div style="margin-top:20px;padding-top:16px;border-top:1px solid #e2e8f0;font-size:13px;color:#64748b;">
+                <strong style="color:#0f172a;">${agentName}</strong><br/>
+                ${workspaceName}
+              </div>
+            </div>
+          </div>`
+        : `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.6;">
+            <p style="white-space:pre-line;">${finalReply}</p>
+            <p style="font-size:12px;color:#6b7280;margin-top:20px;">— ${workspaceName} Concierge</p>
+          </div>`;
+
       await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
@@ -308,11 +420,8 @@ export async function POST(request: Request) {
             process.env.RESEND_FROM_EMAIL ||
             `${workspaceName} <concierge@operreach.com>`,
           to: [cleanEmail],
-          subject,
-          html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.6;">
-            <p style="white-space:pre-line;">${finalReply}</p>
-            <p style="font-size:12px;color:#6b7280;margin-top:20px;">— ${workspaceName} Concierge</p>
-          </div>`,
+          subject: emailSubject,
+          html: emailHtml,
         }),
       }).catch((err) => console.error("Resend welcome email failed:", err));
     }
@@ -336,8 +445,8 @@ export async function POST(request: Request) {
       targetTenantId &&
       createdLead?.id
     ) {
-      const origin = new URL(request.url).origin;
-      await fetch(`${origin}/api/call-center/dial`, {
+      const reqOrigin = new URL(request.url).origin;
+      await fetch(`${reqOrigin}/api/call-center/dial`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -409,6 +518,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       leadId: createdLead?.id,
+      smsSent,
+      reportUrl: isValuation ? resolvedReportUrl : null,
       conciergeReply: finalReply,
       qualificationScore: concierge.score,
       stage: createdLead?.status || "New Leads",

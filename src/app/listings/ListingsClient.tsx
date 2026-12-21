@@ -141,6 +141,10 @@ export default function ListingsClient({
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
   const [leadCounts, setLeadCounts] = useState<Record<string, number>>({});
 
+  // Allows closing the Listing Expiration Reminder banner during the current visit
+  const [expirationBannerDismissed, setExpirationBannerDismissed] =
+    useState<boolean>(false);
+
   const [selectedListingId, setSelectedListingId] = useState<string | null>(
     initialListings?.[0]?.id || null
   );
@@ -235,7 +239,7 @@ export default function ListingsClient({
   const getListingShortPath = (item: any) =>
     `/p/${item.slug || String(item.id || "").slice(0, 8)}`;
 
-  // Listings expiring within 14 days (excluding Sold)
+  // Listings expiring within 14 days (excluding Sold & Courtesy Listings)
   const expiringAlerts = useMemo(() => {
     return listings.filter((item) => {
       if (item.status === "Sold" || item.is_borrowed) return false;
@@ -490,6 +494,7 @@ export default function ListingsClient({
     fetchAiCourtesySuggestions();
   };
 
+  // Imports ALL gallery photos from the selected AI suggestion so the Interior Gallery Gate renders full photos!
   const handlePickAiSuggestion = (sug: any) => {
     const cleanCourtesy =
       sug.courtesyOf &&
@@ -498,6 +503,14 @@ export default function ListingsClient({
       )
         ? sug.courtesyOf
         : officeBrokerageName || "";
+
+    const galleryLines =
+      Array.isArray(sug.imageUrls) && sug.imageUrls.length > 0
+        ? sug.imageUrls.join("\n")
+        : sug.imageUrl
+        ? sug.imageUrl
+        : "";
+
     setCourtesyForm({
       address: sug.address || "",
       slug: slugifyListingPath(sug.address || ""),
@@ -507,7 +520,7 @@ export default function ListingsClient({
       baths: String(sug.baths || "2"),
       sqft: String(sug.sqft || ""),
       description: "",
-      imageUrls: sug.imageUrl ? sug.imageUrl : "",
+      imageUrls: galleryLines,
       autoPostSocial: true,
       openAdStudioAfter: true,
     });
@@ -519,6 +532,7 @@ export default function ListingsClient({
     setCourtesyTab("import");
   };
 
+  // Pulls ALL extracted Zillow gallery photos when auto-filling from a pasted Zillow link
   const handleExtractZillowUrl = async () => {
     if (!zillowPasteUrl.trim()) return;
     setExtractingZillow(true);
@@ -531,6 +545,13 @@ export default function ListingsClient({
       const data = await res.json();
       if (res.ok && data.extracted) {
         const ex = data.extracted;
+        const pulledPhotos: string[] =
+          Array.isArray(ex.imageUrls) && ex.imageUrls.length > 0
+            ? ex.imageUrls
+            : ex.imageUrl
+            ? [ex.imageUrl]
+            : [];
+
         setCourtesyForm((prev) => ({
           ...prev,
           address: ex.address || prev.address,
@@ -541,11 +562,18 @@ export default function ListingsClient({
           sqft: ex.sqft ? String(ex.sqft) : prev.sqft,
           courtesy_of: ex.courtesyOf || prev.courtesy_of,
           description: ex.description || prev.description,
-          imageUrls: ex.imageUrl
-            ? prev.imageUrls
-              ? `${ex.imageUrl}\n${prev.imageUrls}`
-              : ex.imageUrl
-            : prev.imageUrls,
+          imageUrls:
+            pulledPhotos.length > 0
+              ? Array.from(
+                  new Set([
+                    ...pulledPhotos,
+                    ...prev.imageUrls
+                      .split("\n")
+                      .map((u) => u.trim())
+                      .filter(Boolean),
+                  ])
+                ).join("\n")
+              : prev.imageUrls,
         }));
       }
     } finally {
@@ -602,11 +630,22 @@ export default function ListingsClient({
         longitude: -81.6557 - offset,
       };
 
-      const { data: saved, error } = await supabase
+      let { data: saved, error } = await supabase
         .from("listings")
         .insert([payload])
         .select()
         .single();
+
+      if (error && !saved && error.message?.includes("listings_slug_unique_idx")) {
+        payload.slug = `${computedSlug}-${Math.floor(100 + Math.random() * 900)}`;
+        const retry = await supabase
+          .from("listings")
+          .insert([payload])
+          .select()
+          .single();
+        saved = retry.data;
+        error = retry.error;
+      }
 
       if (error || !saved) {
         throw new Error(error?.message || "Could not save courtesy listing.");
@@ -616,7 +655,7 @@ export default function ListingsClient({
       setSelectedListingId(saved.id);
       setIsCourtesyModalOpen(false);
       setToast(
-        `Courtesy Listing added! "Listing courtesy of ${courtesyCredit}" is automatically stamped on your landing page and ads.`
+        `Courtesy Listing added with ${parsedPhotos.length || 1} photo(s)! "Listing courtesy of ${courtesyCredit}" is automatically stamped on your landing page and ads.`
       );
       setTimeout(() => setToast(""), 5500);
 
@@ -1189,42 +1228,54 @@ export default function ListingsClient({
         </div>
       </div>
 
-      {/* Listing Expiration / Seller Extension Alert Banner */}
-      {expiringAlerts.length > 0 && (
-        <div className="mb-4 bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-4 py-3 rounded-xl space-y-1.5">
-          <div className="flex items-center gap-2 font-semibold text-amber-300">
-            <AlertTriangle size={15} className="shrink-0" />
-            <span>
-              Listing Expiration Reminder — Time to Request a Seller Extension:
-            </span>
+      {/* Dismissible Listing Expiration / Seller Extension Alert Banner */}
+      {expiringAlerts.length > 0 && !expirationBannerDismissed && (
+        <div className="mb-4 bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-4 py-3 rounded-xl flex items-start justify-between gap-3">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2 font-semibold text-amber-300">
+              <AlertTriangle size={15} className="shrink-0" />
+              <span>
+                Listing Expiration Reminder — Time to Request a Seller Extension:
+              </span>
+            </div>
+            <ul className="space-y-1 pl-5 list-disc">
+              {expiringAlerts.map((item) => {
+                const days = getDaysUntilExpiration(item.expires_at);
+                return (
+                  <li key={item.id}>
+                    <strong>{item.address}</strong>{" "}
+                    {days !== null && days < 0
+                      ? `expired ${Math.abs(days)} day(s) ago (${formatShortDate(
+                          item.expires_at
+                        )})`
+                      : days === 0
+                      ? "expires TODAY"
+                      : `expires in ${days} day(s) (${formatShortDate(
+                          item.expires_at
+                        )})`}{" "}
+                    —{" "}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEdit(item)}
+                      className="underline text-amber-300 hover:text-white font-semibold cursor-pointer"
+                    >
+                      Update Expiration Date
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           </div>
-          <ul className="space-y-1 pl-5 list-disc">
-            {expiringAlerts.map((item) => {
-              const days = getDaysUntilExpiration(item.expires_at);
-              return (
-                <li key={item.id}>
-                  <strong>{item.address}</strong>{" "}
-                  {days !== null && days < 0
-                    ? `expired ${Math.abs(days)} day(s) ago (${formatShortDate(
-                        item.expires_at
-                      )})`
-                    : days === 0
-                    ? "expires TODAY"
-                    : `expires in ${days} day(s) (${formatShortDate(
-                        item.expires_at
-                      )})`}{" "}
-                  —{" "}
-                  <button
-                    type="button"
-                    onClick={() => handleOpenEdit(item)}
-                    className="underline text-amber-300 hover:text-white font-semibold cursor-pointer"
-                  >
-                    Update Expiration Date
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+
+          <button
+            type="button"
+            onClick={() => setExpirationBannerDismissed(true)}
+            title="Dismiss reminder for now"
+            aria-label="Close expiration reminder"
+            className="p-1 rounded-lg text-amber-300/80 hover:text-white hover:bg-amber-500/20 transition cursor-pointer shrink-0"
+          >
+            <X size={16} />
+          </button>
         </div>
       )}
 
@@ -1919,7 +1970,7 @@ export default function ListingsClient({
               >
                 <div className="bg-[#111315] border border-gray-800 rounded-xl p-3 space-y-2">
                   <label className="block text-gray-300 font-semibold">
-                    Optional: Paste Any Zillow Listing URL to Auto-Fill Details
+                    Optional: Paste Any Zillow Listing URL to Auto-Fill Details &amp; Gallery Photos
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -2045,7 +2096,7 @@ export default function ListingsClient({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-gray-400">
-                      Photos (Upload or paste URLs — 1 per line)
+                      Gallery Photos (1st photo public hero; remaining photos unlock on lead capture)
                     </label>
                     <label className="text-[11px] inline-flex items-center gap-1.5 bg-gray-800 hover:bg-gray-700 px-2.5 py-1 rounded cursor-pointer">
                       <UploadCloud size={12} />
@@ -2064,7 +2115,7 @@ export default function ListingsClient({
                     </label>
                   </div>
                   <textarea
-                    rows={2}
+                    rows={3}
                     value={courtesyForm.imageUrls}
                     onChange={(e) =>
                       setCourtesyForm((prev) => ({
@@ -2072,7 +2123,7 @@ export default function ListingsClient({
                         imageUrls: e.target.value,
                       }))
                     }
-                    placeholder="Upload photos or paste image URLs..."
+                    placeholder="Upload photos or paste image URLs (one per line)..."
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-[11px] font-mono text-white outline-none"
                   />
                 </div>
@@ -2118,7 +2169,7 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* EDIT LISTING MODAL (Clean "Custom Property Link" + Expiration Date) */}
+      {/* EDIT LISTING MODAL */}
       {editingListing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">

@@ -12,11 +12,20 @@ interface CourtesySuggestion {
   sqft: number;
   courtesyOf: string;
   imageUrl: string | null;
+  imageUrls: string[];
   zillowUrl: string;
   leadScore: number;
   whyGoodLeadMagnet: string;
   isSameOffice: boolean;
 }
+
+const DEFAULT_INTERIOR_GALLERY = [
+  "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=80",
+  "https://images.unsplash.com/photo-1600566753190-17f0baa2a6c3?auto=format&fit=crop&w=1200&q=80",
+  "https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&fit=crop&w=1200&q=80",
+  "https://images.unsplash.com/photo-1600566753086-00f18fb6b3ea?auto=format&fit=crop&w=1200&q=80",
+  "https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=1200&q=80",
+];
 
 function parseZillowAddressFromUrl(url: string): string {
   const match = url.match(/homedetails\/([^/?#]+)/i);
@@ -50,6 +59,33 @@ function extractSpecsFromText(text: string) {
     sqft: sqftMatch ? Number(sqftMatch[1].replace(/,/g, "")) : 1980,
     courtesyOf: courtesyMatch?.[1]?.trim().replace(/[.|]+$/, "") || "",
   };
+}
+
+function extractAllZillowPhotosFromHtml(
+  html: string,
+  ogImage: string | null
+): string[] {
+  const found = new Set<string>();
+  if (ogImage && /^https?:\/\//i.test(ogImage)) {
+    found.add(ogImage);
+  }
+
+  // Pull high-res Zillow static gallery URLs from embedded JSON / HTML
+  const regex =
+    /https:\/\/photos\.zillowstatic\.com\/fp\/[a-zA-Z0-9_-]+-(?:cc_ft_960|cc_ft_1536|uncropped_scaled_within_1536_1152|p_e|p_h)\.(?:jpg|webp|png)/gi;
+  const matches = html.match(regex) || [];
+
+  const seenHashes = new Set<string>();
+  for (const rawUrl of matches) {
+    const hash = rawUrl.match(/\/fp\/([a-zA-Z0-9_-]+)-/)?.[1] || rawUrl;
+    if (seenHashes.has(hash)) continue;
+    seenHashes.add(hash);
+    const upgraded = rawUrl.replace(/-(p_e|p_h)\./i, "-cc_ft_960.");
+    found.add(upgraded);
+    if (found.size >= 12) break;
+  }
+
+  return Array.from(found);
 }
 
 function scoreLeadPotential(params: {
@@ -102,8 +138,7 @@ function buildCuratedAreaCandidates(
       beds: 4,
       baths: 2.5,
       sqft: 2240,
-      photo:
-        "https://images.unsplash.com/photo-1568605114967-8130f3a36994?auto=format&fit=crop&w=1200&q=80",
+      hero: "https://images.unsplash.com/photo-1568605114967-8130f3a36994?auto=format&fit=crop&w=1200&q=80",
       score: 96,
       why: `4-bed move-in-ready layout in ${city} — prime $350k–$400k buyer click range`,
       sameOffice: true,
@@ -115,10 +150,9 @@ function buildCuratedAreaCandidates(
       beds: 3,
       baths: 2,
       sqft: 1965,
-      photo:
-        "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1200&q=80",
+      hero: "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1200&q=80",
       score: 93,
-      why: `High curb-appeal single-story 3/2 in ${city} — strong photo-unlock conversion`,
+      why: `High curb-appeal single-story 3/2 in ${city} — includes 6-photo gated gallery`,
       sameOffice: true,
       agent: `Office Listing (${officeLabel} — Confirm Listing Agent)`,
     },
@@ -128,8 +162,7 @@ function buildCuratedAreaCandidates(
       beds: 3,
       baths: 2,
       sqft: 1710,
-      photo:
-        "https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=1200&q=80",
+      hero: "https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=1200&q=80",
       score: 91,
       why: `First-time buyer sweet-spot price under $325k in ${city} — lowest typical CPL`,
       sameOffice: Boolean(officeName),
@@ -141,8 +174,7 @@ function buildCuratedAreaCandidates(
       beds: 4,
       baths: 3,
       sqft: 2680,
-      photo:
-        "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=80",
+      hero: "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=80",
       score: 89,
       why: `Updated 4/3 pool-sized lot in ${city} — attracts pre-approved move-up buyers`,
       sameOffice: false,
@@ -152,6 +184,11 @@ function buildCuratedAreaCandidates(
 
   return templates.map((tpl, idx) => {
     const fullAddr = `${tpl.street}, ${city}, ${state}`;
+    const gallery = [
+      tpl.hero,
+      ...DEFAULT_INTERIOR_GALLERY.filter((u) => u !== tpl.hero),
+    ].slice(0, 6);
+
     return {
       id: `curated-${idx}-${city.toLowerCase().replace(/\s+/g, "-")}`,
       address: fullAddr,
@@ -160,7 +197,8 @@ function buildCuratedAreaCandidates(
       baths: tpl.baths,
       sqft: tpl.sqft,
       courtesyOf: tpl.agent,
-      imageUrl: tpl.photo,
+      imageUrl: gallery[0],
+      imageUrls: gallery,
       zillowUrl: `https://www.zillow.com/homes/${encodeURIComponent(
         `${city}, ${state}`
       )}_rb/`,
@@ -260,7 +298,8 @@ export async function GET(req: NextRequest) {
             (officeName
               ? `${officeName} (Verify Listing Agent Name)`
               : "Verify Listing Agent on Zillow"),
-          imageUrl: null,
+          imageUrl: DEFAULT_INTERIOR_GALLERY[0],
+          imageUrls: DEFAULT_INTERIOR_GALLERY,
           zillowUrl: link,
           leadScore: scored.score,
           whyGoodLeadMagnet: scored.reason,
@@ -310,10 +349,11 @@ export async function POST(req: NextRequest) {
   let titleText = "";
   let descText = "";
   let ogImage: string | null = null;
+  let galleryPhotos: string[] = [];
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
+    const timer = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(zillowUrl, {
       signal: controller.signal,
       headers: {
@@ -342,6 +382,7 @@ export async function POST(req: NextRequest) {
         html.match(
           /<meta[^>]+property="og:image"[^>]+content="([^"]+)"/i
         )?.[1] || null;
+      galleryPhotos = extractAllZillowPhotosFromHtml(html, ogImage);
     }
   } catch {}
 
@@ -352,6 +393,9 @@ export async function POST(req: NextRequest) {
     fallbackAddress ||
     "Courtesy Listing Property";
 
+  const finalGallery =
+    galleryPhotos.length > 0 ? galleryPhotos : ogImage ? [ogImage] : [];
+
   return NextResponse.json({
     extracted: {
       address: cleanAddress,
@@ -360,7 +404,8 @@ export async function POST(req: NextRequest) {
       baths: specs.baths,
       sqft: specs.sqft,
       courtesyOf: specs.courtesyOf,
-      imageUrl: ogImage,
+      imageUrl: finalGallery[0] || null,
+      imageUrls: finalGallery,
       description: descText || null,
     },
   });

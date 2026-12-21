@@ -44,14 +44,18 @@ export function extractCriteriaFromText(text: string): ExtractedCriteria {
   );
   if (addrMatch) criteria.address = addrMatch[0].trim();
 
-  const bedsMatch = cleaned.match(/\b(\d)\s*\+?\s*(?:bed|beds|bedroom|bedrooms|br|bd)\b/i);
+  const bedsMatch = cleaned.match(
+    /\b(\d)\s*\+?\s*(?:bed|beds|bedroom|bedrooms|br|bd)\b/i
+  );
   if (bedsMatch) criteria.minBeds = Number(bedsMatch[1]);
 
   const priceMatch = cleaned.match(
     /(?:under|below|up to|max|around|budget(?: of| is)?)\s*\$?\s*(\d+(?:\.\d+)?)\s*(k|m|million)?\b|\$\s*(\d{3}(?:,\d{3})+|\d+(?:\.\d+)?\s*(?:k|m))\b/i
   );
   if (priceMatch) {
-    const rawNum = (priceMatch[1] || priceMatch[3] || "").replace(/,/g, "").trim();
+    const rawNum = (priceMatch[1] || priceMatch[3] || "")
+      .replace(/,/g, "")
+      .trim();
     const suffix = (priceMatch[2] || "").toLowerCase();
     const num = Number.parseFloat(rawNum);
     if (Number.isFinite(num)) {
@@ -72,9 +76,17 @@ export function extractCriteriaFromText(text: string): ExtractedCriteria {
     criteria.city = cityMatch[1].trim();
   }
 
-  if (/\b(sold|comps|comparable|recently sold|closed sales|past sales)\b/i.test(cleaned)) {
+  if (
+    /\b(sold|comps|comparable|recently sold|closed sales|past sales)\b/i.test(
+      cleaned
+    )
+  ) {
     criteria.listingType = "sold";
-  } else if (/\b(for sale|active|available|listings|homes|properties|send me)\b/i.test(cleaned)) {
+  } else if (
+    /\b(for sale|active|available|listings|homes|properties|send me)\b/i.test(
+      cleaned
+    )
+  ) {
     criteria.listingType = "active";
   }
 
@@ -87,7 +99,11 @@ export function detectFulfillmentIntent(text: string): {
 } {
   const lower = String(text || "").toLowerCase().trim();
 
-  if (/^(stop|unsubscribe|opt out|remove me|do not contact|cancel)[.! ]*$/i.test(lower)) {
+  if (
+    /^(stop|unsubscribe|opt out|remove me|do not contact|cancel)[.! ]*$/i.test(
+      lower
+    )
+  ) {
     return { intent: "OPT_OUT" };
   }
 
@@ -142,10 +158,15 @@ export async function runAutonomousFulfillment(params: {
   tenant: any;
   lead: any;
   messageText: string;
+  reportUrl?: string;
+  estimateRange?: { low: number; mid: number; high: number };
 }): Promise<FulfillmentResult> {
-  const { supabase, tenant, lead, messageText } = params;
+  const { supabase, tenant, lead, messageText, reportUrl, estimateRange } =
+    params;
   const rawName = String(lead?.full_name || lead?.name || "").trim();
-  const isGenericName = /^(sms lead|inbound caller|new inquiry|prospect)/i.test(rawName);
+  const isGenericName = /^(sms lead|inbound caller|new inquiry|prospect)/i.test(
+    rawName
+  );
   const firstName = !rawName || isGenericName ? "there" : rawName.split(" ")[0];
   const brokerageName =
     tenant?.brokerage?.trim() || tenant?.name?.trim() || "our real estate team";
@@ -198,19 +219,29 @@ export async function runAutonomousFulfillment(params: {
       } and alerted ${
         tenant?.agent_name || "our agent"
       } to lock it in with you right away.${
-        tenant?.booking_url ? ` You can also pick an exact calendar slot here: ${tenant.booking_url}` : ""
+        tenant?.booking_url
+          ? ` You can also pick an exact calendar slot here: ${tenant.booking_url}`
+          : ""
       }`,
     };
   }
 
-  // 1. AUTONOMOUS HOME VALUATION FULFILLMENT (Zero Agent Involvement)
+  // 1. AUTONOMOUS HOME VALUATION FULFILLMENT
   if (intent === "VALUATION") {
-    const valuationUrl = tenantId
-      ? `${SITE_URL}/valuation/${tenantId}`
-      : `${SITE_URL}`;
+    const valuationUrl =
+      reportUrl ||
+      (tenantId && fallbackArea
+        ? `${SITE_URL}/valuation/${tenantId}?report=1&address=${encodeURIComponent(
+            fallbackArea
+          )}${estimateRange?.mid ? `&mid=${estimateRange.mid}` : ""}`
+        : tenantId
+        ? `${SITE_URL}/valuation/${tenantId}`
+        : `${SITE_URL}`);
 
     let compSnippet = "";
-    if (tenantId && (criteria.zipCode || criteria.city)) {
+    if (estimateRange && estimateRange.low > 0 && estimateRange.high > 0) {
+      compSnippet = ` Your preliminary value range is $${estimateRange.low.toLocaleString()}–$${estimateRange.high.toLocaleString()}.`;
+    } else if (tenantId && (criteria.zipCode || criteria.city)) {
       const { data: localListings } = await supabase
         .from("listings")
         .select("address, price, beds, baths, sqft, status")
@@ -218,7 +249,6 @@ export async function runAutonomousFulfillment(params: {
         .order("created_at", { ascending: false })
         .limit(40);
 
-      // Only quote a price range when listings actually match the lead's zip or city
       const matched = (localListings || []).filter((l) => {
         const addr = String(l.address || "").toLowerCase();
         return (
@@ -232,22 +262,25 @@ export async function runAutonomousFulfillment(params: {
         .filter((p) => p > 50_000);
 
       if (prices.length > 0) {
-        const avg = Math.round(prices.reduce((a, b) => a + b, 0) / prices.length);
+        const avg = Math.round(
+          prices.reduce((a, b) => a + b, 0) / prices.length
+        );
         const low = Math.round(avg * 0.94);
         const high = Math.round(avg * 1.06);
-        compSnippet = ` Nearby comparable activity is tracking around $${low.toLocaleString()}-$${high.toLocaleString()}.`;
+        compSnippet = ` Nearby comparable activity is tracking around $${low.toLocaleString()}–$${high.toLocaleString()}.`;
       }
     }
 
     const addressNote = criteria.address
       ? ` for ${criteria.address}`
       : fallbackArea
-      ? ` in ${fallbackArea}`
+      ? ` for ${fallbackArea}`
       : "";
 
-    const reply = criteria.address
-      ? `Happy to help, ${firstName}! I'm putting together a home value & recent comparable sales breakdown${addressNote} with ${brokerageName}.${compSnippet} You can view or refine your estimate here: ${valuationUrl} - reply anytime if you'd like recent sold comps or a quick pricing call.`
-      : `Happy to pull a home value estimate for you, ${firstName}!${compSnippet} Reply with your street address (or enter it here: ${valuationUrl}) and I'll put together your comparable sales & net-proceeds breakdown.`;
+    const reply =
+      criteria.address || fallbackArea
+        ? `Happy to help, ${firstName}! Here is your home value breakdown${addressNote} with ${brokerageName}.${compSnippet} View your full report here: ${valuationUrl} — reply anytime if you'd like recent sold comps or a quick pricing call.`
+        : `Happy to pull a home value estimate for you, ${firstName}!${compSnippet} Reply with your street address (or enter it here: ${valuationUrl}) and I'll put together your comparable sales & net-proceeds breakdown.`;
 
     return {
       intent,
@@ -258,7 +291,7 @@ export async function runAutonomousFulfillment(params: {
     };
   }
 
-  // 2. AUTONOMOUS SOLD COMPS OR ACTIVE LISTINGS FULFILLMENT (Zero Agent Involvement)
+  // 2. AUTONOMOUS SOLD COMPS OR ACTIVE LISTINGS FULFILLMENT
   if (intent === "SOLD_COMPS" || intent === "ACTIVE_LISTINGS") {
     const wantSold = intent === "SOLD_COMPS";
     let matchedListings: any[] = [];
@@ -266,7 +299,7 @@ export async function runAutonomousFulfillment(params: {
     if (tenantId) {
       const { data: allListings } = await supabase
         .from("listings")
-        .select("id, address, price, beds, baths, sqft, status")
+        .select("id, slug, address, price, beds, baths, sqft, status")
         .eq("tenant_id", tenantId)
         .order("created_at", { ascending: false })
         .limit(40);
@@ -279,9 +312,12 @@ export async function runAutonomousFulfillment(params: {
 
         const addr = String(l.address || "").toLowerCase();
         if (criteria.zipCode && !addr.includes(criteria.zipCode)) return false;
-        if (criteria.city && !addr.includes(criteria.city.toLowerCase())) return false;
-        if (criteria.minBeds && Number(l.beds || 0) < criteria.minBeds) return false;
-        if (criteria.maxPrice && Number(l.price || 0) > criteria.maxPrice) return false;
+        if (criteria.city && !addr.includes(criteria.city.toLowerCase()))
+          return false;
+        if (criteria.minBeds && Number(l.beds || 0) < criteria.minBeds)
+          return false;
+        if (criteria.maxPrice && Number(l.price || 0) > criteria.maxPrice)
+          return false;
         return true;
       });
     }
@@ -293,7 +329,9 @@ export async function runAutonomousFulfillment(params: {
     if (matchedListings.length > 0) {
       const top = matchedListings.slice(0, 3);
       const lines = top.map((l) => {
-        const priceStr = l.price ? `$${Number(l.price).toLocaleString()}` : "Price on request";
+        const priceStr = l.price
+          ? `$${Number(l.price).toLocaleString()}`
+          : "Price on request";
         const specs = [
           l.beds ? `${l.beds}bd` : "",
           l.baths ? `${l.baths}ba` : "",
@@ -301,7 +339,7 @@ export async function runAutonomousFulfillment(params: {
         ]
           .filter(Boolean)
           .join("/");
-        const link = wantSold ? "" : ` ${SITE_URL}/p/${l.id}`;
+        const link = wantSold ? "" : ` ${SITE_URL}/p/${l.slug || l.id}`;
         return `- ${l.address} - ${priceStr}${specs ? ` (${specs})` : ""}${link}`;
       });
 
@@ -322,7 +360,6 @@ export async function runAutonomousFulfillment(params: {
       };
     }
 
-    // No exact DB rows yet -> save criteria for recurring alerts & fulfill gracefully
     const savedReply = wantSold
       ? `Got it, ${firstName} - I've set up recently sold property alerts for ${areaLabel}${
           criteria.maxPrice ? ` under $${criteria.maxPrice.toLocaleString()}` : ""
@@ -363,25 +400,46 @@ export async function sendTwilioSms(params: {
   const token = process.env.TWILIO_AUTH_TOKEN;
   const to = formatE164(params.to);
   const from = formatE164(params.from);
-  if (!sid || !token || !to || !from || !params.body.trim()) return false;
+  if (!sid || !token || !to || !from || !params.body.trim()) {
+    console.warn("sendTwilioSms skipped — missing config or invalid phone:", {
+      hasSid: Boolean(sid),
+      hasToken: Boolean(token),
+      to,
+      from,
+    });
+    return false;
+  }
 
-  const res = await fetch(
-    `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({
-        To: to,
-        From: from,
-        Body: params.body.trim(),
-      }),
+  try {
+    const res = await fetch(
+      `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString(
+            "base64"
+          )}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          To: to,
+          From: from,
+          Body: params.body.trim(),
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      console.error("Twilio SMS delivery error:", res.status, errText);
+      return false;
     }
-  ).catch(() => null);
 
-  return Boolean(res?.ok);
+    return true;
+  } catch (err) {
+    console.error("Twilio SMS network exception:", err);
+    return false;
+  }
 }
 
 /**
@@ -403,15 +461,22 @@ export async function escalateToAgentOnlyWhenNeeded(params: {
   const leadName = lead.full_name || lead.name || lead.phone || "Lead";
   const leadPhone = formatE164(lead.phone) || lead.phone || "No phone";
   const workspaceName = tenant?.brokerage || tenant?.name || "OperReach";
-  const agentPhone = formatE164(tenant?.agent_alert_phone || tenant?.agent_transfer_phone) || "";
+  const agentPhone =
+    formatE164(tenant?.agent_alert_phone || tenant?.agent_transfer_phone) || "";
   const agentEmail = tenant?.agent_alert_email || lead.assigned_agent_email || "";
   const twilioFrom =
-    formatE164(tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER) || "";
+    formatE164(
+      tenant?.twilio_phone_number ||
+        tenant?.mainline_phone_number ||
+        process.env.TWILIO_PHONE_NUMBER
+    ) || "";
 
-  // 1. Pause AI auto-replies on human takeover so AI never talks over the agent
   const nextQual = {
     ...(lead.qualification_data || {}),
-    ai_paused: reason === "HUMAN_REQUESTED" ? true : Boolean(lead.qualification_data?.ai_paused),
+    ai_paused:
+      reason === "HUMAN_REQUESTED"
+        ? true
+        : Boolean(lead.qualification_data?.ai_paused),
     escalation_reason: reason,
     escalated_at: new Date().toISOString(),
     routing_lane: "HUMAN_CALL_NOW",
@@ -432,7 +497,6 @@ export async function escalateToAgentOnlyWhenNeeded(params: {
     })
     .eq("id", lead.id);
 
-  // 2. Create High-Priority Agent Task (deduplicated)
   const taskType = reason === "APPOINTMENT_SET" ? "Showing" : "Human Handoff";
   const { data: existingTask } = await supabase
     .from("tasks")
@@ -462,15 +526,17 @@ export async function escalateToAgentOnlyWhenNeeded(params: {
     ]);
   }
 
-  // 3. Instant SMS Alert to Agent
-  const badge = reason === "APPOINTMENT_SET" ? "APPOINTMENT SET" : "HUMAN REQUESTED";
-  const smsAlert = `[${workspaceName} - ${badge}] ${leadName} (${leadPhone}) via ${channel}: "${detail.slice(0, 140)}"`;
+  const badge =
+    reason === "APPOINTMENT_SET" ? "APPOINTMENT SET" : "HUMAN REQUESTED";
+  const smsAlert = `[${workspaceName} - ${badge}] ${leadName} (${leadPhone}) via ${channel}: "${detail.slice(
+    0,
+    140
+  )}"`;
 
   if (agentPhone && twilioFrom) {
     await sendTwilioSms({ to: agentPhone, from: twilioFrom, body: smsAlert });
   }
 
-  // 4. Instant Email Alert to Agent
   if (agentEmail && process.env.RESEND_API_KEY) {
     await fetch("https://api.resend.com/emails", {
       method: "POST",

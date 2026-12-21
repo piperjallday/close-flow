@@ -1028,10 +1028,10 @@ export default function AdsStudioClient({
     "904-746-4643";
 
   const isLowResHeadshot =
-    headshotDims !== null && (headshotDims.w < 220 || headshotDims.h < 220);
+    headshotDims !== null && (headshotDims.w < 250 || headshotDims.h < 250);
 
-  const crispHeadshotClass =
-    "object-cover object-top select-none [backface-visibility:hidden] [transform:translateZ(0)]";
+  // Clean native browser bicubic downsampling (no translateZ GPU texture blur!)
+  const crispHeadshotClass = "object-cover object-top select-none";
 
   const kpis = useMemo(() => {
     let buyerLeads = 0;
@@ -1805,7 +1805,6 @@ export default function AdsStudioClient({
                   <img
                     src={agentHeadshot}
                     alt={agentNameRaw}
-                    decoding="async"
                     onLoad={(e) => {
                       const img = e.currentTarget;
                       if (img.naturalWidth && img.naturalHeight) {
@@ -2010,7 +2009,6 @@ export default function AdsStudioClient({
                         <img
                           src={agentHeadshot}
                           alt={agentNameRaw}
-                          decoding="async"
                           className={`w-full h-full ${crispHeadshotClass}`}
                         />
                       </div>
@@ -2031,7 +2029,6 @@ export default function AdsStudioClient({
                           <img
                             src={agentHeadshot}
                             alt={agentNameRaw}
-                            decoding="async"
                             className={`w-full h-full ${crispHeadshotClass}`}
                           />
                         </div>
@@ -2080,7 +2077,6 @@ export default function AdsStudioClient({
                           <img
                             src={agentHeadshot}
                             alt={agentNameRaw}
-                            decoding="async"
                             className={`w-full h-full ${crispHeadshotClass}`}
                           />
                         </div>
@@ -2113,7 +2109,6 @@ export default function AdsStudioClient({
                           <img
                             src={agentHeadshot}
                             alt={agentNameRaw}
-                            decoding="async"
                             className={`w-full h-full ${crispHeadshotClass}`}
                           />
                         </div>
@@ -2141,7 +2136,6 @@ export default function AdsStudioClient({
                             <img
                               src={agentHeadshot}
                               alt={agentNameRaw}
-                              decoding="async"
                               className={`w-full h-full ${crispHeadshotClass}`}
                             />
                           </div>
@@ -2200,22 +2194,22 @@ export default function AdsStudioClient({
 
           {isLowResHeadshot && (
             <div className="bg-amber-500/15 border border-amber-500/30 rounded-lg p-2.5 text-[11px] text-amber-200">
-              <strong>Why your headshot looks pixelated:</strong> The current
-              headshot file is only{" "}
+              <strong>Low-resolution headshot detected:</strong> Your current
+              headshot file is{" "}
               <strong>
                 {headshotDims?.w}×{headshotDims?.h}px
               </strong>
-              . Upload a <strong>400×400px+</strong> photo in{" "}
+              . Upload a <strong>500×500px+</strong> portrait in{" "}
               <a href="/settings" className="underline font-semibold">
                 Settings → Upload Headshot
               </a>{" "}
-              for razor-sharp HD rendering.
+              for crisp HD previews.
             </div>
           )}
 
           {!agentHeadshot && (
             <p className="text-[11px] text-amber-300 text-center">
-              Tip: Upload a <strong>400×400px+ Agent Headshot</strong> in{" "}
+              Tip: Upload a <strong>500×500px+ Agent Headshot</strong> in{" "}
               <a href="/settings" className="underline font-semibold">
                 Settings
               </a>{" "}
