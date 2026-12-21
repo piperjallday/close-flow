@@ -107,6 +107,7 @@ type SocialAutoPostConfig = {
   auto_post_new_listings: boolean;
   facebook: boolean;
   instagram: boolean;
+  youtube_shorts: boolean;
   x: boolean;
   linkedin: boolean;
   tiktok: boolean;
@@ -118,6 +119,7 @@ const DEFAULT_SOCIAL_AUTOPOST: SocialAutoPostConfig = {
   auto_post_new_listings: true,
   facebook: true,
   instagram: true,
+  youtube_shorts: false,
   x: false,
   linkedin: false,
   tiktok: false,
@@ -207,7 +209,6 @@ export default function SettingsClient({
 
   const [paywallReason, setPaywallReason] = useState<string | null>(null);
 
-  // Agent Name, Headshot, Workspace Name, Brokerage Logo, Theme, Social Links & AI Script State
   const [agentName, setAgentName] = useState(initialAgentName);
   const [agentHeadshotUrl, setAgentHeadshotUrl] = useState(
     initialAgentHeadshotUrl
@@ -222,13 +223,15 @@ export default function SettingsClient({
   const [brandColor, setBrandColor] = useState(initialBrandColor || "#22c55e");
   const [openingScript, setOpeningScript] = useState(initialOpeningScript);
 
-  // Public Social URLs
+  // Public Social URLs (Auto-filled from OAuth connections above unless manually overridden)
   const [facebookUrl, setFacebookUrl] = useState(initialFacebookUrl);
   const [xUrl, setXUrl] = useState(initialXUrl);
   const [instagramUrl, setInstagramUrl] = useState(initialInstagramUrl);
   const [youtubeUrl, setYoutubeUrl] = useState(initialYoutubeUrl);
   const [linkedinUrl, setLinkedinUrl] = useState(initialLinkedinUrl);
   const [tiktokUrl, setTiktokUrl] = useState(initialTiktokUrl);
+  const [showPublicProfileOverrides, setShowPublicProfileOverrides] =
+    useState(false);
 
   // Auto-Post API Integrations & Channel Toggles
   const [metaPageId, setMetaPageId] = useState(initialMetaPageId);
@@ -236,6 +239,8 @@ export default function SettingsClient({
   const [metaInstagramUsername, setMetaInstagramUsername] = useState("");
   const [metaUserName, setMetaUserName] = useState("");
   const [metaAccessToken, setMetaAccessToken] = useState(initialMetaAccessToken);
+  const [youtubeConnected, setYoutubeConnected] = useState(false);
+  const [youtubeChannelTitle, setYoutubeChannelTitle] = useState("");
   const [linkedinAccessToken, setLinkedinAccessToken] = useState(
     initialLinkedinAccessToken
   );
@@ -290,11 +295,18 @@ export default function SettingsClient({
     const params = new URLSearchParams(window.location.search);
     setPaywallReason(params.get("paywall"));
 
+    if (params.get("youtube") === "connected") {
+      setSocialToggleSavedMsg("YouTube Shorts connected & enabled!");
+      setTimeout(() => setSocialToggleSavedMsg(""), 4500);
+    } else if (params.get("youtube_error")) {
+      setWorkspaceErrorMsg(params.get("youtube_error") || "");
+    }
+
     if (tenantId) {
       supabase
         .from("tenants")
         .select(
-          "agent_headshot_url, meta_page_name, meta_instagram_username, meta_user_name, mainline_config"
+          "agent_headshot_url, meta_page_id, meta_page_name, meta_instagram_username, meta_user_name, social_youtube_url, mainline_config"
         )
         .eq("id", tenantId)
         .maybeSingle()
@@ -304,10 +316,30 @@ export default function SettingsClient({
             setAgentHeadshotUrl(data.agent_headshot_url);
           }
           if (data.meta_page_name) setMetaPageName(data.meta_page_name);
+          if (data.meta_page_id && !facebookUrl) {
+            setFacebookUrl(`https://www.facebook.com/${data.meta_page_id}`);
+          }
           if (data.meta_instagram_username) {
             setMetaInstagramUsername(data.meta_instagram_username);
+            if (!instagramUrl) {
+              setInstagramUrl(
+                `https://www.instagram.com/${data.meta_instagram_username}`
+              );
+            }
           }
           if (data.meta_user_name) setMetaUserName(data.meta_user_name);
+
+          const ytOauth = data.mainline_config?.youtube_oauth;
+          if (ytOauth?.connected) {
+            setYoutubeConnected(true);
+            setYoutubeChannelTitle(
+              ytOauth.custom_url || ytOauth.channel_title || "YouTube Connected"
+            );
+            if (!youtubeUrl && (ytOauth.channel_url || data.social_youtube_url)) {
+              setYoutubeUrl(ytOauth.channel_url || data.social_youtube_url);
+            }
+          }
+
           const savedSocial = data.mainline_config?.social_auto_post;
           if (savedSocial && typeof savedSocial === "object") {
             setSocialAutoPost({
@@ -536,6 +568,16 @@ export default function SettingsClient({
     setWorkspaceSavedMsg("");
     setWorkspaceErrorMsg("");
 
+    // Auto-derive public URLs from connected OAuth accounts whenever manual fields are left blank
+    const autoFacebookUrl =
+      facebookUrl.trim() ||
+      (metaPageId ? `https://www.facebook.com/${metaPageId}` : "");
+    const autoInstagramUrl =
+      instagramUrl.trim() ||
+      (metaInstagramUsername
+        ? `https://www.instagram.com/${metaInstagramUsername}`
+        : "");
+
     try {
       const res = await fetch("/api/settings/workspace", {
         method: "POST",
@@ -550,9 +592,9 @@ export default function SettingsClient({
             theme_mode: themeMode,
             brand_color: brandColor,
             ai_opening_script: openingScript.trim(),
-            social_facebook_url: facebookUrl.trim() || null,
+            social_facebook_url: autoFacebookUrl || null,
             social_x_url: xUrl.trim() || null,
-            social_instagram_url: instagramUrl.trim() || null,
+            social_instagram_url: autoInstagramUrl || null,
             social_youtube_url: youtubeUrl.trim() || null,
             social_linkedin_url: linkedinUrl.trim() || null,
             social_tiktok_url: tiktokUrl.trim() || null,
@@ -826,10 +868,20 @@ export default function SettingsClient({
             meta_page_id: metaPageId,
           }}
           onSelectionChange={(sel) => {
-            if (sel.pageId) setMetaPageId(sel.pageId);
+            if (sel.pageId) {
+              setMetaPageId(sel.pageId);
+              if (!facebookUrl) {
+                setFacebookUrl(`https://www.facebook.com/${sel.pageId}`);
+              }
+            }
             if (sel.pageName) setMetaPageName(sel.pageName);
             if (sel.instagramUsername) {
               setMetaInstagramUsername(sel.instagramUsername);
+              if (!instagramUrl) {
+                setInstagramUrl(
+                  `https://www.instagram.com/${sel.instagramUsername}`
+                );
+              }
             }
           }}
         />
@@ -906,7 +958,7 @@ export default function SettingsClient({
                   >
                     {isUnlimited ? "UNLIMITED ENTERPRISE" : planTier}
                   </span>{" "}
-                  • Status:{" "}
+                  - Status:{" "}
                   <span className="capitalize">
                     {isUnlimited ? "Active" : subStatus}
                   </span>
@@ -1365,7 +1417,7 @@ export default function SettingsClient({
             </div>
           </div>
 
-          {/* CLEAN SOCIAL AUTO-POSTING CHANNELS (ON/OFF TOGGLES) */}
+          {/* CLEAN SOCIAL AUTO-POSTING CHANNELS (ON/OFF TOGGLES + YOUTUBE SHORTS + AUTO-SYNCED PUBLIC URLS) */}
           <div className={`border rounded-xl p-5 space-y-4 ${subSurface}`}>
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-500/20 pb-3">
               <div>
@@ -1374,7 +1426,7 @@ export default function SettingsClient({
                   <span>Connect Social Media Accounts &amp; Auto-Posting</span>
                 </div>
                 <p className="text-[11px] text-gray-400 mt-0.5">
-                  Toggle each channel ON or OFF to control where new listings automatically publish
+                  Connect once here — auto-publishes listing posts &amp; vertical videos (Reels, TikTok, YouTube Shorts) and syncs your public profile links automatically
                 </p>
               </div>
 
@@ -1400,10 +1452,12 @@ export default function SettingsClient({
                 <div className="flex items-center gap-3 min-w-[210px]">
                   <a
                     href="/api/social/meta/connect?returnTo=/settings"
-                    className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#1877F2] hover:bg-[#166FE5] text-white transition-colors"
+                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#1877F2] hover:bg-[#166FE5] text-white transition-colors"
                   >
                     {metaAccessToken
-                      ? `f  Connected${metaUserName ? ` (${metaUserName.split(" ")[0]})` : ""}`
+                      ? `f  Connected${
+                          metaUserName ? ` (${metaUserName.split(" ")[0]})` : ""
+                        }`
                       : "f  Connect Facebook"}
                   </a>
                 </div>
@@ -1428,7 +1482,7 @@ export default function SettingsClient({
                 <div className="flex items-center gap-3 min-w-[210px]">
                   <a
                     href="/api/social/meta/connect?returnTo=/settings"
-                    className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-gradient-to-r from-pink-600 to-rose-500 hover:opacity-90 text-white transition-opacity"
+                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-gradient-to-r from-pink-600 to-rose-500 hover:opacity-90 text-white transition-opacity"
                   >
                     {metaInstagramUsername || metaAccessToken
                       ? "IG  Connected via Meta"
@@ -1453,43 +1507,31 @@ export default function SettingsClient({
                 )}
               </div>
 
-              {/* X (Twitter) Row */}
+              {/* YouTube Shorts Row (NEW!) */}
               <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-[210px]">
-                  <span className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#111315] border border-gray-700 text-white">
-                    𝕏  {xUrl ? "X Profile Linked" : "Connect X (Twitter)"}
-                  </span>
+                  <a
+                    href="/api/social/youtube/connect?returnTo=/settings"
+                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#FF0000] hover:bg-red-600 text-white transition-colors"
+                  >
+                    {youtubeConnected
+                      ? "▶  YouTube Shorts Connected"
+                      : "▶  Connect YouTube Shorts"}
+                  </a>
                 </div>
                 <div className="flex-1 min-w-[200px]">
-                  <span className="text-xs text-gray-300 font-medium">
-                    {xUrl
-                      ? extractHandle(xUrl, xUrl)
-                      : "Add your X URL in Public Profiles below (or via Webhook)"}
-                  </span>
+                  {youtubeConnected ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold">
+                      {youtubeChannelTitle} • Auto-Posts Vertical #Shorts
+                    </span>
+                  ) : (
+                    <span className="text-xs text-gray-400">
+                      Connect your YouTube channel to auto-publish vertical listing #Shorts
+                    </span>
+                  )}
                 </div>
-                {renderToggleSwitch(socialAutoPost.x, () =>
-                  toggleSocialChannel("x")
-                )}
-              </div>
-
-              {/* LinkedIn Row */}
-              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-[210px]">
-                  <span className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#0A66C2] text-white">
-                    in  {linkedinAccessToken ? "LinkedIn Connected" : "Connect LinkedIn"}
-                  </span>
-                </div>
-                <div className="flex-1 min-w-[200px]">
-                  <span className="text-xs text-gray-300">
-                    {linkedinAccessToken
-                      ? "LinkedIn API Token Active"
-                      : linkedinUrl
-                      ? extractHandle(linkedinUrl, "LinkedIn Profile Linked")
-                      : "Add LinkedIn token in Advanced below to auto-post"}
-                  </span>
-                </div>
-                {renderToggleSwitch(socialAutoPost.linkedin, () =>
-                  toggleSocialChannel("linkedin")
+                {renderToggleSwitch(socialAutoPost.youtube_shorts, () =>
+                  toggleSocialChannel("youtube_shorts")
                 )}
               </div>
 
@@ -1498,9 +1540,11 @@ export default function SettingsClient({
                 <div className="flex items-center gap-3 min-w-[210px]">
                   <a
                     href="/api/social/tiktok/connect"
-                    className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-black hover:bg-gray-900 border border-gray-700 text-white transition-colors"
+                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-black hover:bg-gray-900 border border-gray-700 text-white transition-colors"
                   >
-                    {tiktokAccessToken ? "♪  TikTok Connected" : "♪  Connect TikTok"}
+                    {tiktokAccessToken
+                      ? "♪  TikTok Connected"
+                      : "♪  Connect TikTok"}
                   </a>
                 </div>
                 <div className="flex-1 min-w-[200px]">
@@ -1517,10 +1561,53 @@ export default function SettingsClient({
                 )}
               </div>
 
+              {/* LinkedIn Row */}
+              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-[210px]">
+                  <span className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#0A66C2] text-white">
+                    in{"  "}
+                    {linkedinAccessToken
+                      ? "LinkedIn Connected"
+                      : "Connect LinkedIn"}
+                  </span>
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  <span className="text-xs text-gray-300">
+                    {linkedinAccessToken
+                      ? "LinkedIn API Token Active"
+                      : linkedinUrl
+                      ? extractHandle(linkedinUrl, "LinkedIn Profile Linked")
+                      : "Add LinkedIn token in Advanced below to auto-post"}
+                  </span>
+                </div>
+                {renderToggleSwitch(socialAutoPost.linkedin, () =>
+                  toggleSocialChannel("linkedin")
+                )}
+              </div>
+
+              {/* X (Twitter) Row */}
+              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-[210px]">
+                  <span className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#111315] border border-gray-700 text-white">
+                    𝕏  {xUrl ? "X Profile Linked" : "Connect X (Twitter)"}
+                  </span>
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  <span className="text-xs text-gray-300 font-medium">
+                    {xUrl
+                      ? extractHandle(xUrl, xUrl)
+                      : "Optional via Make/Zapier Webhook below"}
+                  </span>
+                </div>
+                {renderToggleSwitch(socialAutoPost.x, () =>
+                  toggleSocialChannel("x")
+                )}
+              </div>
+
               {/* Google Business Profile Row */}
               <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-[210px]">
-                  <span className="w-48 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600/80 text-white">
+                  <span className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600/80 text-white">
                     G  Google Business
                   </span>
                 </div>
@@ -1536,7 +1623,9 @@ export default function SettingsClient({
                       })
                     }
                     onBlur={() => persistSocialAutoPost(socialAutoPost)}
-                    placeholder={`Business Location (e.g. ${workspaceName || "RE/MAX Specialists"})`}
+                    placeholder={`Business Location (e.g. ${
+                      workspaceName || "RE/MAX Specialists"
+                    })`}
                     className={`w-full max-w-sm border rounded-lg px-3 py-1.5 text-xs outline-none ${inputSurface}`}
                   />
                 </div>
@@ -1546,29 +1635,104 @@ export default function SettingsClient({
               </div>
             </div>
 
-            {/* Collapsible Advanced API Tokens & Webhook */}
-            <div className="pt-2 border-t border-gray-500/20">
-              <button
-                type="button"
-                onClick={() =>
-                  setShowAdvancedSocialTokens((prev) => !prev)
-                }
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-400 hover:text-white cursor-pointer"
-              >
-                {showAdvancedSocialTokens ? (
-                  <ChevronUp size={14} />
-                ) : (
-                  <ChevronDown size={14} />
-                )}
-                <span>
-                  {showAdvancedSocialTokens
-                    ? "Hide Manual API Tokens & Make/Zapier Webhook"
-                    : "Show Manual API Tokens & Make/Zapier Webhook (Optional)"}
-                </span>
-              </button>
+            {/* Collapsible Optional Footer / Signature URL Overrides (Replaces Redundant Bottom Card!) */}
+            <div className="pt-3 border-t border-gray-500/20 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShowPublicProfileOverrides((prev) => !prev)
+                  }
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-300 hover:text-white cursor-pointer"
+                >
+                  <LinkIcon size={13} style={{ color: brandColor }} />
+                  {showPublicProfileOverrides ? (
+                    <ChevronUp size={14} />
+                  ) : (
+                    <ChevronDown size={14} />
+                  )}
+                  <span>
+                    {showPublicProfileOverrides
+                      ? "Hide Custom Footer & Signature Profile URLs"
+                      : "Optional: Custom Footer & Signature Profile URLs (Auto-Synced from Connected Accounts)"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setShowAdvancedSocialTokens((prev) => !prev)
+                  }
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-400 hover:text-white cursor-pointer"
+                >
+                  {showAdvancedSocialTokens ? (
+                    <ChevronUp size={14} />
+                  ) : (
+                    <ChevronDown size={14} />
+                  )}
+                  <span>Manual API Tokens &amp; Webhook</span>
+                </button>
+              </div>
+
+              {showPublicProfileOverrides && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 pt-2">
+                  {[
+                    {
+                      label: "Facebook URL (Auto-filled from Meta)",
+                      val: facebookUrl,
+                      set: setFacebookUrl,
+                      ph: "https://www.facebook.com/...",
+                    },
+                    {
+                      label: "Instagram URL (Auto-filled from Meta)",
+                      val: instagramUrl,
+                      set: setInstagramUrl,
+                      ph: "https://www.instagram.com/...",
+                    },
+                    {
+                      label: "YouTube Channel URL (Auto-filled from YouTube)",
+                      val: youtubeUrl,
+                      set: setYoutubeUrl,
+                      ph: "https://www.youtube.com/@...",
+                    },
+                    {
+                      label: "TikTok Profile URL",
+                      val: tiktokUrl,
+                      set: setTiktokUrl,
+                      ph: "https://www.tiktok.com/@...",
+                    },
+                    {
+                      label: "LinkedIn Profile URL",
+                      val: linkedinUrl,
+                      set: setLinkedinUrl,
+                      ph: "https://www.linkedin.com/in/...",
+                    },
+                    {
+                      label: "X (Twitter) Profile URL",
+                      val: xUrl,
+                      set: setXUrl,
+                      ph: "https://x.com/...",
+                    },
+                  ].map((item) => (
+                    <div key={item.label}>
+                      <label className="block text-[11px] text-gray-400 mb-1">
+                        {item.label}
+                      </label>
+                      <input
+                        type="url"
+                        disabled={!isAdmin}
+                        value={item.val}
+                        onChange={(e) => item.set(e.target.value)}
+                        placeholder={item.ph}
+                        className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {showAdvancedSocialTokens && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 mt-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 pt-2 border-t border-gray-500/20">
                   <div>
                     <label className="block text-[11px] text-gray-400 mb-1">
                       TikTok Content Posting Access Token
@@ -1636,69 +1800,6 @@ export default function SettingsClient({
                   </div>
                 </div>
               )}
-            </div>
-          </div>
-
-          {/* Public Social Media Profile URLs */}
-          <div className={`border rounded-xl p-4 space-y-4 ${subSurface}`}>
-            <div className="flex items-center gap-2 text-xs font-semibold">
-              <LinkIcon size={15} style={{ color: brandColor }} />
-              <span>Public Social Media Profiles</span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
-              {[
-                {
-                  label: "TikTok",
-                  val: tiktokUrl,
-                  set: setTiktokUrl,
-                  ph: "https://www.tiktok.com/@...",
-                },
-                {
-                  label: "Instagram",
-                  val: instagramUrl,
-                  set: setInstagramUrl,
-                  ph: "https://www.instagram.com/...",
-                },
-                {
-                  label: "Facebook",
-                  val: facebookUrl,
-                  set: setFacebookUrl,
-                  ph: "https://www.facebook.com/...",
-                },
-                {
-                  label: "YouTube",
-                  val: youtubeUrl,
-                  set: setYoutubeUrl,
-                  ph: "https://www.youtube.com/@...",
-                },
-                {
-                  label: "LinkedIn",
-                  val: linkedinUrl,
-                  set: setLinkedinUrl,
-                  ph: "https://www.linkedin.com/in/...",
-                },
-                {
-                  label: "X (Twitter)",
-                  val: xUrl,
-                  set: setXUrl,
-                  ph: "https://x.com/...",
-                },
-              ].map((item) => (
-                <div key={item.label}>
-                  <label className="block text-[11px] font-semibold mb-1.5">
-                    {item.label}
-                  </label>
-                  <input
-                    type="url"
-                    disabled={!isAdmin}
-                    value={item.val}
-                    onChange={(e) => item.set(e.target.value)}
-                    placeholder={item.ph}
-                    className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                  />
-                </div>
-              ))}
             </div>
           </div>
 

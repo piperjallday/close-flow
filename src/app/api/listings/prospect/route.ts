@@ -6,6 +6,101 @@ import { formatE164 } from "@/lib/formatE164";
 const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://operreach.com";
 
+async function refreshYouTubeAccessToken(ytOauth: any): Promise<string | null> {
+  if (!ytOauth) return null;
+  if (
+    ytOauth.access_token &&
+    Number(ytOauth.expires_at || 0) > Date.now() + 60_000
+  ) {
+    return ytOauth.access_token;
+  }
+
+  const clientId =
+    process.env.YOUTUBE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
+  const clientSecret =
+    process.env.YOUTUBE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
+  if (!clientId || !clientSecret || !ytOauth.refresh_token) {
+    return ytOauth.access_token || null;
+  }
+
+  try {
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: ytOauth.refresh_token,
+        grant_type: "refresh_token",
+      }),
+    });
+    const json = await res.json();
+    return res.ok && json.access_token ? json.access_token : null;
+  } catch {
+    return null;
+  }
+}
+
+async function publishYouTubeShort(params: {
+  accessToken: string;
+  videoUrl: string;
+  title: string;
+  description: string;
+}): Promise<boolean> {
+  try {
+    const vidRes = await fetch(params.videoUrl);
+    if (!vidRes.ok) return false;
+    const videoBuffer = Buffer.from(await vidRes.arrayBuffer());
+    const contentType = vidRes.headers.get("content-type") || "video/mp4";
+
+    const shortTitle = `${params.title.slice(0, 88)} #Shorts`;
+    const shortDesc = `${params.description}\n\n#Shorts #RealEstate #HomesForSale`;
+
+    // 1. Initiate YouTube Data API v3 resumable upload
+    const initRes = await fetch(
+      "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Length": String(videoBuffer.byteLength),
+          "X-Upload-Content-Type": contentType,
+        },
+        body: JSON.stringify({
+          snippet: {
+            title: shortTitle,
+            description: shortDesc,
+            categoryId: "22",
+          },
+          status: {
+            privacyStatus: "public",
+            selfDeclaredMadeForKids: false,
+          },
+        }),
+      }
+    );
+
+    const uploadUrl = initRes.headers.get("location");
+    if (!initRes.ok || !uploadUrl) return false;
+
+    // 2. Upload MP4 bytes to resumable session URL
+    const putRes = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "Content-Length": String(videoBuffer.byteLength),
+        "Content-Type": contentType,
+      },
+      body: videoBuffer,
+    });
+
+    return putRes.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const body = await request.json();
@@ -13,7 +108,7 @@ export async function POST(request: Request) {
       tenantId,
       listingId,
       repostCount = 3,
-      campaignMode = "organic_and_matched_buyers", // "organic_and_matched_buyers" | "buyer_blast_only" | "fb_ig_ad_kit"
+      campaignMode = "organic_and_matched_buyers", // "organic_and_matched_buyers" | "organic_only" | "buyer_blast_only" | "fb_ig_ad_kit"
     } = body;
 
     if (!listingId) {
@@ -61,31 +156,55 @@ export async function POST(request: Request) {
       .filter(Boolean)
       .join(" • ");
 
+    const courtesySuffix =
+      listing.is_borrowed && String(listing.courtesy_of || "").trim()
+        ? `\n\nListing courtesy of ${String(listing.courtesy_of).trim()}.`
+        : "";
+
     const adKit = {
       headline: `${listing.status || "Just Listed"}: ${listing.address} (${priceStr})`,
-      primaryText: `🔑 ${listing.status || listing.tag || "New Listing"} Alert! ${listing.address} — ${priceStr}${
+      primaryText: `🔑 ${
+        listing.status || listing.tag || "New Listing"
+      } Alert! ${listing.address} — ${priceStr}${
         specs ? ` (${specs})` : ""
       }. ${
         listing.description ||
         "Tap below to unlock all property photos, floorplan details, and private tour times in under 60 seconds."
-      }`,
+      }${courtesySuffix}`,
       callToAction: "Learn More",
       destinationUrl: captureUrl,
       sellerNeighborHook: `🏡 Live near ${listing.address}? We just launched a new listing in your neighborhood at ${priceStr}. Check what this means for your home's current value here: ${valuationUrl}`,
-      suggestedRadius: "15-mile Special Ad Category (Housing) radius around property",
+      suggestedRadius:
+        "15-mile Special Ad Category (Housing) radius around property",
       repostScheduleCount: Number(repostCount) || 3,
     };
 
     if (campaignMode === "fb_ig_ad_kit") {
-      return NextResponse.json({ success: true, adKit, captureUrl, valuationUrl });
+      return NextResponse.json({
+        success: true,
+        adKit,
+        captureUrl,
+        valuationUrl,
+      });
     }
+
+    const shouldRunSocial =
+      campaignMode === "organic_and_matched_buyers" ||
+      campaignMode === "organic_only";
+    const shouldRunBuyerBlast =
+      campaignMode === "organic_and_matched_buyers" ||
+      campaignMode === "buyer_blast_only";
 
     const socialConfig = tenant?.mainline_config?.social_auto_post || {};
     const masterAutoPostEnabled =
       socialConfig.auto_post_new_listings !== false &&
       tenant?.automation_enabled !== false;
 
-    if (!masterAutoPostEnabled && campaignMode !== "buyer_blast_only") {
+    if (
+      shouldRunSocial &&
+      !shouldRunBuyerBlast &&
+      !masterAutoPostEnabled
+    ) {
       return NextResponse.json({
         success: true,
         skippedReason:
@@ -97,13 +216,25 @@ export async function POST(request: Request) {
     let socialPublished = 0;
     const origin = new URL(request.url).origin;
 
-    // 1. Auto-generate & publish social posts across channels toggled ON in Settings
-    if (campaignMode === "organic_and_matched_buyers") {
+    // 1. Auto-generate & publish social posts (including YouTube Shorts!) when social mode is requested
+    if (shouldRunSocial && masterAutoPostEnabled) {
       const enabledPlatforms = (
-        ["facebook", "instagram", "linkedin", "tiktok", "x", "google_business"] as const
-      ).filter((p) => socialConfig[p] !== false && (p !== "x" && p !== "google_business" || socialConfig[p] === true));
+        [
+          "facebook",
+          "instagram",
+          "linkedin",
+          "tiktok",
+          "x",
+          "google_business",
+        ] as const
+      ).filter(
+        (p) =>
+          socialConfig[p] !== false &&
+          ((p !== "x" && p !== "google_business") || socialConfig[p] === true)
+      );
 
-      if (enabledPlatforms.length > 0) {
+      let generatedPosts: Record<string, string> = {};
+      if (enabledPlatforms.length > 0 || socialConfig.youtube_shorts) {
         const genRes = await fetch(`${origin}/api/social/generate`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -121,40 +252,86 @@ export async function POST(request: Request) {
 
         if (genRes?.ok) {
           const genData = await genRes.json();
-          const posts = genData.posts || {};
+          generatedPosts = genData.posts || {};
+        }
+      }
 
-          for (const platform of enabledPlatforms) {
-            const caption =
-              posts[platform] ||
-              posts.facebook ||
-              adKit.primaryText;
-            const pubRes = await fetch(`${origin}/api/social/publish`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                tenantId: activeTenantId,
-                listingId: listing.id,
-                platform,
-                caption,
-                captureUrl,
-                mediaUrl: listing.image_url || null,
-                repostCount: Number(repostCount) || 3,
-              }),
-            }).catch(() => null);
-            if (pubRes?.ok) socialPublished++;
-          }
+      for (const platform of enabledPlatforms) {
+        const baseCaption =
+          generatedPosts[platform] ||
+          generatedPosts.facebook ||
+          adKit.primaryText;
+        const caption =
+          courtesySuffix &&
+          !baseCaption.toLowerCase().includes("courtesy of")
+            ? `${baseCaption}${courtesySuffix}`
+            : baseCaption;
+
+        const pubRes = await fetch(`${origin}/api/social/publish`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId: activeTenantId,
+            listingId: listing.id,
+            platform,
+            caption,
+            captureUrl,
+            mediaUrl: listing.image_url || null,
+            repostCount: Number(repostCount) || 3,
+          }),
+        }).catch(() => null);
+        if (pubRes?.ok) socialPublished++;
+      }
+
+      // Direct YouTube Shorts Auto-Post (if connected & toggled ON)
+      const ytOauth = tenant?.mainline_config?.youtube_oauth;
+      const listingVideoUrl =
+        listing.video_url ||
+        listing.short_video_url ||
+        listing.reel_url ||
+        null;
+
+      if (socialConfig.youtube_shorts && ytOauth?.connected) {
+        const ytToken = await refreshYouTubeAccessToken(ytOauth);
+        if (ytToken && listingVideoUrl) {
+          const ytOk = await publishYouTubeShort({
+            accessToken: ytToken,
+            videoUrl: listingVideoUrl,
+            title: `${priceStr} • ${listing.address}`,
+            description: `${adKit.primaryText}\n\nPhotos & Tour Info: ${captureUrl}`,
+          });
+          if (ytOk) socialPublished++;
+        } else if (ytToken && !listingVideoUrl) {
+          // Delegate to /api/social/publish if your video slideshow renderer lives there
+          const ytPubRes = await fetch(`${origin}/api/social/publish`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId: activeTenantId,
+              listingId: listing.id,
+              platform: "youtube_shorts",
+              caption: `${adKit.primaryText}\n\nPhotos & Tour Info: ${captureUrl}`,
+              captureUrl,
+              mediaUrl: listing.image_url || null,
+              imageUrls: listing.image_urls || [],
+              youtubeAccessToken: ytToken,
+            }),
+          }).catch(() => null);
+          if (ytPubRes?.ok) socialPublished++;
         }
       }
     }
 
-    // 2. Auto-text active matched buyers in CRM (excludes Buyer's Agents & AI-paused leads)
+    // 2. Auto-text active matched buyers ONLY when buyer blast mode is requested (excludes paused leads & agents)
     let buyersNotified = 0;
     const fromPhone =
       formatE164(
-        tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
+        tenant?.twilio_phone_number ||
+          process.env.TWILIO_FROM_PHONE ||
+          process.env.TWILIO_PHONE_NUMBER
       ) || "";
 
-    if (activeTenantId && fromPhone) {
+    if (shouldRunBuyerBlast && activeTenantId && fromPhone) {
       const { data: candidateLeads } = await supabase
         .from("leads")
         .select("*")
@@ -167,7 +344,9 @@ export async function POST(request: Request) {
       const listingPrice = Number(listing.price || 0);
 
       for (const lead of candidateLeads || []) {
-        const roleLower = String(lead.lead_role || lead.tag || "").toLowerCase();
+        const roleLower = String(
+          lead.lead_role || lead.tag || ""
+        ).toLowerCase();
         if (
           lead.sms_opted_out ||
           !lead.phone ||
@@ -200,11 +379,16 @@ export async function POST(request: Request) {
             ? "there"
             : rawName.split(" ")[0];
 
+        const courtesySms =
+          listing.is_borrowed && listing.courtesy_of
+            ? ` (Courtesy of ${listing.courtesy_of})`
+            : "";
+
         const alertMsg = `Hi ${firstName}! A ${
           listing.status === "Sold" ? "neighborhood sale" : "new property"
         } just posted at ${listing.address} (${priceStr}${
           specs ? ` • ${specs}` : ""
-        }) with ${brokerageName}. Unlock all photos & private tour times here: ${captureUrl} (Reply STOP to opt out)`;
+        }) with ${brokerageName}${courtesySms}. Unlock all photos & private tour times here: ${captureUrl} (Reply STOP to opt out)`;
 
         const sent = await sendTwilioSms({
           to: lead.phone,
@@ -243,7 +427,8 @@ export async function POST(request: Request) {
           await supabase
             .from("workflows")
             .update({
-              triggers_count: Number(propWf.triggers_count || 0) + buyersNotified,
+              triggers_count:
+                Number(propWf.triggers_count || 0) + buyersNotified,
             })
             .eq("id", propWf.id);
         }
