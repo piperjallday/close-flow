@@ -17,6 +17,20 @@ const LEAD_ACTION_TYPES = new Set([
   "offsite_conversion.fb_pixel_lead",
 ]);
 
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = 10000
+) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function resolveWorkspace() {
   const supabase = await createClient();
   const {
@@ -173,7 +187,7 @@ async function fetchMetaCampaignLiveSnapshot(
     accessToken
   )}`;
 
-  const res = await fetch(url, { cache: "no-store" });
+  const res = await fetchWithTimeout(url, { cache: "no-store" });
   const json = await res.json();
   if (!res.ok || json?.error) {
     throw new Error(
@@ -254,7 +268,7 @@ async function resolveCoordinates(
       const geoUrl = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
         primaryLocation
       )}`;
-      const res = await fetch(geoUrl, {
+      const res = await fetchWithTimeout(geoUrl, {
         headers: { "User-Agent": "OperReach-AdStudio/1.0" },
       });
       if (res.ok) {
@@ -281,7 +295,7 @@ async function resolvePageAccessToken(
 ): Promise<string | null> {
   if (storedPageToken) return storedPageToken;
   try {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://graph.facebook.com/${GRAPH_VERSION}/me/accounts?fields=id,access_token&limit=50&access_token=${encodeURIComponent(
         userAccessToken
       )}`
@@ -355,7 +369,7 @@ async function createMetaNativeInstantForm(params: {
     );
     formBody.set("access_token", params.pageAccessToken);
 
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
         params.pageId
       )}/leadgen_forms`,
@@ -450,7 +464,7 @@ async function renderAndStoreFlattenedBanner(params: {
   }
 
   try {
-    const imgRes = await fetch(renderUrl.toString());
+    const imgRes = await fetchWithTimeout(renderUrl.toString(), {}, 12000);
     if (!imgRes.ok) {
       return rawImageUrl;
     }
@@ -548,7 +562,7 @@ async function publishToMetaMarketingApi(params: {
   campBody.set("is_adset_budget_sharing_enabled", "false");
   campBody.set("access_token", params.accessToken);
 
-  const campRes = await fetch(
+  const campRes = await fetchWithTimeout(
     `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/campaigns`,
     { method: "POST", body: campBody }
   );
@@ -606,7 +620,7 @@ async function publishToMetaMarketingApi(params: {
   adSetBody.set("status", initialStatus);
   adSetBody.set("access_token", params.accessToken);
 
-  const adSetRes = await fetch(
+  const adSetRes = await fetchWithTimeout(
     `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/adsets`,
     { method: "POST", body: adSetBody }
   );
@@ -678,7 +692,7 @@ async function publishToMetaMarketingApi(params: {
   creativeBody.set("object_story_spec", JSON.stringify(objectStorySpec));
   creativeBody.set("access_token", params.accessToken);
 
-  const creativeRes = await fetch(
+  const creativeRes = await fetchWithTimeout(
     `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/adcreatives`,
     { method: "POST", body: creativeBody }
   );
@@ -699,7 +713,7 @@ async function publishToMetaMarketingApi(params: {
   adBody.set("status", initialStatus);
   adBody.set("access_token", params.accessToken);
 
-  const adRes = await fetch(
+  const adRes = await fetchWithTimeout(
     `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/ads`,
     { method: "POST", body: adBody }
   );
@@ -811,7 +825,6 @@ export async function GET(req: NextRequest) {
             .eq("id", camp.id)
             .eq("tenant_id", tenantId);
 
-          // Notify workspace owner the moment Meta approves an IN_REVIEW ad to ACTIVE
           if (camp.status === "IN_REVIEW" && nextStatus === "ACTIVE") {
             await sendAdStatusEmail({
               toEmail: tenant?.agent_alert_email || userEmail,
@@ -919,55 +932,67 @@ export async function PATCH(req: NextRequest) {
     if (camp.meta_campaign_id) {
       const token = resolveCampaignAccessToken(camp, tenant);
       if (token) {
-        if (nextName !== camp.name || reactivate) {
-          const campForm = new URLSearchParams();
-          campForm.set("name", nextName);
-          if (reactivate) campForm.set("status", "ACTIVE");
-          campForm.set("access_token", token);
-          const campRes = await fetch(
-            `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
-              String(camp.meta_campaign_id)
-            )}`,
-            { method: "POST", body: campForm }
-          );
-          const campJson = await campRes.json();
-          if (!campRes.ok || campJson?.error) {
-            return NextResponse.json(
-              {
-                error:
-                  campJson?.error?.error_user_msg ||
-                  campJson?.error?.message ||
-                  "Meta rejected campaign edit.",
-              },
-              { status: 400 }
+        try {
+          if (nextName !== camp.name || reactivate) {
+            const campForm = new URLSearchParams();
+            campForm.set("name", nextName);
+            if (reactivate) campForm.set("status", "ACTIVE");
+            campForm.set("access_token", token);
+            const campRes = await fetchWithTimeout(
+              `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+                String(camp.meta_campaign_id)
+              )}`,
+              { method: "POST", body: campForm }
             );
+            const campJson = await campRes.json().catch(() => ({}));
+            if (!campRes.ok || campJson?.error) {
+              return NextResponse.json(
+                {
+                  error:
+                    campJson?.error?.error_user_msg ||
+                    campJson?.error?.message ||
+                    "Meta rejected campaign edit.",
+                },
+                { status: 400 }
+              );
+            }
           }
-        }
 
-        if (camp.meta_adset_id) {
-          const adSetForm = new URLSearchParams();
-          adSetForm.set("lifetime_budget", String(nextBudgetCents));
-          adSetForm.set("end_time", nextEndTimeIso);
-          if (reactivate) adSetForm.set("status", "ACTIVE");
-          adSetForm.set("access_token", token);
-          const adSetRes = await fetch(
-            `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
-              String(camp.meta_adset_id)
-            )}`,
-            { method: "POST", body: adSetForm }
-          );
-          const adSetJson = await adSetRes.json();
-          if (!adSetRes.ok || adSetJson?.error) {
-            return NextResponse.json(
-              {
-                error:
-                  adSetJson?.error?.error_user_msg ||
-                  adSetJson?.error?.message ||
-                  "Meta rejected budget/date extension.",
-              },
-              { status: 400 }
+          if (camp.meta_adset_id) {
+            const adSetForm = new URLSearchParams();
+            adSetForm.set("lifetime_budget", String(nextBudgetCents));
+            adSetForm.set("end_time", nextEndTimeIso);
+            if (reactivate) adSetForm.set("status", "ACTIVE");
+            adSetForm.set("access_token", token);
+            const adSetRes = await fetchWithTimeout(
+              `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+                String(camp.meta_adset_id)
+              )}`,
+              { method: "POST", body: adSetForm }
             );
+            const adSetJson = await adSetRes.json().catch(() => ({}));
+            if (!adSetRes.ok || adSetJson?.error) {
+              return NextResponse.json(
+                {
+                  error:
+                    adSetJson?.error?.error_user_msg ||
+                    adSetJson?.error?.message ||
+                    "Meta rejected budget/date extension.",
+                },
+                { status: 400 }
+              );
+            }
           }
+        } catch (metaErr: any) {
+          return NextResponse.json(
+            {
+              error:
+                metaErr?.name === "AbortError"
+                  ? "Meta took too long to respond. Please try again."
+                  : metaErr?.message || "Could not reach Meta to update ad.",
+            },
+            { status: 504 }
+          );
         }
       }
     }
@@ -1017,7 +1042,7 @@ export async function PATCH(req: NextRequest) {
       const form = new URLSearchParams();
       form.set("status", desiredAction);
       form.set("access_token", token);
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
           entityId
         )}`,
@@ -1118,7 +1143,7 @@ export async function DELETE(req: NextRequest) {
         const form = new URLSearchParams();
         form.set("status", "DELETED");
         form.set("access_token", token);
-        await fetch(
+        await fetchWithTimeout(
           `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
             String(camp.meta_campaign_id)
           )}`,

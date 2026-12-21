@@ -20,6 +20,7 @@ import {
   Search,
   Bell,
   Sparkles,
+  BookOpen,
   X,
 } from "lucide-react";
 import { createClient } from "../lib/supabase/client";
@@ -88,7 +89,6 @@ export default function AppShell({
 
   const isLight = themeMode === "light";
 
-  // Listen for live theme & agentName broadcasts from SettingsClient
   useEffect(() => {
     const savedMode = localStorage.getItem("operreach_theme_mode");
     const savedColor = localStorage.getItem("operreach_brand_color");
@@ -116,7 +116,6 @@ export default function AppShell({
     };
   }, []);
 
-  // Keep <html> data-theme and --brand-color locked in sync with AppShell
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", themeMode);
     document.documentElement.style.setProperty("--brand-color", brandColor);
@@ -159,7 +158,6 @@ export default function AppShell({
       if (!tenantId) return;
       setActiveTenantId(tenantId);
 
-      // Sync saved tenant theme_mode, brand_color & agent_name
       const { data: tenantRow } = await supabase
         .from("tenants")
         .select("theme_mode, brand_color, agent_name")
@@ -400,7 +398,7 @@ export default function AppShell({
         isLight ? "bg-slate-50 text-slate-900" : "bg-[#111315] text-white"
       }`}
     >
-      {/* Left Sidebar (Sticky h-screen with Support, Settings & Sign Out directly below Reports) */}
+      {/* Left Sidebar */}
       <aside
         className={`w-60 shrink-0 border-r sticky top-0 h-screen overflow-y-auto flex flex-col transition-colors ${
           isLight
@@ -455,6 +453,28 @@ export default function AppShell({
               isLight ? "border-slate-200" : "border-gray-800"
             }`}
           >
+            <Link
+              href="/guide"
+              style={
+                pathname === "/guide"
+                  ? {
+                      backgroundColor: `${brandColor}1f`,
+                      color: brandColor,
+                      borderColor: `${brandColor}4d`,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                pathname === "/guide"
+                  ? "border-current"
+                  : isLight
+                  ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <BookOpen size={16} />
+              <span>How-To Guide</span>
+            </Link>
             <Link
               href="/support"
               style={
@@ -545,6 +565,18 @@ export default function AppShell({
 
           <div className="flex items-center gap-3">
             {headerActions}
+
+            <Link
+              href="/guide"
+              className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                isLight
+                  ? "bg-slate-100 border-slate-200 text-slate-700 hover:text-slate-900"
+                  : "bg-[#111315] border-gray-800 text-gray-300 hover:text-white"
+              }`}
+            >
+              <BookOpen size={14} style={{ color: brandColor }} />
+              <span>How-To Guide</span>
+            </Link>
 
             {/* Global Synced Notification Bell */}
             <div className="relative">

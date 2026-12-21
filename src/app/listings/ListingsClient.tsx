@@ -25,6 +25,10 @@ import {
   ExternalLink,
   Link2,
   Copy,
+  Handshake,
+  Search,
+  Loader2,
+  Building2,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import SocialAutoposterModal from "../../components/SocialAutoposterModal";
@@ -94,6 +98,9 @@ export default function ListingsClient({
   const [tenantId, setTenantId] = useState<string>(
     initialListings?.[0]?.tenant_id || ""
   );
+  const [officeBrokerageName, setOfficeBrokerageName] = useState<string>("");
+  const [planTier, setPlanTier] = useState<string>("agent");
+  const [isUnlimitedPlan, setIsUnlimitedPlan] = useState<boolean>(false);
   const [automationEnabled, setAutomationEnabled] = useState<boolean>(true);
   const [defaultRepostCount, setDefaultRepostCount] = useState<string>("3");
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
@@ -104,17 +111,50 @@ export default function ListingsClient({
   );
   const [copiedListingId, setCopiedListingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+
+  // Own Listing Modal State (Strictly Agent's Own Listing — No Borrowed Checkbox Needed)
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
+
+  // Separate Courtesy Listing Modal & AI Zillow Finder State
+  const [isCourtesyModalOpen, setIsCourtesyModalOpen] = useState(false);
+  const [courtesyTab, setCourtesyTab] = useState<"ai_suggestions" | "import">(
+    "ai_suggestions"
+  );
+  const [courtesySearchArea, setCourtesySearchArea] =
+    useState("Jacksonville, FL");
+  const [prioritizeOwnOffice, setPrioritizeOwnOffice] = useState(true);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [aiSuggestions, setAiSuggestions] = useState<any[]>([]);
+  const [zillowBrowseUrl, setZillowBrowseUrl] = useState("");
+  const [zillowPasteUrl, setZillowPasteUrl] = useState("");
+  const [extractingZillow, setExtractingZillow] = useState(false);
+  const [savingCourtesy, setSavingCourtesy] = useState(false);
+  const [uploadingCourtesyPhotos, setUploadingCourtesyPhotos] = useState(false);
+
+  const [courtesyForm, setCourtesyForm] = useState({
+    address: "",
+    slug: "",
+    courtesy_of: "",
+    price: "",
+    beds: "3",
+    baths: "2",
+    sqft: "",
+    description: "",
+    imageUrls: "",
+    autoPostSocial: true,
+    openAdStudioAfter: false,
+  });
+
   const [toast, setToast] = useState("");
   const [signedAlertBanner, setSignedAlertBanner] = useState("");
   const [socialListing, setSocialListing] = useState<any | null>(null);
   const [adKitModal, setAdKitModal] = useState<any | null>(null);
   const [prospectingId, setProspectingId] = useState<string | null>(null);
 
-  // Edit Listing + 4-Point Mechanics + Custom Slug Modal
+  // Edit Listing Modal
   const [editingListing, setEditingListing] = useState<any | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -201,8 +241,15 @@ export default function ListingsClient({
           .eq("id", resolvedId)
           .maybeSingle();
 
-        if (tenantRow && typeof tenantRow.automation_enabled === "boolean") {
-          setAutomationEnabled(tenantRow.automation_enabled);
+        if (tenantRow) {
+          if (typeof tenantRow.automation_enabled === "boolean") {
+            setAutomationEnabled(tenantRow.automation_enabled);
+          }
+          setPlanTier(String(tenantRow.plan_tier || "agent").toLowerCase());
+          setIsUnlimitedPlan(Boolean(tenantRow.is_unlimited));
+          setOfficeBrokerageName(
+            String(tenantRow.brokerage || tenantRow.name || "").trim()
+          );
         }
       }
     }
@@ -220,7 +267,6 @@ export default function ListingsClient({
       : await query;
 
     if (data) {
-      // Automatically transition "New Listing" -> "For Sale" after 7 days
       const nowMs = Date.now();
       const agedNewListingIds: string[] = [];
       const normalized = data.map((item) => {
@@ -249,7 +295,6 @@ export default function ListingsClient({
           : normalized[0]?.id || null
       );
 
-      // Compute lead counts per listing
       const leadsQuery = supabase
         .from("leads")
         .select("id, location, qualification_data");
@@ -342,6 +387,245 @@ export default function ListingsClient({
       window.removeEventListener("focus", onFocus);
     };
   }, [supabase, refreshListings]);
+
+  const maxListings =
+    isUnlimitedPlan || planTier === "brokerage" || planTier === "enterprise"
+      ? Infinity
+      : planTier === "team"
+      ? 50
+      : 10;
+  const isAtListingLimit =
+    Number.isFinite(maxListings) && listings.length >= maxListings;
+
+  const fetchAiCourtesySuggestions = useCallback(
+    async (customArea?: string, useOfficeFilter?: boolean) => {
+      setLoadingSuggestions(true);
+      try {
+        const targetArea = (customArea ?? courtesySearchArea).trim() || "Jacksonville, FL";
+        const officeParam =
+          (useOfficeFilter ?? prioritizeOwnOffice) && officeBrokerageName
+            ? `&office=${encodeURIComponent(officeBrokerageName)}`
+            : "";
+        const res = await fetch(
+          `/api/listings/suggested-courtesy?area=${encodeURIComponent(
+            targetArea
+          )}${officeParam}`,
+          { cache: "no-store" }
+        );
+        const data = await res.json();
+        setAiSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
+        setZillowBrowseUrl(data.zillowSearchUrl || "");
+      } catch {
+        setAiSuggestions([]);
+      } finally {
+        setLoadingSuggestions(false);
+      }
+    },
+    [courtesySearchArea, prioritizeOwnOffice, officeBrokerageName]
+  );
+
+  const handleOpenCourtesyModal = () => {
+    if (isAtListingLimit) {
+      setToast(
+        `You've reached your ${maxListings}-listing limit on the ${planTier} plan. Upgrade in Settings for 50 or Unlimited listings!`
+      );
+      return;
+    }
+    setIsCourtesyModalOpen(true);
+    setCourtesyTab("ai_suggestions");
+    fetchAiCourtesySuggestions();
+  };
+
+  const handlePickAiSuggestion = (sug: any) => {
+    const cleanCourtesy =
+      sug.courtesyOf && !/verify listing agent/i.test(sug.courtesyOf)
+        ? sug.courtesyOf
+        : officeBrokerageName || "";
+    setCourtesyForm({
+      address: sug.address || "",
+      slug: slugifyListingPath(sug.address || ""),
+      courtesy_of: cleanCourtesy,
+      price: String(sug.price || ""),
+      beds: String(sug.beds || "3"),
+      baths: String(sug.baths || "2"),
+      sqft: String(sug.sqft || ""),
+      description: "",
+      imageUrls: sug.imageUrl ? sug.imageUrl : "",
+      autoPostSocial: true,
+      openAdStudioAfter: true,
+    });
+    setZillowPasteUrl(sug.zillowUrl || "");
+    setCourtesyTab("import");
+  };
+
+  const handleExtractZillowUrl = async () => {
+    if (!zillowPasteUrl.trim()) return;
+    setExtractingZillow(true);
+    try {
+      const res = await fetch("/api/listings/suggested-courtesy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ zillowUrl: zillowPasteUrl.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok && data.extracted) {
+        const ex = data.extracted;
+        setCourtesyForm((prev) => ({
+          ...prev,
+          address: ex.address || prev.address,
+          slug: slugifyListingPath(ex.address || prev.address),
+          price: ex.price ? String(ex.price) : prev.price,
+          beds: ex.beds ? String(ex.beds) : prev.beds,
+          baths: ex.baths ? String(ex.baths) : prev.baths,
+          sqft: ex.sqft ? String(ex.sqft) : prev.sqft,
+          courtesy_of: ex.courtesyOf || prev.courtesy_of,
+          description: ex.description || prev.description,
+          imageUrls: ex.imageUrl
+            ? prev.imageUrls
+              ? `${ex.imageUrl}\n${prev.imageUrls}`
+              : ex.imageUrl
+            : prev.imageUrls,
+        }));
+      }
+    } finally {
+      setExtractingZillow(false);
+    }
+  };
+
+  // Automatically stamps is_borrowed: true & courtesy_of — agent never checks a box!
+  const handleSaveCourtesyListing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!courtesyForm.address.trim() || !courtesyForm.courtesy_of.trim()) return;
+    setSavingCourtesy(true);
+
+    try {
+      const parsedPhotos = courtesyForm.imageUrls
+        .split("\n")
+        .map((u) => u.trim())
+        .filter(Boolean);
+      const primaryPhoto = parsedPhotos[0] || null;
+      const computedSlug = slugifyListingPath(
+        courtesyForm.slug || courtesyForm.address
+      );
+
+      let activeTenantId = tenantId;
+      if (!activeTenantId) {
+        const { data: userData } = await supabase.auth.getUser();
+        const { data: profile } = await supabase
+          .from("users")
+          .select("tenant_id")
+          .eq("id", userData.user?.id)
+          .maybeSingle();
+        activeTenantId = profile?.tenant_id || "";
+        if (activeTenantId) setTenantId(activeTenantId);
+      }
+
+      const offset = (listings.length + 1) * 0.012;
+      const courtesyCredit = courtesyForm.courtesy_of.trim();
+
+      const payload: Record<string, any> = {
+        ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
+        address: courtesyForm.address.trim(),
+        ...(computedSlug ? { slug: computedSlug } : {}),
+        price: Number(courtesyForm.price) || 0,
+        beds: Number(courtesyForm.beds) || 3,
+        baths: Number(courtesyForm.baths) || 2,
+        sqft: Number(courtesyForm.sqft) || 0,
+        status: "For Sale",
+        tag: "For Sale",
+        is_borrowed: true, // AUTOMATICALLY STAMPED BY TOOL
+        courtesy_of: courtesyCredit, // AUTOMATICALLY STAMPED BY TOOL
+        description: courtesyForm.description.trim() || null,
+        image_url: primaryPhoto,
+        image_urls: parsedPhotos,
+        latitude: 30.3322 + offset,
+        longitude: -81.6557 - offset,
+      };
+
+      const { data: saved, error } = await supabase
+        .from("listings")
+        .insert([payload])
+        .select()
+        .single();
+
+      if (error || !saved) {
+        throw new Error(error?.message || "Could not save courtesy listing.");
+      }
+
+      setListings((prev) => [saved, ...prev]);
+      setSelectedListingId(saved.id);
+      setIsCourtesyModalOpen(false);
+      setToast(
+        `Courtesy Listing added! "Listing courtesy of ${courtesyCredit}" is automatically stamped on your landing page and ads.`
+      );
+      setTimeout(() => setToast(""), 5500);
+
+      if (automationEnabled && courtesyForm.autoPostSocial) {
+        await runListingProspecting(
+          saved,
+          "organic_and_matched_buyers",
+          Number(defaultRepostCount) || 3
+        );
+      }
+      if (courtesyForm.openAdStudioAfter) {
+        router.push(`/ads?listingId=${saved.id}`);
+      }
+
+      setCourtesyForm({
+        address: "",
+        slug: "",
+        courtesy_of: "",
+        price: "",
+        beds: "3",
+        baths: "2",
+        sqft: "",
+        description: "",
+        imageUrls: "",
+        autoPostSocial: true,
+        openAdStudioAfter: false,
+      });
+      setZillowPasteUrl("");
+    } catch (err: any) {
+      alert(err?.message || "Failed to save courtesy listing.");
+    } finally {
+      setSavingCourtesy(false);
+    }
+  };
+
+  const handleCourtesyPhotoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setUploadingCourtesyPhotos(true);
+    const uploadedUrls: string[] = [];
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const ext = file.name.split(".").pop();
+        const filePath = `uploads/courtesy_${Date.now()}_${i}.${ext}`;
+        const { error } = await supabase.storage
+          .from("property-photos")
+          .upload(filePath, file);
+        if (error) throw error;
+        const { data: pub } = supabase.storage
+          .from("property-photos")
+          .getPublicUrl(filePath);
+        if (pub?.publicUrl) uploadedUrls.push(pub.publicUrl);
+      }
+      setCourtesyForm((prev) => ({
+        ...prev,
+        imageUrls: prev.imageUrls
+          ? `${prev.imageUrls}\n${uploadedUrls.join("\n")}`
+          : uploadedUrls.join("\n"),
+      }));
+    } catch {
+      alert("Could not upload photo.");
+    } finally {
+      setUploadingCourtesyPhotos(false);
+      e.target.value = "";
+    }
+  };
 
   const handleToggleAutomation = async () => {
     const next = !automationEnabled;
@@ -465,9 +749,18 @@ export default function ListingsClient({
     setTimeout(() => setToast(""), 3500);
   };
 
+  // Strictly saves the agent's OWN listing (is_borrowed: false, courtesy_of: null)
   const handleAddListing = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newListing.address.trim()) return;
+    if (isAtListingLimit) {
+      setToast(
+        `You've reached your ${maxListings}-listing limit on the ${planTier} plan. Upgrade in Settings for 50 or Unlimited listings!`
+      );
+      setIsModalOpen(false);
+      return;
+    }
+
     setIsSaving(true);
     setSaveStatus("Saving property & generating vanity link...");
 
@@ -508,6 +801,8 @@ export default function ListingsClient({
           : null,
         status: newListing.status,
         tag: newListing.tag.trim() || newListing.status,
+        is_borrowed: false,
+        courtesy_of: null,
         description: newListing.description.trim() || null,
         roof_age: newListing.roof_age.trim() || null,
         hvac_age: newListing.hvac_age.trim() || null,
@@ -528,12 +823,16 @@ export default function ListingsClient({
         .select()
         .single();
 
-      // Safe fallback if slug column hasn't been added yet or slug collided
       if (error && !savedListing) {
-        const { slug: _ignoredSlug, ...withoutSlug } = fullPayload;
+        const {
+          slug: _ignoredSlug,
+          is_borrowed: _ignoredBorrowed,
+          courtesy_of: _ignoredCourtesy,
+          ...withoutOptionalCols
+        } = fullPayload;
         const retryRes = await supabase
           .from("listings")
-          .insert([withoutSlug])
+          .insert([withoutOptionalCols])
           .select()
           .single();
 
@@ -630,6 +929,8 @@ export default function ListingsClient({
       year_built: item.year_built ?? "",
       status: item.status || "For Sale",
       tag: item.tag || item.status || "Active",
+      is_borrowed: Boolean(item.is_borrowed),
+      courtesy_of: item.courtesy_of || "",
       description: item.description || "",
       roof_age: item.roof_age || "",
       hvac_age: item.hvac_age || "",
@@ -661,6 +962,10 @@ export default function ListingsClient({
           : null,
         status: editingListing.status,
         tag: editingListing.tag.trim() || editingListing.status,
+        is_borrowed: Boolean(editingListing.is_borrowed),
+        courtesy_of: editingListing.is_borrowed
+          ? editingListing.courtesy_of.trim() || null
+          : null,
         description: editingListing.description.trim() || null,
         roof_age: editingListing.roof_age.trim() || null,
         hvac_age: editingListing.hvac_age.trim() || null,
@@ -680,10 +985,15 @@ export default function ListingsClient({
         .single();
 
       if (error) {
-        const { slug: _ignoredSlug, ...withoutSlug } = updates;
+        const {
+          slug: _ignoredSlug,
+          is_borrowed: _ignoredBorrowed,
+          courtesy_of: _ignoredCourtesy,
+          ...withoutOptionalCols
+        } = updates;
         const retry = await supabase
           .from("listings")
-          .update(withoutSlug)
+          .update(withoutOptionalCols)
           .eq("id", editingListing.id)
           .select()
           .single();
@@ -697,7 +1007,7 @@ export default function ListingsClient({
         )
       );
       setEditingListing(null);
-      setToast("Listing, Custom Link & 4-Point Mechanics updated!");
+      setToast("Listing updates saved!");
       setTimeout(() => setToast(""), 3500);
     } catch (err: any) {
       alert(err?.message || "Could not update listing.");
@@ -743,12 +1053,11 @@ export default function ListingsClient({
             Property Listings &amp; Auto-Prospecting
           </h1>
           <p className="text-sm text-gray-400">
-            Custom vanity property links, 7-day New Listing rollover, 4-Point AI Q&amp;A, auto-social posting, and 1-click Meta ads
+            Add your own listings or use AI Courtesy Listings for buyer leads — vanity links &amp; compliance credits apply automatically
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Table / Cards View Toggle */}
+        <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center bg-[#24282B] border border-gray-800 rounded-lg p-0.5 text-xs">
             <button
               type="button"
@@ -776,20 +1085,6 @@ export default function ListingsClient({
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5 bg-[#24282B] border border-gray-800 rounded-lg px-2.5 py-1.5 text-xs text-gray-300">
-            <span>Repost Schedule:</span>
-            <select
-              value={defaultRepostCount}
-              onChange={(e) => handleRepostSettingChange(e.target.value)}
-              className="bg-[#111315] border border-gray-700 rounded px-1.5 py-0.5 text-white outline-none cursor-pointer"
-            >
-              <option value="1">1x</option>
-              <option value="3">3x</option>
-              <option value="5">5x</option>
-              <option value="7">7x</option>
-            </select>
-          </div>
-
           <button
             type="button"
             onClick={handleToggleAutomation}
@@ -805,12 +1100,44 @@ export default function ListingsClient({
             </span>
           </button>
 
+          <span
+            className={`text-xs border rounded-lg px-2.5 py-2 font-medium ${
+              isAtListingLimit
+                ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                : "bg-[#24282B] border-gray-800 text-gray-300"
+            }`}
+          >
+            {Number.isFinite(maxListings)
+              ? `${listings.length} / ${maxListings} Listings`
+              : `${listings.length} Listings (Unlimited)`}
+          </span>
+
+          {/* SEPARATE BUTTON 1: AI Courtesy Listings (Auto-stamps "Listing courtesy of...") */}
           <button
-            onClick={() => setIsModalOpen(true)}
-            className="flex items-center gap-2 bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
+            type="button"
+            onClick={handleOpenCourtesyModal}
+            className="flex items-center gap-1.5 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-lg transition-colors cursor-pointer"
+          >
+            <Handshake size={15} />
+            <span>Find Courtesy Listings</span>
+          </button>
+
+          {/* SEPARATE BUTTON 2: Add Own Listing (Clean, No Borrowed Checkbox) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (isAtListingLimit) {
+                setToast(
+                  `You've reached your ${maxListings}-listing limit on the ${planTier} plan. Upgrade in Settings for 50 or Unlimited listings!`
+                );
+                return;
+              }
+              setIsModalOpen(true);
+            }}
+            className="flex items-center gap-1.5 bg-green-600 hover:bg-green-500 text-white text-xs sm:text-sm font-semibold px-4 py-2 rounded-lg transition-colors cursor-pointer"
           >
             <Plus size={16} />
-            <span>Add Listing</span>
+            <span>Add My Listing</span>
           </button>
         </div>
       </div>
@@ -967,9 +1294,22 @@ export default function ListingsClient({
                             )}
                           </div>
                           <div className="min-w-0">
-                            <div className="font-semibold text-gray-100 truncate max-w-xs sm:max-w-sm">
-                              {item.address}
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-semibold text-gray-100 truncate max-w-xs sm:max-w-sm">
+                                {item.address}
+                              </span>
+                              {item.is_borrowed && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                  <Handshake size={10} />
+                                  Courtesy Listing
+                                </span>
+                              )}
                             </div>
+                            {item.is_borrowed && item.courtesy_of && (
+                              <div className="text-[11px] text-amber-300/90 mt-0.5">
+                                Listing courtesy of {item.courtesy_of}
+                              </div>
+                            )}
                             <div className="text-xs text-gray-400 flex items-center gap-2 mt-0.5">
                               <span className="text-green-400 font-semibold">
                                 ${Number(item.price || 0).toLocaleString()}
@@ -988,7 +1328,6 @@ export default function ListingsClient({
                               )}
                             </div>
 
-                            {/* Visible Property Landing Page Link */}
                             <div
                               className="flex items-center gap-2 mt-1 text-[11px]"
                               onClick={(e) => e.stopPropagation()}
@@ -1133,7 +1472,7 @@ export default function ListingsClient({
           </table>
         </div>
       ) : (
-        /* Listings Grid (Cards View) */
+        /* Cards View */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filtered.map((item) => {
             const hasMechanics = Boolean(
@@ -1173,8 +1512,15 @@ export default function ListingsClient({
                       <span className="text-xs">No Photo Available</span>
                     </div>
                   )}
-                  <div className="absolute top-3 left-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700">
-                    {item.status || item.tag || "New"}
+                  <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                    <span className="bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700">
+                      {item.status || item.tag || "New"}
+                    </span>
+                    {item.is_borrowed && (
+                      <span className="bg-amber-600/85 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded font-semibold">
+                        Courtesy Listing
+                      </span>
+                    )}
                   </div>
                   <div className="absolute top-3 right-3 flex items-center gap-1.5">
                     <span className="bg-black/70 backdrop-blur-md text-gray-200 text-[10px] px-2 py-1 rounded border border-gray-700 inline-flex items-center gap-1">
@@ -1184,26 +1530,25 @@ export default function ListingsClient({
                       <Users size={10} /> {leadsVal}
                     </span>
                   </div>
-                  {Array.isArray(item.image_urls) &&
-                    item.image_urls.length > 1 && (
-                      <div className="absolute bottom-3 right-3 bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700 flex items-center gap-1">
-                        <ImageIcon size={12} />
-                        {item.image_urls.length} Photos
-                      </div>
-                    )}
                 </div>
 
                 <div className="p-4 space-y-3">
-                  <div className="flex justify-between items-start gap-2">
-                    <h3 className="font-semibold text-gray-100 leading-tight">
-                      {item.address}
-                    </h3>
-                    <span className="text-green-400 font-bold whitespace-nowrap">
-                      ${Number(item.price).toLocaleString()}
-                    </span>
+                  <div>
+                    <div className="flex justify-between items-start gap-2">
+                      <h3 className="font-semibold text-gray-100 leading-tight">
+                        {item.address}
+                      </h3>
+                      <span className="text-green-400 font-bold whitespace-nowrap">
+                        ${Number(item.price).toLocaleString()}
+                      </span>
+                    </div>
+                    {item.is_borrowed && item.courtesy_of && (
+                      <div className="text-[11px] text-amber-300/90 mt-1">
+                        Listing courtesy of {item.courtesy_of}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Visible Property Landing Page Link */}
                   <div
                     className="flex items-center justify-between gap-2 bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-1.5 text-[11px]"
                     onClick={(e) => e.stopPropagation()}
@@ -1239,63 +1584,16 @@ export default function ListingsClient({
                         <span>{Number(item.sqft).toLocaleString()} SqFt</span>
                       </>
                     )}
-                    {item.year_built && (
-                      <>
-                        <span>•</span>
-                        <span>Built {item.year_built}</span>
-                      </>
-                    )}
                   </div>
 
-                  {/* 4-Point Mechanics Strip */}
                   {hasMechanics ? (
                     <div className="bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-2 text-[11px] text-gray-300 space-y-1">
                       <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
                         <Wrench size={11} />
                         <span>4-Point Mechanics (AI Ready)</span>
                       </div>
-                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-gray-400">
-                        {item.roof_age && (
-                          <span>
-                            Roof:{" "}
-                            <strong className="text-gray-200">
-                              {item.roof_age}
-                            </strong>
-                          </span>
-                        )}
-                        {item.hvac_age && (
-                          <span>
-                            HVAC:{" "}
-                            <strong className="text-gray-200">
-                              {item.hvac_age}
-                            </strong>
-                          </span>
-                        )}
-                        {item.water_heater_age && (
-                          <span>
-                            WH:{" "}
-                            <strong className="text-gray-200">
-                              {item.water_heater_age}
-                            </strong>
-                          </span>
-                        )}
-                      </div>
                     </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleOpenEdit(item);
-                      }}
-                      className="w-full text-left bg-[#111315] hover:bg-gray-800/80 border border-dashed border-gray-700 rounded-lg px-2.5 py-1.5 text-[11px] text-amber-400/90 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Wrench size={11} />
-                      <span>
-                        + Add 4-Point Mechanics (Roof, HVAC, WH) for AI Calls
-                      </span>
-                    </button>
-                  )}
+                  ) : null}
 
                   <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     <button
@@ -1307,7 +1605,7 @@ export default function ListingsClient({
                       className="text-[11px] px-2.5 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/30 text-purple-300 inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Sparkles size={11} />
-                      <span>Self-Run Social Studio</span>
+                      <span>Social Studio</span>
                     </button>
                     <button
                       type="button"
@@ -1320,107 +1618,11 @@ export default function ListingsClient({
                       <Megaphone size={11} />
                       <span>Market Listing</span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={prospectingId === item.id}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        runListingProspecting(
-                          item,
-                          "buyer_blast_only",
-                          Number(defaultRepostCount) || 3
-                        );
-                      }}
-                      className="text-[11px] px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <Send size={10} />
-                      <span>
-                        {prospectingId === item.id
-                          ? "Texting..."
-                          : "Blast Buyers"}
-                      </span>
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between pt-2 border-t border-gray-800">
-                    <select
-                      value={item.status}
-                      onChange={(e) => {
-                        e.stopPropagation();
-                        handleStatusChange(item.id, e.target.value);
-                      }}
-                      className={`text-[11px] font-medium px-2 py-1 rounded border outline-none cursor-pointer ${getStatusSelectClass(
-                        item.status
-                      )}`}
-                    >
-                      {LISTING_STATUSES.map((st) => (
-                        <option
-                          key={st}
-                          value={st}
-                          className="bg-[#1A1D1F] text-white"
-                        >
-                          {st}
-                        </option>
-                      ))}
-                    </select>
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        title="Edit Listing & Custom Link"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenEdit(item);
-                        }}
-                        className="text-gray-400 hover:text-white p-1.5 transition-colors cursor-pointer"
-                      >
-                        <Pencil size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        title="Copy Capture Page Link"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleCopyListingLink(item);
-                        }}
-                        className={`px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                          copiedListingId === item.id
-                            ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
-                            : "text-gray-400 hover:text-green-400"
-                        }`}
-                      >
-                        {copiedListingId === item.id ? (
-                          <>
-                            <CheckCircle2 size={13} />
-                            <span>Copied!</span>
-                          </>
-                        ) : (
-                          <Share2 size={15} />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        title="Delete Listing"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (confirm("Delete this listing?"))
-                            handleDelete(item.id);
-                        }}
-                        className="text-gray-500 hover:text-red-400 p-1.5 transition-colors cursor-pointer"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
                   </div>
                 </div>
               </div>
             );
           })}
-          {filtered.length === 0 && (
-            <div className="col-span-full py-12 text-center text-gray-500 text-sm">
-              No properties found matching your search.
-            </div>
-          )}
         </div>
       )}
 
@@ -1439,7 +1641,415 @@ export default function ListingsClient({
         adKit={adKitModal?.adKit || null}
       />
 
-      {/* Edit Listing, Custom Vanity Link & 4-Point Mechanics Modal */}
+      {/* DEDICATED COURTESY LISTINGS MODAL (AI ZILLOW FINDER + AUTO "COURTESY OF" STAMPING) */}
+      {isCourtesyModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="bg-[#1A1D1F] border border-amber-500/40 rounded-2xl p-6 w-full max-w-2xl shadow-2xl overflow-y-auto max-h-[90vh] text-white space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 mb-1">
+                  <Handshake size={14} />
+                  <span>Auto-Compliance Courtesy Listing Engine</span>
+                </div>
+                <h2 className="text-xl font-semibold">
+                  Find &amp; Import a Courtesy Listing for Buyer Leads
+                </h2>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Every property added from here automatically stamps{" "}
+                  <strong className="text-amber-300">
+                    &ldquo;Listing courtesy of [Listing Agent &amp; Brokerage]&rdquo;
+                  </strong>{" "}
+                  on your capture page and Facebook/IG ads — nothing extra to check or remember.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCourtesyModalOpen(false)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {/* Brokerage Office Recommendation Note */}
+            <div className="bg-amber-500/15 border border-amber-500/35 rounded-xl p-3.5 text-xs text-amber-200 flex items-start gap-2.5">
+              <Building2 size={16} className="text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <strong>Recommended Best Practice:</strong> We recommend marketing active listings from{" "}
+                <strong>
+                  {officeBrokerageName || "your own brokerage office"}
+                </strong>{" "}
+                whenever possible, and getting quick written/text permission from the listing agent before running ads.
+              </div>
+            </div>
+
+            {/* Mode Tabs */}
+            <div className="grid grid-cols-2 gap-2 bg-[#111315] p-1 rounded-xl text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setCourtesyTab("ai_suggestions")}
+                className={`py-2 rounded-lg transition cursor-pointer ${
+                  courtesyTab === "ai_suggestions"
+                    ? "bg-amber-600 text-white"
+                    : "text-gray-400 hover:text-white"
+                }`}
+              >
+                1. AI Suggested Lead-Magnet Listings (Zillow)
+              </button>
+              <button
+                type="button"
+                onClick={() => setCourtesyTab("import")}
+                className={`py-2 rounded-lg transition cursor-pointer ${
+                  courtesyTab === "import"
+                    ? "bg-amber-600 text-white"
+                    : "text-gray-400 hover:text-white"
+                }`}
+              >
+                2. Paste Zillow Link / Confirm &amp; Save
+              </button>
+            </div>
+
+            {courtesyTab === "ai_suggestions" ? (
+              <div className="space-y-4 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={courtesySearchArea}
+                    onChange={(e) => setCourtesySearchArea(e.target.value)}
+                    placeholder="City, State (e.g. Jacksonville, FL)"
+                    className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
+                  />
+                  {officeBrokerageName && (
+                    <label className="inline-flex items-center gap-1.5 text-gray-300 px-2.5 py-2 rounded-lg bg-[#111315] border border-gray-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={prioritizeOwnOffice}
+                        onChange={(e) => {
+                          setPrioritizeOwnOffice(e.target.checked);
+                          fetchAiCourtesySuggestions(
+                            courtesySearchArea,
+                            e.target.checked
+                          );
+                        }}
+                        className="accent-amber-500"
+                      />
+                      <span>Prioritize {officeBrokerageName}</span>
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    disabled={loadingSuggestions}
+                    onClick={() => fetchAiCourtesySuggestions()}
+                    className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingSuggestions ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Search size={13} />
+                    )}
+                    <span>Find High-Lead Listings</span>
+                  </button>
+                </div>
+
+                {loadingSuggestions ? (
+                  <div className="py-10 text-center text-gray-400 space-y-2">
+                    <Loader2
+                      size={22}
+                      className="animate-spin mx-auto text-amber-400"
+                    />
+                    <div>
+                      AI is scanning Zillow listings in {courtesySearchArea} for high-converting buyer lead magnets...
+                    </div>
+                  </div>
+                ) : aiSuggestions.length === 0 ? (
+                  <div className="bg-[#111315] border border-gray-800 rounded-xl p-6 text-center space-y-3">
+                    <p className="text-gray-300 font-medium">
+                      Browse Zillow directly for an office listing in{" "}
+                      {courtesySearchArea}, then paste the link in Tab 2 to auto-import!
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-2">
+                      {zillowBrowseUrl && (
+                        <a
+                          href={zillowBrowseUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <span>Open Zillow ({courtesySearchArea})</span>
+                          <ExternalLink size={12} />
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setCourtesyTab("import")}
+                        className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
+                      >
+                        Paste Zillow Link / Enter Courtesy Listing -&gt;
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                    {aiSuggestions.map((sug) => (
+                      <div
+                        key={sug.id}
+                        className="bg-[#111315] border border-gray-800 hover:border-amber-500/50 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-sm text-white">
+                              {sug.address}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
+                              AI Lead Score: {sug.leadScore}/99
+                            </span>
+                            {sug.isSameOffice && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-semibold">
+                                Your Office
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-gray-300">
+                            <strong className="text-emerald-400">
+                              ${Number(sug.price || 0).toLocaleString()}
+                            </strong>{" "}
+                            • {sug.beds} bd / {sug.baths} ba •{" "}
+                            {Number(sug.sqft || 0).toLocaleString()} sqft
+                          </div>
+                          <div className="text-[11px] text-gray-400">
+                            Why AI picked it: {sug.whyGoodLeadMagnet}
+                          </div>
+                          <a
+                            href={sug.zillowUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
+                          >
+                            <span>View on Zillow (check photos &amp; listing agent)</span>
+                            <ExternalLink size={10} />
+                          </a>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handlePickAiSuggestion(sug)}
+                          className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold shrink-0 cursor-pointer"
+                        >
+                          Use Courtesy Listing -&gt;
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* TAB 2: PASTE ZILLOW LINK OR CONFIRM DETAILS -> AUTO-STAMPS COURTESY OF */
+              <form
+                onSubmit={handleSaveCourtesyListing}
+                className="space-y-3.5 text-xs"
+              >
+                <div className="bg-[#111315] border border-gray-800 rounded-xl p-3 space-y-2">
+                  <label className="block text-gray-300 font-semibold">
+                    Optional: Paste Any Zillow Listing URL to Auto-Fill Details
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={zillowPasteUrl}
+                      onChange={(e) => setZillowPasteUrl(e.target.value)}
+                      placeholder="https://www.zillow.com/homedetails/..."
+                      className="flex-1 bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={extractingZillow || !zillowPasteUrl.trim()}
+                      onClick={handleExtractZillowUrl}
+                      className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
+                    >
+                      {extractingZillow ? "Pulling..." : "Auto-Fill"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-gray-400 mb-1">
+                      Property Street Address *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={courtesyForm.address}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          address: e.target.value,
+                          slug: slugifyListingPath(e.target.value),
+                        }))
+                      }
+                      placeholder="e.g. 412 Oceanfront Ave, Jacksonville Beach, FL"
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-amber-300 font-semibold mb-1">
+                      Listing Courtesy Of (Agent &amp; Brokerage) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={courtesyForm.courtesy_of}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          courtesy_of: e.target.value,
+                        }))
+                      }
+                      placeholder={`e.g. Sarah Jenkins, ${
+                        officeBrokerageName || "RE/MAX Specialists"
+                      }`}
+                      className="w-full bg-[#111315] border border-amber-500/50 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-gray-400 mb-1">Price ($)</label>
+                    <input
+                      type="number"
+                      value={courtesyForm.price}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          price: e.target.value,
+                        }))
+                      }
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">Beds</label>
+                    <input
+                      type="number"
+                      value={courtesyForm.beds}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          beds: e.target.value,
+                        }))
+                      }
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">Baths</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={courtesyForm.baths}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          baths: e.target.value,
+                        }))
+                      }
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">SqFt</label>
+                    <input
+                      type="number"
+                      value={courtesyForm.sqft}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          sqft: e.target.value,
+                        }))
+                      }
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-gray-400">
+                      Photos (Upload or paste URLs — 1 per line)
+                    </label>
+                    <label className="text-[11px] inline-flex items-center gap-1.5 bg-gray-800 hover:bg-gray-700 px-2.5 py-1 rounded cursor-pointer">
+                      <UploadCloud size={12} />
+                      <span>
+                        {uploadingCourtesyPhotos
+                          ? "Uploading..."
+                          : "Upload Photos"}
+                      </span>
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/*"
+                        onChange={handleCourtesyPhotoUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={courtesyForm.imageUrls}
+                    onChange={(e) =>
+                      setCourtesyForm((prev) => ({
+                        ...prev,
+                        imageUrls: e.target.value,
+                      }))
+                    }
+                    placeholder="Upload photos or paste image URLs..."
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-[11px] font-mono text-white outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-800">
+                  <label className="inline-flex items-center gap-2 text-gray-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={courtesyForm.openAdStudioAfter}
+                      onChange={(e) =>
+                        setCourtesyForm((prev) => ({
+                          ...prev,
+                          openAdStudioAfter: e.target.checked,
+                        }))
+                      }
+                      className="accent-amber-500"
+                    />
+                    <span>Jump straight to Ad Studio after saving</span>
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsCourtesyModalOpen(false)}
+                      className="px-4 py-2 text-gray-400 hover:text-white cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingCourtesy}
+                      className="px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
+                    >
+                      {savingCourtesy
+                        ? "Saving Courtesy Listing..."
+                        : "Save Courtesy Listing (Auto-Stamps Credit)"}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Edit Listing Modal */}
       {editingListing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
@@ -1501,6 +2111,26 @@ export default function ListingsClient({
                   </div>
                 </div>
               </div>
+
+              {editingListing.is_borrowed && (
+                <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl">
+                  <label className="block text-amber-300 font-semibold mb-1">
+                    Listing Courtesy Of (Auto-Stamped on Landing Page &amp; Ads) *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingListing.courtesy_of}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        courtesy_of: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-amber-500/40 rounded-lg px-3 py-2 text-white outline-none"
+                  />
+                </div>
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                 <div>
@@ -1621,127 +2251,91 @@ export default function ListingsClient({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-gray-400 mb-1">
-                      Roof Age / Type
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 2021 Architectural Shingle (5 yrs)"
-                      value={editingListing.roof_age}
-                      onChange={(e) =>
-                        setEditingListing({
-                          ...editingListing,
-                          roof_age: e.target.value,
-                        })
-                      }
-                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-gray-400 mb-1">
-                      HVAC Age / Condition
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 2020 Carrier Central AC"
-                      value={editingListing.hvac_age}
-                      onChange={(e) =>
-                        setEditingListing({
-                          ...editingListing,
-                          hvac_age: e.target.value,
-                        })
-                      }
-                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-gray-400 mb-1">
-                      Water Heater Age
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 2022 Tankless Electric"
-                      value={editingListing.water_heater_age}
-                      onChange={(e) =>
-                        setEditingListing({
-                          ...editingListing,
-                          water_heater_age: e.target.value,
-                        })
-                      }
-                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-gray-400 mb-1">
-                      Electrical Panel / Wiring
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 200 Amp Square D Copper"
-                      value={editingListing.electrical_panel}
-                      onChange={(e) =>
-                        setEditingListing({
-                          ...editingListing,
-                          electrical_panel: e.target.value,
-                        })
-                      }
-                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-gray-400 mb-1">
-                      Plumbing / Re-Pipe
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Full PEX Re-Pipe (2019)"
-                      value={editingListing.plumbing_type}
-                      onChange={(e) =>
-                        setEditingListing({
-                          ...editingListing,
-                          plumbing_type: e.target.value,
-                        })
-                      }
-                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-gray-400 mb-1">
-                      HOA / CDD Notes
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. No HOA / No CDD"
-                      value={editingListing.hoa_cdd_notes}
-                      onChange={(e) =>
-                        setEditingListing({
-                          ...editingListing,
-                          hoa_cdd_notes: e.target.value,
-                        })
-                      }
-                      className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-gray-400 mb-1">
-                    Showing Instructions / Lockbox
-                  </label>
                   <input
                     type="text"
-                    placeholder="e.g. Vacant on Supra — ShowingTime Go & Show"
-                    value={editingListing.showing_instructions}
+                    placeholder="Roof Age / Type"
+                    value={editingListing.roof_age}
                     onChange={(e) =>
                       setEditingListing({
                         ...editingListing,
-                        showing_instructions: e.target.value,
+                        roof_age: e.target.value,
                       })
                     }
-                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                  <input
+                    type="text"
+                    placeholder="HVAC Age / Condition"
+                    value={editingListing.hvac_age}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        hvac_age: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Water Heater Age"
+                    value={editingListing.water_heater_age}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        water_heater_age: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Electrical Panel"
+                    value={editingListing.electrical_panel}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        electrical_panel: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Plumbing / Re-Pipe"
+                    value={editingListing.plumbing_type}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        plumbing_type: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                  <input
+                    type="text"
+                    placeholder="HOA / CDD Notes"
+                    value={editingListing.hoa_cdd_notes}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        hoa_cdd_notes: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                 </div>
+                <input
+                  type="text"
+                  placeholder="Showing Instructions / Lockbox"
+                  value={editingListing.showing_instructions}
+                  onChange={(e) =>
+                    setEditingListing({
+                      ...editingListing,
+                      showing_instructions: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                />
               </div>
 
               <div>
@@ -1782,13 +2376,13 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* Add New Listing Modal */}
+      {/* ADD MY LISTING MODAL (Strictly Own Listings — Clean, Zero Courtesy Checkboxes) */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
-            <h2 className="text-xl font-semibold mb-1">Add New Listing</h2>
+            <h2 className="text-xl font-semibold mb-1">Add My Listing</h2>
             <p className="text-xs text-gray-400 mb-5">
-              Builds your custom vanity property website, auto-posts to all ON social channels, and transitions &ldquo;New Listing&rdquo; to &ldquo;For Sale&rdquo; after 7 days.
+              For your own active or coming-soon listings. Builds your custom vanity website and auto-posts to all ON social channels.
             </p>
             <form onSubmit={handleAddListing} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1806,7 +2400,7 @@ export default function ListingsClient({
                       setNewListing((prev) => ({
                         ...prev,
                         address: nextAddr,
-                        slug: prev.slug ? prev.slug : slugifyListingPath(nextAddr),
+                        slug: slugifyListingPath(nextAddr),
                       }));
                     }}
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
@@ -1948,7 +2542,7 @@ export default function ListingsClient({
                 </div>
               </div>
 
-              {/* 4-Point Mechanics & Showing Details */}
+              {/* 4-Point Mechanics */}
               <div className="p-3.5 bg-[#111315] border border-emerald-500/30 rounded-lg space-y-3 text-xs">
                 <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
                   <Wrench size={13} />
@@ -1962,7 +2556,7 @@ export default function ListingsClient({
                     onChange={(e) =>
                       setNewListing({ ...newListing, roof_age: e.target.value })
                     }
-                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                   <input
                     type="text"
@@ -1971,7 +2565,7 @@ export default function ListingsClient({
                     onChange={(e) =>
                       setNewListing({ ...newListing, hvac_age: e.target.value })
                     }
-                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                   <input
                     type="text"
@@ -1983,7 +2577,7 @@ export default function ListingsClient({
                         water_heater_age: e.target.value,
                       })
                     }
-                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                   <input
                     type="text"
@@ -1995,7 +2589,7 @@ export default function ListingsClient({
                         electrical_panel: e.target.value,
                       })
                     }
-                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                   <input
                     type="text"
@@ -2007,7 +2601,7 @@ export default function ListingsClient({
                         plumbing_type: e.target.value,
                       })
                     }
-                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                   <input
                     type="text"
@@ -2019,7 +2613,7 @@ export default function ListingsClient({
                         hoa_cdd_notes: e.target.value,
                       })
                     }
-                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                   />
                 </div>
                 <input
@@ -2032,7 +2626,7 @@ export default function ListingsClient({
                       showing_instructions: e.target.value,
                     })
                   }
-                  className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none focus:border-green-500"
+                  className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                 />
               </div>
 
@@ -2087,12 +2681,8 @@ export default function ListingsClient({
                   }
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-[11px] text-white outline-none focus:border-green-500 leading-relaxed font-mono"
                 />
-                <p className="text-[10px] text-gray-500 mt-1">
-                  Photo #1 displays publicly; additional photos unlock when a buyer submits your property capture form.
-                </p>
               </div>
 
-              {/* Automatic Social Posting */}
               <div className="p-3.5 bg-[#111315] border border-purple-500/30 rounded-lg space-y-3">
                 <label className="flex items-start gap-3 cursor-pointer">
                   <input
@@ -2111,58 +2701,8 @@ export default function ListingsClient({
                       <Sparkles size={14} className="text-purple-400" />
                       Auto-Post to Connected Social Media &amp; Text Matched Buyers
                     </div>
-                    <p className="text-[10px] text-gray-400 mt-0.5 leading-relaxed">
-                      Automatically publishes to every channel toggled ON in Settings and alerts matching buyers in your pipeline.
-                    </p>
                   </div>
                 </label>
-
-                {newListing.autoPostSocial && (
-                  <div className="grid grid-cols-2 gap-2.5 pt-1 text-xs">
-                    <div>
-                      <label className="block text-[11px] text-gray-400 mb-1">
-                        Campaign Mode
-                      </label>
-                      <select
-                        value={newListing.campaignType}
-                        onChange={(e) =>
-                          setNewListing({
-                            ...newListing,
-                            campaignType: e.target.value,
-                          })
-                        }
-                        className="w-full bg-[#1A1D1F] border border-gray-700 rounded px-2 py-1.5 text-white"
-                      >
-                        <option value="organic_only">
-                          Auto-Post Social Channels Only
-                        </option>
-                        <option value="organic_plus_ads">
-                          Auto-Post Social + Open Ad Studio
-                        </option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs text-gray-400 mb-1">
-                        Repost Rotation Count
-                      </label>
-                      <select
-                        value={newListing.repostCount}
-                        onChange={(e) =>
-                          setNewListing({
-                            ...newListing,
-                            repostCount: e.target.value,
-                          })
-                        }
-                        className="w-full bg-[#1A1D1F] border border-gray-700 rounded px-2 py-1.5 text-white"
-                      >
-                        <option value="1">1x Post</option>
-                        <option value="3">3x Repost Cycle</option>
-                        <option value="5">5x Repost Cycle</option>
-                        <option value="7">7x Repost Cycle</option>
-                      </select>
-                    </div>
-                  </div>
-                )}
               </div>
 
               <div className="flex justify-end gap-3 pt-3 border-t border-gray-800 mt-4">

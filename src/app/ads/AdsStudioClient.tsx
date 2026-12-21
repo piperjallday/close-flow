@@ -155,6 +155,13 @@ function extractCityName(
   return parts[0] || "Jacksonville";
 }
 
+function appendCourtesyIfBorrowed(text: string, listing?: any | null): string {
+  if (listing?.is_borrowed && String(listing?.courtesy_of || "").trim()) {
+    return `${text}\n\nListing courtesy of ${String(listing.courtesy_of).trim()}.`;
+  }
+  return text;
+}
+
 function buildTransitionCopy(params: {
   transition: ListingTransition;
   leadTarget: "Buyer" | "Seller";
@@ -173,93 +180,116 @@ function buildTransitionCopy(params: {
     ? `$${Number(listing.price).toLocaleString()}`
     : "Great Price";
 
+  let result: {
+    bannerTitle: string;
+    bannerSubtitle: string;
+    headline: string;
+    description: string;
+    primaryText: string;
+  };
+
   if (leadTarget === "Seller") {
     switch (transition) {
       case "Under Contract":
-        return {
+        result = {
           bannerTitle: `UNDER CONTRACT IN ${city.toUpperCase()}!`,
           bannerSubtitle: "CLICK TO GET YOUR FREE HOME PRICE ESTIMATE NOW!",
           headline: "Tap to View Now 👉",
           description: "Get Your FREE Home Price Estimate Now!",
           primaryText: `Another home in ${city}, FL is now Under Contract and is expected to close soon. 👍🏼💰\n\nWhen this home is sold, it will affect YOUR home's value. 🏡😄📈\n\nClick below to get your new updated home value estimate for FREE.`,
         };
+        break;
       case "Just Sold":
-        return {
+        result = {
           bannerTitle: `JUST SOLD IN ${city.toUpperCase()}!`,
           bannerSubtitle: "SEE WHAT THIS SALE MEANS FOR YOUR HOME'S VALUE!",
           headline: "Tap to Check Your Home Value 👉",
           description: "Get Your FREE Updated Home Price Estimate!",
           primaryText: `We just closed ${street} in ${city}! 🎉🏡\n\nRecent neighborhood sales directly impact what buyers will pay for YOUR home right now. 📈💰\n\nTap below to get your instant, updated home valuation for FREE.`,
         };
+        break;
       case "Price Reduced":
-        return {
+        result = {
           bannerTitle: `MARKET SHIFT IN ${city.toUpperCase()}!`,
           bannerSubtitle: "FIND OUT WHAT YOUR HOME COULD SELL FOR TODAY!",
           headline: "Get Your Free Valuation 👉",
           description: "Instant 2026 Neighborhood Home Value Report",
           primaryText: `The ${city} market is moving fast! 📊🏡\n\nCurious how today's buyer demand affects your home's equity? Tap below for your FREE instant home price estimate.`,
         };
+        break;
       default:
-        return {
+        result = {
           bannerTitle: `${transition.toUpperCase()} IN ${city.toUpperCase()}!`,
           bannerSubtitle: "CLICK TO GET YOUR FREE HOME PRICE ESTIMATE NOW!",
           headline: "Tap to View Now 👉",
           description: "Get Your FREE Home Price Estimate Now!",
           primaryText: `Buyer demand is active around ${street} in ${city}! 🏡🔥\n\nThinking about selling in the next 3–12 months? Click below to see what your home could sell for in today's market.`,
         };
+        break;
+    }
+  } else {
+    switch (transition) {
+      case "Price Reduced":
+        result = {
+          bannerTitle: `PRICE REDUCED IN ${city.toUpperCase()}!`,
+          bannerSubtitle: "TAP TO SEE THE NEW PRICE, PHOTOS & PAYMENT INFO!",
+          headline: `New Price on ${street} 👉`,
+          description: `${beds} Bed • ${baths} Bath — Tap for Photos & New Price!`,
+          primaryText: `🔥 PRICE IMPROVED in ${city}! Don't miss this ${beds} bed / ${baths} bath home at ${street}.\n\n📸 Tap below to unlock all interior photos, the new price (${priceStr}), and private tour times!`,
+        };
+        break;
+      case "Open House":
+        result = {
+          bannerTitle: `OPEN HOUSE IN ${city.toUpperCase()}!`,
+          bannerSubtitle: "TAP FOR TIMES, DIRECTIONS & FULL PHOTO GALLERY!",
+          headline: "Get Open House Details & Photos 👉",
+          description: "Tap to RSVP or Book a Private Showing",
+          primaryText: `🚪 OPEN HOUSE ALERT in ${city}! Come tour ${street} (${beds} bd • ${baths} ba).\n\nTap below for exact Open House hours, full interior photos, and pricing details! 🏡✨`,
+        };
+        break;
+      case "Coming Soon":
+        result = {
+          bannerTitle: `COMING SOON TO ${city.toUpperCase()}!`,
+          bannerSubtitle: "GET VIP EARLY ACCESS BEFORE IT HITS THE MARKET!",
+          headline: "Unlock Early Access & Photos 👉",
+          description: "VIP Buyer Preview — Tap to View Now!",
+          primaryText: `👀 Sneak Peek in ${city}! This ${beds} bed / ${baths} bath home near ${street} is Coming Soon.\n\nTap below to get early photos, price details, and priority showing access!`,
+        };
+        break;
+      case "Under Contract":
+        result = {
+          bannerTitle: `UNDER CONTRACT IN ${city.toUpperCase()}!`,
+          bannerSubtitle: "TAP TO SEE SIMILAR HOMES AVAILABLE RIGHT NOW!",
+          headline: `See Available ${city} Homes 👉`,
+          description: "Get Our Updated List of Off-Market & Active Homes!",
+          primaryText: `${street} just went Under Contract — congrats to our clients! 🎉🏡\n\nStill looking for a home in ${city}? Tap below to see similar homes available right now before they're gone!`,
+        };
+        break;
+      case "Just Sold":
+        result = {
+          bannerTitle: `JUST SOLD IN ${city.toUpperCase()}!`,
+          bannerSubtitle: "LOOKING TO BUY NEARBY? SEE AVAILABLE HOMES NOW!",
+          headline: `Browse Active ${city} Listings 👉`,
+          description: "Tap for Photos, Prices & Private Tours!",
+          primaryText: `Just Sold at ${street} in ${city}! 🏆🔑\n\nWant access to the best active & coming-soon homes in the area? Tap below to view photos and current pricing!`,
+        };
+        break;
+      default:
+        result = {
+          bannerTitle: `JUST LISTED IN ${city.toUpperCase()}!`,
+          bannerSubtitle: "TAP TO SEE ALL PHOTOS, PRICE & TOUR TIMES!",
+          headline: "Tap to View Photos & Price 👉",
+          description: `${beds} Bed • ${baths} Bath in ${city} — See Inside!`,
+          primaryText: `🏡 JUST LISTED in ${city}! Check out this ${beds} bed / ${baths} bath home at ${street}.\n\n📸 Tap below for all interior photos, price details, and private showing availability!`,
+        };
+        break;
     }
   }
 
-  switch (transition) {
-    case "Price Reduced":
-      return {
-        bannerTitle: `PRICE REDUCED IN ${city.toUpperCase()}!`,
-        bannerSubtitle: "TAP TO SEE THE NEW PRICE, PHOTOS & PAYMENT INFO!",
-        headline: `New Price on ${street} 👉`,
-        description: `${beds} Bed • ${baths} Bath — Tap for Photos & New Price!`,
-        primaryText: `🔥 PRICE IMPROVED in ${city}! Don't miss this ${beds} bed / ${baths} bath home at ${street}.\n\n📸 Tap below to unlock all interior photos, the new price (${priceStr}), and private tour times!`,
-      };
-    case "Open House":
-      return {
-        bannerTitle: `OPEN HOUSE IN ${city.toUpperCase()}!`,
-        bannerSubtitle: "TAP FOR TIMES, DIRECTIONS & FULL PHOTO GALLERY!",
-        headline: "Get Open House Details & Photos 👉",
-        description: "Tap to RSVP or Book a Private Showing",
-        primaryText: `🚪 OPEN HOUSE ALERT in ${city}! Come tour ${street} (${beds} bd • ${baths} ba).\n\nTap below for exact Open House hours, full interior photos, and pricing details! 🏡✨`,
-      };
-    case "Coming Soon":
-      return {
-        bannerTitle: `COMING SOON TO ${city.toUpperCase()}!`,
-        bannerSubtitle: "GET VIP EARLY ACCESS BEFORE IT HITS THE MARKET!",
-        headline: "Unlock Early Access & Photos 👉",
-        description: "VIP Buyer Preview — Tap to View Now!",
-        primaryText: `👀 Sneak Peek in ${city}! This ${beds} bed / ${baths} bath home near ${street} is Coming Soon.\n\nTap below to get early photos, price details, and priority showing access!`,
-      };
-    case "Under Contract":
-      return {
-        bannerTitle: `UNDER CONTRACT IN ${city.toUpperCase()}!`,
-        bannerSubtitle: "TAP TO SEE SIMILAR HOMES AVAILABLE RIGHT NOW!",
-        headline: `See Available ${city} Homes 👉`,
-        description: "Get Our Updated List of Off-Market & Active Homes!",
-        primaryText: `${street} just went Under Contract — congrats to our clients! 🎉🏡\n\nStill looking for a home in ${city}? Tap below to see similar homes available right now before they're gone!`,
-      };
-    case "Just Sold":
-      return {
-        bannerTitle: `JUST SOLD IN ${city.toUpperCase()}!`,
-        bannerSubtitle: "LOOKING TO BUY NEARBY? SEE AVAILABLE HOMES NOW!",
-        headline: `Browse Active ${city} Listings 👉`,
-        description: "Tap for Photos, Prices & Private Tours!",
-        primaryText: `Just Sold at ${street} in ${city}! 🏆🔑\n\nWant access to the best active & coming-soon homes in the area? Tap below to view photos and current pricing!`,
-      };
-    default:
-      return {
-        bannerTitle: `JUST LISTED IN ${city.toUpperCase()}!`,
-        bannerSubtitle: "TAP TO SEE ALL PHOTOS, PRICE & TOUR TIMES!",
-        headline: "Tap to View Photos & Price 👉",
-        description: `${beds} Bed • ${baths} Bath in ${city} — See Inside!`,
-        primaryText: `🏡 JUST LISTED in ${city}! Check out this ${beds} bed / ${baths} bath home at ${street}.\n\n📸 Tap below for all interior photos, price details, and private showing availability!`,
-      };
-  }
+  return {
+    ...result,
+    primaryText: appendCourtesyIfBorrowed(result.primaryText, listing),
+  };
 }
 
 function getCampaignLeads(c: any): number {
@@ -343,6 +373,11 @@ export default function AdsStudioClient({
   // Edit / Extend Campaign Modal state
   const [editingCampaign, setEditingCampaign] = useState<any | null>(null);
   const [savingCampaignEdit, setSavingCampaignEdit] = useState(false);
+  const [editCampaignError, setEditCampaignError] = useState("");
+
+  // City Autocomplete state
+  const [citySuggestions, setCitySuggestions] = useState<string[]>([]);
+  const [loadingCities, setLoadingCities] = useState(false);
 
   const [headshotDims, setHeadshotDims] = useState<{
     w: number;
@@ -455,6 +490,28 @@ export default function AdsStudioClient({
     selectedMediaUrls.forEach((u) => urls.add(u));
     return Array.from(urls);
   }, [selectedListing, selectedMediaUrls]);
+
+  // Debounced verified U.S. City / County Autocomplete
+  useEffect(() => {
+    const q = newLocationInput.trim();
+    if (q.length < 2) {
+      setCitySuggestions([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setLoadingCities(true);
+      try {
+        const res = await fetch(`/api/geo/cities?q=${encodeURIComponent(q)}`);
+        const data = await res.json();
+        setCitySuggestions(Array.isArray(data.cities) ? data.cities : []);
+      } catch {
+        setCitySuggestions([]);
+      } finally {
+        setLoadingCities(false);
+      }
+    }, 280);
+    return () => clearTimeout(timer);
+  }, [newLocationInput]);
 
   // Upload local photos directly from computer/phone into Supabase Storage
   const handleUploadCarouselPhotos = async (
@@ -629,6 +686,7 @@ export default function AdsStudioClient({
     e.preventDefault();
     if (!editingCampaign || !isWorkspaceAdmin) return;
     setSavingCampaignEdit(true);
+    setEditCampaignError("");
     setErrorMsg("");
     setBanner("");
 
@@ -647,7 +705,7 @@ export default function AdsStudioClient({
           reactivate: Boolean(editingCampaign.reactivate),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || "Could not update campaign.");
       }
@@ -662,7 +720,9 @@ export default function AdsStudioClient({
       setBanner(`Updated "${editingCampaign.name}" on Meta & OperReach!`);
       setEditingCampaign(null);
     } catch (err: any) {
-      setErrorMsg(err.message || "Failed to update campaign.");
+      const msg = err.message || "Failed to update campaign.";
+      setEditCampaignError(msg);
+      setErrorMsg(msg);
     } finally {
       setSavingCampaignEdit(false);
     }
@@ -812,18 +872,24 @@ export default function AdsStudioClient({
   const effectiveDestinationUrl =
     customDestinationUrl.trim() || defaultDestinationUrl;
 
-  const handleAddLocation = () => {
-    const clean = newLocationInput.trim();
-    if (!clean || locations.length >= 3) return;
+  const handleAddLocation = (overrideValue?: string) => {
+    const clean = (overrideValue ?? newLocationInput).trim();
+    if (!clean) return;
     if (/^\d{5}(-\d{4})?$/.test(clean)) {
       setErrorMsg(
         "Fair Housing Rule: Add a city or county — Meta does not allow targeting by Zip Code in the Housing category."
       );
       return;
     }
+    if (locations.some((l) => l.toLowerCase() === clean.toLowerCase())) {
+      setNewLocationInput("");
+      setCitySuggestions([]);
+      return;
+    }
     setErrorMsg("");
     setLocations((prev) => [...prev, clean]);
     setNewLocationInput("");
+    setCitySuggestions([]);
   };
 
   const toggleMediaSelection = (url: string) => {
@@ -1195,6 +1261,9 @@ export default function AdsStudioClient({
                   {initialListings.map((l) => (
                     <option key={l.id} value={l.id}>
                       {l.address}
+                      {l.is_borrowed && l.courtesy_of
+                        ? ` (Courtesy of ${l.courtesy_of})`
+                        : ""}
                     </option>
                   ))}
                 </select>
@@ -1508,7 +1577,7 @@ export default function AdsStudioClient({
 
             <div>
               <label className="block text-gray-400 mb-1">
-                Target Cities / Counties (Up to 3 — No Zip Codes)
+                Target Cities / Counties (No Zip Codes)
               </label>
               <div className="flex flex-wrap gap-1.5 mb-2">
                 {locations.map((loc, idx) => (
@@ -1537,7 +1606,7 @@ export default function AdsStudioClient({
                 ))}
               </div>
 
-              {locations.length < 3 && (
+              <div className="relative">
                 <div className="flex gap-2">
                   <input
                     type="text"
@@ -1546,21 +1615,44 @@ export default function AdsStudioClient({
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        handleAddLocation();
+                        handleAddLocation(citySuggestions[0] || undefined);
                       }
                     }}
-                    placeholder="Add city or county (e.g. Saint Augustine, FL)..."
+                    placeholder="Start typing a city or county (e.g. Saint Augustine, FL)..."
                     className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                   />
                   <button
                     type="button"
-                    onClick={handleAddLocation}
+                    onClick={() =>
+                      handleAddLocation(citySuggestions[0] || undefined)
+                    }
                     className="px-3.5 py-2 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-200 font-semibold cursor-pointer"
                   >
                     + Add Location
                   </button>
                 </div>
-              )}
+
+                {(loadingCities || citySuggestions.length > 0) && (
+                  <div className="absolute left-0 right-0 mt-1 z-30 bg-[#181B1D] border border-gray-700 rounded-lg shadow-xl overflow-hidden">
+                    {loadingCities && (
+                      <div className="px-3 py-2 text-[11px] text-gray-400">
+                        Searching verified cities...
+                      </div>
+                    )}
+                    {citySuggestions.map((city) => (
+                      <button
+                        key={city}
+                        type="button"
+                        onClick={() => handleAddLocation(city)}
+                        className="w-full text-left px-3 py-2 text-xs text-gray-200 hover:bg-blue-600/25 hover:text-white flex items-center gap-2 cursor-pointer"
+                      >
+                        <MapPin size={12} className="text-blue-400 shrink-0" />
+                        <span>{city}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1635,7 +1727,7 @@ export default function AdsStudioClient({
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Estimated Total Campaign Spend:</span>
+                  <span>Total Applied Directly to Meta Ad Spend:</span>
                   <span className="text-emerald-400 font-semibold">
                     ${totalChargedDollars.toFixed(2)} USD ({durationDays} days)
                   </span>
@@ -2278,7 +2370,8 @@ export default function AdsStudioClient({
                         {isWorkspaceAdmin && (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setEditCampaignError("");
                               setEditingCampaign({
                                 id: c.id,
                                 name: c.name || "",
@@ -2287,8 +2380,8 @@ export default function AdsStudioClient({
                                 headline: c.headline || "",
                                 primaryText: c.primary_text || "",
                                 reactivate: isEnded || statusUpper === "PAUSED",
-                              })
-                            }
+                              });
+                            }}
                             title="Edit / Extend Budget & Dates"
                             className="w-7 h-7 rounded-full bg-white/90 hover:bg-white text-slate-800 flex items-center justify-center shadow cursor-pointer"
                           >
@@ -2452,7 +2545,8 @@ export default function AdsStudioClient({
                         {isEnded ? (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setEditCampaignError("");
                               setEditingCampaign({
                                 id: c.id,
                                 name: c.name || "",
@@ -2464,8 +2558,8 @@ export default function AdsStudioClient({
                                 headline: c.headline || "",
                                 primaryText: c.primary_text || "",
                                 reactivate: true,
-                              })
-                            }
+                              });
+                            }}
                             className="flex-1 py-1.5 px-3 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 border bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border-blue-500/40 cursor-pointer transition"
                           >
                             <Pencil size={12} />
@@ -2683,6 +2777,12 @@ export default function AdsStudioClient({
                 />
                 <span>Turn campaign ACTIVE / LIVE immediately upon saving</span>
               </label>
+
+              {editCampaignError && (
+                <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
+                  {editCampaignError}
+                </p>
+              )}
 
               <div className="flex justify-end gap-2 pt-3 border-t border-gray-800">
                 <button

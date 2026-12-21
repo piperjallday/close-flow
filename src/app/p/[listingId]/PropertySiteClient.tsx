@@ -30,9 +30,9 @@ function getLocalDateString(offsetDays = 0): string {
 }
 
 const TIME_SLOTS = [
-  { label: "Morning (9–12)", value: "Morning (9am - 12pm)" },
-  { label: "Afternoon (12–4)", value: "Afternoon (12pm - 4pm)" },
-  { label: "Evening (4–7)", value: "Evening (4pm - 7pm)" },
+  { label: "Morning (9-12)", value: "Morning (9am - 12pm)" },
+  { label: "Afternoon (12-4)", value: "Afternoon (12pm - 4pm)" },
+  { label: "Evening (4-7)", value: "Evening (4pm - 7pm)" },
 ];
 
 export default function PropertySiteClient({
@@ -47,6 +47,11 @@ export default function PropertySiteClient({
   const themeMode: "light" | "dark" =
     tenant?.theme_mode === "light" ? "light" : "dark";
   const isLight = themeMode === "light";
+
+  const showCourtesyCredit = Boolean(
+    listing?.is_borrowed && String(listing?.courtesy_of || "").trim()
+  );
+  const courtesyText = String(listing?.courtesy_of || "").trim();
 
   const photos: string[] =
     Array.isArray(listing.image_urls) && listing.image_urls.length > 0
@@ -174,7 +179,6 @@ export default function PropertySiteClient({
       style={{ "--brand-color": brandColor } as React.CSSProperties}
       className={`min-h-screen transition-colors ${pageBg}`}
     >
-      {/* Top Brokerage Bar */}
       <header className={`border-b backdrop-blur sticky top-0 z-30 ${headerBg}`}>
         <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -226,7 +230,6 @@ export default function PropertySiteClient({
         </div>
       </header>
 
-      {/* Full-Bleed Hero */}
       <section className="relative h-[58vh] min-h-[400px] w-full bg-slate-900 overflow-hidden">
         {photos[0] ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -278,6 +281,14 @@ export default function PropertySiteClient({
                 )}
                 {listing.year_built && <span>Built {listing.year_built}</span>}
               </div>
+              {showCourtesyCredit && (
+                <div
+                  style={{ color: "#fde68a" }}
+                  className="text-xs font-medium drop-shadow"
+                >
+                  Listing courtesy of {courtesyText}
+                </div>
+              )}
             </div>
 
             <div
@@ -290,10 +301,8 @@ export default function PropertySiteClient({
         </div>
       </section>
 
-      {/* Main Content + Sticky Schedule-a-Tour Widget */}
       <main className="max-w-6xl mx-auto px-5 py-10 grid grid-cols-1 lg:grid-cols-3 gap-8">
         <div className="lg:col-span-2 space-y-8">
-          {/* Property Overview */}
           <div className={`border rounded-2xl p-6 space-y-3 ${cardBg}`}>
             <h2 className="text-lg font-semibold flex items-center gap-2">
               <MapPin size={18} style={{ color: brandColor }} />
@@ -303,9 +312,15 @@ export default function PropertySiteClient({
               {listing.description ||
                 `Welcome to ${listing.address}. Contact ${agentName} with ${brokerageName} today to schedule your private tour or request full property disclosures.`}
             </p>
+            {showCourtesyCredit && (
+              <p className={`text-xs pt-2 border-t ${mutedText} ${
+                isLight ? "border-slate-200" : "border-white/10"
+              }`}>
+                Listing courtesy of {courtesyText}.
+              </p>
+            )}
           </div>
 
-          {/* 4-Point Mechanics Highlights */}
           {mechanics.length > 0 && (
             <div className={`border rounded-2xl p-6 space-y-4 ${cardBg}`}>
               <div className="flex items-center gap-2">
@@ -332,7 +347,6 @@ export default function PropertySiteClient({
             </div>
           )}
 
-          {/* Photo Gallery with Lead-Unlock Gate */}
           {photos.length > 1 && (
             <div className={`border rounded-2xl p-6 space-y-4 ${cardBg}`}>
               <div className="flex items-center justify-between">
@@ -396,7 +410,7 @@ export default function PropertySiteClient({
                         style={{ backgroundColor: brandColor, color: "#ffffff" }}
                         className="inline-block px-4 py-2 rounded-lg text-xs font-semibold hover:opacity-90 transition"
                       >
-                        Unlock Photos Now →
+                        Unlock Photos Now -&gt;
                       </a>
                     </div>
                   </div>
@@ -406,7 +420,6 @@ export default function PropertySiteClient({
           )}
         </div>
 
-        {/* Right: Sticky Schedule-a-Tour Widget */}
         <aside id="schedule-tour" className="lg:sticky lg:top-24 h-fit">
           <div className={`border rounded-2xl p-6 space-y-4 shadow-lg ${cardBg}`}>
             <div className="flex items-center gap-2">
@@ -542,7 +555,6 @@ export default function PropertySiteClient({
         </aside>
       </main>
 
-      {/* Full-Screen Photo Lightbox */}
       {lightboxIdx !== null && photos[lightboxIdx] && (
         <div
           onClick={() => setLightboxIdx(null)}
