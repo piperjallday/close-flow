@@ -3,6 +3,131 @@ import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
 
+async function getFreshYouTubeToken(ytOauth: any): Promise<string | null> {
+  if (!ytOauth) return null;
+  if (
+    ytOauth.access_token &&
+    Number(ytOauth.expires_at || 0) > Date.now() + 60_000
+  ) {
+    return String(ytOauth.access_token);
+  }
+
+  const clientId =
+    process.env.YOUTUBE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
+  const clientSecret =
+    process.env.YOUTUBE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
+  if (!clientId || !clientSecret || !ytOauth.refresh_token) {
+    return ytOauth.access_token ? String(ytOauth.access_token) : null;
+  }
+
+  try {
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: String(ytOauth.refresh_token),
+        grant_type: "refresh_token",
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    return res.ok && json.access_token ? String(json.access_token) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function uploadVideoToYouTubeShorts(params: {
+  accessToken: string;
+  videoUrl: string;
+  title: string;
+  description: string;
+}): Promise<{ ok: boolean; videoId?: string; errorDetail?: string }> {
+  try {
+    const vidRes = await fetch(params.videoUrl);
+    if (!vidRes.ok) {
+      return {
+        ok: false,
+        errorDetail: `Could not fetch videoUrl (${vidRes.status})`,
+      };
+    }
+
+    const videoBuffer = Buffer.from(await vidRes.arrayBuffer());
+    const contentType = vidRes.headers.get("content-type") || "video/mp4";
+
+    const cleanTitleBase = params.title
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 88);
+    const shortTitle = cleanTitleBase.toLowerCase().includes("#shorts")
+      ? cleanTitleBase
+      : `${cleanTitleBase} #Shorts`;
+
+    const shortDescription = params.description
+      .toLowerCase()
+      .includes("#shorts")
+      ? params.description
+      : `${params.description}\n\n#Shorts #RealEstate #HomesForSale`;
+
+    const initRes = await fetch(
+      "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Length": String(videoBuffer.byteLength),
+          "X-Upload-Content-Type": contentType,
+        },
+        body: JSON.stringify({
+          snippet: {
+            title: shortTitle,
+            description: shortDescription,
+            categoryId: "22",
+          },
+          status: {
+            privacyStatus: "public",
+            selfDeclaredMadeForKids: false,
+          },
+        }),
+      }
+    );
+
+    const uploadUrl = initRes.headers.get("location");
+    if (!initRes.ok || !uploadUrl) {
+      const errTxt = await initRes.text().catch(() => "");
+      return {
+        ok: false,
+        errorDetail: errTxt || `YouTube init HTTP ${initRes.status}`,
+      };
+    }
+
+    const putRes = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "Content-Length": String(videoBuffer.byteLength),
+        "Content-Type": contentType,
+      },
+      body: videoBuffer,
+    });
+
+    const putJson = await putRes.json().catch(() => ({}));
+    if (!putRes.ok) {
+      return {
+        ok: false,
+        errorDetail:
+          putJson?.error?.message || `YouTube upload HTTP ${putRes.status}`,
+      };
+    }
+
+    return { ok: true, videoId: putJson?.id };
+  } catch (err: any) {
+    return { ok: false, errorDetail: err?.message || "YouTube network error" };
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const {
@@ -14,6 +139,7 @@ export async function POST(request: Request) {
       captureUrl,
       mediaUrl,
       videoUrl,
+      youtubeAccessToken,
       contentAngle,
       scheduledFor,
     } = await request.json();
@@ -36,7 +162,7 @@ export async function POST(request: Request) {
     const { data: tenant } = await supabase
       .from("tenants")
       .select(
-        "name, brokerage, agent_name, brokerage_logo_url, social_webhook_url, meta_page_id, meta_access_token, linkedin_access_token, tiktok_access_token"
+        "name, brokerage, agent_name, brokerage_logo_url, social_webhook_url, meta_page_id, meta_access_token, linkedin_access_token, tiktok_access_token, mainline_config"
       )
       .eq("id", tenantId)
       .maybeSingle();
@@ -61,7 +187,53 @@ export async function POST(request: Request) {
     let apiDetail =
       "Saved to OperReach Social Queue & copied to clipboard for instant posting.";
 
-    // 1. DIRECT TIKTOK AUTO-POST (Official TikTok Content Posting API v2)
+    // 1. DIRECT YOUTUBE SHORTS AUTO-POST (Official YouTube Data API v3 Resumable Upload)
+    if (
+      (normalizedPlatform === "youtube_shorts" ||
+        normalizedPlatform === "youtube") &&
+      !scheduledFor
+    ) {
+      const ytOauth = tenant?.mainline_config?.youtube_oauth;
+      const ytToken =
+        youtubeAccessToken || (await getFreshYouTubeToken(ytOauth));
+
+      if (ytToken && videoUrl && !String(videoUrl).startsWith("blob:")) {
+        const firstLineTitle =
+          compliantCaption.split("\n")[0]?.trim() ||
+          `Featured Property • ${brokerageName || "Real Estate"}`;
+
+        const ytResult = await uploadVideoToYouTubeShorts({
+          accessToken: ytToken,
+          videoUrl: String(videoUrl),
+          title: firstLineTitle,
+          description: captureUrl
+            ? `${compliantCaption}\n\nFull Gallery & Private Tour Times: ${captureUrl}`
+            : compliantCaption,
+        });
+
+        if (ytResult.ok) {
+          deliveryMode = "published_youtube_short";
+          apiDetail = ytResult.videoId
+            ? `AI Vertical Video published directly to YouTube Shorts (https://youtube.com/shorts/${ytResult.videoId})!`
+            : "AI Vertical Video published directly to YouTube Shorts!";
+        } else {
+          apiDetail = `YouTube Shorts notice: ${
+            ytResult.errorDetail || "Verify YouTube channel connection in Settings."
+          }`;
+        }
+      } else {
+        const reasons: string[] = [];
+        if (!ytToken) reasons.push("YouTube channel not connected in Settings");
+        if (!videoUrl || String(videoUrl).startsWith("blob:")) {
+          reasons.push("generate or attach an MP4 video first to publish a Short");
+        }
+        apiDetail = `Saved to Social Queue (YouTube Shorts skipped: ${reasons.join(
+          ", "
+        )}).`;
+      }
+    }
+
+    // 2. DIRECT TIKTOK AUTO-POST (Official TikTok Content Posting API v2)
     if (
       normalizedPlatform === "tiktok" &&
       tenant?.tiktok_access_token &&
@@ -71,7 +243,6 @@ export async function POST(request: Request) {
     ) {
       const token = String(tenant.tiktok_access_token).trim();
 
-      // Route video through verified operreach.com domain proxy so TikTok PULL_FROM_URL passes ownership check
       const reqOrigin = new URL(request.url).origin;
       const publicOrigin = reqOrigin.includes("localhost")
         ? "https://operreach.com"
@@ -82,7 +253,6 @@ export async function POST(request: Request) {
             videoUrl
           )}`;
 
-      // Query creator_info first (required by TikTok Content Posting API guidelines)
       const creatorRes = await fetch(
         "https://open.tiktokapis.com/v2/post/publish/creator_info/query/",
         {
@@ -99,12 +269,10 @@ export async function POST(request: Request) {
         : {};
       const privacyOptions: string[] =
         creatorData?.data?.privacy_level_options || [];
-      // Unaudited / Sandbox apps require SELF_ONLY until Production audit is approved
       const privacyLevel = privacyOptions.includes("SELF_ONLY")
         ? "SELF_ONLY"
         : privacyOptions[0] || "SELF_ONLY";
 
-      // Attempt Direct Live Publish first (if video.publish scope is active)
       const directTiktokRes = await fetch(
         "https://open.tiktokapis.com/v2/post/publish/video/init/",
         {
@@ -141,7 +309,6 @@ export async function POST(request: Request) {
             ? "AI Video auto-posted directly to your TikTok profile (Sandbox Private mode)!"
             : "AI Video auto-posted directly to your TikTok profile!";
       } else {
-        // Fallback to TikTok Inbox Draft API (video.upload scope)
         const inboxRes = await fetch(
           "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
           {
@@ -189,10 +356,12 @@ export async function POST(request: Request) {
         reasons.push("missing public videoUrl (still local blob or empty)");
       }
       if (scheduledFor) reasons.push("scheduledFor is set");
-      apiDetail = `Saved to Social Queue (TikTok API skipped: ${reasons.join(", ")}).`;
+      apiDetail = `Saved to Social Queue (TikTok API skipped: ${reasons.join(
+        ", "
+      )}).`;
     }
 
-    // 2. DIRECT FACEBOOK PAGE PUBLISH (Video Reel or Feed Post)
+    // 3. DIRECT FACEBOOK PAGE PUBLISH (Video Reel or Feed Post)
     if (
       normalizedPlatform === "facebook" &&
       tenant?.meta_page_id &&
@@ -237,7 +406,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // 3. DIRECT INSTAGRAM REELS OR IMAGE PUBLISH
+    // 4. DIRECT INSTAGRAM REELS OR IMAGE PUBLISH
     if (
       normalizedPlatform === "instagram" &&
       tenant?.meta_page_id &&
@@ -288,7 +457,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // 4. DIRECT LINKEDIN POST PUBLISH
+    // 5. DIRECT LINKEDIN POST PUBLISH
     if (
       normalizedPlatform === "linkedin" &&
       tenant?.linkedin_access_token &&
@@ -334,7 +503,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // 5. UNIVERSAL MAKE / ZAPIER / BUFFER WEBHOOK DISPATCH (All platforms + scheduled posts)
+    // 6. UNIVERSAL MAKE / ZAPIER / BUFFER WEBHOOK DISPATCH
     if (
       tenant?.social_webhook_url &&
       (scheduledFor || !deliveryMode.startsWith("published_"))
