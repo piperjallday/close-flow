@@ -74,6 +74,14 @@ function normalizeAddrKey(addr: string): string {
     .trim();
 }
 
+function sanitizeCourtesyText(raw: string): string {
+  const cleaned = String(raw || "")
+    .replace(/,\s*(active|for sale|new)$/i, "")
+    .trim();
+  if (/^(active|for sale|new|pending|mls)$/i.test(cleaned)) return "";
+  return cleaned;
+}
+
 function slugifyListingPath(raw: string): string {
   return String(raw || "")
     .toLowerCase()
@@ -114,8 +122,7 @@ function splitFullAddress(full: string): {
   const zipMatch = clean.match(/\b(\d{5})\b/);
   const parts = clean.split(",").map((p) => p.trim());
   const street = parts[0] || clean;
-  const city =
-    parts[1]?.replace(/\b[A-Z]{2}\b|\d{5}/g, "").trim() || "";
+  const city = parts[1]?.replace(/\b[A-Z]{2}\b|\d{5}/g, "").trim() || "";
   const stateMatch = clean.match(/,\s*([A-Z]{2})\b/i);
   return {
     street,
@@ -125,7 +132,6 @@ function splitFullAddress(full: string): {
   };
 }
 
-// Real address geocoder so map pins land on the exact property instead of dummy offsets
 async function geocodeAddress(
   fullAddress: string
 ): Promise<{ lat: number; lng: number } | null> {
@@ -266,11 +272,13 @@ export default function ListingsClient({
   );
   const [prioritizeOwnOffice, setPrioritizeOwnOffice] = useState(true);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
-  const [hasGoogleSearchKey, setHasGoogleSearchKey] = useState(true);
   const [aiSuggestions, setAiSuggestions] = useState<any[]>([]);
   const [zillowBrowseUrl, setZillowBrowseUrl] = useState("");
   const [zillowPasteUrl, setZillowPasteUrl] = useState("");
   const [extractingZillow, setExtractingZillow] = useState(false);
+  const [selectingSuggestionId, setSelectingSuggestionId] = useState<
+    string | null
+  >(null);
   const [zillowPhotoNotice, setZillowPhotoNotice] = useState("");
   const [savingCourtesy, setSavingCourtesy] = useState(false);
   const [uploadingCourtesyPhotos, setUploadingCourtesyPhotos] = useState(false);
@@ -282,6 +290,11 @@ export default function ListingsClient({
     zipCode: "",
     slug: "",
     courtesy_of: "",
+    mls_number: "",
+    year_built: "",
+    lot_size: "",
+    latitude: 0,
+    longitude: 0,
     price: "",
     beds: "3",
     baths: "2",
@@ -360,6 +373,15 @@ export default function ListingsClient({
         (sug) => !existingAddressKeys.has(normalizeAddrKey(sug.address || ""))
       ),
     [aiSuggestions, existingAddressKeys]
+  );
+
+  const courtesyPreviewPhotos = useMemo(
+    () =>
+      courtesyForm.imageUrls
+        .split("\n")
+        .map((u) => u.trim())
+        .filter(Boolean),
+    [courtesyForm.imageUrls]
   );
 
   const expiringAlerts = useMemo(() => {
@@ -594,7 +616,6 @@ export default function ListingsClient({
           { cache: "no-store" }
         );
         const data = await res.json();
-        setHasGoogleSearchKey(Boolean(data.hasGoogleSearchKey));
         setAiSuggestions(
           Array.isArray(data.suggestions) ? data.suggestions : []
         );
@@ -621,15 +642,18 @@ export default function ListingsClient({
     fetchAiCourtesySuggestions();
   };
 
-  // Automatically pulls & uploads all real photos from Zillow/Realtor/Redfin when selecting a suggestion
+  // Automatically pulls ALL real MLS photos, full Agent + Brokerage attribution, and full Description using propertyId + listingId
   const handlePickAiSuggestion = async (sug: any) => {
-    const cleanCourtesy =
+    setSelectingSuggestionId(sug.id);
+    setExtractingZillow(true);
+
+    const initialCourtesy =
       sug.courtesyOf &&
-      !/verify listing agent|confirm listing agent|enter listing agent/i.test(
+      !/verify listing agent|confirm listing agent|enter listing/i.test(
         sug.courtesyOf
       )
-        ? sug.courtesyOf
-        : officeBrokerageName || "";
+        ? sanitizeCourtesyText(sug.courtesyOf)
+        : "";
 
     const split = splitFullAddress(sug.address || "");
     const street = sug.street || split.street;
@@ -637,15 +661,20 @@ export default function ListingsClient({
     const state = sug.state || split.state || "FL";
     const zipCode = sug.zipCode || split.zip;
     const fullAddr = composeFullAddress(street, city, state, zipCode);
+    const sourceUrl = sug.listingUrl || sug.zillowUrl || "";
 
-    setZillowPhotoNotice("Copying & uploading real listing photos...");
     setCourtesyForm({
       street,
       city,
       state,
       zipCode,
       slug: slugifyListingPath(fullAddr),
-      courtesy_of: cleanCourtesy,
+      courtesy_of: initialCourtesy,
+      mls_number: sug.mlsNumber || "",
+      year_built: sug.yearBuilt ? String(sug.yearBuilt) : "",
+      lot_size: sug.lotSize || "",
+      latitude: Number(sug.latitude || 0),
+      longitude: Number(sug.longitude || 0),
       price: sug.price ? String(sug.price) : "",
       beds: String(sug.beds || "3"),
       baths: String(sug.baths || "2"),
@@ -656,54 +685,78 @@ export default function ListingsClient({
       textMatchedBuyers: buyerBlastEnabled,
       openAdStudioAfter: true,
     });
-    const sourceUrl = sug.listingUrl || sug.zillowUrl || "";
     setZillowPasteUrl(sourceUrl);
+    setZillowPhotoNotice(
+      "Pulling all MLS photos, full property description, and listing agent + brokerage..."
+    );
     setCourtesyTab("import");
 
-    // Auto-extract real photos & copy them into Supabase Storage
-    if (sourceUrl || fullAddr) {
-      setExtractingZillow(true);
-      try {
-        const res = await fetch("/api/listings/suggested-courtesy", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ listingUrl: sourceUrl, address: fullAddr }),
-        });
-        const data = await res.json();
-        if (res.ok && data.extracted) {
-          const ex = data.extracted;
-          const pulledPhotos: string[] = Array.isArray(ex.imageUrls)
-            ? ex.imageUrls
-            : ex.imageUrl
-            ? [ex.imageUrl]
-            : [];
-          setZillowPhotoNotice(ex.photoNotice || "");
-          setCourtesyForm((prev) => ({
-            ...prev,
-            street: ex.street || prev.street,
-            city: ex.city || prev.city,
-            state: ex.state || prev.state,
-            zipCode: ex.zipCode || prev.zipCode,
-            price: ex.price ? String(ex.price) : prev.price,
-            beds: ex.beds ? String(ex.beds) : prev.beds,
-            baths: ex.baths ? String(ex.baths) : prev.baths,
-            sqft: ex.sqft ? String(ex.sqft) : prev.sqft,
-            courtesy_of: ex.courtesyOf || prev.courtesy_of,
-            description: ex.description || prev.description,
-            imageUrls:
-              pulledPhotos.length > 0 ? pulledPhotos.join("\n") : prev.imageUrls,
-          }));
+    try {
+      const res = await fetch("/api/listings/suggested-courtesy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          listingUrl: sourceUrl,
+          propertyId: sug.propertyId || "",
+          listingId: sug.listingId || "",
+          address: fullAddr,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.extracted) {
+        const ex = data.extracted;
+        const pulledPhotos: string[] = Array.isArray(ex.imageUrls)
+          ? ex.imageUrls
+          : ex.imageUrl
+          ? [ex.imageUrl]
+          : [];
+
+        const pulledCourtesy = sanitizeCourtesyText(ex.courtesyOf || "");
+        // Merge agent + brokerage cleanly if initialCourtesy had agent name and pulledCourtesy has brokerage
+        let mergedCourtesy = pulledCourtesy || initialCourtesy;
+        if (
+          initialCourtesy &&
+          pulledCourtesy &&
+          !pulledCourtesy
+            .toLowerCase()
+            .includes(initialCourtesy.toLowerCase()) &&
+          !initialCourtesy.includes(",")
+        ) {
+          mergedCourtesy = `${initialCourtesy}, ${pulledCourtesy}`;
         }
-      } finally {
-        setExtractingZillow(false);
+
+        setZillowPhotoNotice(ex.photoNotice || "");
+        setCourtesyForm((prev) => ({
+          ...prev,
+          street: ex.street || prev.street,
+          city: ex.city || prev.city,
+          state: ex.state || prev.state,
+          zipCode: ex.zipCode || prev.zipCode,
+          mls_number: ex.mlsNumber || prev.mls_number,
+          year_built: ex.yearBuilt ? String(ex.yearBuilt) : prev.year_built,
+          lot_size: ex.lotSize || prev.lot_size,
+          price: ex.price ? String(ex.price) : prev.price,
+          beds: ex.beds ? String(ex.beds) : prev.beds,
+          baths: ex.baths ? String(ex.baths) : prev.baths,
+          sqft: ex.sqft ? String(ex.sqft) : prev.sqft,
+          courtesy_of: mergedCourtesy || prev.courtesy_of,
+          description: ex.description || prev.description,
+          imageUrls:
+            pulledPhotos.length > 0 ? pulledPhotos.join("\n") : prev.imageUrls,
+        }));
       }
+    } finally {
+      setExtractingZillow(false);
+      setSelectingSuggestionId(null);
     }
   };
 
   const handleExtractZillowUrl = async () => {
     if (!zillowPasteUrl.trim()) return;
     setExtractingZillow(true);
-    setZillowPhotoNotice("Pulling real details & uploading photos...");
+    setZillowPhotoNotice(
+      "Pulling real MLS details, brokerage attribution, description & photos..."
+    );
     try {
       const res = await fetch("/api/listings/suggested-courtesy", {
         method: "POST",
@@ -740,11 +793,15 @@ export default function ListingsClient({
           state: nextState || prev.state,
           zipCode: nextZip || prev.zipCode,
           slug: slugifyListingPath(fullAddr || prev.street),
+          mls_number: ex.mlsNumber || prev.mls_number,
+          year_built: ex.yearBuilt ? String(ex.yearBuilt) : prev.year_built,
+          lot_size: ex.lotSize || prev.lot_size,
           price: ex.price ? String(ex.price) : prev.price,
           beds: ex.beds ? String(ex.beds) : prev.beds,
           baths: ex.baths ? String(ex.baths) : prev.baths,
           sqft: ex.sqft ? String(ex.sqft) : prev.sqft,
-          courtesy_of: ex.courtesyOf || prev.courtesy_of,
+          courtesy_of:
+            sanitizeCourtesyText(ex.courtesyOf || "") || prev.courtesy_of,
           description: ex.description || prev.description,
           imageUrls:
             pulledPhotos.length > 0 ? pulledPhotos.join("\n") : prev.imageUrls,
@@ -757,13 +814,21 @@ export default function ListingsClient({
 
   const handleSaveCourtesyListing = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (extractingZillow) return;
+
     const fullAddress = composeFullAddress(
       courtesyForm.street,
       courtesyForm.city,
       courtesyForm.state,
       courtesyForm.zipCode
     );
-    if (!fullAddress.trim() || !courtesyForm.courtesy_of.trim()) return;
+    const courtesyCredit = sanitizeCourtesyText(courtesyForm.courtesy_of);
+    if (!fullAddress.trim() || !courtesyCredit) {
+      alert(
+        "Please enter the Listing Agent & Brokerage in 'Listing Courtesy Of' (not 'Active') before saving."
+      );
+      return;
+    }
 
     if (existingAddressKeys.has(normalizeAddrKey(fullAddress))) {
       alert(
@@ -794,14 +859,20 @@ export default function ListingsClient({
         if (activeTenantId) setTenantId(activeTenantId);
       }
 
-      // Geocode exact Street + City + State + Zip so map pins land on the real house
-      const coords = await geocodeAddress(fullAddress);
-      const courtesyCredit = courtesyForm.courtesy_of.trim();
+      const coords =
+        courtesyForm.latitude && courtesyForm.longitude
+          ? { lat: courtesyForm.latitude, lng: courtesyForm.longitude }
+          : await geocodeAddress(fullAddress);
 
       const payload: Record<string, any> = {
         ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
         address: fullAddress,
         ...(computedSlug ? { slug: computedSlug } : {}),
+        mls_number: courtesyForm.mls_number.trim() || null,
+        year_built: courtesyForm.year_built
+          ? Number(courtesyForm.year_built)
+          : null,
+        lot_size: courtesyForm.lot_size.trim() || null,
         price: Number(courtesyForm.price) || 0,
         beds: Number(courtesyForm.beds) || 3,
         baths: Number(courtesyForm.baths) || 2,
@@ -842,7 +913,7 @@ export default function ListingsClient({
       setSelectedListingId(saved.id);
       setIsCourtesyModalOpen(false);
       setToast(
-        `Courtesy Listing added! "Listing courtesy of ${courtesyCredit}" is automatically stamped on your landing page and ads.`
+        `Courtesy Listing saved with ${parsedPhotos.length} photo(s)! "Listing courtesy of ${courtesyCredit}" is stamped on your landing page & ads.`
       );
       setTimeout(() => setToast(""), 5500);
 
@@ -873,6 +944,11 @@ export default function ListingsClient({
         zipCode: "",
         slug: "",
         courtesy_of: "",
+        mls_number: "",
+        year_built: "",
+        lot_size: "",
+        latitude: 0,
+        longitude: 0,
         price: "",
         beds: "3",
         baths: "2",
@@ -1256,7 +1332,7 @@ export default function ListingsClient({
       status: item.status || "For Sale",
       tag: item.tag || item.status || "Active",
       is_borrowed: Boolean(item.is_borrowed),
-      courtesy_of: item.courtesy_of || "",
+      courtesy_of: sanitizeCourtesyText(item.courtesy_of || ""),
       description: item.description || "",
       roof_age: item.roof_age || "",
       hvac_age: item.hvac_age || "",
@@ -1302,7 +1378,7 @@ export default function ListingsClient({
         tag: editingListing.tag.trim() || editingListing.status,
         is_borrowed: Boolean(editingListing.is_borrowed),
         courtesy_of: editingListing.is_borrowed
-          ? editingListing.courtesy_of.trim() || null
+          ? sanitizeCourtesyText(editingListing.courtesy_of) || null
           : null,
         description: editingListing.description.trim() || null,
         roof_age: editingListing.roof_age.trim() || null,
@@ -1690,6 +1766,9 @@ export default function ListingsClient({
                   const isSelected = selectedListingId === item.id;
                   const listingUrl = getListingUrl(item);
                   const daysLeft = getDaysUntilExpiration(item.expires_at);
+                  const cleanCourtesy = sanitizeCourtesyText(
+                    item.courtesy_of || ""
+                  );
 
                   return (
                     <tr
@@ -1727,9 +1806,9 @@ export default function ListingsClient({
                                 </span>
                               )}
                             </div>
-                            {item.is_borrowed && item.courtesy_of && (
+                            {item.is_borrowed && cleanCourtesy && (
                               <div className="text-[11px] text-amber-300/90 mt-0.5">
-                                Listing courtesy of {item.courtesy_of}
+                                Listing courtesy of {cleanCourtesy}
                               </div>
                             )}
                             <div className="text-xs text-gray-400 flex items-center gap-2 mt-0.5">
@@ -1948,6 +2027,7 @@ export default function ListingsClient({
             );
             const listingUrl = getListingUrl(item);
             const daysLeft = getDaysUntilExpiration(item.expires_at);
+            const cleanCourtesy = sanitizeCourtesyText(item.courtesy_of || "");
 
             return (
               <div
@@ -2003,9 +2083,9 @@ export default function ListingsClient({
                         ${Number(item.price).toLocaleString()}
                       </span>
                     </div>
-                    {item.is_borrowed && item.courtesy_of && (
+                    {item.is_borrowed && cleanCourtesy && (
                       <div className="text-[11px] text-amber-300/90 mt-1">
-                        Listing courtesy of {item.courtesy_of}
+                        Listing courtesy of {cleanCourtesy}
                       </div>
                     )}
                   </div>
@@ -2100,7 +2180,7 @@ export default function ListingsClient({
         adKit={adKitModal?.adKit || null}
       />
 
-      {/* DEDICATED COURTESY LISTINGS MODAL (Multi-City Google Search + Auto Photo Copy) */}
+      {/* DEDICATED COURTESY LISTINGS MODAL */}
       {isCourtesyModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-amber-500/40 rounded-2xl p-6 w-full max-w-2xl shadow-2xl overflow-y-auto max-h-[90vh] text-white space-y-4">
@@ -2114,11 +2194,7 @@ export default function ListingsClient({
                   Find &amp; Import Courtesy Listings (Up to 25 Active Options)
                 </h2>
                 <p className="text-xs text-gray-400 mt-0.5">
-                  Search one or multiple cities (separate with semicolons). Every property added automatically stamps{" "}
-                  <strong className="text-amber-300">
-                    &ldquo;Listing courtesy of [Listing Agent &amp; Brokerage]&rdquo;
-                  </strong>
-                  .
+                  Search one or multiple cities (separate with semicolons). Clicking any listing automatically pulls its MLS photos, full description, and listing agent + brokerage.
                 </p>
               </div>
               <button
@@ -2162,7 +2238,7 @@ export default function ListingsClient({
                     : "text-gray-400 hover:text-white"
                 }`}
               >
-                2. Paste Zillow / Realtor Link &amp; Save
+                2. Review Auto-Pulled Details &amp; Save
               </button>
             </div>
 
@@ -2227,24 +2303,14 @@ export default function ListingsClient({
                       className="animate-spin mx-auto text-amber-400"
                     />
                     <div>
-                      Searching Google for active Zillow &amp; Realtor.com
-                      listings across {courtesySearchArea}...
+                      Searching live active MLS listings across{" "}
+                      {courtesySearchArea}...
                     </div>
                   </div>
                 ) : visibleAiSuggestions.length === 0 ? (
                   <div className="bg-[#111315] border border-gray-800 rounded-xl p-6 text-center space-y-3">
-                    {!hasGoogleSearchKey && (
-                      <p className="text-amber-300 text-[11px] bg-amber-500/10 border border-amber-500/30 rounded-lg p-2.5">
-                        <strong>Setup Tip:</strong> Add your free{" "}
-                        <code>SERPER_API_KEY</code> in Vercel Environment
-                        Variables to unlock 20–25 live Google-indexed Zillow &amp;
-                        Realtor.com listings automatically.
-                      </p>
-                    )}
                     <p className="text-gray-300 font-medium">
-                      You can also browse Zillow directly and paste any listing
-                      URL in Tab 2 to auto-import its real address, zip code,
-                      and photos.
+                      No matching active listings found for that query — try another nearby city or paste a listing URL in Tab 2.
                     </p>
                     <div className="flex flex-wrap justify-center gap-2">
                       {zillowBrowseUrl && (
@@ -2263,73 +2329,80 @@ export default function ListingsClient({
                         onClick={() => setCourtesyTab("import")}
                         className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
                       >
-                        Paste Zillow / Realtor Link -&gt;
+                        Paste Listing Link -&gt;
                       </button>
                     </div>
                   </div>
                 ) : (
                   <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-                    {visibleAiSuggestions.map((sug) => (
-                      <div
-                        key={sug.id}
-                        className="bg-[#111315] border border-gray-800 hover:border-amber-500/50 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
-                      >
-                        <div className="space-y-1 min-w-0 flex-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-semibold text-sm text-white">
-                              {sug.address}
-                            </span>
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
-                              Score: {sug.leadScore}/99
-                            </span>
-                            <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[10px] font-semibold">
-                              {sug.sourceSite || "Zillow"}
-                            </span>
-                            {sug.isSameOffice && (
-                              <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-semibold">
-                                Office Priority
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-gray-300">
-                            {sug.price > 0 && (
-                              <>
-                                <strong className="text-emerald-400">
-                                  ${Number(sug.price).toLocaleString()}
-                                </strong>{" "}
-                                •{" "}
-                              </>
-                            )}
-                            {sug.beds} bd / {sug.baths} ba
-                            {sug.sqft > 0
-                              ? ` • ${Number(sug.sqft).toLocaleString()} sqft`
-                              : ""}
-                          </div>
-                          <div className="text-[11px] text-gray-400">
-                            {sug.whyGoodLeadMagnet}
-                          </div>
-                          {sug.listingUrl && (
-                            <a
-                              href={sug.listingUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline"
-                            >
-                              <span>View on {sug.sourceSite || "Zillow"}</span>
-                              <ExternalLink size={10} />
-                            </a>
-                          )}
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => handlePickAiSuggestion(sug)}
-                          className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold shrink-0 cursor-pointer"
+                    {visibleAiSuggestions.map((sug) => {
+                      const isPullingThis = selectingSuggestionId === sug.id;
+                      return (
+                        <div
+                          key={sug.id}
+                          className="bg-[#111315] border border-gray-800 hover:border-amber-500/50 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3"
                         >
-                          Select &amp; Pull Photos -&gt;
-                        </button>
-                      </div>
-                    ))}
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-semibold text-sm text-white">
+                                {sug.address}
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
+                                Score: {sug.leadScore}/99
+                              </span>
+                              {sug.mlsNumber && (
+                                <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 text-[10px] font-semibold">
+                                  MLS #{sug.mlsNumber}
+                                </span>
+                              )}
+                              {sug.isSameOffice && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-semibold">
+                                  Office Priority
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-gray-300">
+                              {sug.price > 0 && (
+                                <>
+                                  <strong className="text-emerald-400">
+                                    ${Number(sug.price).toLocaleString()}
+                                  </strong>{" "}
+                                  •{" "}
+                                </>
+                              )}
+                              {sug.beds} bd / {sug.baths} ba
+                              {sug.sqft > 0
+                                ? ` • ${Number(sug.sqft).toLocaleString()} sqft`
+                                : ""}
+                            </div>
+                            {sug.courtesyOf && (
+                              <div className="text-[11px] text-amber-300/90">
+                                Courtesy: {sug.courtesyOf}
+                              </div>
+                            )}
+                            <div className="text-[11px] text-gray-400">
+                              {sug.whyGoodLeadMagnet}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={extractingZillow}
+                            onClick={() => handlePickAiSuggestion(sug)}
+                            className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold shrink-0 inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {isPullingThis && (
+                              <Loader2 size={13} className="animate-spin" />
+                            )}
+                            <span>
+                              {isPullingThis
+                                ? "Pulling Photos..."
+                                : "Select & Pull Photos ->"}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -2338,12 +2411,45 @@ export default function ListingsClient({
                 onSubmit={handleSaveCourtesyListing}
                 className="space-y-3.5 text-xs"
               >
-                <div className="bg-[#111315] border border-gray-800 rounded-xl p-3 space-y-2">
-                  <label className="block text-gray-300 font-semibold">
-                    Paste Zillow, Realtor.com, or Redfin URL to Auto-Fill &amp;
-                    Upload All Real Photos
-                  </label>
-                  <div className="flex gap-2">
+                {/* Live Auto-Import Progress / Status Banner */}
+                {extractingZillow ? (
+                  <div className="bg-amber-500/15 border border-amber-500/40 rounded-xl p-3.5 flex items-center gap-3 text-amber-200">
+                    <Loader2
+                      size={18}
+                      className="animate-spin text-amber-400 shrink-0"
+                    />
+                    <div>
+                      <div className="font-semibold text-amber-300">
+                        Importing All Real MLS Photos, Description &amp; Brokerage Attribution...
+                      </div>
+                      <div className="text-[11px] opacity-90">
+                        Uploading high-res photos to your workspace — this takes ~3–5 seconds.
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  zillowPhotoNotice && (
+                    <div
+                      className={`rounded-xl p-3 border text-xs flex items-center gap-2 ${
+                        courtesyPreviewPhotos.length > 0
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                          : "bg-amber-500/15 border-amber-500/40 text-amber-200"
+                      }`}
+                    >
+                      {courtesyPreviewPhotos.length > 0 && (
+                        <CheckCircle2 size={15} className="shrink-0" />
+                      )}
+                      <span>{zillowPhotoNotice}</span>
+                    </div>
+                  )
+                )}
+
+                {/* Optional Manual URL Import Bar */}
+                <details className="bg-[#111315] border border-gray-800 rounded-xl p-3">
+                  <summary className="text-gray-300 font-semibold cursor-pointer">
+                    Optional: Paste a different Zillow, Realtor.com, or Redfin URL
+                  </summary>
+                  <div className="flex gap-2 mt-2.5">
                     <input
                       type="url"
                       value={zillowPasteUrl}
@@ -2360,12 +2466,7 @@ export default function ListingsClient({
                       {extractingZillow ? "Pulling..." : "Auto-Fill"}
                     </button>
                   </div>
-                  {zillowPhotoNotice && (
-                    <p className="text-[11px] text-amber-300 pt-1">
-                      {zillowPhotoNotice}
-                    </p>
-                  )}
-                </div>
+                </details>
 
                 {/* Full Address + City + State + Zip Code */}
                 <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
@@ -2391,7 +2492,7 @@ export default function ListingsClient({
                           ),
                         }))
                       }
-                      placeholder="e.g. 1428 Canopy Oaks Dr"
+                      placeholder="e.g. 11234 Water Spring Cir"
                       className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
                     />
                   </div>
@@ -2415,7 +2516,7 @@ export default function ListingsClient({
                           ),
                         }))
                       }
-                      placeholder="Orange Park"
+                      placeholder="Jacksonville"
                       className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                     />
                   </div>
@@ -2459,7 +2560,7 @@ export default function ListingsClient({
                           ),
                         }))
                       }
-                      placeholder="32065"
+                      placeholder="32256"
                       className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                     />
                   </div>
@@ -2467,7 +2568,7 @@ export default function ListingsClient({
 
                 <div>
                   <label className="block text-amber-300 font-semibold mb-1">
-                    Listing Courtesy Of (Agent &amp; Brokerage) *
+                    Listing Courtesy Of (Listing Agent &amp; Brokerage) *
                   </label>
                   <input
                     type="text"
@@ -2479,9 +2580,7 @@ export default function ListingsClient({
                         courtesy_of: e.target.value,
                       }))
                     }
-                    placeholder={`e.g. Sarah Jenkins, ${
-                      officeBrokerageName || "RE/MAX Specialists"
-                    }`}
+                    placeholder={`e.g. Brenda Miller, Redfin Corporation`}
                     className="w-full bg-[#111315] border border-amber-500/50 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-400"
                   />
                 </div>
@@ -2546,17 +2645,37 @@ export default function ListingsClient({
                   </div>
                 </div>
 
+                {/* Auto-Pulled MLS Property Description */}
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <label className="block text-gray-400 mb-1">
+                    Property Description (Auto-Pulled from MLS)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={courtesyForm.description}
+                    onChange={(e) =>
+                      setCourtesyForm((prev) => ({
+                        ...prev,
+                        description: e.target.value,
+                      }))
+                    }
+                    placeholder="Full MLS property description auto-fills here..."
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none leading-relaxed"
+                  />
+                </div>
+
+                {/* Live Thumbnail Strip + Photo URLs */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
                     <label className="text-gray-400">
-                      Real Listing Photos (Upload or paste URLs — 1 per line)
+                      Real Listing Photos ({courtesyPreviewPhotos.length} loaded)
                     </label>
                     <label className="text-[11px] inline-flex items-center gap-1.5 bg-gray-800 hover:bg-gray-700 px-2.5 py-1 rounded cursor-pointer">
                       <UploadCloud size={12} />
                       <span>
                         {uploadingCourtesyPhotos
                           ? "Uploading..."
-                          : "Upload Photos"}
+                          : "Add / Upload Photos"}
                       </span>
                       <input
                         type="file"
@@ -2567,8 +2686,32 @@ export default function ListingsClient({
                       />
                     </label>
                   </div>
+
+                  {courtesyPreviewPhotos.length > 0 && (
+                    <div className="grid grid-cols-6 gap-1.5">
+                      {courtesyPreviewPhotos.slice(0, 6).map((url, idx) => (
+                        <div
+                          key={idx}
+                          className="relative h-14 rounded-lg overflow-hidden border border-gray-700 bg-[#111315]"
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={url}
+                            alt={`Preview ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                          {idx === 5 && courtesyPreviewPhotos.length > 6 && (
+                            <div className="absolute inset-0 bg-black/70 flex items-center justify-center text-[10px] font-bold text-white">
+                              +{courtesyPreviewPhotos.length - 6} more
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   <textarea
-                    rows={3}
+                    rows={2}
                     value={courtesyForm.imageUrls}
                     onChange={(e) =>
                       setCourtesyForm((prev) => ({
@@ -2576,7 +2719,7 @@ export default function ListingsClient({
                         imageUrls: e.target.value,
                       }))
                     }
-                    placeholder="Upload photos or paste real image URLs (one per line)..."
+                    placeholder="Auto-pulled MLS photo URLs appear here (one per line)..."
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-[11px] font-mono text-white outline-none"
                   />
                 </div>
@@ -2636,11 +2779,13 @@ export default function ListingsClient({
                   </button>
                   <button
                     type="submit"
-                    disabled={savingCourtesy}
+                    disabled={savingCourtesy || extractingZillow}
                     className="px-5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
                   >
-                    {savingCourtesy
-                      ? "Geocoding & Saving..."
+                    {extractingZillow
+                      ? "Importing Photos & Details..."
+                      : savingCourtesy
+                      ? "Saving..."
                       : "Save Courtesy Listing"}
                   </button>
                 </div>
@@ -2650,7 +2795,7 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* EDIT LISTING MODAL (With City, State & Zip Code + Exact Geocoding) */}
+      {/* EDIT LISTING MODAL */}
       {editingListing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
@@ -3116,7 +3261,7 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* ADD MY LISTING MODAL (With City, State & Zip Code + Exact Geocoding) */}
+      {/* ADD MY LISTING MODAL */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
