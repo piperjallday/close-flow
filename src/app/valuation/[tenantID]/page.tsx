@@ -13,6 +13,7 @@ import {
   Phone,
   ShieldCheck,
   RefreshCw,
+  AlertCircle,
 } from "lucide-react";
 import { createClient } from "../../../lib/supabase/client";
 
@@ -24,10 +25,15 @@ interface ValuationBreakdown {
   estNetProceeds: number;
   estSellingCosts: number;
   conditionLabel: string;
+  sourceLabel?: string;
   confidenceNote: string;
+  disclaimer: string;
 }
 
-function computeInstantValuation(params: {
+const DEFAULT_DISCLAIMER =
+  "Important: This is an automated preliminary estimate only and is not a formal appraisal or CMA. Actual market value may be higher or lower depending on recent upgrades, lot features, and street-level comparable sales.";
+
+function computeFallbackValuation(params: {
   address: string;
   city: string;
   state: string;
@@ -38,66 +44,48 @@ function computeInstantValuation(params: {
   condition: string;
   ownerEstimate: number;
 }): ValuationBreakdown {
-  const {
-    address,
-    city,
-    state,
-    zipCode,
-    sqft,
-    beds,
-    baths,
-    condition,
-    ownerEstimate,
-  } = params;
+  const { city, zipCode, sqft, beds, condition, ownerEstimate } = params;
 
-  const fullKey = `${address} ${city} ${state} ${zipCode}`.trim().toLowerCase();
-  let hash = 0;
-  for (let i = 0; i < fullKey.length; i++) {
-    hash = (hash * 31 + fullKey.charCodeAt(i)) % 1000;
-  }
-
-  const effectiveSqft = sqft > 400 ? sqft : 1650 + (beds >= 4 ? 450 : 150);
-  const zipOffset = zipCode ? (Number(zipCode.slice(-2)) % 35) : 0;
-  const basePpsf = 195 + ((hash + zipOffset) % 55);
-
+  const effectiveSqft = sqft > 400 ? sqft : 1500 + (beds >= 4 ? 400 : 100);
   const conditionFactor =
     condition === "Turnkey / Updated"
-      ? 1.07
+      ? 1.04
       : condition === "Good / Move-In Ready"
       ? 1.0
       : condition === "Needs Minor Updates"
-      ? 0.92
-      : 0.82;
+      ? 0.93
+      : 0.84;
 
-  const bathBonus = baths >= 2.5 ? 12000 : 0;
-  const modeledValue = Math.round(
-    (effectiveSqft * basePpsf + bathBonus) * conditionFactor
-  );
-
+  const modeledValue = Math.round(effectiveSqft * 145 * conditionFactor);
   const rawMid =
-    ownerEstimate >= 75000
-      ? Math.round(ownerEstimate * 0.65 + modeledValue * 0.35)
+    ownerEstimate >= 50000
+      ? Math.round(ownerEstimate * 0.7 + modeledValue * 0.3)
       : modeledValue;
 
-  const midEstimate = Math.round(rawMid / 1000) * 1000;
-  const lowEstimate = Math.round((midEstimate * 0.94) / 1000) * 1000;
-  const highEstimate = Math.round((midEstimate * 1.06) / 1000) * 1000;
-  const estPricePerSqft = Math.round(midEstimate / Math.max(effectiveSqft, 800));
-
+  const midEstimate = Math.max(50000, Math.round(rawMid / 1000) * 1000);
+  const lowEstimate = Math.max(
+    45000,
+    Math.round((midEstimate * 0.9) / 1000) * 1000
+  );
+  const highEstimate = Math.round((midEstimate * 1.1) / 1000) * 1000;
+  const estPricePerSqft = Math.round(
+    midEstimate / Math.max(effectiveSqft, 800)
+  );
   const estSellingCosts = Math.round(midEstimate * 0.07);
-  const estNetProceeds = midEstimate - estSellingCosts;
 
   return {
     lowEstimate,
     midEstimate,
     highEstimate,
     estPricePerSqft,
-    estNetProceeds,
+    estNetProceeds: midEstimate - estSellingCosts,
     estSellingCosts,
     conditionLabel: condition,
+    sourceLabel: "Preliminary Automated Range",
     confidenceNote: `Preliminary automated range for ${
       zipCode ? `ZIP ${zipCode}` : city || "your area"
-    } based on property specs & condition — request a 5-minute CMA review below to verify exact street-level sold comps.`,
+    } — request a 5-minute CMA review below to verify exact street-level sold comps.`,
+    disclaimer: DEFAULT_DISCLAIMER,
   };
 }
 
@@ -108,9 +96,18 @@ export default function PropertyValuationLandingPage() {
 
   const [brokerageName, setBrokerageName] = useState("RE/MAX Specialists");
   const [agentName, setAgentName] = useState("Listing Specialist");
+  const [agentTitle, setAgentTitle] = useState("Licensed Real Estate Agent");
   const [agentHeadshot, setAgentHeadshot] = useState("");
   const [agentPhone, setAgentPhone] = useState("");
+  const [officePhone, setOfficePhone] = useState("");
+  const [licenseNumber, setLicenseNumber] = useState("");
   const [brandColor, setBrandColor] = useState("#16a34a");
+  const [valuationHeadline, setValuationHeadline] = useState(
+    "What Is Your Property Worth in Today's Market?"
+  );
+  const [valuationSubheadline, setValuationSubheadline] = useState(
+    "Enter your property details below to unlock an instant estimated value range, net-proceeds breakdown, and comparable sales review."
+  );
 
   const [propertyAddress, setPropertyAddress] = useState("");
   const [city, setCity] = useState("");
@@ -126,7 +123,7 @@ export default function PropertyValuationLandingPage() {
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [timeline, setTimeline] = useState("Within 3 months");
-  const [tcpaConsent, setTcpaConsent] = useState(true);
+  const [tcpaConsent, setTcpaConsent] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
@@ -158,20 +155,47 @@ export default function PropertyValuationLandingPage() {
       if (!tenantId) return;
       const { data } = await supabase
         .from("tenants")
-        .select(
-          "name, brokerage, agent_name, agent_headshot_url, brand_color, twilio_phone_number, business_phone"
-        )
+        .select("*")
         .eq("id", tenantId)
         .maybeSingle();
 
       if (data) {
+        const lp = data.mainline_config?.landing_page || {};
+
         setBrokerageName(
-          data.brokerage?.trim() || data.name?.trim() || "RE/MAX Specialists"
+          lp.brokerage_name?.trim() ||
+            data.brokerage?.trim() ||
+            data.name?.trim() ||
+            "RE/MAX Specialists"
         );
-        if (data.agent_name) setAgentName(data.agent_name);
+        if (lp.agent_name || data.agent_name) {
+          setAgentName(lp.agent_name || data.agent_name);
+        }
+        if (lp.agent_title) setAgentTitle(lp.agent_title);
         if (data.agent_headshot_url) setAgentHeadshot(data.agent_headshot_url);
         if (data.brand_color) setBrandColor(data.brand_color);
-        setAgentPhone(data.business_phone || data.twilio_phone_number || "");
+
+        const resolvedDirectPhone =
+          lp.direct_phone ||
+          data.mainline_phone_number ||
+          data.business_phone ||
+          data.retell_phone_number ||
+          data.twilio_phone_number ||
+          "";
+        setAgentPhone(resolvedDirectPhone);
+
+        if (lp.show_office_phone !== false && lp.office_phone) {
+          setOfficePhone(lp.office_phone);
+        }
+        if (lp.show_license_number !== false && lp.license_number) {
+          setLicenseNumber(lp.license_number);
+        }
+        if (lp.valuation_headline?.trim()) {
+          setValuationHeadline(lp.valuation_headline.trim());
+        }
+        if (lp.valuation_subheadline?.trim()) {
+          setValuationSubheadline(lp.valuation_subheadline.trim());
+        }
       }
     }
     loadTenant();
@@ -192,7 +216,7 @@ export default function PropertyValuationLandingPage() {
         const midParam = Number(sp.get("mid") || 0);
         const condParam = sp.get("condition") || "Turnkey / Updated";
         const sqftParam = Number(sp.get("sqft") || 1950);
-        const computed = computeInstantValuation({
+        const computed = computeFallbackValuation({
           address: areaParam,
           city: cityParam,
           state: stateParam,
@@ -219,10 +243,17 @@ export default function PropertyValuationLandingPage() {
     e.preventDefault();
     if (!propertyAddress.trim() || !fullName.trim()) return;
 
+    if (!tcpaConsent) {
+      setError(
+        "Please check the consent box below before requesting your home value report."
+      );
+      return;
+    }
+
     setSubmitting(true);
     setError("");
 
-    const computed = computeInstantValuation({
+    const estimateInput = {
       address: propertyAddress,
       city,
       state: stateCode,
@@ -232,7 +263,27 @@ export default function PropertyValuationLandingPage() {
       baths: Number(baths) || 2,
       condition: propertyCondition,
       ownerEstimate: Number(estimatedValue) || 0,
-    });
+    };
+
+    let computed: ValuationBreakdown;
+    try {
+      const estRes = await fetch("/api/valuation/estimate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(estimateInput),
+      });
+      if (estRes.ok) {
+        const estData = await estRes.json();
+        computed = {
+          ...estData,
+          disclaimer: estData.disclaimer || DEFAULT_DISCLAIMER,
+        };
+      } else {
+        computed = computeFallbackValuation(estimateInput);
+      }
+    } catch {
+      computed = computeFallbackValuation(estimateInput);
+    }
 
     try {
       const origin =
@@ -267,7 +318,7 @@ export default function PropertyValuationLandingPage() {
           estimatedNetProceeds: computed.estNetProceeds,
           reportUrl: reportShareUrl,
           inquiryNotes: `Seller Valuation Request: ${formattedFullAddress} | Est. Range $${computed.lowEstimate.toLocaleString()} - $${computed.highEstimate.toLocaleString()} (Mid: $${computed.midEstimate.toLocaleString()}) | ${beds}bd/${baths}ba, ${sqft} sqft | Timeline: ${timeline} | Condition: ${propertyCondition}`,
-          tcpaConsent,
+          tcpaConsent: true,
           consentUrl: reportShareUrl,
         }),
       });
@@ -294,7 +345,7 @@ export default function PropertyValuationLandingPage() {
             data.conciergeReply ||
             `Hi ${
               fullName.split(" ")[0]
-            }! Your instant home value range for ${formattedFullAddress} is $${computed.lowEstimate.toLocaleString()} – $${computed.highEstimate.toLocaleString()} (midpoint ~$${computed.midEstimate.toLocaleString()}). Are you thinking about selling on its own, or planning to buy your next home right after?`,
+            }! Your preliminary home value range for ${formattedFullAddress} is $${computed.lowEstimate.toLocaleString()} – $${computed.highEstimate.toLocaleString()} (midpoint ~$${computed.midEstimate.toLocaleString()}). Are you thinking about selling on its own, or planning to buy your next home right after?`,
         },
       ]);
     } catch (err: unknown) {
@@ -364,12 +415,12 @@ export default function PropertyValuationLandingPage() {
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">
             {report
               ? `Your Estimated Value for ${formattedFullAddress}`
-              : "What Is Your Property Worth in Today's Market?"}
+              : valuationHeadline}
           </h1>
           <p className="text-sm text-gray-400 max-w-lg mx-auto">
             {report
               ? `Prepared by ${agentName} at ${brokerageName}`
-              : "Enter your property details below to unlock an instant estimated value range, net-proceeds breakdown, and comparable sales review."}
+              : valuationSubheadline}
           </p>
         </div>
 
@@ -379,7 +430,9 @@ export default function PropertyValuationLandingPage() {
               <div className="bg-gradient-to-br from-emerald-600/20 via-[#111315] to-teal-600/15 border border-emerald-500/40 rounded-2xl p-5 sm:p-6 text-center space-y-3">
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                   <Home size={13} />
-                  <span>Preliminary Market Value Estimate</span>
+                  <span>
+                    {report.sourceLabel || "Preliminary Market Value Estimate"}
+                  </span>
                 </div>
 
                 <div className="text-3xl sm:text-5xl font-extrabold text-white tracking-tight">
@@ -422,9 +475,17 @@ export default function PropertyValuationLandingPage() {
                   </div>
                 </div>
 
-                <p className="text-[11px] text-gray-400 pt-1 leading-relaxed">
+                <p className="text-[11px] text-gray-300 pt-1 leading-relaxed">
                   {report.confidenceNote}
                 </p>
+
+                <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 text-left flex items-start gap-2 text-[11px] text-amber-200/90 leading-relaxed">
+                  <AlertCircle
+                    size={14}
+                    className="text-amber-400 shrink-0 mt-0.5"
+                  />
+                  <span>{report.disclaimer || DEFAULT_DISCLAIMER}</span>
+                </div>
               </div>
 
               <div className="bg-[#111315] border border-gray-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -444,11 +505,20 @@ export default function PropertyValuationLandingPage() {
                       {agentName.slice(0, 2).toUpperCase()}
                     </div>
                   )}
-                  <div className="text-xs">
+                  <div className="text-xs space-y-0.5">
                     <div className="font-bold text-sm text-white">
                       {agentName}
                     </div>
-                    <div className="text-gray-400">{brokerageName}</div>
+                    <div className="text-gray-400">
+                      {agentTitle} • {brokerageName}
+                    </div>
+                    {(officePhone || licenseNumber) && (
+                      <div className="text-[11px] text-gray-500">
+                        {officePhone ? `Office: ${officePhone}` : ""}
+                        {officePhone && licenseNumber ? " • " : ""}
+                        {licenseNumber ? `License #: ${licenseNumber}` : ""}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -746,28 +816,33 @@ export default function PropertyValuationLandingPage() {
                 </div>
               </div>
 
-              <label className="flex items-start gap-2.5 text-[11px] text-gray-400 cursor-pointer select-none">
+              <label className="flex items-start gap-2.5 text-[11px] text-gray-300 cursor-pointer select-none bg-[#111315] border border-gray-800 rounded-xl p-3">
                 <input
                   type="checkbox"
+                  required
                   checked={tcpaConsent}
-                  onChange={(e) => setTcpaConsent(e.target.checked)}
-                  className="mt-0.5 rounded border-gray-600 accent-emerald-600"
+                  onChange={(e) => {
+                    setTcpaConsent(e.target.checked);
+                    if (e.target.checked && error) setError("");
+                  }}
+                  className="mt-0.5 rounded border-gray-600 accent-emerald-600 shrink-0"
                 />
                 <span>
-                  I agree to receive my automated home value report, comparable
-                  sales texts, and calls from {brokerageName}. Reply STOP
-                  anytime to opt out.
+                  <strong className="text-white">Required:</strong> I agree to
+                  receive my automated home value report, comparable sales
+                  texts, and calls from {brokerageName}. Reply STOP anytime to
+                  opt out.
                 </span>
               </label>
 
               <button
                 type="submit"
-                disabled={submitting}
-                className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold py-3.5 rounded-xl text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-lg"
+                disabled={submitting || !tcpaConsent}
+                className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white font-bold py-3.5 rounded-xl text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-lg"
               >
                 <span>
                   {submitting
-                    ? "Calculating Instant Value Estimate..."
+                    ? "Looking Up Market Value Estimate..."
                     : "See My Instant Home Value Estimate"}
                 </span>
                 <ArrowRight size={16} />

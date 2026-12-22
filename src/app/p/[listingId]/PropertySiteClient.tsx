@@ -28,6 +28,7 @@ import {
   Home,
 } from "lucide-react";
 import { matchBrokeragePreset } from "@/lib/brokeragePresets";
+import { createClient } from "@/lib/supabase/client";
 
 function getLocalDateString(offsetDays = 0): string {
   const d = new Date();
@@ -103,11 +104,15 @@ export default function PropertySiteClient({
   listing: any;
   tenant: any;
 }) {
+  const supabase = useMemo(() => createClient(), []);
   const preset = matchBrokeragePreset(tenant?.brokerage || tenant?.name);
   const brandColor = tenant?.brand_color || preset.primaryColor || "#dc2626";
   const themeMode: "light" | "dark" =
     tenant?.theme_mode === "dark" ? "dark" : "light";
   const isLight = themeMode === "light";
+
+  // Pull editable overrides from the new "Landing Pages" sidebar tab first
+  const lpConfig = tenant?.mainline_config?.landing_page || {};
 
   const showCourtesyCredit = Boolean(
     listing?.is_borrowed && String(listing?.courtesy_of || "").trim()
@@ -134,6 +139,8 @@ export default function PropertySiteClient({
   const [submittedMsg, setSubmittedMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [shareCopied, setShareCopied] = useState(false);
+  const [fbAuthLoading, setFbAuthLoading] = useState(false);
+  const [fbWelcomeBanner, setFbWelcomeBanner] = useState("");
 
   const [captureModal, setCaptureModal] = useState<CaptureModalMode>(null);
   const [showEmailFormInGate, setShowEmailFormInGate] = useState(false);
@@ -176,15 +183,83 @@ export default function PropertySiteClient({
 
     if (!hasMultiplePhotos) {
       setGalleryUnlocked(true);
-      return;
+    } else {
+      try {
+        if (localStorage.getItem(`operreach_unlocked_${listing.id}`) === "1") {
+          setGalleryUnlocked(true);
+        }
+      } catch {}
     }
 
-    try {
-      if (localStorage.getItem(`operreach_unlocked_${listing.id}`) === "1") {
-        setGalleryUnlocked(true);
+    // Complete Facebook OAuth photo unlock automatically on redirect (no re-typing Name or Email!)
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("fb_unlock") === "1") {
+        supabase.auth.getUser().then(async ({ data }) => {
+          const authUser = data?.user;
+          if (!authUser) return;
+
+          const fbName = String(
+            authUser.user_metadata?.full_name ||
+              authUser.user_metadata?.name ||
+              authUser.email?.split("@")[0] ||
+              "Facebook Visitor"
+          ).trim();
+          const fbEmail = String(authUser.email || "").trim();
+          const fbPhone = String(authUser.phone || "").trim();
+
+          setGalleryUnlocked(true);
+          try {
+            localStorage.setItem(`operreach_unlocked_${listing.id}`, "1");
+          } catch {}
+
+          // Pre-fill tour form so they don't re-type Name/Email if they want to book a tour
+          setForm((prev) => ({
+            ...prev,
+            fullName: prev.fullName || fbName,
+            email: prev.email || fbEmail,
+            phone: prev.phone || fbPhone,
+          }));
+
+          setFbWelcomeBanner(
+            `Welcome, ${fbName.split(" ")[0]}! All ${rawPhotos.length} photos & property details are now unlocked.`
+          );
+          setTimeout(() => setFbWelcomeBanner(""), 7000);
+
+          // Log lead quietly in background
+          fetch("/api/p/tour", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              listingId: listing.id,
+              tenantId: listing.tenant_id || tenant?.id || null,
+              address: listing.address,
+              fullName: fbName,
+              phone: fbPhone,
+              email: fbEmail,
+              tourType: "Facebook OAuth Unlock",
+              preferredDate: getLocalDateString(0),
+              preferredTime: "Photo Gallery Unlock (Facebook)",
+              requestType: "photos",
+            }),
+          }).catch(() => {});
+
+          // Clean query parameter from URL
+          const cleanUrl = window.location.pathname;
+          window.history.replaceState({}, "", cleanUrl);
+        });
       }
-    } catch {}
-  }, [listing.id, day1.iso, hasMultiplePhotos]);
+    }
+  }, [
+    listing.id,
+    listing.address,
+    listing.tenant_id,
+    tenant?.id,
+    day1.iso,
+    hasMultiplePhotos,
+    rawPhotos.length,
+    supabase,
+  ]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -215,7 +290,12 @@ export default function PropertySiteClient({
     }
     loadNearby();
     return () => controller.abort();
-  }, [activeNearbyCategory, listing.address, listing.latitude, listing.longitude]);
+  }, [
+    activeNearbyCategory,
+    listing.address,
+    listing.latitude,
+    listing.longitude,
+  ]);
 
   const submitLeadPayload = async (params: {
     fullName: string;
@@ -247,6 +327,35 @@ export default function PropertySiteClient({
     try {
       localStorage.setItem(`operreach_unlocked_${listing.id}`, "1");
     } catch {}
+  };
+
+  // Real Facebook OAuth Sign-In Handler (Unlocks automatically using Facebook Name & Email)
+  const handleContinueWithFacebook = async () => {
+    setFbAuthLoading(true);
+    setModalError("");
+    try {
+      const redirectTo = `${window.location.origin}${window.location.pathname}?fb_unlock=1`;
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: "facebook",
+        options: {
+          redirectTo,
+          scopes: "email,public_profile",
+        },
+      });
+      if (error) {
+        setModalError(
+          "Facebook quick sign-in isn't enabled on this site yet — enter your email below to unlock all photos immediately."
+        );
+        setShowEmailFormInGate(true);
+      }
+    } catch {
+      setModalError(
+        "Could not connect to Facebook right now — please use your email below to unlock all photos."
+      );
+      setShowEmailFormInGate(true);
+    } finally {
+      setFbAuthLoading(false);
+    }
   };
 
   const handleTourSubmit = async (e: React.FormEvent) => {
@@ -332,7 +441,7 @@ export default function PropertySiteClient({
     setCaptureModal({
       title: "Continue to View All Photos & Property Details!",
       subtitle:
-        "Continue with Facebook or enter your email & mobile below to unlock the full photo gallery, disclosures, and price updates.",
+        "Continue with Facebook for 1-click access, or enter your email & mobile below to unlock the full photo gallery, disclosures, and price updates.",
       cta: "Unlock All Photos Now",
       tag: "Photo Gallery Unlock",
       showSocialGate: true,
@@ -416,20 +525,38 @@ export default function PropertySiteClient({
     );
   };
 
-  const agentName = tenant?.agent_name || "Licensed Real Estate Agent";
-  const brokerageName = tenant?.brokerage || tenant?.name || preset.name;
+  // Agent Contact Card Fields (Driven by Landing Pages Tab -> Voice Mainline First!)
+  const agentName =
+    lpConfig.agent_name || tenant?.agent_name || "Licensed Real Estate Agent";
+  const agentTitle = lpConfig.agent_title || "Licensed Real Estate Agent";
+  const brokerageName =
+    lpConfig.brokerage_name || tenant?.brokerage || tenant?.name || preset.name;
   const agentHeadshot = tenant?.agent_headshot_url || "";
   const brokerageLogo = tenant?.brokerage_logo_url || "";
+  const showBrokerageLogo =
+    lpConfig.show_brokerage_logo !== false && Boolean(brokerageLogo);
+
   const displayPhone =
-    tenant?.twilio_phone_number ||
-    tenant?.business_phone ||
+    lpConfig.direct_phone ||
     tenant?.mainline_phone_number ||
+    tenant?.business_phone ||
+    tenant?.retell_phone_number ||
     tenant?.agent_transfer_phone ||
+    tenant?.twilio_phone_number ||
     "";
-  const officePhone =
-    tenant?.office_phone || tenant?.mainline_phone_number || displayPhone;
-  const licenseNumber =
-    tenant?.license_number || tenant?.mainline_config?.license_number || "";
+  const showOfficePhone = lpConfig.show_office_phone !== false;
+  const officePhone = showOfficePhone
+    ? lpConfig.office_phone || tenant?.office_phone || tenant?.business_phone || ""
+    : "";
+  const showLicenseNumber = lpConfig.show_license_number !== false;
+  const licenseNumber = showLicenseNumber
+    ? lpConfig.license_number ||
+      tenant?.license_number ||
+      tenant?.mainline_config?.license_number ||
+      ""
+    : "";
+  const contactCtaLabel =
+    lpConfig.cta_label || `Contact ${agentName.split(" ")[0]}`;
 
   const valuationHref = tenant?.id ? `/valuation/${tenant.id}` : "#schedule-tour";
 
@@ -655,7 +782,7 @@ export default function PropertySiteClient({
           </div>
 
           <div className="text-right space-y-1">
-            {brokerageLogo && (
+            {showBrokerageLogo && (
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={brokerageLogo}
@@ -719,6 +846,13 @@ export default function PropertySiteClient({
           {listing.status || "FOR SALE"} • {listing.address}
         </div>
 
+        {fbWelcomeBanner && (
+          <div className="bg-emerald-600 text-white text-xs font-semibold px-4 py-2.5 text-center flex items-center justify-center gap-2">
+            <CheckCircle2 size={15} />
+            <span>{fbWelcomeBanner}</span>
+          </div>
+        )}
+
         <header
           className={`border-b backdrop-blur sticky top-0 z-30 ${
             isLight
@@ -728,7 +862,7 @@ export default function PropertySiteClient({
         >
           <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
-              {brokerageLogo ? (
+              {showBrokerageLogo ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={brokerageLogo}
@@ -1073,6 +1207,7 @@ export default function PropertySiteClient({
                       <input
                         type="date"
                         min={getLocalDateString(0)}
+                        style={{ colorScheme: isLight ? "light" : "dark" }}
                         value={form.preferredDate}
                         onChange={(e) =>
                           setForm({ ...form, preferredDate: e.target.value })
@@ -1160,7 +1295,7 @@ export default function PropertySiteClient({
               )}
             </div>
 
-            {/* Agent Profile Card */}
+            {/* Agent Profile Card (Synced with Landing Pages Sidebar Tab) */}
             <div className={`border rounded-2xl p-5 space-y-4 ${cardBg}`}>
               <div className="flex items-start gap-3.5">
                 {agentHeadshot ? (
@@ -1186,7 +1321,7 @@ export default function PropertySiteClient({
 
                 <div className="min-w-0 text-xs space-y-0.5">
                   <div className="font-bold text-sm">{agentName}</div>
-                  <div className="font-semibold">Licensed Real Estate Agent</div>
+                  <div className="font-semibold">{agentTitle}</div>
                   <div className="font-bold" style={{ color: brandColor }}>
                     {brokerageName}
                   </div>
@@ -1208,10 +1343,10 @@ export default function PropertySiteClient({
                 style={{ backgroundColor: brandColor }}
                 className="w-full py-2.5 rounded-lg text-white text-xs font-bold hover:opacity-90 transition cursor-pointer"
               >
-                Contact {agentName.split(" ")[0]}
+                {contactCtaLabel}
               </button>
 
-              {brokerageLogo && (
+              {showBrokerageLogo && (
                 <div
                   className={`pt-3 border-t ${
                     isLight ? "border-slate-200" : "border-white/10"
@@ -1230,7 +1365,7 @@ export default function PropertySiteClient({
 
           {/* RIGHT COLUMN (8 cols) */}
           <div className="lg:col-span-8 space-y-8 order-1 lg:order-2">
-            {/* INTERIOR PHOTO GALLERY (Only rendered when >1 real photo exists; 1-photo listings never gatekeep!) */}
+            {/* INTERIOR PHOTO GALLERY */}
             {hasMultiplePhotos && (
               <div
                 id="photo-gallery"
@@ -1335,14 +1470,24 @@ export default function PropertySiteClient({
                             Price Sheet
                           </div>
                           <p className={`text-xs ${mutedText}`}>
-                            Continue with Facebook or your email to view the rest of the interior gallery and property disclosures.
+                            Continue with Facebook for 1-click access, or use your email to view the rest of the interior gallery.
                           </p>
                           <button
                             type="button"
-                            onClick={openPhotoUnlockGate}
-                            className="w-full py-2.5 px-4 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white text-xs font-bold transition cursor-pointer"
+                            disabled={fbAuthLoading}
+                            onClick={handleContinueWithFacebook}
+                            className="w-full py-2.5 px-4 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs font-bold transition cursor-pointer inline-flex items-center justify-center gap-2"
                           >
-                            f &nbsp; Continue with Facebook
+                            {fbAuthLoading ? (
+                              <Loader2 size={14} className="animate-spin" />
+                            ) : (
+                              <span className="font-extrabold text-sm">f</span>
+                            )}
+                            <span>
+                              {fbAuthLoading
+                                ? "Connecting to Facebook..."
+                                : "Continue with Facebook"}
+                            </span>
                           </button>
                           <button
                             type="button"
@@ -1428,7 +1573,9 @@ export default function PropertySiteClient({
                       >
                         {m.label}
                       </div>
-                      <div className="text-sm font-semibold mt-0.5">{m.value}</div>
+                      <div className="text-sm font-semibold mt-0.5">
+                        {m.value}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1656,7 +1803,10 @@ export default function PropertySiteClient({
                           <div className="min-w-0">
                             <div className="font-bold text-sm truncate flex items-center gap-1">
                               <span className="truncate">{place.name}</span>
-                              <ExternalLink size={11} className="shrink-0 opacity-60" />
+                              <ExternalLink
+                                size={11}
+                                className="shrink-0 opacity-60"
+                              />
                             </div>
                             <div className={`truncate ${mutedText}`}>
                               {place.subtitle}
@@ -1719,10 +1869,13 @@ export default function PropertySiteClient({
               )}
               <div className="font-bold text-sm">{agentName}</div>
               <div className="font-semibold">{brokerageName}</div>
-              <div className={mutedText}>Licensed Real Estate Agent</div>
+              <div className={mutedText}>{agentTitle}</div>
               {displayPhone && <div>Phone: {displayPhone}</div>}
+              {officePhone && officePhone !== displayPhone && (
+                <div>Office: {officePhone}</div>
+              )}
               {licenseNumber && <div>License #: {licenseNumber}</div>}
-              {brokerageLogo && (
+              {showBrokerageLogo && (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={brokerageLogo}
@@ -1873,11 +2026,20 @@ export default function PropertySiteClient({
                   <div className="space-y-3">
                     <button
                       type="button"
-                      onClick={() => setShowEmailFormInGate(true)}
-                      className="w-full py-3 px-4 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow"
+                      disabled={fbAuthLoading}
+                      onClick={handleContinueWithFacebook}
+                      className="w-full py-3 px-4 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 cursor-pointer shadow"
                     >
-                      <span className="font-extrabold text-base">f</span>
-                      <span>Continue with Facebook</span>
+                      {fbAuthLoading ? (
+                        <Loader2 size={16} className="animate-spin" />
+                      ) : (
+                        <span className="font-extrabold text-base">f</span>
+                      )}
+                      <span>
+                        {fbAuthLoading
+                          ? "Connecting to Facebook..."
+                          : "Continue with Facebook"}
+                      </span>
                     </button>
                     <button
                       type="button"
