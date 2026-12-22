@@ -330,6 +330,7 @@ export default function ListingsClient({
   const [farmMaxPrice, setFarmMaxPrice] = useState("");
   const [prioritizeOwnOffice, setPrioritizeOwnOffice] = useState(false);
   const [ownMlsOnlyMode, setOwnMlsOnlyMode] = useState(false);
+  const [agentIdxUrl, setAgentIdxUrl] = useState("");
 
   // Saved Searches & Results Multi-Select State
   const [savedSearches, setSavedSearches] = useState<SavedFarmSearch[]>([]);
@@ -485,6 +486,7 @@ export default function ListingsClient({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         mode: "enrich_batch",
+        office: prioritizeOwnOffice ? officeBrokerageName : "",
         items: missingCourtesy.map((m) => ({
           id: m.id,
           mlsNumber: m.mlsNumber,
@@ -495,24 +497,38 @@ export default function ListingsClient({
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (cancelled || !data?.enriched) return;
-        setAiSuggestions((prev) =>
-          prev.map((item) => {
+        setAiSuggestions((prev) => {
+          const updated = prev.map((item) => {
             const hit = data.enriched[item.id];
             if (!hit) return item;
             return {
               ...item,
               courtesyOf: hit.courtesyOf || item.courtesyOf,
               description: hit.description || item.description,
+              isSameOffice: prioritizeOwnOffice
+                ? Boolean(hit.isSameOffice || item.isSameOffice)
+                : false,
             };
-          })
-        );
+          });
+          if (!prioritizeOwnOffice) return updated;
+          return [
+            ...updated.filter((i) => i.isOwnListing),
+            ...updated.filter((i) => !i.isOwnListing && i.isSameOffice),
+            ...updated.filter((i) => !i.isOwnListing && !i.isSameOffice),
+          ];
+        });
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
     };
-  }, [courtesyTab, paginatedSuggestions]);
+  }, [
+    courtesyTab,
+    paginatedSuggestions,
+    prioritizeOwnOffice,
+    officeBrokerageName,
+  ]);
 
   const courtesyPreviewPhotos = useMemo(
     () =>
@@ -615,6 +631,11 @@ export default function ListingsClient({
             }
           }
         } catch {}
+
+        const savedIdxUrl = localStorage.getItem(
+          `operreach_idx_url_${resolvedId}`
+        );
+        if (savedIdxUrl) setAgentIdxUrl(savedIdxUrl);
 
         const { data: tenantRow } = await supabase
           .from("tenants")
@@ -900,6 +921,15 @@ export default function ListingsClient({
         if (useOwnAgent && workspaceAgentName) {
           sp.set("ownAgent", workspaceAgentName);
         }
+        if (useOwnAgent && agentIdxUrl.trim()) {
+          sp.set("agentWebsite", agentIdxUrl.trim());
+          if (tenantId) {
+            localStorage.setItem(
+              `operreach_idx_url_${tenantId}`,
+              agentIdxUrl.trim()
+            );
+          }
+        }
         sp.set(
           "propertyTypes",
           pTypes.length === FARM_PROPERTY_TYPES.length
@@ -943,6 +973,8 @@ export default function ListingsClient({
       farmMaxPrice,
       prioritizeOwnOffice,
       ownMlsOnlyMode,
+      agentIdxUrl,
+      tenantId,
       savedSearchName,
       savedSearches,
       officeBrokerageName,
@@ -3189,6 +3221,21 @@ export default function ListingsClient({
                     />
                   </div>
                 </div>
+
+                {ownMlsOnlyMode && (
+                  <div className="bg-[#1A1D1F] border border-emerald-500/30 rounded-lg p-3">
+                    <label className="block text-emerald-300 font-semibold mb-1">
+                      Your Agent Website / IDX Listings URL (Bypasses Search Engine Blocks)
+                    </label>
+                    <input
+                      type="url"
+                      value={agentIdxUrl}
+                      onChange={(e) => setAgentIdxUrl(e.target.value)}
+                      placeholder="e.g. https://frankiesellmyhouse.com or your RE/MAX agent profile URL"
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-800">
                   <div className="flex flex-wrap items-center gap-4">

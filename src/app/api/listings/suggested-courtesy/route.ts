@@ -1445,7 +1445,7 @@ async function fetchUncappedMlsForLocation(params: {
   ]);
 
   if (
-    (!gisJson?.payload?.homes || gisJson.payload.homes.length === 0) &&
+    (!gisJson?.payload?.homes || gisJson.payload.homes.length < 25) &&
     resolved.regionId &&
     resolved.poly
   ) {
@@ -1927,6 +1927,7 @@ export async function GET(req: NextRequest) {
     sp.get("locations") || sp.get("area") || ""
   ).trim();
   const officeParam = String(sp.get("office") || "").trim();
+  const agentWebsiteParam = String(sp.get("agentWebsite") || "").trim();
   const shouldPinOffice = Boolean(officeParam);
 
   let ownAgentName = String(sp.get("ownAgent") || "").trim();
@@ -2003,7 +2004,7 @@ export async function GET(req: NextRequest) {
         ? fetchOwnAgentActiveMlsListings({
             ownAgentName,
             brokerageHint: officeParam || tenantBrokerage,
-            agentWebsiteHint: tenantWebsiteUrl,
+            agentWebsiteHint: agentWebsiteParam || tenantWebsiteUrl,
           })
         : Promise.resolve([]),
       shouldPinOffice && officeToPin && locationTokens.length > 0
