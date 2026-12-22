@@ -17,6 +17,9 @@ import {
   Upload,
   ChevronDown,
   ChevronUp,
+  CalendarClock,
+  ShieldAlert,
+  MessageSquare,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import ProvisionAiNumberCard from "../../components/ProvisionAiNumberCard";
@@ -43,6 +46,12 @@ function formatNextStepTime(iso?: string | null): string {
     hour: "numeric",
     minute: "2-digit",
   });
+}
+
+function getDefaultLocalDateTime(): string {
+  const now = new Date();
+  const offsetMs = now.getTimezoneOffset() * 60000;
+  return new Date(now.getTime() - offsetMs).toISOString().slice(0, 16);
 }
 
 export default function CallCenterClient({
@@ -74,6 +83,9 @@ export default function CallCenterClient({
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [sessionName, setSessionName] = useState("Morning AI ISA Blitz");
+  const [blitzDateTime, setBlitzDateTime] = useState<string>(() =>
+    getDefaultLocalDateTime()
+  );
   const [isLaunching, setIsLaunching] = useState(false);
   const [errorBanner, setErrorBanner] = useState("");
   const [sessionDoneBanner, setSessionDoneBanner] = useState<any | null>(null);
@@ -99,6 +111,7 @@ export default function CallCenterClient({
     brokerage: initialTenant?.brokerage || initialTenant?.name || "",
     agent_transfer_phone: initialTenant?.agent_transfer_phone || "",
     retell_from_number:
+      initialTenant?.mainline_phone_number ||
       initialTenant?.retell_from_number ||
       initialTenant?.twilio_phone_number ||
       "",
@@ -108,15 +121,21 @@ export default function CallCenterClient({
 
   const isLight = themeMode === "light";
 
-  const activeFromNumber =
-    voiceConfig.retell_from_number || tenantState?.retell_from_number || "";
+  // Display active voice line (prioritizing voice mainline number e.g. +19045591723)
+  const activeVoiceLine =
+    tenantState?.mainline_phone_number ||
+    voiceConfig.retell_from_number ||
+    tenantState?.retell_from_number ||
+    "";
 
   const hasCustomKey = Boolean(
     voiceConfig.retell_api_key &&
       voiceConfig.retell_agent_id &&
-      activeFromNumber
+      activeVoiceLine
   );
-  const hasMasterVoiceLine = Boolean(tenantState?.retell_from_number);
+  const hasMasterVoiceLine = Boolean(
+    tenantState?.mainline_phone_number || tenantState?.retell_from_number
+  );
   const isVoiceConnected = hasCustomKey || hasMasterVoiceLine;
 
   // Sync live theme changes
@@ -130,9 +149,12 @@ export default function CallCenterClient({
         setBrandColor(custom.detail.brandColor);
       }
     };
+    window.addEventListener("operreach:theme-updated", handleThemeEvent);
     window.addEventListener("closeflow:theme-updated", handleThemeEvent);
-    return () =>
+    return () => {
+      window.removeEventListener("operreach:theme-updated", handleThemeEvent);
       window.removeEventListener("closeflow:theme-updated", handleThemeEvent);
+    };
   }, []);
 
   const refreshCallCenterData = useCallback(async () => {
@@ -322,6 +344,12 @@ export default function CallCenterClient({
     setErrorBanner("");
     setSessionDoneBanner(null);
 
+    const formattedBlitzLabel = blitzDateTime
+      ? `${sessionName.trim() || "Morning AI ISA Blitz"} (${formatNextStepTime(
+          blitzDateTime
+        )})`
+      : sessionName.trim() || "Morning AI ISA Blitz";
+
     try {
       const res = await fetch("/api/call-center/dial", {
         method: "POST",
@@ -329,7 +357,10 @@ export default function CallCenterClient({
         body: JSON.stringify({
           tenantId,
           leadIds: selectedLeadIds,
-          sessionName,
+          sessionName: formattedBlitzLabel,
+          scheduledFor: blitzDateTime
+            ? new Date(blitzDateTime).toISOString()
+            : null,
           userEmail,
           simulate: simulateOverride || !isVoiceConnected,
         }),
@@ -378,6 +409,33 @@ export default function CallCenterClient({
 
   const activeSession = sessions[0] || null;
 
+  // Separate accurate counts for Voicemails Left vs. SMS Sent on the latest session
+  const activeSessionMetrics = useMemo(() => {
+    if (!activeSession) {
+      return { voicemailsLeft: 0, smsSent: 0 };
+    }
+    const sessionLogs = callLogs.filter(
+      (c) => c.session_id === activeSession.id
+    );
+    const voicemailsLeft =
+      sessionLogs.length > 0
+        ? sessionLogs.filter((c) => c.status === "voicemail").length
+        : Number(activeSession.voicemail_count || 0);
+    const smsSent =
+      typeof activeSession.sms_sent_count === "number"
+        ? activeSession.sms_sent_count
+        : sessionLogs.length > 0
+        ? sessionLogs.filter(
+            (c) =>
+              c.status === "voicemail" ||
+              c.outcome === "Voicemail + SMS" ||
+              c.outcome === "Missed / Silent Call"
+          ).length
+        : Number(activeSession.voicemail_count || 0);
+
+    return { voicemailsLeft, smsSent };
+  }, [activeSession, callLogs]);
+
   const cardSurface = isLight
     ? "bg-white border-slate-200 text-slate-900 shadow-xs"
     : "bg-[#1A1D21] border-gray-800 text-white";
@@ -389,6 +447,14 @@ export default function CallCenterClient({
   const mutedText = isLight ? "text-slate-500" : "text-gray-400";
 
   const statusBadge = (status: string, outcome?: string) => {
+    if (status === "spam" || outcome === "Spam / Robocall") {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-red-500/15 text-red-400 border border-red-500/30">
+          <ShieldAlert size={11} />
+          Spam / Robocall
+        </span>
+      );
+    }
     if (status === "in_progress" || status === "ringing") {
       return (
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 animate-pulse">
@@ -397,7 +463,11 @@ export default function CallCenterClient({
         </span>
       );
     }
-    if (outcome === "Hot Appointment" || outcome === "Offer Ready") {
+    if (
+      outcome === "Hot Appointment" ||
+      outcome === "Tour Requested" ||
+      outcome === "Offer Ready"
+    ) {
       return (
         <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30">
           <Sparkles size={11} />
@@ -409,7 +479,7 @@ export default function CallCenterClient({
       return (
         <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30">
           <PhoneForwarded size={11} />
-          Lender Transfer
+          {outcome || "Transferred"}
         </span>
       );
     }
@@ -423,7 +493,7 @@ export default function CallCenterClient({
           }`}
         >
           <Voicemail size={11} />
-          Voicemail + Auto-SMS
+          Voicemail Left
         </span>
       );
     }
@@ -450,20 +520,32 @@ export default function CallCenterClient({
       {/* Header */}
       <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
         <div>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl font-semibold">AI Call Center Floor</h1>
             <span
               className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${
                 isVoiceConnected
-                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-600"
-                  : "bg-amber-500/15 border-amber-500/30 text-amber-600"
+                  ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-500"
+                  : "bg-amber-500/15 border-amber-500/30 text-amber-500"
               }`}
             >
               {isVoiceConnected ? "Voice Connected" : "Simulator Mode"}
             </span>
+            {activeVoiceLine && (
+              <span
+                className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${
+                  isLight
+                    ? "bg-slate-100 border-slate-300 text-slate-700"
+                    : "bg-[#1A1D21] border-gray-700 text-gray-200"
+                }`}
+              >
+                <PhoneCall size={11} style={{ color: brandColor }} />
+                <span>Voice Line: {activeVoiceLine}</span>
+              </span>
+            )}
           </div>
           <p className={`text-sm mt-0.5 ${mutedText}`}>
-            Autonomous outbound voice ISA — calls on your behalf, drops voicemails + SMS, warm-transfers lenders, and books tours.
+            Autonomous outbound voice ISA — calls on your behalf, drops voicemails, texts follow-ups, warm-transfers lenders, and books tours.
           </p>
         </div>
 
@@ -531,7 +613,7 @@ export default function CallCenterClient({
         <div className="mb-6">
           <ProvisionAiNumberCard
             tenantId={tenantId}
-            currentNumber={tenantState?.retell_from_number}
+            currentNumber={activeVoiceLine}
             includedMinutes={tenantState?.included_voice_minutes ?? 150}
             usedMinutes={tenantState?.used_voice_minutes ?? 0}
             creditsCents={tenantState?.voice_credits_cents ?? 0}
@@ -541,6 +623,7 @@ export default function CallCenterClient({
               setTenantState((prev: any) => ({
                 ...prev,
                 retell_from_number: newNumber,
+                mainline_phone_number: prev?.mainline_phone_number || newNumber,
               }));
               setVoiceConfig((prev) => ({
                 ...prev,
@@ -552,7 +635,7 @@ export default function CallCenterClient({
       )}
 
       {errorBanner && (
-        <div className="mb-6 bg-red-500/15 border border-red-500/40 text-red-600 text-xs px-4 py-3 rounded-xl flex items-center justify-between">
+        <div className="mb-6 bg-red-500/15 border border-red-500/40 text-red-500 text-xs px-4 py-3 rounded-xl flex items-center justify-between">
           <span>{errorBanner}</span>
           <button
             type="button"
@@ -568,16 +651,28 @@ export default function CallCenterClient({
       {sessionDoneBanner && (
         <div className="mb-6 bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-4 flex items-center justify-between gap-4">
           <div className="flex items-start gap-3">
-            <CheckCircle2 className="text-emerald-500 shrink-0 mt-0.5" size={20} />
+            <CheckCircle2
+              className="text-emerald-500 shrink-0 mt-0.5"
+              size={20}
+            />
             <div>
               <div className="text-sm font-semibold">
                 Session Complete: {sessionDoneBanner.name}
               </div>
               <p className={`text-xs mt-0.5 ${mutedText}`}>
                 Dialed <strong>{sessionDoneBanner.total_leads}</strong> leads •{" "}
-                <strong>{sessionDoneBanner.connected_count}</strong> live conversations •{" "}
-                <strong>{sessionDoneBanner.voicemail_count}</strong> voicemails + auto-SMS •{" "}
-                <strong>{sessionDoneBanner.hot_handoffs_count}</strong> hot handoffs routed to Tasks / Lender.
+                <strong>{sessionDoneBanner.connected_count}</strong> live
+                conversations •{" "}
+                <strong>{sessionDoneBanner.voicemail_count}</strong> voicemails
+                left •{" "}
+                <strong>
+                  {sessionDoneBanner.sms_sent_count ??
+                    sessionDoneBanner.voicemail_count ??
+                    0}
+                </strong>{" "}
+                SMS sent •{" "}
+                <strong>{sessionDoneBanner.hot_handoffs_count}</strong> hot
+                handoffs routed to Tasks / Lender.
               </p>
             </div>
           </div>
@@ -590,11 +685,11 @@ export default function CallCenterClient({
         </div>
       )}
 
-      {/* Active Session Live Progress Bar */}
+      {/* Active Session Live Progress Bar (Split Voicemails Left vs. SMS Sent) */}
       {activeSession && (
         <div className={`border rounded-xl p-4 mb-6 ${cardSurface}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-semibold">
                 Latest Session: {activeSession.name}
               </span>
@@ -603,22 +698,38 @@ export default function CallCenterClient({
               >
                 {activeSession.status} ({activeSession.mode})
               </span>
+              {activeSession.created_at && (
+                <span className={`text-[11px] ${mutedText}`}>
+                  • {formatNextStepTime(activeSession.created_at)}
+                </span>
+              )}
             </div>
-            <div className={`flex flex-wrap items-center gap-4 text-xs ${mutedText}`}>
+            <div
+              className={`flex flex-wrap items-center gap-4 text-xs ${mutedText}`}
+            >
               <span>
                 Progress:{" "}
                 <strong className={isLight ? "text-slate-900" : "text-white"}>
                   {activeSession.completed_calls}/{activeSession.total_leads}
                 </strong>
               </span>
-              <span className="text-emerald-600 font-medium">
+              <span className="text-emerald-500 font-medium">
                 Connected: <strong>{activeSession.connected_count}</strong>
               </span>
-              <span>
-                Voicemail + SMS: <strong>{activeSession.voicemail_count}</strong>
+              <span className="inline-flex items-center gap-1">
+                <Voicemail size={12} />
+                Voicemails Left:{" "}
+                <strong className={isLight ? "text-slate-900" : "text-white"}>
+                  {activeSessionMetrics.voicemailsLeft}
+                </strong>
               </span>
-              <span className="text-amber-600 font-medium">
-                Hot Handoffs: <strong>{activeSession.hot_handoffs_count}</strong>
+              <span className="inline-flex items-center gap-1 text-sky-400 font-medium">
+                <MessageSquare size={12} />
+                SMS Sent: <strong>{activeSessionMetrics.smsSent}</strong>
+              </span>
+              <span className="text-amber-500 font-medium">
+                Hot Handoffs:{" "}
+                <strong>{activeSession.hot_handoffs_count}</strong>
               </span>
             </div>
           </div>
@@ -662,14 +773,27 @@ export default function CallCenterClient({
                 Check leads or import a CSV right here to launch an instant blitz
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 value={sessionName}
                 onChange={(e) => setSessionName(e.target.value)}
                 placeholder="Session name..."
-                className={`border rounded-lg px-2.5 py-1 text-xs outline-none ${subSurface}`}
+                className={`border rounded-lg px-2.5 py-1 text-xs outline-none w-44 ${subSurface}`}
               />
+              <div
+                className={`inline-flex items-center gap-1.5 border rounded-lg px-2 py-1 text-xs ${subSurface}`}
+                title="Morning Blitz Date & Time"
+              >
+                <CalendarClock size={12} className={mutedText} />
+                <input
+                  type="datetime-local"
+                  value={blitzDateTime}
+                  onChange={(e) => setBlitzDateTime(e.target.value)}
+                  style={{ colorScheme: isLight ? "light" : "dark" }}
+                  className="bg-transparent text-[11px] outline-none"
+                />
+              </div>
               {filteredLeads.length > 0 && (
                 <button
                   type="button"
@@ -776,6 +900,8 @@ export default function CallCenterClient({
                           ? "in_progress"
                           : lead.last_call_status === "Ringing..."
                           ? "ringing"
+                          : lead.last_call_status === "Spam / Robocall"
+                          ? "spam"
                           : "idle",
                         lead.last_call_status || "Idle"
                       )}
@@ -808,7 +934,8 @@ export default function CallCenterClient({
                 }`}
               >
                 No calls placed yet. Select leads on the left and click{" "}
-                <strong>{isVoiceConnected ? "Dial" : "Simulate Dial"}</strong> to watch your AI ISA work live.
+                <strong>{isVoiceConnected ? "Dial" : "Simulate Dial"}</strong>{" "}
+                to watch your AI ISA work live.
               </div>
             ) : (
               callLogs.map((log) => (
@@ -913,10 +1040,13 @@ export default function CallCenterClient({
       {/* Transcript Modal */}
       {activeTranscriptLog && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className={`border rounded-xl w-full max-w-lg p-6 space-y-4 ${cardSurface}`}>
+          <div
+            className={`border rounded-xl w-full max-w-lg p-6 space-y-4 ${cardSurface}`}
+          >
             <div className="flex justify-between items-center">
               <h3 className="text-base font-semibold">
-                Call Transcript — {activeTranscriptLog.leads?.full_name || "Lead"}
+                Call Transcript —{" "}
+                {activeTranscriptLog.leads?.full_name || "Lead"}
               </h3>
               <button
                 onClick={() => setActiveTranscriptLog(null)}
@@ -937,7 +1067,9 @@ export default function CallCenterClient({
       {/* Clean White-Labeled Voice Settings Modal */}
       {isConfigOpen && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className={`border rounded-xl w-full max-w-md p-6 ${cardSurface}`}>
+          <div
+            className={`border rounded-xl w-full max-w-md p-6 ${cardSurface}`}
+          >
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-lg font-semibold">AI Voice ISA Settings</h3>
               <button
@@ -956,9 +1088,12 @@ export default function CallCenterClient({
                   type="text"
                   value={voiceConfig.agent_name}
                   onChange={(e) =>
-                    setVoiceConfig({ ...voiceConfig, agent_name: e.target.value })
+                    setVoiceConfig({
+                      ...voiceConfig,
+                      agent_name: e.target.value,
+                    })
                   }
-                  placeholder="e.g. Frankie Grillo"
+                  placeholder="e.g. Frankie Guerrido"
                   className={`w-full border rounded-lg px-3 py-2 outline-none ${subSurface}`}
                 />
               </div>
@@ -971,7 +1106,10 @@ export default function CallCenterClient({
                   type="text"
                   value={voiceConfig.brokerage}
                   onChange={(e) =>
-                    setVoiceConfig({ ...voiceConfig, brokerage: e.target.value })
+                    setVoiceConfig({
+                      ...voiceConfig,
+                      brokerage: e.target.value,
+                    })
                   }
                   placeholder="e.g. RE/MAX Specialists"
                   className={`w-full border rounded-lg px-3 py-2 outline-none ${subSurface}`}
@@ -979,7 +1117,8 @@ export default function CallCenterClient({
                 <p className={`text-[11px] mt-1 ${mutedText}`}>
                   AI says: &ldquo;Calling on behalf of{" "}
                   <strong>{voiceConfig.agent_name || "Your Name"}</strong> with{" "}
-                  <strong>{voiceConfig.brokerage || "Your Brokerage"}</strong>&rdquo;
+                  <strong>{voiceConfig.brokerage || "Your Brokerage"}</strong>
+                  &rdquo;
                 </p>
               </div>
 
@@ -1014,13 +1153,13 @@ export default function CallCenterClient({
                         retell_from_number: e.target.value,
                       })
                     }
-                    placeholder="+19045550199"
+                    placeholder="+19045591723"
                     className={`w-full border rounded-lg px-3 py-2 outline-none ${subSurface}`}
                   />
                 </div>
               </div>
 
-              {/* Hidden Advanced Override (Keeps vendor names out of sight for normal users) */}
+              {/* Hidden Advanced Override */}
               <div className="pt-2 border-t border-gray-500/20">
                 <button
                   type="button"
@@ -1038,7 +1177,8 @@ export default function CallCenterClient({
                 {showAdvancedKeys && (
                   <div className="space-y-3 pt-2">
                     <p className={`text-[11px] ${mutedText}`}>
-                      Leave these blank to use your included OperReach plan minutes and wallet.
+                      Leave these blank to use your included OperReach plan
+                      minutes and wallet.
                     </p>
                     <div>
                       <label className={`block mb-1 ${mutedText}`}>
