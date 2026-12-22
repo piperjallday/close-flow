@@ -2,10 +2,8 @@
 
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import {
-  Wallet,
   Megaphone,
   AlertTriangle,
-  Plus,
   Sparkles,
   CheckCircle2,
   MapPin,
@@ -41,7 +39,7 @@ interface AdsStudioClientProps {
   initialTenant: any;
   initialListings: any[];
   initialCampaigns: any[];
-  initialTransactions: any[];
+  initialTransactions?: any[];
 }
 
 type ListingTransition =
@@ -356,23 +354,14 @@ export default function AdsStudioClient({
   initialTenant,
   initialListings,
   initialCampaigns,
-  initialTransactions,
 }: AdsStudioClientProps) {
   const supabase = useMemo(() => createClient(), []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const [balanceCents, setBalanceCents] = useState<number>(
-    Number(initialTenant?.ad_bank_balance_cents || 0)
-  );
-  const lowAlertCents = Number(initialTenant?.ad_bank_low_alert_cents ?? 1500);
-  const marginPct = Number(initialTenant?.ad_bank_margin_pct ?? 20);
+  const startDateInputRef = useRef<HTMLInputElement | null>(null);
+  const endDateInputRef = useRef<HTMLInputElement | null>(null);
 
   const [campaigns, setCampaigns] = useState<any[]>(initialCampaigns || []);
-  const [transactions, setTransactions] = useState<any[]>(
-    initialTransactions || []
-  );
   const [searchQuery, setSearchQuery] = useState("");
-  const [toppingUp, setToppingUp] = useState<number | null>(null);
   const [launching, setLaunching] = useState(false);
   const [syncingCampaigns, setSyncingCampaigns] = useState(false);
   const [syncingSingleId, setSyncingSingleId] = useState<string | null>(null);
@@ -831,13 +820,6 @@ export default function AdsStudioClient({
     if (paramListingId && initialListings.some((l) => l.id === paramListingId)) {
       handleListingChange(paramListingId);
     }
-    const topupStatus = params.get("topup");
-    const topupAmount = params.get("amount");
-    if (topupStatus === "success" && topupAmount) {
-      setBanner(
-        `Stripe payment received! $${topupAmount} is being credited to your Prepaid Ad Bank.`
-      );
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -862,14 +844,6 @@ export default function AdsStudioClient({
     budgetType === "daily" ? budgetDollars * durationDays : budgetDollars;
   const requiredMinTotal = durationDays >= 7 ? 35 : 25;
   const isBelowMinBudget = totalChargedDollars < requiredMinTotal;
-
-  const isLowBalance = balanceCents < lowAlertCents;
-  const platformFeeDollars = Number(
-    ((totalChargedDollars * marginPct) / 100).toFixed(2)
-  );
-  const mediaSpendDollars = Number(
-    (totalChargedDollars - platformFeeDollars).toFixed(2)
-  );
 
   const origin =
     typeof window !== "undefined"
@@ -914,38 +888,16 @@ export default function AdsStudioClient({
     });
   };
 
-  const handleTopUp = async (amountDollars: number, instantCredit = false) => {
-    if (!isWorkspaceAdmin) {
-      setErrorMsg("Admin Only: Only the workspace owner can add Ad Bank funds.");
-      return;
-    }
-    setToppingUp(amountDollars);
-    setErrorMsg("");
-    setBanner("");
+  const openDatePicker = (inputEl: HTMLInputElement | null) => {
+    if (!inputEl) return;
     try {
-      const res = await fetch("/api/ads/wallet", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amountDollars, instantCredit }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Top-up failed.");
-
-      if (data.checkoutUrl) {
-        window.location.href = data.checkoutUrl;
-        return;
+      if (typeof (inputEl as any).showPicker === "function") {
+        (inputEl as any).showPicker();
+      } else {
+        inputEl.focus();
       }
-      if (typeof data.balanceCents === "number") {
-        setBalanceCents(data.balanceCents);
-      }
-      if (data.transaction) {
-        setTransactions((prev) => [data.transaction, ...prev]);
-      }
-      setBanner(`Added $${amountDollars} to your Prepaid Ad Bank!`);
-    } catch (err: any) {
-      setErrorMsg(err.message || "Could not top up Ad Bank.");
-    } finally {
-      setToppingUp(null);
+    } catch {
+      inputEl.focus();
     }
   };
 
@@ -954,6 +906,13 @@ export default function AdsStudioClient({
     if (!isWorkspaceAdmin) {
       setErrorMsg(
         "Admin Only: Only the workspace owner/admin can launch paid ad campaigns."
+      );
+      return;
+    }
+
+    if (!metaState.connected || !metaState.adAccountId) {
+      setErrorMsg(
+        "Connect your personal Meta Ad Account in the card above before publishing so your ad bills directly to your own Meta account."
       );
       return;
     }
@@ -1013,12 +972,7 @@ export default function AdsStudioClient({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not launch campaign.");
 
-      if (typeof data.balanceCents === "number") {
-        setBalanceCents(data.balanceCents);
-      }
       if (data.campaign) setCampaigns((prev) => [data.campaign, ...prev]);
-      if (data.transaction)
-        setTransactions((prev) => [data.transaction, ...prev]);
 
       const formInfo = data.metaFormId
         ? ` (Native Instant Form ID: ${data.metaFormId})`
@@ -1047,8 +1001,9 @@ export default function AdsStudioClient({
   const agentHeadshot: string = initialTenant?.agent_headshot_url || "";
   const brokerageLogo: string = initialTenant?.brokerage_logo_url || "";
   const agentPhone: string =
-    initialTenant?.twilio_phone_number ||
+    initialTenant?.mainline_phone_number ||
     initialTenant?.business_phone ||
+    initialTenant?.twilio_phone_number ||
     "904-746-4643";
 
   const kpis = useMemo(() => {
@@ -1066,8 +1021,8 @@ export default function AdsStudioClient({
 
       if (c.live_metrics && typeof c.live_metrics.spendDollars === "number") {
         totalSpendDollars += c.live_metrics.spendDollars;
-      } else if (c.billing_mode === "ad_bank") {
-        totalSpendDollars += Number(c.total_charged_cents || 0) / 100;
+      } else if (typeof c.spend_cents === "number") {
+        totalSpendDollars += Number(c.spend_cents || 0) / 100;
       }
 
       totalClicks += getCampaignClicks(c);
@@ -1202,7 +1157,7 @@ export default function AdsStudioClient({
         <div className="mb-5 bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-4 py-3 rounded-xl flex items-center gap-2.5">
           <ShieldAlert size={16} className="text-amber-400 shrink-0" />
           <span>
-            <strong>View-Only Team Access:</strong> Only the Workspace Owner / Admin can launch, edit, pause, delete, or fund paid ad campaigns.
+            <strong>View-Only Team Access:</strong> Only the Workspace Owner / Admin can launch, edit, pause, or delete paid ad campaigns.
           </span>
         </div>
       )}
@@ -1681,7 +1636,7 @@ export default function AdsStudioClient({
             </div>
           </div>
 
-          {/* Section 5: Budget & Schedule (Start Date + End Date + $35/$25 Minimum Validation) */}
+          {/* Section 5: Budget & Schedule (White Calendar Icons + Direct Meta Billing) */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">Budget &amp; Schedule</h3>
@@ -1720,35 +1675,65 @@ export default function AdsStudioClient({
                   }`}
                 />
               </div>
+
+              {/* Start Date with Bright White Dark-Mode Calendar Icon */}
               <div>
                 <label className="block text-gray-400 mb-1">Start Date</label>
-                <input
-                  type="date"
-                  min={getLocalIsoDate(0)}
-                  value={startDate}
-                  onChange={(e) => {
-                    const nextStart = e.target.value;
-                    setStartDate(nextStart);
-                    if (endDate <= nextStart) {
-                      const d = new Date(`${nextStart}T00:00:00`);
-                      d.setDate(d.getDate() + 7);
-                      setEndDate(d.toISOString().slice(0, 10));
-                    }
-                  }}
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
-                />
+                <div className="relative flex items-center">
+                  <input
+                    ref={startDateInputRef}
+                    type="date"
+                    min={getLocalIsoDate(0)}
+                    value={startDate}
+                    style={{ colorScheme: "dark" }}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      setStartDate(nextStart);
+                      if (endDate <= nextStart) {
+                        const d = new Date(`${nextStart}T00:00:00`);
+                        d.setDate(d.getDate() + 7);
+                        setEndDate(d.toISOString().slice(0, 10));
+                      }
+                    }}
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg pl-2.5 pr-8 py-2 text-white outline-none focus:border-blue-500 [&::-webkit-calendar-picker-indicator]:opacity-0 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => openDatePicker(startDateInputRef.current)}
+                    aria-label="Open Start Date calendar"
+                    className="absolute right-2.5 text-white hover:text-blue-300 pointer-events-auto cursor-pointer"
+                  >
+                    <Calendar size={14} className="text-white" />
+                  </button>
+                </div>
               </div>
+
+              {/* End Date with Bright White Dark-Mode Calendar Icon */}
               <div>
                 <label className="block text-gray-400 mb-1">
                   End Date ({durationDays}d)
                 </label>
-                <input
-                  type="date"
-                  min={startDate}
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
-                />
+                <div className="relative flex items-center">
+                  <input
+                    ref={endDateInputRef}
+                    type="date"
+                    min={startDate}
+                    value={endDate}
+                    style={{ colorScheme: "dark" }}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg pl-2.5 pr-8 py-2 text-white outline-none focus:border-blue-500 [&::-webkit-calendar-picker-indicator]:opacity-0 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => openDatePicker(endDateInputRef.current)}
+                    aria-label="Open End Date calendar"
+                    className="absolute right-2.5 text-white hover:text-blue-300 pointer-events-auto cursor-pointer"
+                  >
+                    <Calendar size={14} className="text-white" />
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1769,38 +1754,22 @@ export default function AdsStudioClient({
                 <div className="flex justify-between">
                   <span>Billing Method:</span>
                   <span className="text-blue-300 font-semibold">
-                    Direct to Meta Ad Account ({metaState.adAccountId})
+                    Direct to Your Meta Ad Account ({metaState.adAccountId})
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Total Applied Directly to Meta Ad Spend:</span>
+                  <span>100% Applied Directly to Meta Ad Spend:</span>
                   <span className="text-emerald-400 font-semibold">
-                    ${totalChargedDollars.toFixed(2)} USD ({durationDays} days)
+                    ${totalChargedDollars.toFixed(2)} USD ({durationDays} days • $0 OperReach markup)
                   </span>
                 </div>
               </div>
             ) : (
-              <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 space-y-1 text-[11px] text-gray-400">
-                <div className="flex justify-between">
-                  <span>Meta Media Spend:</span>
-                  <span className="text-gray-200">
-                    ${mediaSpendDollars.toFixed(2)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>
-                    OperReach Automation &amp; Lead Routing ({marginPct}%):
-                  </span>
-                  <span className="text-gray-200">
-                    ${platformFeeDollars.toFixed(2)}
-                  </span>
-                </div>
-                <div className="flex justify-between border-t border-gray-800 pt-1.5 font-semibold text-white">
-                  <span>Total Deducted from Prepaid Ad Bank:</span>
-                  <span className="text-emerald-400">
-                    ${totalChargedDollars.toFixed(2)}
-                  </span>
-                </div>
+              <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 text-[11px] text-amber-200 flex items-center gap-2">
+                <AlertTriangle size={15} className="text-amber-400 shrink-0" />
+                <span>
+                  Connect your personal <strong>Meta Ad Account</strong> in the card above to publish. 100% of your ad budget (${totalChargedDollars.toFixed(2)}) bills directly to your own Meta account with no platform markup.
+                </span>
               </div>
             )}
 
@@ -1949,7 +1918,7 @@ export default function AdsStudioClient({
       </div>
 
       {/* Visual Campaign Grid */}
-      <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white mb-6">
+      <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <h2 className="text-base font-semibold">
@@ -2160,8 +2129,8 @@ export default function AdsStudioClient({
 
                         <span>${cpl} CPL</span>
 
-                        <span className="inline-flex items-center gap-1 text-gray-400">
-                          <Calendar size={11} />
+                        <span className="inline-flex items-center gap-1 text-gray-300">
+                          <Calendar size={11} className="text-white" />
                           <span>
                             {campEndDate
                               ? campEndDate.toLocaleDateString("en-US", {
@@ -2303,57 +2272,6 @@ export default function AdsStudioClient({
             })}
           </div>
         )}
-      </div>
-
-      {/* Optional Managed Ad Bank Wallet Card */}
-      <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="p-3 rounded-xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-            <Wallet size={22} />
-          </div>
-          <div>
-            <div className="text-xs text-gray-400 uppercase tracking-wider font-semibold">
-              Prepaid Ad Bank (Optional Fallback When No Personal Ad Account Is Linked)
-            </div>
-            <div className="flex items-center gap-3 mt-0.5">
-              <span className="text-2xl font-bold text-white">
-                ${(balanceCents / 100).toFixed(2)}
-              </span>
-              {isLowBalance && !metaState.connected && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                  <AlertTriangle size={12} /> Low Balance
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {[50, 100, 250].map((amt) => (
-            <button
-              key={amt}
-              type="button"
-              disabled={!isWorkspaceAdmin || toppingUp !== null}
-              onClick={() => handleTopUp(amt, false)}
-              className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition"
-            >
-              {toppingUp === amt ? (
-                <Loader2 size={13} className="animate-spin" />
-              ) : (
-                <Plus size={13} />
-              )}
-              <span>Add ${amt}</span>
-            </button>
-          ))}
-          <button
-            type="button"
-            disabled={!isWorkspaceAdmin || toppingUp !== null}
-            onClick={() => handleTopUp(100, true)}
-            className="px-3 py-2 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium cursor-pointer disabled:opacity-50"
-          >
-            + $100 Test Credit
-          </button>
-        </div>
       </div>
 
       {/* Edit / Extend Campaign Modal */}

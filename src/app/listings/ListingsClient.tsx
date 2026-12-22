@@ -80,6 +80,15 @@ const FARM_STATUS_OPTIONS = [
   { id: "active", label: "Active" },
 ] as const;
 
+const AUTOPOST_FREQUENCY_OPTIONS = [
+  { value: "1", shortLabel: "1x", fullLabel: "1x (Single Post)" },
+  { value: "2", shortLabel: "2x", fullLabel: "2x (2 Scheduled Posts)" },
+  { value: "3", shortLabel: "3x", fullLabel: "3x (3 Scheduled Posts)" },
+  { value: "5", shortLabel: "5x", fullLabel: "5x (5 Scheduled Posts)" },
+  { value: "7", shortLabel: "7x", fullLabel: "7x (Daily for 1 Week)" },
+  { value: "12", shortLabel: "12x", fullLabel: "12x (Weekly for 3 Months)" },
+] as const;
+
 interface SavedFarmSearch {
   id: string;
   name: string;
@@ -308,6 +317,8 @@ export default function ListingsClient({
   const addDropdownRef = useRef<HTMLDivElement | null>(null);
   const propTypeDropdownRef = useRef<HTMLDivElement | null>(null);
   const statusDropdownRef = useRef<HTMLDivElement | null>(null);
+  const newExpiresInputRef = useRef<HTMLInputElement | null>(null);
+  const editExpiresInputRef = useRef<HTMLInputElement | null>(null);
 
   const [listings, setListings] = useState<any[]>(initialListings || []);
   const [tenantId, setTenantId] = useState<string>(
@@ -407,6 +418,7 @@ export default function ListingsClient({
     description: "",
     imageUrls: "",
     autoPostSocial: true,
+    repostCount: "3",
     textMatchedBuyers: false,
     openAdStudioAfter: false,
   });
@@ -466,6 +478,19 @@ export default function ListingsClient({
 
   const getListingShortPath = (item: any) =>
     `/p/${item.slug || String(item.id || "").slice(0, 8)}`;
+
+  const openDatePicker = (inputEl: HTMLInputElement | null) => {
+    if (!inputEl) return;
+    try {
+      if (typeof (inputEl as any).showPicker === "function") {
+        (inputEl as any).showPicker();
+      } else {
+        inputEl.focus();
+      }
+    } catch {
+      inputEl.focus();
+    }
+  };
 
   const existingAddressKeys = useMemo(
     () => new Set(listings.map((l) => normalizeAddrKey(l.address || ""))),
@@ -703,6 +728,7 @@ export default function ListingsClient({
         if (savedReposts) {
           setDefaultRepostCount(savedReposts);
           setNewListing((prev) => ({ ...prev, repostCount: savedReposts }));
+          setCourtesyForm((prev) => ({ ...prev, repostCount: savedReposts }));
         }
 
         try {
@@ -1289,6 +1315,7 @@ export default function ListingsClient({
       description: sug.description || "",
       imageUrls: sug.imageUrl ? sug.imageUrl : "",
       autoPostSocial: autoPostEnabled,
+      repostCount: defaultRepostCount,
       textMatchedBuyers: buyerBlastEnabled,
       openAdStudioAfter: true,
     });
@@ -1527,18 +1554,17 @@ export default function ListingsClient({
       );
       setTimeout(() => setToast(""), 5500);
 
+      const cycles =
+        Number(courtesyForm.repostCount) || Number(defaultRepostCount) || 3;
+
       if (courtesyForm.autoPostSocial && courtesyForm.textMatchedBuyers) {
         await runListingProspecting(
           saved,
           "organic_and_matched_buyers",
-          Number(defaultRepostCount) || 3
+          cycles
         );
       } else if (courtesyForm.autoPostSocial) {
-        await runListingProspecting(
-          saved,
-          "organic_only",
-          Number(defaultRepostCount) || 3
-        );
+        await runListingProspecting(saved, "organic_only", cycles);
       } else if (courtesyForm.textMatchedBuyers) {
         await runListingProspecting(saved, "buyer_blast_only", 1);
       }
@@ -1596,9 +1622,23 @@ export default function ListingsClient({
     }
     setToast(
       next
-        ? "Auto-Post Social: ON — New listings will auto-post to connected social channels."
+        ? `Auto-Post Social: ON (${defaultRepostCount}x) — New listings will auto-post to connected social channels.`
         : "Auto-Post Social: OFF — Social auto-posting is paused."
     );
+    setTimeout(() => setToast(""), 3500);
+  };
+
+  const handleRepostFrequencyChange = (nextCount: string) => {
+    setDefaultRepostCount(nextCount);
+    setNewListing((prev) => ({ ...prev, repostCount: nextCount }));
+    setCourtesyForm((prev) => ({ ...prev, repostCount: nextCount }));
+    if (tenantId) {
+      localStorage.setItem(`operreach_reposts_${tenantId}`, nextCount);
+    }
+    const label =
+      AUTOPOST_FREQUENCY_OPTIONS.find((o) => o.value === nextCount)
+        ?.fullLabel || `${nextCount}x`;
+    setToast(`Auto-Post Frequency updated to ${label}.`);
     setTimeout(() => setToast(""), 3500);
   };
 
@@ -1697,10 +1737,10 @@ export default function ListingsClient({
                 listingObj.address
               }!`
             : mode === "organic_only"
-            ? `Auto-posted ${listingObj.address} to ${
+            ? `Auto-posted ${listingObj.address} (${reposts}x schedule) to ${
                 data.socialPublished || 0
               } social channel(s)!`
-            : `Auto-posted ${listingObj.address}: ${
+            : `Auto-posted ${listingObj.address} (${reposts}x schedule): ${
                 data.socialPublished || 0
               } social channel(s) + ${
                 data.buyersNotified || 0
@@ -2112,18 +2152,40 @@ export default function ListingsClient({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleToggleAutoPost}
-            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+          {/* Combined Auto-Post Toggle + Editable Repost Frequency Selector */}
+          <div
+            className={`inline-flex items-center rounded-lg border text-xs font-semibold overflow-hidden transition ${
               autoPostEnabled
                 ? "bg-purple-600/20 border-purple-500/40 text-purple-300"
                 : "bg-[#24282B] border-gray-700 text-gray-400"
             }`}
           >
-            <Power size={13} />
-            <span>Auto-Post: {autoPostEnabled ? "ON" : "OFF"}</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleToggleAutoPost}
+              className="flex items-center gap-1.5 px-3 py-2 cursor-pointer hover:bg-white/5 transition"
+            >
+              <Power size={13} />
+              <span>Auto-Post: {autoPostEnabled ? "ON" : "OFF"}</span>
+            </button>
+            <select
+              value={defaultRepostCount}
+              onChange={(e) => handleRepostFrequencyChange(e.target.value)}
+              title="Change how many times listings auto-post to social channels"
+              aria-label="Auto-Post Frequency"
+              className="bg-black/25 border-l border-purple-500/30 px-2.5 py-2 text-xs font-bold text-white outline-none cursor-pointer"
+            >
+              {AUTOPOST_FREQUENCY_OPTIONS.map((opt) => (
+                <option
+                  key={opt.value}
+                  value={opt.value}
+                  className="bg-[#1A1D1F] text-white"
+                >
+                  {opt.fullLabel}
+                </option>
+              ))}
+            </select>
+          </div>
 
           <button
             type="button"
@@ -2369,22 +2431,41 @@ export default function ListingsClient({
             </a>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={prospectingId === selectedListing.id}
-              onClick={() =>
-                runListingProspecting(
-                  selectedListing,
-                  "organic_only",
-                  Number(defaultRepostCount) || 3
-                )
-              }
-              className="px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-300 font-medium cursor-pointer disabled:opacity-50"
-            >
-              {prospectingId === selectedListing.id
-                ? "Posting..."
-                : `Auto-Post (${defaultRepostCount}x)`}
-            </button>
+            <div className="inline-flex items-center rounded-lg bg-purple-600/20 border border-purple-500/40 text-purple-300 overflow-hidden">
+              <button
+                type="button"
+                disabled={prospectingId === selectedListing.id}
+                onClick={() =>
+                  runListingProspecting(
+                    selectedListing,
+                    "organic_only",
+                    Number(defaultRepostCount) || 3
+                  )
+                }
+                className="px-3 py-1.5 hover:bg-purple-600/30 font-medium cursor-pointer disabled:opacity-50"
+              >
+                {prospectingId === selectedListing.id
+                  ? "Posting..."
+                  : `Auto-Post (${defaultRepostCount}x)`}
+              </button>
+              <select
+                value={defaultRepostCount}
+                onChange={(e) => handleRepostFrequencyChange(e.target.value)}
+                title="Change Auto-Post frequency"
+                aria-label="Selected property Auto-Post frequency"
+                className="bg-black/25 border-l border-purple-500/30 px-2 py-1.5 text-white font-semibold outline-none cursor-pointer"
+              >
+                {AUTOPOST_FREQUENCY_OPTIONS.map((opt) => (
+                  <option
+                    key={opt.value}
+                    value={opt.value}
+                    className="bg-[#1A1D1F] text-white"
+                  >
+                    {opt.shortLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
             <button
               type="button"
               disabled={prospectingId === selectedListing.id}
@@ -2562,7 +2643,7 @@ export default function ListingsClient({
 
                       <td className="py-4 px-4 text-xs">
                         <div className="text-gray-300 flex items-center gap-1">
-                          <Calendar size={11} className="text-gray-500" />
+                          <Calendar size={11} className="text-white" />
                           <span>Added: {formatShortDate(item.created_at)}</span>
                         </div>
                         {item.expires_at ? (
@@ -3985,20 +4066,39 @@ export default function ListingsClient({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-4 pt-1">
-                  <label className="inline-flex items-center gap-2 text-gray-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={courtesyForm.autoPostSocial}
+                  <div className="inline-flex items-center gap-2 text-gray-300">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={courtesyForm.autoPostSocial}
+                        onChange={(e) =>
+                          setCourtesyForm((prev) => ({
+                            ...prev,
+                            autoPostSocial: e.target.checked,
+                          }))
+                        }
+                        className="accent-purple-500"
+                      />
+                      <span>Auto-Post to Social:</span>
+                    </label>
+                    <select
+                      value={courtesyForm.repostCount}
+                      disabled={!courtesyForm.autoPostSocial}
                       onChange={(e) =>
                         setCourtesyForm((prev) => ({
                           ...prev,
-                          autoPostSocial: e.target.checked,
+                          repostCount: e.target.value,
                         }))
                       }
-                      className="accent-purple-500"
-                    />
-                    <span>Auto-Post to Social</span>
-                  </label>
+                      className="bg-[#111315] border border-purple-500/40 rounded px-2 py-1 text-white text-xs outline-none disabled:opacity-40"
+                    >
+                      {AUTOPOST_FREQUENCY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.fullLabel}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   <label className="inline-flex items-center gap-2 text-gray-300 cursor-pointer">
                     <input
                       type="checkbox"
@@ -4277,17 +4377,30 @@ export default function ListingsClient({
                   <label className="block text-gray-400 mb-1">
                     Listing Expires On
                   </label>
-                  <input
-                    type="date"
-                    value={editingListing.expires_at}
-                    onChange={(e) =>
-                      setEditingListing({
-                        ...editingListing,
-                        expires_at: e.target.value,
-                      })
-                    }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
-                  />
+                  <div className="relative flex items-center">
+                    <input
+                      ref={editExpiresInputRef}
+                      type="date"
+                      style={{ colorScheme: "dark" }}
+                      value={editingListing.expires_at}
+                      onChange={(e) =>
+                        setEditingListing({
+                          ...editingListing,
+                          expires_at: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg pl-2.5 pr-8 py-2 text-white outline-none focus:border-green-500 [&::-webkit-calendar-picker-indicator]:opacity-0 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => openDatePicker(editExpiresInputRef.current)}
+                      aria-label="Open expiration date calendar"
+                      className="absolute right-2.5 text-white hover:text-green-300 pointer-events-auto cursor-pointer"
+                    >
+                      <Calendar size={14} className="text-white" />
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-gray-400 mb-1">MLS #</label>
@@ -4731,17 +4844,30 @@ export default function ListingsClient({
                   <label className="block text-gray-400 mb-1">
                     Listing Expires On
                   </label>
-                  <input
-                    type="date"
-                    value={newListing.expires_at}
-                    onChange={(e) =>
-                      setNewListing({
-                        ...newListing,
-                        expires_at: e.target.value,
-                      })
-                    }
-                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
-                  />
+                  <div className="relative flex items-center">
+                    <input
+                      ref={newExpiresInputRef}
+                      type="date"
+                      style={{ colorScheme: "dark" }}
+                      value={newListing.expires_at}
+                      onChange={(e) =>
+                        setNewListing({
+                          ...newListing,
+                          expires_at: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg pl-2.5 pr-8 py-2 text-white outline-none focus:border-green-500 [&::-webkit-calendar-picker-indicator]:opacity-0 [&::-webkit-calendar-picker-indicator]:absolute [&::-webkit-calendar-picker-indicator]:inset-0 [&::-webkit-calendar-picker-indicator]:w-full [&::-webkit-calendar-picker-indicator]:h-full [&::-webkit-calendar-picker-indicator]:cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => openDatePicker(newExpiresInputRef.current)}
+                      aria-label="Open expiration date calendar"
+                      className="absolute right-2.5 text-white hover:text-green-300 pointer-events-auto cursor-pointer"
+                    >
+                      <Calendar size={14} className="text-white" />
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-gray-400 mb-1">MLS #</label>
@@ -5051,23 +5177,42 @@ export default function ListingsClient({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                <label className="p-3 bg-[#111315] border border-purple-500/30 rounded-lg flex items-center gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={newListing.autoPostSocial}
+                <div className="p-3 bg-[#111315] border border-purple-500/30 rounded-lg flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newListing.autoPostSocial}
+                      onChange={(e) =>
+                        setNewListing({
+                          ...newListing,
+                          autoPostSocial: e.target.checked,
+                        })
+                      }
+                      className="accent-purple-500 w-4 h-4 shrink-0"
+                    />
+                    <span className="font-semibold text-gray-200 flex items-center gap-1.5">
+                      <Sparkles size={13} className="text-purple-400" />
+                      Auto-Post Social
+                    </span>
+                  </label>
+                  <select
+                    value={newListing.repostCount}
+                    disabled={!newListing.autoPostSocial}
                     onChange={(e) =>
                       setNewListing({
                         ...newListing,
-                        autoPostSocial: e.target.checked,
+                        repostCount: e.target.value,
                       })
                     }
-                    className="accent-purple-500 w-4 h-4 shrink-0"
-                  />
-                  <span className="font-semibold text-gray-200 flex items-center gap-1.5">
-                    <Sparkles size={13} className="text-purple-400" />
-                    Auto-Post to Social Media
-                  </span>
-                </label>
+                    className="bg-[#1A1D1F] border border-purple-500/40 rounded px-2 py-1 text-white text-xs font-semibold outline-none disabled:opacity-40"
+                  >
+                    {AUTOPOST_FREQUENCY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.shortLabel}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
                 <label className="p-3 bg-[#111315] border border-emerald-500/30 rounded-lg flex items-center gap-2.5 cursor-pointer">
                   <input
