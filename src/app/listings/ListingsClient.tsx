@@ -91,7 +91,6 @@ interface SavedFarmSearch {
   minPrice: string;
   maxPrice: string;
   prioritizeOffice: boolean;
-  ownMlsOnly?: boolean;
   createdAt: string;
 }
 
@@ -107,6 +106,43 @@ function normalizeAddrKey(addr: string): string {
     )
     .replace(/[^a-z0-9]/g, "")
     .trim();
+}
+
+function isBuilderPlanStreet(street?: string): boolean {
+  const s = String(street || "").trim();
+  if (!s) return true;
+  if (
+    /\b(?:plan|plans|floorplan|floor\s+plan|elevation)\s*$/i.test(s) ||
+    /^plan\b/i.test(s) ||
+    /\bModel\s+Home\b/i.test(s) ||
+    /\bTo\s+Be\s+Built\b/i.test(s)
+  ) {
+    return true;
+  }
+  return !/^\d+\s+[A-Za-z0-9]/.test(s);
+}
+
+function matchesClientBrokerage(
+  courtesyText?: string,
+  targetOffice?: string
+): boolean {
+  if (!courtesyText || !targetOffice) return false;
+  const norm = (v: string) =>
+    v
+      .toLowerCase()
+      .replace(/re\s*\/\s*max/g, "remax")
+      .replace(/century\s*21/g, "c21")
+      .replace(
+        /\b(llc|inc|corp|corporation|company|co|pa|plc|pllc|ltd|pv|realty|real\s+estate|brokerage|properties|group|associates|services|mortgage|mtg)\b/g,
+        ""
+      )
+      .replace(/[^a-z0-9]/g, "")
+      .trim();
+
+  const a = norm(courtesyText);
+  const b = norm(targetOffice);
+  if (!a || !b || b.length < 3) return false;
+  return a.includes(b) || (a.length >= 4 && b.includes(a));
 }
 
 function sanitizeCourtesyText(raw: string): string {
@@ -278,7 +314,6 @@ export default function ListingsClient({
     initialListings?.[0]?.tenant_id || ""
   );
   const [officeBrokerageName, setOfficeBrokerageName] = useState<string>("");
-  const [workspaceAgentName, setWorkspaceAgentName] = useState<string>("");
   const [planTier, setPlanTier] = useState<string>("agent");
   const [isUnlimitedPlan, setIsUnlimitedPlan] = useState<boolean>(false);
 
@@ -329,8 +364,6 @@ export default function ListingsClient({
   const [farmMinPrice, setFarmMinPrice] = useState("");
   const [farmMaxPrice, setFarmMaxPrice] = useState("");
   const [prioritizeOwnOffice, setPrioritizeOwnOffice] = useState(false);
-  const [ownMlsOnlyMode, setOwnMlsOnlyMode] = useState(false);
-  const [agentIdxUrl, setAgentIdxUrl] = useState("");
 
   // Saved Searches & Results Multi-Select State
   const [savedSearches, setSavedSearches] = useState<SavedFarmSearch[]>([]);
@@ -443,6 +476,7 @@ export default function ListingsClient({
     () =>
       aiSuggestions.filter(
         (sug) =>
+          !isBuilderPlanStreet(sug.street) &&
           !existingAddressKeys.has(normalizeAddrKey(sug.address || "")) &&
           !rejectedIds.has(sug.id)
       ),
@@ -465,6 +499,32 @@ export default function ListingsClient({
     const start = (resultsPage - 1) * RESULTS_PER_PAGE;
     return visibleAiSuggestions.slice(start, start + RESULTS_PER_PAGE);
   }, [visibleAiSuggestions, resultsPage]);
+
+  // Live toggle handler for "Pin [Brokerage] listings first"
+  const handleTogglePrioritizeOffice = (checked: boolean) => {
+    setPrioritizeOwnOffice(checked);
+    if (aiSuggestions.length === 0) return;
+
+    setAiSuggestions((prev) => {
+      const updated = prev.map((item) => ({
+        ...item,
+        isSameOffice:
+          checked && officeBrokerageName
+            ? matchesClientBrokerage(item.courtesyOf, officeBrokerageName)
+            : false,
+      }));
+      if (checked) {
+        return [
+          ...updated.filter((i) => i.isSameOffice),
+          ...updated.filter((i) => !i.isSameOffice),
+        ];
+      }
+      return [...updated].sort(
+        (a, b) => (a.daysOnMarket ?? 999) - (b.daysOnMarket ?? 999)
+      );
+    });
+    setResultsPage(1);
+  };
 
   // Background brokerage enricher when browsing Page 2, 3, 4...
   const enrichedAttemptedRef = useRef<Set<string>>(new Set());
@@ -501,20 +561,25 @@ export default function ListingsClient({
           const updated = prev.map((item) => {
             const hit = data.enriched[item.id];
             if (!hit) return item;
+            const nextCourtesy = hit.courtesyOf || item.courtesyOf;
+            const officeMatched =
+              prioritizeOwnOffice && officeBrokerageName
+                ? Boolean(
+                    hit.isSameOffice ||
+                      matchesClientBrokerage(nextCourtesy, officeBrokerageName)
+                  )
+                : false;
             return {
               ...item,
-              courtesyOf: hit.courtesyOf || item.courtesyOf,
+              courtesyOf: nextCourtesy,
               description: hit.description || item.description,
-              isSameOffice: prioritizeOwnOffice
-                ? Boolean(hit.isSameOffice || item.isSameOffice)
-                : false,
+              isSameOffice: officeMatched,
             };
           });
           if (!prioritizeOwnOffice) return updated;
           return [
-            ...updated.filter((i) => i.isOwnListing),
-            ...updated.filter((i) => !i.isOwnListing && i.isSameOffice),
-            ...updated.filter((i) => !i.isOwnListing && !i.isSameOffice),
+            ...updated.filter((i) => i.isSameOffice),
+            ...updated.filter((i) => !i.isSameOffice),
           ];
         });
       })
@@ -572,6 +637,26 @@ export default function ListingsClient({
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
   }, []);
+
+  const syncTenantBrokerageFromDb = useCallback(
+    async (activeTenantId: string) => {
+      if (!activeTenantId) return;
+      const { data: tenantRow } = await supabase
+        .from("tenants")
+        .select("*")
+        .eq("id", activeTenantId)
+        .maybeSingle();
+
+      if (tenantRow) {
+        setPlanTier(String(tenantRow.plan_tier || "agent").toLowerCase());
+        setIsUnlimitedPlan(Boolean(tenantRow.is_unlimited));
+        setOfficeBrokerageName(
+          String(tenantRow.brokerage || tenantRow.name || "").trim()
+        );
+      }
+    },
+    [supabase]
+  );
 
   useEffect(() => {
     async function loadWorkspace() {
@@ -632,29 +717,11 @@ export default function ListingsClient({
           }
         } catch {}
 
-        const savedIdxUrl = localStorage.getItem(
-          `operreach_idx_url_${resolvedId}`
-        );
-        if (savedIdxUrl) setAgentIdxUrl(savedIdxUrl);
-
-        const { data: tenantRow } = await supabase
-          .from("tenants")
-          .select("*")
-          .eq("id", resolvedId)
-          .maybeSingle();
-
-        if (tenantRow) {
-          setPlanTier(String(tenantRow.plan_tier || "agent").toLowerCase());
-          setIsUnlimitedPlan(Boolean(tenantRow.is_unlimited));
-          setOfficeBrokerageName(
-            String(tenantRow.brokerage || tenantRow.name || "").trim()
-          );
-          setWorkspaceAgentName(String(tenantRow.agent_name || "").trim());
-        }
+        await syncTenantBrokerageFromDb(resolvedId);
       }
     }
     loadWorkspace();
-  }, [supabase, tenantId]);
+  }, [supabase, tenantId, syncTenantBrokerageFromDb]);
 
   const persistSavedSearches = (nextList: SavedFarmSearch[]) => {
     setSavedSearches(nextList);
@@ -756,6 +823,13 @@ export default function ListingsClient({
       )
       .on(
         "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "tenants" },
+        () => {
+          if (tenantId) syncTenantBrokerageFromDb(tenantId);
+        }
+      )
+      .on(
+        "postgres_changes",
         { event: "UPDATE", schema: "public", table: "leads" },
         (payload) => {
           const oldSigned = Boolean(
@@ -790,7 +864,10 @@ export default function ListingsClient({
       }
     }, 15000);
 
-    const onFocus = () => refreshListings();
+    const onFocus = () => {
+      refreshListings();
+      if (tenantId) syncTenantBrokerageFromDb(tenantId);
+    };
     window.addEventListener("focus", onFocus);
 
     return () => {
@@ -798,7 +875,7 @@ export default function ListingsClient({
       clearInterval(interval);
       window.removeEventListener("focus", onFocus);
     };
-  }, [supabase, refreshListings]);
+  }, [supabase, refreshListings, tenantId, syncTenantBrokerageFromDb]);
 
   const maxListings =
     isUnlimitedPlan || planTier === "brokerage" || planTier === "enterprise"
@@ -864,19 +941,15 @@ export default function ListingsClient({
       const maxP = overrideCriteria?.maxPrice ?? farmMaxPrice;
       const useOffice =
         overrideCriteria?.prioritizeOffice ?? prioritizeOwnOffice;
-      const useOwnAgent = overrideCriteria?.ownMlsOnly ?? ownMlsOnlyMode;
 
-      if (activeLocs.length === 0 && !useOwnAgent) {
+      if (activeLocs.length === 0) {
         alert("Enter at least one 5-digit Zip Code or City, State to search.");
         return;
       }
 
       if (saveSearch) {
         const computedName =
-          savedSearchName.trim() ||
-          (useOwnAgent
-            ? "My Active MLS Listings"
-            : `${activeLocs.join(", ")} Search`);
+          savedSearchName.trim() || `${activeLocs.join(", ")} Courtesy Search`;
         if (!savedSearchName.trim()) {
           setSavedSearchName(computedName);
         }
@@ -891,7 +964,6 @@ export default function ListingsClient({
           minPrice: minP,
           maxPrice: maxP,
           prioritizeOffice: useOffice,
-          ownMlsOnly: useOwnAgent,
           createdAt: new Date().toISOString(),
         };
         const updatedList = [
@@ -912,23 +984,9 @@ export default function ListingsClient({
 
       try {
         const sp = new URLSearchParams();
-        if (activeLocs.length > 0) {
-          sp.set("locations", activeLocs.join("; "));
-        }
+        sp.set("locations", activeLocs.join("; "));
         if (useOffice && officeBrokerageName) {
           sp.set("office", officeBrokerageName);
-        }
-        if (useOwnAgent && workspaceAgentName) {
-          sp.set("ownAgent", workspaceAgentName);
-        }
-        if (useOwnAgent && agentIdxUrl.trim()) {
-          sp.set("agentWebsite", agentIdxUrl.trim());
-          if (tenantId) {
-            localStorage.setItem(
-              `operreach_idx_url_${tenantId}`,
-              agentIdxUrl.trim()
-            );
-          }
         }
         sp.set(
           "propertyTypes",
@@ -952,6 +1010,9 @@ export default function ListingsClient({
           { cache: "no-store" }
         );
         const data = await res.json();
+        if (data?.configuredBrokerage) {
+          setOfficeBrokerageName(String(data.configuredBrokerage).trim());
+        }
         setAiSuggestions(
           Array.isArray(data.suggestions) ? data.suggestions : []
         );
@@ -972,13 +1033,9 @@ export default function ListingsClient({
       farmMinPrice,
       farmMaxPrice,
       prioritizeOwnOffice,
-      ownMlsOnlyMode,
-      agentIdxUrl,
-      tenantId,
       savedSearchName,
       savedSearches,
       officeBrokerageName,
-      workspaceAgentName,
     ]
   );
 
@@ -993,13 +1050,10 @@ export default function ListingsClient({
     setFarmMinPrice(s.minPrice);
     setFarmMaxPrice(s.maxPrice);
     setPrioritizeOwnOffice(s.prioritizeOffice);
-    setOwnMlsOnlyMode(Boolean(s.ownMlsOnly));
     runFarmSearch(s, false);
   };
 
-  const handleOpenFarmModal = (
-    mode: "criteria" | "grab_url" | "my_mls" | "saved"
-  ) => {
+  const handleOpenFarmModal = (mode: "criteria" | "grab_url" | "saved") => {
     setShowAddDropdown(false);
     if (isAtListingLimit) {
       setToast(
@@ -1007,25 +1061,17 @@ export default function ListingsClient({
       );
       return;
     }
+    if (tenantId) {
+      syncTenantBrokerageFromDb(tenantId);
+    }
     setZillowPhotoNotice("");
     setIsCourtesyModalOpen(true);
 
     if (mode === "grab_url") {
-      setOwnMlsOnlyMode(false);
       setCourtesyTab("import");
     } else if (mode === "saved") {
-      setOwnMlsOnlyMode(false);
       setCourtesyTab("saved");
-    } else if (mode === "my_mls") {
-      setOwnMlsOnlyMode(true);
-      setSavedSearchName(
-        workspaceAgentName
-          ? `${workspaceAgentName}'s Active MLS Listings`
-          : "My Active MLS Listings"
-      );
-      setCourtesyTab("criteria");
     } else {
-      setOwnMlsOnlyMode(false);
       setCourtesyTab("criteria");
     }
   };
@@ -1058,7 +1104,7 @@ export default function ListingsClient({
     setCheckedResultIds(new Set());
   };
 
-  // Multi-select Batch Import from Results Table
+  // Multi-select Batch Import from Results Table (Strictly saves Courtesy Listings)
   const handleBatchImportChecked = async () => {
     const picked = visibleAiSuggestions.filter((s) =>
       checkedResultIds.has(s.id)
@@ -1135,13 +1181,6 @@ export default function ListingsClient({
             : await geocodeAddress(fullAddress);
 
         const computedSlug = slugifyListingPath(fullAddress);
-        const isOwnMls = Boolean(
-          ownMlsOnlyMode ||
-            (workspaceAgentName &&
-              finalCourtesy
-                .toLowerCase()
-                .includes(workspaceAgentName.toLowerCase()))
-        );
 
         const payload: Record<string, any> = {
           ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
@@ -1156,8 +1195,8 @@ export default function ListingsClient({
           sqft: Number(ex.sqft || sug.sqft || 0),
           status: "For Sale",
           tag: "For Sale",
-          is_borrowed: !isOwnMls,
-          courtesy_of: isOwnMls ? null : finalCourtesy,
+          is_borrowed: true,
+          courtesy_of: finalCourtesy,
           description: ex.description || sug.description || null,
           image_url: pulledPhotos[0] || null,
           image_urls: pulledPhotos,
@@ -1198,7 +1237,7 @@ export default function ListingsClient({
         setCheckedResultIds(new Set());
         setIsCourtesyModalOpen(false);
         setToast(
-          `Imported ${newlySaved.length} listing${
+          `Imported ${newlySaved.length} courtesy listing${
             newlySaved.length === 1 ? "" : "s"
           } with full MLS photos, description, and courtesy compliance!`
         );
@@ -1393,15 +1432,8 @@ export default function ListingsClient({
       courtesyForm.zipCode
     );
     const courtesyCredit = sanitizeCourtesyText(courtesyForm.courtesy_of);
-    const isOwnMls = Boolean(
-      ownMlsOnlyMode ||
-        (workspaceAgentName &&
-          courtesyCredit
-            .toLowerCase()
-            .includes(workspaceAgentName.toLowerCase()))
-    );
 
-    if (!fullAddress.trim() || (!isOwnMls && !courtesyCredit)) {
+    if (!fullAddress.trim() || !courtesyCredit) {
       alert(
         "Please enter the Listing Agent & Brokerage in 'Listing Courtesy Of' before saving."
       );
@@ -1457,8 +1489,8 @@ export default function ListingsClient({
         sqft: Number(courtesyForm.sqft) || 0,
         status: "For Sale",
         tag: "For Sale",
-        is_borrowed: !isOwnMls,
-        courtesy_of: isOwnMls ? null : courtesyCredit,
+        is_borrowed: true,
+        courtesy_of: courtesyCredit,
         description: courtesyForm.description.trim() || null,
         image_url: primaryPhoto,
         image_urls: parsedPhotos,
@@ -1491,9 +1523,7 @@ export default function ListingsClient({
       setSelectedListingId(saved.id);
       setIsCourtesyModalOpen(false);
       setToast(
-        isOwnMls
-          ? `MLS Listing saved with ${parsedPhotos.length} photo(s)!`
-          : `Courtesy Listing saved with ${parsedPhotos.length} photo(s)! "Listing courtesy of ${courtesyCredit}" is stamped on your landing page & ads.`
+        `Courtesy Listing saved with ${parsedPhotos.length} photo(s)! "Listing courtesy of ${courtesyCredit}" is stamped on your landing page & ads.`
       );
       setTimeout(() => setToast(""), 5500);
 
@@ -2133,7 +2163,7 @@ export default function ListingsClient({
             </span>
           </button>
 
-          {/* Listings-to-Leads Style "Add Listing ▾" Dropdown */}
+          {/* "Add Listing ▾" Dropdown */}
           <div ref={addDropdownRef} className="relative">
             <button
               type="button"
@@ -2161,21 +2191,14 @@ export default function ListingsClient({
                   }}
                   className="w-full text-left px-4 py-2.5 hover:bg-gray-800 transition cursor-pointer font-medium"
                 >
-                  Manual
+                  Add My Own Listing (Manual)
                 </button>
                 <button
                   type="button"
                   onClick={() => handleOpenFarmModal("grab_url")}
                   className="w-full text-left px-4 py-2.5 hover:bg-gray-800 transition cursor-pointer font-medium"
                 >
-                  Grab Listing (By URL)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleOpenFarmModal("my_mls")}
-                  className="w-full text-left px-4 py-2.5 hover:bg-gray-800 transition cursor-pointer font-medium"
-                >
-                  My MLS Listings
+                  Grab Courtesy Listing (By URL)
                 </button>
                 <button
                   type="button"
@@ -2840,7 +2863,7 @@ export default function ListingsClient({
         adKit={adKitModal?.adKit || null}
       />
 
-      {/* ZIP-CODE & CITY COURTESY FARM FINDER MODAL (BETA) — Criteria + Multi-Page Results Table + Single Review/Import + Saved Searches */}
+      {/* ZIP-CODE & CITY COURTESY FARM FINDER MODAL (BETA) — Dedicated Strictly to Courtesy Listings */}
       {isCourtesyModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-amber-500/40 rounded-2xl p-6 w-full max-w-4xl shadow-2xl overflow-y-auto max-h-[92vh] text-white space-y-4">
@@ -2848,19 +2871,13 @@ export default function ListingsClient({
               <div>
                 <div className="inline-flex items-center gap-2 text-xs font-semibold text-amber-400 mb-1">
                   <Handshake size={14} />
-                  <span>
-                    {ownMlsOnlyMode
-                      ? "Import My Active MLS Listings"
-                      : "Courtesy Farm Listings"}
-                  </span>
+                  <span>Courtesy Farm Listings</span>
                   <span className="px-1.5 py-0.5 rounded-full bg-red-500 text-white text-[9px] font-extrabold uppercase">
                     BETA
                   </span>
                 </div>
                 <h2 className="text-xl font-semibold">
-                  {ownMlsOnlyMode
-                    ? "Find & Import Your Own Active MLS Listings"
-                    : "Search Active Listings by Zip Code or City"}
+                  Search Active Courtesy Listings by Zip Code or City
                 </h2>
                 <p className="text-xs text-gray-400 mt-0.5">
                   {Number.isFinite(maxListings)
@@ -2946,7 +2963,7 @@ export default function ListingsClient({
                       type="text"
                       value={savedSearchName}
                       onChange={(e) => setSavedSearchName(e.target.value)}
-                      placeholder="e.g. Orange Park & Mandarin 3 bed+ $250,000+"
+                      placeholder="e.g. Mandarin & Orange Park 3 bed+ $250,000+"
                       className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
                     />
                   </div>
@@ -2999,9 +3016,7 @@ export default function ListingsClient({
                   <div className="flex flex-wrap items-center gap-2">
                     {locationTags.length === 0 ? (
                       <span className="text-gray-500 italic">
-                        {ownMlsOnlyMode
-                          ? "Leave blank to search metro-wide for your own MLS listings, or add specific Zip Codes above."
-                          : "No zip codes added yet — type any 5-digit Zip Code or City, State above and click + Add (or Search)."}
+                        No zip codes added yet — type any 5-digit Zip Code or City, State above and click + Add (or Search).
                       </span>
                     ) : (
                       locationTags.map((loc) => (
@@ -3222,52 +3237,35 @@ export default function ListingsClient({
                   </div>
                 </div>
 
-                {ownMlsOnlyMode && (
-                  <div className="bg-[#1A1D1F] border border-emerald-500/30 rounded-lg p-3">
-                    <label className="block text-emerald-300 font-semibold mb-1">
-                      Your Agent Website / IDX Listings URL (Bypasses Search Engine Blocks)
-                    </label>
-                    <input
-                      type="url"
-                      value={agentIdxUrl}
-                      onChange={(e) => setAgentIdxUrl(e.target.value)}
-                      placeholder="e.g. https://frankiesellmyhouse.com or your RE/MAX agent profile URL"
-                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                )}
-
+                {/* Dynamic Settings Brokerage Checkbox + Search Buttons */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-800">
-                  <div className="flex flex-wrap items-center gap-4">
-                    {officeBrokerageName && (
-                      <label className="inline-flex items-center gap-2 text-gray-300 cursor-pointer">
+                  <div>
+                    {officeBrokerageName ? (
+                      <label className="inline-flex items-center gap-2 text-gray-200 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={prioritizeOwnOffice}
                           onChange={(e) =>
-                            setPrioritizeOwnOffice(e.target.checked)
+                            handleTogglePrioritizeOffice(e.target.checked)
                           }
-                          className="accent-amber-500"
+                          className="accent-amber-500 w-4 h-4"
                         />
                         <span>
                           Pin <strong>{officeBrokerageName}</strong> listings
                           first
                         </span>
                       </label>
-                    )}
-
-                    {workspaceAgentName && (
-                      <label className="inline-flex items-center gap-2 text-gray-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={ownMlsOnlyMode}
-                          onChange={(e) => setOwnMlsOnlyMode(e.target.checked)}
-                          className="accent-emerald-500"
-                        />
-                        <span>
-                          Only my own MLS listings ({workspaceAgentName})
-                        </span>
-                      </label>
+                    ) : (
+                      <span className="text-[11px] text-gray-500">
+                        Tip: Add your Brokerage Name in{" "}
+                        <a
+                          href="/settings"
+                          className="text-amber-400 hover:underline"
+                        >
+                          Settings
+                        </a>{" "}
+                        to pin your office&apos;s listings first.
+                      </span>
                     )}
                   </div>
 
@@ -3299,7 +3297,7 @@ export default function ListingsClient({
             {courtesyTab === "results" && (
               <div className="space-y-4 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111315] border border-gray-800 rounded-xl p-3">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-3">
                     <span className="text-gray-400 font-semibold uppercase text-[11px]">
                       Search Criteria:
                     </span>
@@ -3318,8 +3316,6 @@ export default function ListingsClient({
                           Current (
                           {locationTags.length > 0
                             ? locationTags.join(", ")
-                            : ownMlsOnlyMode
-                            ? "Metro-Wide Own MLS"
                             : "No Zip Selected"}{" "}
                           — {visibleAiSuggestions.length} listings)
                         </option>
@@ -3338,10 +3334,24 @@ export default function ListingsClient({
                           ? `${locationTags.join(", ")} (${
                               visibleAiSuggestions.length
                             } active listings)`
-                          : ownMlsOnlyMode
-                          ? `My MLS Search (${visibleAiSuggestions.length} active listings)`
                           : "Enter a Zip Code in Tab 1 to search"}
                       </span>
+                    )}
+
+                    {officeBrokerageName && visibleAiSuggestions.length > 0 && (
+                      <label className="inline-flex items-center gap-1.5 text-gray-300 cursor-pointer pl-2 border-l border-gray-800">
+                        <input
+                          type="checkbox"
+                          checked={prioritizeOwnOffice}
+                          onChange={(e) =>
+                            handleTogglePrioritizeOffice(e.target.checked)
+                          }
+                          className="accent-amber-500"
+                        />
+                        <span>
+                          Pin <strong>{officeBrokerageName}</strong> first
+                        </span>
+                      </label>
                     )}
                   </div>
 
@@ -3371,19 +3381,14 @@ export default function ListingsClient({
                       className="animate-spin mx-auto text-amber-400"
                     />
                     <div>
-                      Searching live MLS listings across{" "}
-                      <strong>
-                        {locationTags.length > 0
-                          ? locationTags.join(", ")
-                          : "your MLS market"}
-                      </strong>
-                      ...
+                      Searching live MLS courtesy listings across{" "}
+                      <strong>{locationTags.join(", ")}</strong>...
                     </div>
                   </div>
                 ) : visibleAiSuggestions.length === 0 ? (
                   <div className="bg-[#111315] border border-gray-800 rounded-xl p-8 text-center space-y-3">
                     <p className="text-gray-300 font-medium">
-                      {locationTags.length === 0 && !ownMlsOnlyMode
+                      {locationTags.length === 0
                         ? "Enter any 5-digit Zip Code or City in Tab 1 to pull all matching active properties."
                         : "No un-imported active listings matched those exact filters. Try broadening your price range or adding another Zip Code."}
                     </p>
@@ -3392,7 +3397,7 @@ export default function ListingsClient({
                       onClick={() => setCourtesyTab("criteria")}
                       className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
                     >
-                      {locationTags.length === 0 && !ownMlsOnlyMode
+                      {locationTags.length === 0
                         ? "Enter Zip Code / City"
                         : "Adjust Zip Codes & Criteria"}
                     </button>
@@ -3496,7 +3501,8 @@ export default function ListingsClient({
                                         </span>
                                         {sug.isSameOffice && (
                                           <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[9px] font-bold shrink-0">
-                                            Office Match
+                                            {officeBrokerageName || "Office"}{" "}
+                                            Match
                                           </span>
                                         )}
                                       </div>
@@ -3556,7 +3562,7 @@ export default function ListingsClient({
                       </table>
                     </div>
 
-                    {/* Multi-Page Pagination Controls (Page 1, 2, 3... up to 600+ properties!) */}
+                    {/* Multi-Page Pagination Controls (Uncapped across all pages!) */}
                     {totalResultPages > 1 && (
                       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#181B1E] border-t border-gray-800 text-xs">
                         <span className="text-gray-400">
@@ -3720,7 +3726,7 @@ export default function ListingsClient({
 
                 <div className="bg-[#111315] border border-gray-800 rounded-xl p-3 space-y-2">
                   <label className="block text-gray-300 font-semibold">
-                    Grab Listing by URL (Zillow, Realtor.com, Realty.com, or Redfin)
+                    Grab Courtesy Listing by URL (Zillow, Realtor.com, Realty.com, or Redfin)
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -3764,7 +3770,7 @@ export default function ListingsClient({
                           ),
                         }))
                       }
-                      placeholder="e.g. 1946 Constitutional Republic Pl"
+                      placeholder="e.g. 12640 Wellington Way"
                       className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-500"
                     />
                   </div>
@@ -3816,7 +3822,7 @@ export default function ListingsClient({
                           zipCode: e.target.value,
                         }))
                       }
-                      placeholder="32221"
+                      placeholder="32223"
                       className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                     />
                   </div>
@@ -3828,7 +3834,7 @@ export default function ListingsClient({
                   </label>
                   <input
                     type="text"
-                    required={!ownMlsOnlyMode}
+                    required
                     value={courtesyForm.courtesy_of}
                     onChange={(e) =>
                       setCourtesyForm((prev) => ({
@@ -3836,7 +3842,7 @@ export default function ListingsClient({
                         courtesy_of: e.target.value,
                       }))
                     }
-                    placeholder="e.g. Benniel Victor Brown, eXp Realty LLC"
+                    placeholder="e.g. Listing Agent, RE/MAX Specialists"
                     className="w-full bg-[#111315] border border-amber-500/50 rounded-lg px-3 py-2 text-white outline-none focus:border-amber-400"
                   />
                 </div>
@@ -4048,7 +4054,7 @@ export default function ListingsClient({
                         ? "Importing Photos & Details..."
                         : savingCourtesy
                         ? "Saving..."
-                        : "Save Listing"}
+                        : "Save Courtesy Listing"}
                     </button>
                   </div>
                 </div>
@@ -4084,13 +4090,8 @@ export default function ListingsClient({
                           {s.name}
                         </div>
                         <div className="text-gray-400 mt-0.5">
-                          Locations:{" "}
-                          <strong>
-                            {s.locations.length > 0
-                              ? s.locations.join(", ")
-                              : "Metro-Wide Own MLS"}
-                          </strong>{" "}
-                          • Beds: {s.minBeds}+ • Baths: {s.minBaths}+
+                          Locations: <strong>{s.locations.join(", ")}</strong> •
+                          Beds: {s.minBeds}+ • Baths: {s.minBaths}+
                           {s.minPrice ? ` • Min $${s.minPrice}` : ""}
                           {s.maxPrice ? ` • Max $${s.maxPrice}` : ""}
                         </div>
@@ -4594,7 +4595,7 @@ export default function ListingsClient({
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
-            <h2 className="text-xl font-semibold mb-1">Add Manual Listing</h2>
+            <h2 className="text-xl font-semibold mb-1">Add My Own Listing</h2>
             <p className="text-xs text-gray-400 mb-5">
               Builds your single-property landing page, pins the exact address on your map, and tracks expiration reminders.
             </p>
