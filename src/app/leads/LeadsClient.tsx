@@ -101,6 +101,14 @@ function isAiPaused(lead: any): boolean {
   );
 }
 
+function isSpamOrRobocall(lead: any): boolean {
+  return Boolean(
+    lead?.qualification_data?.is_spam_robocall ||
+      /spam|robocall/i.test(String(lead?.tag || "")) ||
+      /spam|robocall/i.test(String(lead?.last_call_status || ""))
+  );
+}
+
 function resolveLeadRole(lead: any): LeadRole {
   const raw = String(
     lead?.lead_role ||
@@ -137,6 +145,26 @@ function formatRelativeTime(iso?: string | null): string {
   return new Date(ts).toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
+  });
+}
+
+function formatScheduledNextStepDate(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const isToday =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (isToday) {
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+  return d.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
   });
 }
 
@@ -975,33 +1003,40 @@ export default function LeadsClient({
     const role = resolveLeadRole(lead);
     if (role === "Buyer & Seller") {
       return (
-        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30">
+        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30 whitespace-nowrap">
           Buyer &amp; Seller
         </span>
       );
     }
     if (role === "Seller") {
       return (
-        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 whitespace-nowrap">
           Seller
         </span>
       );
     }
     if (role === "Investor") {
       return (
-        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 whitespace-nowrap">
           Investor
         </span>
       );
     }
     return (
-      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+      <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30 whitespace-nowrap">
         Buyer
       </span>
     );
   };
 
   const renderTierBadge = (lead: any) => {
+    if (isSpamOrRobocall(lead)) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-red-500/20 text-red-300 border border-red-500/40 whitespace-nowrap">
+          Spam / Bot
+        </span>
+      );
+    }
     const rawScore =
       lead.qualification_score ?? lead.intent_score ?? lead.score;
     const score = rawScore != null ? Number(rawScore) : undefined;
@@ -1021,21 +1056,21 @@ export default function LeadsClient({
     const label = score != null ? `${tier} (${score})` : tier;
     if (tier === "HOT") {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-400 border border-rose-500/40">
-          <Flame size={12} /> {label}
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/20 text-rose-400 border border-rose-500/40 whitespace-nowrap">
+          <Flame size={11} /> {label}
         </span>
       );
     }
     if (tier === "WARM") {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/40">
-          <ThermometerSun size={12} /> {label}
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/40 whitespace-nowrap">
+          <ThermometerSun size={11} /> {label}
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-500/20 text-sky-400 border border-sky-500/40">
-        <Snowflake size={12} /> {label}
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/20 text-sky-400 border border-sky-500/40 whitespace-nowrap">
+        <Snowflake size={11} /> {label}
       </span>
     );
   };
@@ -1181,7 +1216,7 @@ export default function LeadsClient({
 
       {/* Role + Stage Filter Pills */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <div className="flex gap-2 overflow-x-auto pb-1">
+        <div className="flex flex-wrap gap-2">
           {ROLE_FILTERS.map((role) => (
             <button
               key={role}
@@ -1200,7 +1235,7 @@ export default function LeadsClient({
           ))}
         </div>
 
-        <div className="flex gap-2 overflow-x-auto pb-1">
+        <div className="flex flex-wrap gap-2">
           {STAGES.map((stage) => (
             <button
               key={stage}
@@ -1219,21 +1254,21 @@ export default function LeadsClient({
         </div>
       </div>
 
-      {/* Leads Table */}
-      <div className="bg-[#24282B] rounded-xl border border-gray-800 overflow-x-auto text-white">
-        <table className="w-full text-left border-collapse">
+      {/* Resized Full-Fit Leads Table — Fits 100% on Desktop Without Horizontal Scrollbar */}
+      <div className="bg-[#24282B] rounded-xl border border-gray-800 overflow-hidden text-white">
+        <table className="w-full lg:table-fixed text-left border-collapse">
           <thead>
-            <tr className="border-b border-gray-800 text-xs text-gray-400 uppercase">
-              <th className="py-3.5 px-6">Lead &amp; Assignment</th>
-              <th className="py-3.5 px-6">Contact</th>
-              <th className="py-3.5 px-6">Last Activity &amp; Source</th>
-              <th className="py-3.5 px-6">Intent Score</th>
-              <th className="py-3.5 px-6">Est. Value</th>
-              <th className="py-3.5 px-6">Pipeline Stage</th>
-              <th className="py-3.5 px-6 text-right">Actions</th>
+            <tr className="border-b border-gray-800 text-[11px] text-gray-400 uppercase bg-[#1A1D1F]">
+              <th className="py-3 px-3.5 lg:w-[22%]">Lead &amp; Assignment</th>
+              <th className="py-3 px-2.5 lg:w-[15%]">Contact</th>
+              <th className="py-3 px-2.5 lg:w-[17%]">Activity &amp; Source</th>
+              <th className="py-3 px-2 lg:w-[9%]">Intent</th>
+              <th className="py-3 px-2 lg:w-[8%]">Est. Value</th>
+              <th className="py-3 px-2 lg:w-[11%]">Stage</th>
+              <th className="py-3 px-3.5 lg:w-[18%] text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-gray-800 text-sm">
+          <tbody className="divide-y divide-gray-800 text-xs">
             {filtered.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-8 text-center text-gray-500">
@@ -1255,6 +1290,7 @@ export default function LeadsClient({
                   lead.tour_prep_sent_at ||
                     lead.qualification_data?.buyer_agreement?.sentAt
                 );
+                const isSpam = isSpamOrRobocall(lead);
                 const isDnc = Boolean(
                   lead.opted_out ||
                     lead.sms_opted_out ||
@@ -1276,54 +1312,60 @@ export default function LeadsClient({
                 return (
                   <tr
                     key={lead.id}
-                    className="hover:bg-[#2A2E32]/60 transition-colors"
+                    className="hover:bg-[#2A2E32]/60 transition-colors align-top"
                   >
-                    <td className="py-4 px-6">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-medium text-white">
+                    {/* Column 1: Lead & Assignment */}
+                    <td className="py-3.5 px-3.5 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className="font-semibold text-sm text-white truncate max-w-[165px]"
+                          title={displayName}
+                        >
                           {displayName}
                         </span>
                         {renderRoleBadge(lead)}
                         {paused && !isDnc && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                            AI Paused
+                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                            Paused
                           </span>
                         )}
-                        {isDnc && (
+                        {isSpam && (
+                          <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-red-500/25 text-red-300 border border-red-500/40">
+                            Robocall / Spam
+                          </span>
+                        )}
+                        {isDnc && !isSpam && (
                           <span
                             title={
                               lead.opt_out_reason ||
                               "Lead requested to stop contact"
                             }
-                            className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-500/20 text-red-400 border border-red-500/40"
+                            className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-red-500/20 text-red-400 border border-red-500/40"
                           >
-                            DNC — Lead Requested Stop (
-                            {lead.opt_out_channel || "SMS/Call"})
+                            DNC ({lead.opt_out_channel || "Stop"})
                           </span>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEdit(lead)}
-                          title="Edit lead info or assign agent"
-                          className="text-gray-400 hover:text-white p-1 rounded cursor-pointer"
-                        >
-                          <Pencil size={12} />
-                        </button>
                       </div>
                       {lead.location && (
-                        <div className="text-xs text-gray-400 mt-0.5">
+                        <div
+                          className="text-[11px] text-gray-400 mt-0.5 truncate"
+                          title={lead.location}
+                        >
                           {lead.location}
                         </div>
                       )}
                       {lead.notes && (
-                        <div className="text-[11px] text-gray-500 mt-1 line-clamp-1 max-w-xs">
+                        <div
+                          className="text-[11px] text-gray-500 mt-0.5 line-clamp-1"
+                          title={lead.notes.split("\n")[0]}
+                        >
                           {lead.notes.split("\n")[0]}
                         </div>
                       )}
-                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                         {lead.assigned_agent_email ? (
                           <>
-                            <span className="text-[10px] px-2 py-0.5 rounded bg-[#111315] border border-gray-700 text-gray-300">
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#111315] border border-gray-700 text-gray-300 truncate max-w-[120px]">
                               Owner: {lead.assigned_agent_email.split("@")[0]}
                             </span>
                             <button
@@ -1332,7 +1374,7 @@ export default function LeadsClient({
                                 handleAssignOrUnassign(lead, null)
                               }
                               title="Unassign lead back to open pool"
-                              className="text-[10px] px-2 py-0.5 rounded bg-gray-800 hover:bg-red-500/20 border border-gray-700 hover:border-red-500/40 text-gray-400 hover:text-red-300 inline-flex items-center gap-1 cursor-pointer"
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-gray-800 hover:bg-red-500/20 border border-gray-700 hover:border-red-500/40 text-gray-400 hover:text-red-300 inline-flex items-center gap-1 cursor-pointer"
                             >
                               <UserX size={10} />
                               <span>Unassign</span>
@@ -1355,15 +1397,22 @@ export default function LeadsClient({
                         )}
                       </div>
                     </td>
-                    <td className="py-4 px-6 text-xs text-gray-400 space-y-1">
+
+                    {/* Column 2: Contact */}
+                    <td className="py-3.5 px-2.5 text-[11px] text-gray-400 space-y-1 min-w-0">
                       {lead.email && (
-                        <div className="flex items-center gap-1.5">
-                          <Mail size={12} /> {lead.email}
+                        <div
+                          className="flex items-center gap-1.5 truncate"
+                          title={lead.email}
+                        >
+                          <Mail size={11} className="shrink-0 text-gray-500" />
+                          <span className="truncate">{lead.email}</span>
                         </div>
                       )}
                       {lead.phone && (
-                        <div className="flex items-center gap-1.5">
-                          <Phone size={12} /> {lead.phone}
+                        <div className="flex items-center gap-1.5 whitespace-nowrap">
+                          <Phone size={11} className="shrink-0 text-gray-500" />
+                          <span>{lead.phone}</span>
                         </div>
                       )}
                       {!lead.email && !lead.phone && (
@@ -1372,51 +1421,62 @@ export default function LeadsClient({
                           onClick={() => handleOpenEdit(lead)}
                           className="text-amber-400 hover:underline cursor-pointer"
                         >
-                          + Add phone / email
+                          + Add contact
                         </button>
                       )}
                     </td>
-                    <td className="py-4 px-6 text-xs space-y-1">
-                      <div className="text-gray-200 font-medium">
+
+                    {/* Column 3: Activity & Source */}
+                    <td className="py-3.5 px-2.5 text-[11px] space-y-0.5 min-w-0">
+                      <div
+                        className="text-gray-200 font-medium truncate"
+                        title={activityLabel}
+                      >
                         {activityLabel}
                       </div>
-                      <div className="flex items-center gap-1 text-[11px] text-gray-400">
-                        <Clock size={11} className="shrink-0" />
+                      <div className="flex items-center gap-1 text-[10px] text-gray-400">
+                        <Clock size={10} className="shrink-0" />
                         <span>{formatRelativeTime(activityTs)}</span>
+                        <span className="text-gray-600">•</span>
+                        <span className="truncate" title={addedViaLabel}>
+                          {addedViaLabel}
+                        </span>
                       </div>
-                      <div className="text-[10px] text-gray-500 truncate max-w-[180px]">
-                        Via: {addedViaLabel}
-                      </div>
-                      {lead.qualification_data?.next_step?.label && (
-                        <div
-                          className={`mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[10px] font-semibold ${
-                            paused
-                              ? "bg-amber-500/15 border-amber-500/30 text-amber-300"
-                              : "bg-sky-500/15 border-sky-500/30 text-sky-300"
-                          }`}
-                        >
-                          <span>
-                            Next: {lead.qualification_data.next_step.label}
-                          </span>
-                          {lead.qualification_data.next_step.scheduled_at && (
-                            <span className="opacity-80 font-normal">
-                              •{" "}
-                              {new Date(
-                                lead.qualification_data.next_step.scheduled_at
-                              ).toLocaleTimeString([], {
-                                hour: "numeric",
-                                minute: "2-digit",
-                              })}
+                      {lead.qualification_data?.next_step?.label &&
+                        !isDnc &&
+                        !isSpam && (
+                          <div
+                            className={`mt-1 inline-flex flex-wrap items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold max-w-full ${
+                              paused
+                                ? "bg-amber-500/15 border-amber-500/30 text-amber-300"
+                                : "bg-sky-500/15 border-sky-500/30 text-sky-300"
+                            }`}
+                          >
+                            <span className="truncate">
+                              Next: {lead.qualification_data.next_step.label}
                             </span>
-                          )}
-                        </div>
-                      )}
+                            {lead.qualification_data.next_step.scheduled_at && (
+                              <span className="opacity-80 font-normal whitespace-nowrap">
+                                •{" "}
+                                {formatScheduledNextStepDate(
+                                  lead.qualification_data.next_step.scheduled_at
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        )}
                     </td>
-                    <td className="py-4 px-6">{renderTierBadge(lead)}</td>
-                    <td className="py-4 px-6 text-green-400 font-medium">
+
+                    {/* Column 4: Intent Score */}
+                    <td className="py-3.5 px-2">{renderTierBadge(lead)}</td>
+
+                    {/* Column 5: Est. Value */}
+                    <td className="py-3.5 px-2 text-green-400 font-semibold whitespace-nowrap">
                       {valueDisplay}
                     </td>
-                    <td className="py-4 px-6">
+
+                    {/* Column 6: Pipeline Stage */}
+                    <td className="py-3.5 px-2">
                       <select
                         value={
                           lead.status === "Fav Offers"
@@ -1426,7 +1486,7 @@ export default function LeadsClient({
                         onChange={(e) =>
                           handleStageChange(lead.id, e.target.value)
                         }
-                        className="bg-[#111315] text-gray-200 text-xs border border-gray-700 rounded-lg px-2.5 py-1.5 outline-none focus:border-green-500 cursor-pointer"
+                        className="w-full bg-[#111315] text-gray-200 text-[11px] border border-gray-700 rounded-lg px-2 py-1.5 outline-none focus:border-green-500 cursor-pointer"
                       >
                         {EDIT_STAGES.map((st) => (
                           <option key={st} value={st}>
@@ -1435,162 +1495,166 @@ export default function LeadsClient({
                         ))}
                       </select>
                     </td>
-                    <td className="py-4 px-6 text-right">
-                      <div className="inline-flex items-center justify-end gap-2">
-                        {!isDnc && (
+
+                    {/* Column 7: Compact 2-Row Action Cluster (No Horizontal Overflow!) */}
+                    <td className="py-3 px-3.5 text-right">
+                      <div className="flex flex-col items-end gap-1.5">
+                        {/* Row 1: Quick Comms & Edit */}
+                        <div className="flex flex-wrap items-center justify-end gap-1">
+                          {!isDnc && (
+                            <button
+                              type="button"
+                              disabled={pausingLeadId === lead.id}
+                              onClick={() => handleTogglePauseAi(lead)}
+                              title={
+                                paused
+                                  ? "All services paused for this lead — click to resume"
+                                  : "Pause all automated & manual services for this lead"
+                              }
+                              className={`px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
+                                paused
+                                  ? "bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300"
+                                  : "bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-300 hover:text-white"
+                              }`}
+                            >
+                              {paused ? (
+                                <>
+                                  <PlayCircle size={12} />
+                                  <span>Resume</span>
+                                </>
+                              ) : (
+                                <>
+                                  <PauseCircle size={12} />
+                                  <span>Pause</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+
                           <button
-                            type="button"
-                            disabled={pausingLeadId === lead.id}
-                            onClick={() => handleTogglePauseAi(lead)}
+                            onClick={() => handleOpenSms(lead)}
+                            className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                              paused
+                                ? "bg-gray-800/60 text-gray-500 hover:text-amber-300"
+                                : "text-sky-400 hover:text-sky-300 bg-sky-500/10 hover:bg-sky-500/20"
+                            }`}
                             title={
                               paused
-                                ? "All services paused for this lead — click to resume"
-                                : "Pause all automated & manual services for this lead"
+                                ? "Lead is paused — click Resume first"
+                                : "View SMS & AI Draft"
                             }
-                            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer disabled:opacity-50 ${
+                          >
+                            <MessageSquare size={12} />
+                            <span>SMS</span>
+                          </button>
+
+                          <button
+                            onClick={() => handleOpenVoiceNote(lead)}
+                            className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer ${
                               paused
-                                ? "bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300"
-                                : "bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-300 hover:text-white"
+                                ? "bg-gray-800/60 text-gray-500 hover:text-amber-300"
+                                : "text-purple-400 hover:text-purple-300 bg-purple-500/15 hover:bg-purple-500/25"
+                            }`}
+                            title={
+                              paused
+                                ? "Lead is paused — click Resume first"
+                                : "Client Memory & Voice Call Notes"
+                            }
+                          >
+                            <Mic size={12} />
+                            <span>Note</span>
+                          </button>
+
+                          <button
+                            onClick={() => handleOpenEdit(lead)}
+                            className="text-gray-300 hover:text-white bg-gray-800 hover:bg-gray-700 p-1.5 rounded-md transition cursor-pointer"
+                            title="Edit Contact Info & Assigned Agent"
+                          >
+                            <Pencil size={12} />
+                          </button>
+
+                          <button
+                            onClick={() => handleDelete(lead.id)}
+                            className="text-gray-500 hover:text-red-400 p-1.5 rounded-md hover:bg-gray-800 transition-colors cursor-pointer"
+                            title="Delete lead"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+
+                        {/* Row 2: Deal & Buyer's Agreement Actions */}
+                        <div className="flex flex-wrap items-center justify-end gap-1">
+                          <button
+                            onClick={() => {
+                              if (blockIfPaused(lead, "OperDeal")) return;
+                              setOperDealLead(lead);
+                            }}
+                            className={`px-2 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
+                              paused
+                                ? "bg-gray-800/60 text-gray-500 hover:text-amber-300"
+                                : hasOperDealSubscription
+                                ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                                : "bg-[#111315] hover:bg-gray-800 text-amber-400 border border-amber-500/40"
                             }`}
                           >
-                            {paused ? (
+                            {hasOperDealSubscription ? (
                               <>
-                                <PlayCircle size={13} />
-                                <span>Resume AI</span>
+                                <ExternalLink size={11} />
+                                <span>OperDeal</span>
                               </>
                             ) : (
                               <>
-                                <PauseCircle size={13} />
-                                <span>Pause AI</span>
+                                <Lock size={11} />
+                                <span>Upgrade</span>
                               </>
                             )}
                           </button>
-                        )}
 
-                        <button
-                          onClick={() => handleOpenEdit(lead)}
-                          className="text-gray-300 hover:text-white bg-gray-800 hover:bg-gray-700 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
-                          title="Edit Contact Info & Assigned Agent"
-                        >
-                          <Pencil size={13} />
-                          <span>Edit</span>
-                        </button>
-
-                        <button
-                          onClick={() => handleOpenSms(lead)}
-                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
-                            paused
-                              ? "bg-gray-800/60 text-gray-500 hover:text-amber-300"
-                              : "text-sky-400 hover:text-sky-300 bg-sky-500/10 hover:bg-sky-500/20"
-                          }`}
-                          title={
-                            paused
-                              ? "Lead is paused — click Resume AI first"
-                              : "View SMS & AI Draft"
-                          }
-                        >
-                          <MessageSquare size={13} />
-                          <span>SMS</span>
-                        </button>
-
-                        <button
-                          onClick={() => handleOpenVoiceNote(lead)}
-                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
-                            paused
-                              ? "bg-gray-800/60 text-gray-500 hover:text-amber-300"
-                              : "text-purple-400 hover:text-purple-300 bg-purple-500/15 hover:bg-purple-500/25"
-                          }`}
-                          title={
-                            paused
-                              ? "Lead is paused — click Resume AI first"
-                              : "Client Memory & Voice Call Notes"
-                          }
-                        >
-                          <Mic size={13} />
-                          <span>Note</span>
-                        </button>
-
-                        <button
-                          onClick={() => {
-                            if (blockIfPaused(lead, "OperDeal")) return;
-                            setOperDealLead(lead);
-                          }}
-                          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
-                            paused
-                              ? "bg-gray-800/60 text-gray-500 hover:text-amber-300"
-                              : hasOperDealSubscription
-                              ? "bg-emerald-600 hover:bg-emerald-500 text-white"
-                              : "bg-[#111315] hover:bg-gray-800 text-amber-400 border border-amber-500/40"
-                          }`}
-                        >
-                          {hasOperDealSubscription ? (
-                            <>
-                              <ExternalLink size={13} />
-                              <span>OperDeal</span>
-                            </>
-                          ) : (
-                            <>
-                              <Lock size={13} />
-                              <span>Upgrade</span>
-                            </>
-                          )}
-                        </button>
-
-                        <button
-                          onClick={() => {
-                            if (blockIfPaused(lead, "Buyer's Agreement")) return;
-                            setAgreementLead(lead);
-                          }}
-                          title={
-                            paused
-                              ? "Lead is paused — click Resume AI first"
-                              : "Prepare & send Buyer's Agreement for timestamped e-signature"
-                          }
-                          className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
-                            paused
-                              ? "bg-gray-800/60 border-gray-700 text-gray-500 hover:text-amber-300"
-                              : "bg-indigo-600/20 hover:bg-indigo-600/30 border-indigo-500/30 text-indigo-400"
-                          }`}
-                        >
-                          <FileSignature size={13} />
-                          <span>
-                            {wasSent
-                              ? "Resend Buyer's Agr."
-                              : "Buyer's Agreement"}
-                          </span>
-                        </button>
-
-                        {isSigned ? (
-                          <a
-                            href={`/api/leads/tour-prep?leadId=${encodeURIComponent(
-                              lead.id
-                            )}&download=1`}
-                            target="_blank"
-                            rel="noreferrer"
-                            title="View, print, or save PDF of the buyer's signed & timestamped agreement"
-                            className="px-2.5 py-1.5 rounded-lg border bg-emerald-600/20 hover:bg-emerald-600/30 border-emerald-500/40 text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 transition cursor-pointer"
-                          >
-                            <Download size={13} />
-                            <span>Download Signed Agr.</span>
-                          </a>
-                        ) : (
                           <button
-                            onClick={() => handleToggleAgreement(lead)}
-                            title="Click to mark manually signed, or wait for buyer e-signature"
-                            className="px-2.5 py-1.5 rounded-lg border bg-[#111315] border-gray-700 text-gray-400 hover:text-white text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer"
+                            onClick={() => {
+                              if (blockIfPaused(lead, "Buyer's Agreement"))
+                                return;
+                              setAgreementLead(lead);
+                            }}
+                            title={
+                              paused
+                                ? "Lead is paused — click Resume first"
+                                : "Prepare & send Buyer's Agreement for timestamped e-signature"
+                            }
+                            className={`px-2 py-1 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                              paused
+                                ? "bg-gray-800/60 border-gray-700 text-gray-500 hover:text-amber-300"
+                                : "bg-indigo-600/20 hover:bg-indigo-600/30 border-indigo-500/30 text-indigo-300"
+                            }`}
                           >
-                            <FileCheck2 size={13} />
-                            <span>Unsigned</span>
+                            <FileSignature size={11} />
+                            <span>{wasSent ? "Resend Agr." : "Agreement"}</span>
                           </button>
-                        )}
 
-                        <button
-                          onClick={() => handleDelete(lead.id)}
-                          className="text-gray-500 hover:text-red-400 p-1.5 rounded transition-colors cursor-pointer"
-                          title="Delete lead"
-                        >
-                          <Trash2 size={16} />
-                        </button>
+                          {isSigned ? (
+                            <a
+                              href={`/api/leads/tour-prep?leadId=${encodeURIComponent(
+                                lead.id
+                              )}&download=1`}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="Download signed & timestamped Buyer's Agreement PDF"
+                              className="px-2 py-1 rounded-md border bg-emerald-600/20 hover:bg-emerald-600/30 border-emerald-500/40 text-emerald-300 text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <Download size={11} />
+                              <span>Signed</span>
+                            </a>
+                          ) : (
+                            <button
+                              onClick={() => handleToggleAgreement(lead)}
+                              title="Click to mark manually signed, or wait for buyer e-signature"
+                              className="px-2 py-1 rounded-md border bg-[#111315] border-gray-700 text-gray-400 hover:text-white text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <FileCheck2 size={11} />
+                              <span>Unsigned</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </td>
                   </tr>

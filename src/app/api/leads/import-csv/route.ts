@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { triggerAutoDial } from "@/lib/call-center/triggerAutoDial";
+import { formatE164 } from "@/lib/formatE164";
 
 interface IncomingCsvLead {
   full_name: string;
@@ -9,6 +10,15 @@ interface IncomingCsvLead {
   location?: string;
   estimated_value?: number;
   notes?: string;
+}
+
+function extractAddressFromEnvFrom(rawFrom?: string): string {
+  const clean = String(rawFrom || "").trim();
+  if (!clean) return "concierge@operreach.com";
+  const angleMatch = clean.match(/<([^>]+)>/);
+  if (angleMatch?.[1]) return angleMatch[1].trim();
+  if (clean.includes("@") && !clean.includes(" ")) return clean;
+  return "concierge@operreach.com";
 }
 
 export async function POST(request: Request) {
@@ -37,7 +47,7 @@ export async function POST(request: Request) {
       );
     }
 
-    // Resolve workspace tenant
+    // Resolve workspace tenant (using select("*") so agent_name, brokerage, ai_assistant_name, and phones are available)
     const { data: profile } = await supabase
       .from("users")
       .select("tenant_id")
@@ -45,9 +55,16 @@ export async function POST(request: Request) {
       .maybeSingle();
 
     let tenantId = profile?.tenant_id || null;
-    const tenantQuery = supabase
-      .from("tenants")
-      .select("id, name, twilio_phone_number, booking_url");
+    if (!tenantId && user.email) {
+      const { data: byEmail } = await supabase
+        .from("users")
+        .select("tenant_id")
+        .eq("email", user.email)
+        .maybeSingle();
+      tenantId = byEmail?.tenant_id || null;
+    }
+
+    const tenantQuery = supabase.from("tenants").select("*");
 
     const { data: tenant } = tenantId
       ? await tenantQuery.eq("id", tenantId).maybeSingle()
@@ -58,39 +75,123 @@ export async function POST(request: Request) {
 
     if (!tenantId && tenant?.id) tenantId = tenant.id;
 
-    const workspaceName = tenant?.name || "OperReach Real Estate";
-    const bookingUrl = tenant?.booking_url || "";
+    const assistantName = String(tenant?.ai_assistant_name || "Alex").trim();
+    const agentName = String(tenant?.agent_name || "").trim();
+    const brokerageName = String(
+      tenant?.brokerage || tenant?.name || "our real estate team"
+    ).trim();
+    const bookingUrl = String(tenant?.booking_url || "").trim();
     const fromPhone =
-      tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
-    const nowIso = new Date().toISOString();
+      formatE164(
+        tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || ""
+      ) || "";
+    const agentDirectCallbackPhone = String(
+      tenant?.mainline_phone_number ||
+        tenant?.business_phone ||
+        tenant?.twilio_phone_number ||
+        ""
+    ).trim();
+    const replyToEmail = String(
+      tenant?.agent_alert_email || user.email || ""
+    ).trim();
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const outreachTriggered = Boolean(
+      sendRevivalEmail || sendRevivalSms || autoDialCallCenter
+    );
+    const nextFollowUpIso = new Date(
+      nowMs + 48 * 60 * 60 * 1000
+    ).toISOString();
 
     const rowsToInsert = (rawLeads as IncomingCsvLead[])
       .slice(0, 500)
-      .map((item) => ({
-        ...(tenantId ? { tenant_id: tenantId } : {}),
-        full_name: (item.full_name || "Imported Lead").trim(),
-        email: item.email?.trim() || null,
-        phone: item.phone?.trim() || null,
-        location: item.location?.trim() || null,
-        estimated_value: Number(item.estimated_value) || 0,
-        status: "New Leads",
-        tag: "Cold Revival",
-        lead_source: sourceLabel.trim() || "CSV Cold Revival",
-        qualification_score: 45,
-        intent_score: 45,
-        notes: item.notes?.trim() || `Imported via ${sourceLabel}`,
-        tcpa_consent: Boolean(sendRevivalSms || autoDialCallCenter),
-        tcpa_consent_at: sendRevivalSms || autoDialCallCenter ? nowIso : null,
-        last_contacted_at:
-          sendRevivalEmail || sendRevivalSms || autoDialCallCenter
-            ? nowIso
-            : null,
-      }));
+      .map((item) => {
+        const rawPhone = item.phone?.trim() || "";
+        const normalizedPhone = rawPhone
+          ? formatE164(rawPhone) || rawPhone
+          : null;
 
-    const { data: inserted, error: insertErr } = await supabase
+        return {
+          ...(tenantId ? { tenant_id: tenantId } : {}),
+          full_name: (item.full_name || "Imported Lead").trim(),
+          email: item.email?.trim() || null,
+          phone: normalizedPhone,
+          location: item.location?.trim() || null,
+          estimated_value: Number(item.estimated_value) || 0,
+          status: outreachTriggered ? "Contacted" : "New Leads",
+          tag: "Cold Revival",
+          source: sourceLabel.trim() || "CSV Cold Revival",
+          added_via: sourceLabel.trim() || "CSV Cold Revival",
+          lead_source: sourceLabel.trim() || "CSV Cold Revival",
+          qualification_score: 45,
+          intent_score: 45,
+          notes: item.notes?.trim() || `Imported via ${sourceLabel}`,
+          tcpa_consent: Boolean(sendRevivalSms || autoDialCallCenter),
+          tcpa_consent_at: sendRevivalSms || autoDialCallCenter ? nowIso : null,
+          last_contacted_at: outreachTriggered ? nowIso : null,
+          last_activity_label: sendRevivalSms
+            ? `Revival SMS Sent (${assistantName})`
+            : sendRevivalEmail
+            ? `Revival Email Sent (${assistantName})`
+            : autoDialCallCenter
+            ? "Queued in AI Call Center"
+            : "CSV Imported",
+          last_activity_at: nowIso,
+          ...(outreachTriggered
+            ? {
+                qualification_data: {
+                  routing_lane: "NURTURE_DRIP",
+                  next_step: {
+                    label: "AI Nurture SMS Check-In",
+                    channel: "SMS",
+                    scheduled_at: nextFollowUpIso,
+                    status: "scheduled",
+                  },
+                },
+              }
+            : {}),
+        };
+      });
+
+    let { data: inserted, error: insertErr } = await supabase
       .from("leads")
       .insert(rowsToInsert)
       .select();
+
+    // Fallback in case optional metadata columns aren't present on an older schema
+    if (insertErr && !inserted) {
+      const fallbackRows = (rawLeads as IncomingCsvLead[])
+        .slice(0, 500)
+        .map((item) => {
+          const rawPhone = item.phone?.trim() || "";
+          return {
+            ...(tenantId ? { tenant_id: tenantId } : {}),
+            full_name: (item.full_name || "Imported Lead").trim(),
+            email: item.email?.trim() || null,
+            phone: rawPhone ? formatE164(rawPhone) || rawPhone : null,
+            location: item.location?.trim() || null,
+            estimated_value: Number(item.estimated_value) || 0,
+            status: outreachTriggered ? "Contacted" : "New Leads",
+            tag: "Cold Revival",
+            lead_source: sourceLabel.trim() || "CSV Cold Revival",
+            qualification_score: 45,
+            intent_score: 45,
+            notes: item.notes?.trim() || `Imported via ${sourceLabel}`,
+            tcpa_consent: Boolean(sendRevivalSms || autoDialCallCenter),
+            tcpa_consent_at:
+              sendRevivalSms || autoDialCallCenter ? nowIso : null,
+            last_contacted_at: outreachTriggered ? nowIso : null,
+          };
+        });
+
+      const retry = await supabase
+        .from("leads")
+        .insert(fallbackRows)
+        .select();
+      inserted = retry.data;
+      insertErr = retry.error;
+    }
 
     if (insertErr) {
       return NextResponse.json({ error: insertErr.message }, { status: 400 });
@@ -101,16 +202,82 @@ export async function POST(request: Request) {
     let dialQueuedCount = 0;
     let dialSessionId: string | null = null;
 
-    // 1. Optional 1-Click Cold Database Revival Outreach (Email / SMS)
+    // Build natural human sender identity (never "OperReach Concierge")
+    const verifiedFromAddress = extractAddressFromEnvFrom(
+      process.env.RESEND_FROM_EMAIL
+    );
+    const senderDisplayName = agentName
+      ? `${assistantName} • ${agentName} Team`
+      : `${assistantName} • ${brokerageName}`;
+    const formattedResendFrom = `${senderDisplayName.replace(
+      /[<>"]/g,
+      ""
+    )} <${verifiedFromAddress}>`;
+
+    // 1. Optional 1-Click Cold Database Revival Outreach (Human Email & SMS)
     if ((sendRevivalEmail || sendRevivalSms) && inserted) {
       for (const lead of inserted.slice(0, 100)) {
-        const firstName = (lead.full_name || "there").trim().split(" ")[0];
-        const area = lead.location || "our local market";
-        const revivalMsg = `Hi ${firstName}, it's been a little while since we last connected! Are you still thinking about making a move around ${area} this year, or holding steady for now?${
+        const rawFirst = (lead.full_name || "").trim().split(/\s+/)[0] || "";
+        const firstName =
+          !rawFirst || /^(imported|unnamed|lead|prospect)$/i.test(rawFirst)
+            ? "there"
+            : rawFirst;
+        const hasSpecificArea = Boolean(
+          lead.location && String(lead.location).trim()
+        );
+        const areaText = hasSpecificArea
+          ? String(lead.location).trim()
+          : "the area";
+
+        const teamPhrase = agentName
+          ? `${agentName}'s team over at ${brokerageName}`
+          : `${brokerageName}`;
+        const askedByPhrase = agentName
+          ? `${agentName} asked me to reach out and check in since it's been a while`
+          : `I wanted to reach out and check in since it's been a while`;
+
+        // Natural, human SMS that immediately answers "Who is texting me?"
+        const smsRevivalBody = `Hey ${firstName}! It's ${assistantName} with ${teamPhrase}. ${askedByPhrase} — are you still thinking about making a move around ${areaText}, or staying put for now?${
           bookingUrl
-            ? ` Happy to jump on a quick 10-min call anytime: ${bookingUrl}`
-            : ""
+            ? ` You can also grab a quick time on our calendar anytime: ${bookingUrl}`
+            : " Feel free to text me back right here either way!"
         }`;
+
+        // Natural, conversational Email (not robotic or corporate)
+        const emailSubject = hasSpecificArea
+          ? agentName
+            ? `Checking in from ${agentName}'s team (${areaText})`
+            : `Quick check-in on your ${areaText} plans`
+          : agentName
+          ? `Quick check-in from ${agentName}'s team`
+          : `Quick real estate check-in`;
+
+        const emailHtml = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px 20px;color:#111827;line-height:1.65;font-size:15px;">
+          <p style="margin:0 0 14px;">Hi ${firstName},</p>
+          <p style="margin:0 0 14px;">This is <strong>${assistantName}</strong> reaching out on behalf of <strong>${
+          agentName ? `${agentName} at ${brokerageName}` : brokerageName
+        }</strong>. Since it's been a little while since you last connected with us, ${
+          agentName ? `${agentName} asked me` : "I wanted"
+        } to check in and see how things are going!</p>
+          <p style="margin:0 0 14px;">Are you still thinking about making a move around <strong>${areaText}</strong> this year, or staying put for now? If you'd like an updated list of homes or a quick look at what nearby properties are selling for right now, just reply to this email and I'll put it together for you.</p>
+          ${
+            bookingUrl
+              ? `<p style="margin:0 0 16px;">Or if you'd rather hop on a quick 10-minute call, you can grab a time here: <a href="${bookingUrl}" style="color:#16a34a;font-weight:600;">${bookingUrl}</a></p>`
+              : ""
+          }
+          <p style="margin:22px 0 4px;">Best,</p>
+          <p style="margin:0;font-weight:600;color:#111827;">${assistantName}</p>
+          <p style="margin:2px 0 0;font-size:13px;color:#4b5563;">${
+            agentName
+              ? `Client Concierge for ${agentName} • ${brokerageName}`
+              : brokerageName
+          }</p>
+          ${
+            agentDirectCallbackPhone
+              ? `<p style="margin:2px 0 0;font-size:13px;color:#6b7280;">Direct: ${agentDirectCallbackPhone}</p>`
+              : ""
+          }
+        </div>`;
 
         if (sendRevivalEmail && lead.email && process.env.RESEND_API_KEY) {
           const r = await fetch("https://api.resend.com/emails", {
@@ -120,23 +287,20 @@ export async function POST(request: Request) {
               "Content-Type": "application/json",
             },
             body: JSON.stringify({
-              from:
-                process.env.RESEND_FROM_EMAIL ||
-                `${workspaceName} <concierge@operreach.com>`,
+              from: formattedResendFrom,
+              ...(replyToEmail ? { reply_to: replyToEmail } : {}),
               to: [lead.email],
-              subject: `Quick check-in on ${area}`,
-              html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.6;">
-                <p>${revivalMsg}</p>
-                <p style="font-size:12px;color:#6b7280;margin-top:20px;">— ${workspaceName}</p>
-              </div>`,
+              subject: emailSubject,
+              html: emailHtml,
             }),
           }).catch(() => null);
           if (r?.ok) emailsSent++;
         }
 
+        const toPhoneE164 = lead.phone ? formatE164(lead.phone) : null;
         if (
           sendRevivalSms &&
-          lead.phone &&
+          toPhoneE164 &&
           fromPhone &&
           process.env.TWILIO_ACCOUNT_SID &&
           process.env.TWILIO_AUTH_TOKEN
@@ -148,13 +312,15 @@ export async function POST(request: Request) {
             {
               method: "POST",
               headers: {
-                Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
+                Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString(
+                  "base64"
+                )}`,
                 "Content-Type": "application/x-www-form-urlencoded",
               },
               body: new URLSearchParams({
-                To: lead.phone,
+                To: toPhoneE164,
                 From: fromPhone,
-                Body: `${revivalMsg} (Reply STOP to opt out)`,
+                Body: `${smsRevivalBody} (Reply STOP to opt out)`,
               }),
             }
           ).catch(() => null);
@@ -165,7 +331,7 @@ export async function POST(request: Request) {
               {
                 lead_id: lead.id,
                 direction: "OUTBOUND",
-                body: `[Cold Revival] ${revivalMsg}`,
+                body: `[Cold Revival] ${smsRevivalBody}`,
               },
             ]);
           }
@@ -185,7 +351,9 @@ export async function POST(request: Request) {
           origin,
           tenantId,
           leadIds: dialableIds,
-          sessionName: `${sourceLabel.trim() || "CSV Blitz"} (${dialableIds.length} Leads)`,
+          sessionName: `${sourceLabel.trim() || "CSV Blitz"} (${
+            dialableIds.length
+          } Leads)`,
           userEmail: user.email || "",
         });
 

@@ -7,6 +7,12 @@ import {
   sendTwilioSms,
 } from "@/lib/autonomous-fulfillment";
 
+const ROBOCALL_OR_SPAM_REGEX =
+  /\b(robocall|automated\s+(?:message|recording|call|system|voice)|pre-?recorded|student\s+loan|loan\s+forgiveness|loan\s+default|auto\s+warranty|vehicle\s+service\s+contract|extended\s+warranty|medicare\s+advantage|final\s+expense|tax\s+relief|irs\s+debt|back\s+taxes|credit\s+card\s+debt|lower\s+your\s+interest\s+rate|press\s+1\s+to|press\s+2\s+to|press\s+9\s+to\s+be\s+removed|google\s+business\s+listing\s+verification|duct\s+cleaning|solar\s+incentive|telemarket|spam\s+call|scam\s+call)\b/i;
+
+const WRONG_NUMBER_NON_LEAD_REGEX =
+  /\b(informed\s+the\s+user\s+they\s+had\s+the\s+wrong\s+number|caller\s+had\s+the\s+wrong\s+number|dialed\s+the\s+wrong\s+number)\b/i;
+
 export async function POST(request: Request) {
   try {
     const payload = await request.json();
@@ -31,7 +37,9 @@ export async function POST(request: Request) {
 
     const isInbound =
       call.direction === "inbound" ||
-      (!meta.leadId && call.direction !== "outbound" && Boolean(call.from_number));
+      (!meta.leadId &&
+        call.direction !== "outbound" &&
+        Boolean(call.from_number));
     const leadPhoneOnCall = formatE164(
       isInbound ? call.from_number : call.to_number
     );
@@ -168,7 +176,9 @@ export async function POST(request: Request) {
           await supabase
             .from("call_logs")
             .update({
-              duration_seconds: Math.round(Number(call.duration_ms || 0) / 1000),
+              duration_seconds: Math.round(
+                Number(call.duration_ms || 0) / 1000
+              ),
               recording_url: call.recording_url || null,
               transcript: call.transcript || null,
               summary: "Call ended — generating AI qualification summary...",
@@ -187,7 +197,9 @@ export async function POST(request: Request) {
 
       const alreadyProcessed = Boolean(
         existingLog &&
-          ["completed", "voicemail", "transferred"].includes(existingLog.status)
+          ["completed", "voicemail", "transferred", "spam"].includes(
+            existingLog.status
+          )
       );
 
       const analysis = call.call_analysis || {};
@@ -205,45 +217,81 @@ export async function POST(request: Request) {
           ? "Inbound AI receptionist call completed."
           : "AI qualification call completed.");
 
+      const combinedSummaryTranscript = `${summary}\n${transcript}`;
+
+      // Detect automated robocalls, student-loan/warranty spam, or wrong-number bots
+      const isRobocallOrSpam =
+        Boolean(custom.is_spam || custom.is_robocall) ||
+        /spam|robocall|telemarket/i.test(
+          String(custom.call_outcome || custom.outcome || "")
+        ) ||
+        ROBOCALL_OR_SPAM_REGEX.test(combinedSummaryTranscript) ||
+        (isInbound &&
+          WRONG_NUMBER_NON_LEAD_REGEX.test(combinedSummaryTranscript) &&
+          !/\b(house|home|property|listing|buying|selling|realtor|real estate)\b/i.test(
+            combinedSummaryTranscript
+          ));
+
       const wasTransferredToTeam =
+        !isRobocallOrSpam &&
         /transfer/i.test(String(call.disconnection_reason || "")) &&
-        !/lender|pre-approv|loan|financing/i.test(`${summary} ${transcript}`);
+        !/lender|pre-approv|loan|financing/i.test(combinedSummaryTranscript);
 
       const wasTransferredToLender =
-        custom.call_outcome === "Lender Transfer" ||
-        custom.outcome === "Lender Transfer" ||
-        (/transfer/i.test(String(call.disconnection_reason || "")) &&
-          /lender|pre-approv|loan|financing/i.test(`${summary} ${transcript}`)) ||
-        (/lender|pre-approv/i.test(summary) &&
-          /transfer|connect|routed/i.test(summary));
+        !isRobocallOrSpam &&
+        (custom.call_outcome === "Lender Transfer" ||
+          custom.outcome === "Lender Transfer" ||
+          (/transfer/i.test(String(call.disconnection_reason || "")) &&
+            /lender|pre-approv|loan|financing/i.test(
+              combinedSummaryTranscript
+            )) ||
+          (/lender|pre-approv/i.test(summary) &&
+            /transfer|connect|routed/i.test(summary)));
+
+      // Detect silent / dead-air calls (including when Retell summarizes "the user did not respond and hung up")
+      const userLines = transcript
+        .split("\n")
+        .filter((l) => /^User:/i.test(l.trim()))
+        .map((l) => l.replace(/^User:\s*/i, "").trim())
+        .join(" ");
 
       const isDeadAir =
+        !isRobocallOrSpam &&
         !inVoicemail &&
         !wasTransferredToLender &&
         !wasTransferredToTeam &&
         (/inactivity|no_answer|dial_no_answer/i.test(
           String(call.disconnection_reason || "")
         ) ||
-          transcript.length < 25);
+          /\b(user did not respond|caller did not respond|no response from the caller|remained silent|hung up without speaking)\b/i.test(
+            summary
+          ) ||
+          transcript.length < 25 ||
+          userLines.length === 0);
 
       const explicitlyWantsOffer =
+        !isRobocallOrSpam &&
         /\b(submit|write|make|place|draft|put in)\s+(an?\s+)?(purchase\s+)?offer\b|\bready to (make|submit|write)\s+(an?\s+)?offer\b/i.test(
-          `${summary} ${transcript}`
+          combinedSummaryTranscript
         );
 
       const requestedOrBookedTour =
+        !isRobocallOrSpam &&
         /\b(booked|scheduled|confirmed|set up|agreed to|wants to schedule)\s+(a\s+)?(private\s+)?(tour|showing|appointment)\b|\b(private tour|showing)\?\s*\n*User:\s*(sure|yes|yeah|yep|okay|please|definitely)\b/i.test(
-          `${summary}\n${transcript}`
+          combinedSummaryTranscript
         );
 
       const callerIsAgent =
-        (/\b(i'?m a real estate agent|i am a real estate agent|buyer'?s agent|calling for a client|my client|my buyer)\b/i.test(
+        !isRobocallOrSpam &&
+        ((/\b(i'?m a real estate agent|i am a real estate agent|buyer'?s agent|calling for a client|my client|my buyer)\b/i.test(
           `${custom.caller_role || ""} ${custom.lead_role || ""} ${transcript}`
         ) ||
           /\bagent\b/i.test(
             String(custom.caller_role || custom.lead_role || "")
           )) &&
-        !/not an agent|looking for myself|calling for myself/i.test(transcript);
+          !/not an agent|looking for myself|calling for myself/i.test(
+            transcript
+          ));
 
       const callerDeclinedCallback =
         /\b(no,?\s*i'?m fine|i'?m fine,?\s*thank you|that covers it|no thank you|no callback)\b/i.test(
@@ -251,13 +299,17 @@ export async function POST(request: Request) {
         );
 
       const isPropertyInquiry =
+        !isRobocallOrSpam &&
         isInbound &&
+        !isDeadAir &&
         /\b(property|listing|house|home|street|ave|avenue|road|drive|lane|way|court|blvd|details|info)\b/i.test(
-          `${summary} ${transcript}`
+          combinedSummaryTranscript
         );
 
       const rawCustomOutcome = custom.call_outcome || custom.outcome || "";
-      const outcome = wasTransferredToLender
+      const outcome = isRobocallOrSpam
+        ? "Spam / Robocall"
+        : wasTransferredToLender
         ? "Lender Transfer"
         : wasTransferredToTeam
         ? "Warm Transfer"
@@ -268,7 +320,7 @@ export async function POST(request: Request) {
         : inVoicemail
         ? "Voicemail + SMS"
         : isDeadAir
-        ? "No Response / Dead Air"
+        ? "Missed / Silent Call"
         : explicitlyWantsOffer
         ? "Offer Ready"
         : callerIsAgent
@@ -281,7 +333,14 @@ export async function POST(request: Request) {
 
       const nowMs = Date.now();
       const nextStep =
-        outcome === "Warm Transfer"
+        outcome === "Spam / Robocall"
+          ? {
+              label: "Blocked — Robocall / Spam (No Follow-Up)",
+              channel: "None",
+              scheduled_at: null,
+              status: "stopped",
+            }
+          : outcome === "Warm Transfer"
           ? {
               label: "Transferred Live to Client Concierge",
               channel: "Call",
@@ -325,16 +384,16 @@ export async function POST(request: Request) {
             }
           : outcome === "Voicemail + SMS"
           ? {
-              label: "AI Follow-Up Call (if no SMS reply)",
-              channel: "Call",
+              label: "AI Follow-Up Call & SMS Check-In",
+              channel: "SMS",
               scheduled_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
               status: "scheduled",
             }
-          : outcome === "No Response / Dead Air"
+          : outcome === "Missed / Silent Call"
           ? {
-              label: "AI Follow-Up SMS",
+              label: "AI Conversion SMS Follow-Up",
               channel: "SMS",
-              scheduled_at: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+              scheduled_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
               status: "scheduled",
             }
           : outcome === "Property Inquiry"
@@ -347,29 +406,93 @@ export async function POST(request: Request) {
           : {
               label: "AI Nurture SMS Check-In",
               channel: "SMS",
-              scheduled_at: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+              scheduled_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
               status: "scheduled",
             };
 
-      const finalCallStatus = inVoicemail
+      const finalCallStatus = isRobocallOrSpam
+        ? "spam"
+        : inVoicemail
         ? "voicemail"
         : outcome === "Lender Transfer" || outcome === "Warm Transfer"
         ? "transferred"
         : "completed";
 
-      const extractedCallerName =
-        cleanName(custom.caller_name || custom.full_name || custom.name) ||
-        extractCallerNameFromTranscript(transcript, summary);
+      const extractedCallerName = isRobocallOrSpam
+        ? ""
+        : cleanName(custom.caller_name || custom.full_name || custom.name) ||
+          extractCallerNameFromTranscript(transcript, summary);
 
-      const extractedAddress = cleanLocation(
-        custom.property_address ||
-          custom.location ||
-          extractAddressFromTranscript(transcript, summary)
-      );
+      const extractedAddress = isRobocallOrSpam
+        ? ""
+        : cleanLocation(
+            custom.property_address ||
+              custom.location ||
+              extractAddressFromTranscript(transcript, summary)
+          );
 
-      // Resolve existing lead ONLY if caller is NOT a fellow Buyer's Agent
+      // Handle Robocall / Spam cleanly: if an inbound caller row already exists, move it immediately to Archived / DNC & pause all AI nurture; if none exists, do NOT pollute active Leads!
+      if (isRobocallOrSpam) {
+        if (tenantId && leadPhoneOnCall) {
+          const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
+          const { data: existingSpamLead } = await supabase
+            .from("leads")
+            .select("id, notes, qualification_data")
+            .eq("tenant_id", tenantId)
+            .or(`phone.eq.${leadPhoneOnCall},phone.ilike.%${digits10}`)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+
+          if (existingSpamLead?.id) {
+            leadId = existingSpamLead.id;
+            const nowIso = new Date().toISOString();
+            const stamp = new Date().toLocaleString("en-US", {
+              timeZone: tenant?.timezone || "America/New_York",
+              month: "short",
+              day: "numeric",
+              hour: "numeric",
+              minute: "2-digit",
+            });
+            const spamNote = `[${stamp} • AUTO-BLOCKED ROBOCALL / SPAM] Removed from nurture drip & archived. (${summary})`;
+
+            await supabase
+              .from("leads")
+              .update({
+                status: "Archived / DNC",
+                tag: "Spam / Robocall",
+                outreach_track: "paused",
+                opted_out: true,
+                sms_opted_out: true,
+                opted_out_at: nowIso,
+                opt_out_channel: "AI Spam Filter",
+                opt_out_reason: "Automated robocall / spam detected",
+                qualification_score: 0,
+                intent_score: 0,
+                last_call_status: "Spam / Robocall",
+                last_call_summary: summary,
+                last_activity_label: "Blocked: Spam / Robocall",
+                last_activity_at: nowIso,
+                qualification_data: {
+                  ...(existingSpamLead.qualification_data || {}),
+                  is_spam_robocall: true,
+                  ai_paused: true,
+                  routing_lane: "BLOCKED_SPAM",
+                  next_step: nextStep,
+                  summary,
+                },
+                notes: [spamNote, existingSpamLead.notes || ""]
+                  .filter(Boolean)
+                  .join("\n"),
+              })
+              .eq("id", existingSpamLead.id);
+          }
+        }
+      }
+
+      // Resolve existing lead ONLY if caller is NOT a fellow Buyer's Agent and NOT a Robocall
       let lead: any = null;
-      if (!callerIsAgent) {
+      if (!callerIsAgent && !isRobocallOrSpam) {
         if (leadId) {
           const { data } = await supabase
             .from("leads")
@@ -471,7 +594,13 @@ export async function POST(request: Request) {
             leadId = createdLead.id;
           }
         }
-      } else if (tenantId && isInbound && leadPhoneOnCall) {
+      } else if (
+        callerIsAgent &&
+        !isRobocallOrSpam &&
+        tenantId &&
+        isInbound &&
+        leadPhoneOnCall
+      ) {
         // Buyer's Agent: save to Contacts Directory (hidden from Leads & Assignment + paused from buyer drips)
         const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
         const { data: existingAgent } = await supabase
@@ -503,7 +632,9 @@ export async function POST(request: Request) {
           await supabase
             .from("leads")
             .update({
-              ...(extractedCallerName ? { full_name: extractedCallerName } : {}),
+              ...(extractedCallerName
+                ? { full_name: extractedCallerName }
+                : {}),
               lead_role: "Buyer's Agent",
               status: "Co-Broke / Agent",
               tag: "Buyer's Agent",
@@ -547,7 +678,9 @@ export async function POST(request: Request) {
         await supabase
           .from("call_logs")
           .update({
-            lead_id: callerIsAgent ? null : leadId || existingLog?.lead_id || null,
+            lead_id: callerIsAgent
+              ? null
+              : leadId || existingLog?.lead_id || null,
             retell_call_id: call.call_id || null,
             status: finalCallStatus,
             outcome,
@@ -559,6 +692,7 @@ export async function POST(request: Request) {
               ...custom,
               caller_name: extractedCallerName || custom.caller_name || null,
               is_cobroke_agent: callerIsAgent,
+              is_spam_robocall: isRobocallOrSpam,
               next_step: nextStep,
             },
             updated_at: new Date().toISOString(),
@@ -583,6 +717,7 @@ export async function POST(request: Request) {
                 ...custom,
                 caller_name: extractedCallerName || custom.caller_name || null,
                 is_cobroke_agent: callerIsAgent,
+                is_spam_robocall: isRobocallOrSpam,
                 next_step: nextStep,
               },
             },
@@ -658,22 +793,29 @@ export async function POST(request: Request) {
           .eq("id", tenant.id);
       }
 
-      // Update Lead Profile ONLY for real Buyers/Sellers/Investors
-      if (lead && leadId && !callerIsAgent) {
+      // Update Lead Profile ONLY for real Buyers/Sellers/Investors (Never Robocalls or Co-Broke Agents)
+      if (lead && leadId && !callerIsAgent && !isRobocallOrSpam) {
         const nowIso = new Date().toISOString();
         const fromPhone =
           formatE164(
             tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
           ) || "";
         const toLeadPhone = formatE164(lead.phone) || "";
-        const agentName = tenant?.agent_name || "";
-        const brokerageName =
-          tenant?.brokerage || tenant?.name || "our real estate team";
-        const senderIdentity = agentName
-          ? `${agentName}'s team at ${brokerageName}`
-          : brokerageName;
+        const agentName = String(tenant?.agent_name || "").trim();
+        const brokerageName = String(
+          tenant?.brokerage || tenant?.name || "our real estate team"
+        ).trim();
+        const assistantName = String(
+          tenant?.ai_assistant_name || "Alex"
+        ).trim();
+        const humanIntro = agentName
+          ? `this is ${assistantName} with ${agentName}'s team at ${brokerageName}`
+          : `this is ${assistantName} over at ${brokerageName}`;
+
         const rawLeadName = String(lead.full_name || lead.name || "").trim();
-        const isGenericLeadName = /^(sms lead|inbound caller)/i.test(rawLeadName);
+        const isGenericLeadName = /^(sms lead|inbound caller)/i.test(
+          rawLeadName
+        );
         const updatedFullName =
           isGenericLeadName && extractedCallerName
             ? extractedCallerName
@@ -686,7 +828,7 @@ export async function POST(request: Request) {
 
         const callTextForFulfillment = `${summary}\n${transcript}`;
         const fulfillment =
-          !inVoicemail && !alreadyProcessed
+          !inVoicemail && !isDeadAir && !alreadyProcessed
             ? await runAutonomousFulfillment({
                 supabase,
                 tenant,
@@ -814,23 +956,24 @@ export async function POST(request: Request) {
           toLeadPhone &&
           fromPhone
         ) {
+          const personalizedReply = `Hi ${firstName}, ${humanIntro}! ${fulfillment.reply}`;
           const sent = await sendTwilioSms({
             to: toLeadPhone,
             from: fromPhone,
-            body: `${fulfillment.reply}\n\n(Reply STOP to opt out)`,
+            body: `${personalizedReply}\n\n(Reply STOP to opt out)`,
           });
 
           if (sent) {
             nextHistory.push({
               role: "assistant",
-              content: fulfillment.reply,
+              content: personalizedReply,
               timestamp: nowIso,
             });
             await supabase.from("lead_messages").insert([
               {
                 lead_id: leadId,
                 direction: "OUTBOUND",
-                body: `[Post-Call Auto-Fulfillment] ${fulfillment.reply}`,
+                body: `[Post-Call Auto-Fulfillment] ${personalizedReply}`,
               },
             ]);
           }
@@ -933,7 +1076,7 @@ export async function POST(request: Request) {
           }
         }
 
-        // B) Voicemail Auto-SMS Fallback (Outbound calls only)
+        // B1) Outbound Voicemail Auto-SMS Fallback (With Clear Human Intro)
         if (
           !alreadyProcessed &&
           !callerAskedToStop &&
@@ -946,7 +1089,12 @@ export async function POST(request: Request) {
           toLeadPhone &&
           fromPhone
         ) {
-          const followUpSms = `Hi ${firstName}! Just left you a quick voicemail on behalf of ${senderIdentity}. Are you still looking to make a move this year, or want me to text you recent solds or homes in your area? (Reply STOP to opt out)`;
+          const areaHint = resolvedLocation ? ` around ${resolvedLocation}` : "";
+          const followUpSms = `Hi ${firstName}! ${
+            humanIntro.charAt(0).toUpperCase() + humanIntro.slice(1)
+          }. I just left you a quick voicemail${
+            agentName ? ` for ${agentName}` : ""
+          } — are you still thinking about making a move${areaHint} this year, or would you like me to text over active homes or recent solds? (Reply STOP to opt out)`;
 
           const sent = await sendTwilioSms({
             to: toLeadPhone,
@@ -965,6 +1113,40 @@ export async function POST(request: Request) {
           }
         }
 
+        // B2) Inbound Silent / Missed Call Instant Conversion SMS (Converts real callers who got quiet & hung up!)
+        if (
+          !alreadyProcessed &&
+          !callerAskedToStop &&
+          isInbound &&
+          isDeadAir &&
+          !payload.simulated &&
+          tenant?.automation_enabled !== false &&
+          !lead.sms_opted_out &&
+          !lead.opted_out &&
+          toLeadPhone &&
+          fromPhone
+        ) {
+          const missedCallSms = `Hi there! ${
+            humanIntro.charAt(0).toUpperCase() + humanIntro.slice(1)
+          }. Sorry we didn't catch you clearly when you just called in! Were you calling about one of our properties for sale, or looking to buy or sell in the area? Feel free to text me right here! (Reply STOP to opt out)`;
+
+          const sent = await sendTwilioSms({
+            to: toLeadPhone,
+            from: fromPhone,
+            body: missedCallSms,
+          });
+
+          if (sent) {
+            await supabase.from("lead_messages").insert([
+              {
+                lead_id: leadId,
+                direction: "OUTBOUND",
+                body: `[Inbound Missed-Audio Auto-SMS] ${missedCallSms}`,
+              },
+            ]);
+          }
+        }
+
         // C) Strict Agent Escalation
         if (!alreadyProcessed && !callerAskedToStop && tenant) {
           const escalationReason =
@@ -977,7 +1159,11 @@ export async function POST(request: Request) {
             await escalateToAgentOnlyWhenNeeded({
               supabase,
               tenant,
-              lead: { ...lead, status: finalStage, qualification_data: nextQual },
+              lead: {
+                ...lead,
+                status: finalStage,
+                qualification_data: nextQual,
+              },
               reason: escalationReason,
               detail: summary,
               channel: "Voice Call",
@@ -997,10 +1183,14 @@ export async function POST(request: Request) {
                 {
                   tenant_id: tenantId,
                   lead_id: leadId,
-                  title: `OperDeal Offer Package: ${updatedFullName || "Lead"} - ${summary.slice(0, 80)}`,
+                  title: `OperDeal Offer Package: ${
+                    updatedFullName || "Lead"
+                  } - ${summary.slice(0, 80)}`,
                   task_type: "OperDeal Handoff",
                   priority: "High",
-                  due_date: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+                  due_date: new Date(
+                    Date.now() + 2 * 60 * 60 * 1000
+                  ).toISOString(),
                   assigned_to_email:
                     meta.userEmail ||
                     lead.assigned_agent_email ||
@@ -1028,6 +1218,7 @@ export async function POST(request: Request) {
             "completed",
             "voicemail",
             "transferred",
+            "spam",
             "failed",
           ]);
           const completedCalls = allLogs.filter((l) =>
@@ -1090,7 +1281,7 @@ export async function POST(request: Request) {
                     <ul style="line-height:1.8;font-size:14px;">
                       <li><strong>Total Leads Dialed:</strong> ${allLogs.length}</li>
                       <li><strong>Live Conversations:</strong> ${connectedCount}</li>
-                      <li><strong>Voicemails + Auto-SMS Sent:</strong> ${voicemailCount}</li>
+                      <li><strong>Voicemails Left:</strong> ${voicemailCount}</li>
                       <li><strong>Hot Handoffs / Transfers:</strong> ${hotHandoffsCount}</li>
                     </ul>
                     <p style="font-size:13px;color:#6b7280;">Open OperReach &rarr; AI Call Center or Tasks to review transcripts and jump on your appointments.</p>

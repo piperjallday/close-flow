@@ -33,6 +33,10 @@ import {
   UserCircle2,
   ChevronDown,
   ChevronUp,
+  Send,
+  ExternalLink,
+  Loader2,
+  X,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -114,6 +118,23 @@ type SocialAutoPostConfig = {
   google_business: boolean;
   google_business_location: string;
 };
+
+type OAuthAvailability = {
+  meta: boolean;
+  google: boolean;
+  tiktok: boolean;
+  linkedin: boolean;
+  x: boolean;
+};
+
+interface TestPostChannelResult {
+  channel: string;
+  label: string;
+  ok: boolean;
+  postId?: string;
+  permalink?: string;
+  detail: string;
+}
 
 const DEFAULT_SOCIAL_AUTOPOST: SocialAutoPostConfig = {
   auto_post_new_listings: true,
@@ -257,6 +278,27 @@ export default function SettingsClient({
   );
   const [savingSocialToggle, setSavingSocialToggle] = useState(false);
   const [socialToggleSavedMsg, setSocialToggleSavedMsg] = useState("");
+  const [socialSetupNotice, setSocialSetupNotice] = useState("");
+  const [oauthConfigured, setOauthConfigured] = useState<OAuthAvailability>({
+    meta: true,
+    google: false,
+    tiktok: false,
+    linkedin: false,
+    x: false,
+  });
+
+  // 1-Click Send Test Post Modal State
+  const [showTestPostModal, setShowTestPostModal] = useState(false);
+  const [testPostChannels, setTestPostChannels] = useState<string[]>([
+    "facebook",
+    "instagram",
+  ]);
+  const [testPostCaption, setTestPostCaption] = useState("");
+  const [sendingTestPost, setSendingTestPost] = useState(false);
+  const [testPostResults, setTestPostResults] = useState<
+    TestPostChannelResult[] | null
+  >(null);
+  const [testPostError, setTestPostError] = useState("");
 
   const [isSavingWorkspace, setIsSavingWorkspace] = useState(false);
   const [workspaceSavedMsg, setWorkspaceSavedMsg] = useState("");
@@ -299,8 +341,18 @@ export default function SettingsClient({
       setSocialToggleSavedMsg("YouTube Shorts connected & enabled!");
       setTimeout(() => setSocialToggleSavedMsg(""), 4500);
     } else if (params.get("youtube_error")) {
-      setWorkspaceErrorMsg(params.get("youtube_error") || "");
+      setSocialSetupNotice(params.get("youtube_error") || "");
     }
+
+    // Check which server-side OAuth env keys exist so Connect buttons never hit raw errors
+    fetch("/api/social/test-post", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.oauthConfigured) {
+          setOauthConfigured(data.oauthConfigured);
+        }
+      })
+      .catch(() => {});
 
     if (tenantId) {
       supabase
@@ -390,6 +442,112 @@ export default function SettingsClient({
       [key]: !socialAutoPost[key],
     };
     persistSocialAutoPost(nextConfig);
+  };
+
+  const handleSocialConnectClick = (
+    platform: "youtube" | "tiktok" | "linkedin" | "x" | "google_business"
+  ) => {
+    setSocialSetupNotice("");
+    if (platform === "youtube") {
+      if (oauthConfigured.google) {
+        window.location.href = "/api/social/youtube/connect?returnTo=/settings";
+      } else {
+        setShowAdvancedSocialTokens(true);
+        setSocialSetupNotice(
+          "YouTube Shorts OAuth needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET added in Vercel Environment Variables (Redirect URI: https://operreach.com/api/social/youtube/callback). Until then, you can still link your YouTube URL below."
+        );
+      }
+      return;
+    }
+
+    if (platform === "tiktok") {
+      if (oauthConfigured.tiktok) {
+        window.location.href = "/api/social/tiktok/connect";
+      } else {
+        setShowAdvancedSocialTokens(true);
+        setSocialSetupNotice(
+          "TikTok 1-click OAuth needs TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET in Vercel — or paste a TikTok Content Posting Access Token directly in the panel below and click Save Workspace Settings."
+        );
+      }
+      return;
+    }
+
+    if (platform === "linkedin") {
+      setShowAdvancedSocialTokens(true);
+      setSocialSetupNotice(
+        "To auto-post to LinkedIn, paste your LinkedIn Access Token (or a Make.com / Zapier Universal Social Webhook URL) in the panel below, then click Save Workspace Settings."
+      );
+      return;
+    }
+
+    if (platform === "x") {
+      setShowAdvancedSocialTokens(true);
+      setSocialSetupNotice(
+        "To auto-post to X (Twitter), paste a Make.com or Zapier Universal Social Webhook URL in the panel below and toggle X ON."
+      );
+      return;
+    }
+
+    if (platform === "google_business") {
+      setShowAdvancedSocialTokens(true);
+      setSocialSetupNotice(
+        "Enter your Google Business Location name in this row and paste your Make.com / Zapier Universal Social Webhook URL below to auto-publish Google Business updates."
+      );
+    }
+  };
+
+  const handleOpenTestPostModal = () => {
+    setTestPostResults(null);
+    setTestPostError("");
+    const displayAgent = agentName.trim() || fallbackEmailName;
+    const displayBrokerage = workspaceName.trim() || "RE/MAX Specialists";
+    setTestPostCaption(
+      `🏡 Market Check-In from ${displayAgent} at ${displayBrokerage}!\n\nThinking about buying or selling this season? Reach out anytime for off-market listings or an updated neighborhood home value report! ✨`
+    );
+    const defaultCh: string[] = [];
+    if (metaAccessToken || metaPageId) {
+      defaultCh.push("facebook", "instagram");
+    }
+    if (linkedinAccessToken) defaultCh.push("linkedin");
+    if (socialWebhookUrl) defaultCh.push("webhook");
+    setTestPostChannels(
+      defaultCh.length > 0 ? defaultCh : ["facebook", "instagram"]
+    );
+    setShowTestPostModal(true);
+  };
+
+  const handleRunTestPost = async () => {
+    if (testPostChannels.length === 0) {
+      setTestPostError("Select at least one channel to test.");
+      return;
+    }
+    setSendingTestPost(true);
+    setTestPostError("");
+    setTestPostResults(null);
+
+    try {
+      const res = await fetch("/api/social/test-post", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          channels: testPostChannels,
+          caption: testPostCaption.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Could not send test post.");
+      }
+      if (data.discoveredInstagramUsername && !metaInstagramUsername) {
+        setMetaInstagramUsername(data.discoveredInstagramUsername);
+      }
+      setTestPostResults(Array.isArray(data.results) ? data.results : []);
+    } catch (err: any) {
+      setTestPostError(err.message || "Failed to send test post.");
+    } finally {
+      setSendingTestPost(false);
+    }
   };
 
   const daysRemaining = initialTrialEndsAt
@@ -568,7 +726,6 @@ export default function SettingsClient({
     setWorkspaceSavedMsg("");
     setWorkspaceErrorMsg("");
 
-    // Auto-derive public URLs from connected OAuth accounts whenever manual fields are left blank
     const autoFacebookUrl =
       facebookUrl.trim() ||
       (metaPageId ? `https://www.facebook.com/${metaPageId}` : "");
@@ -890,7 +1047,11 @@ export default function SettingsClient({
           <h1 className="text-2xl font-semibold">
             OperReach Workspace, Brokerage Compliance &amp; Billing
           </h1>
-          <p className={`text-sm ${isLight ? "text-slate-500" : "text-gray-400"}`}>
+          <p
+            className={`text-sm ${
+              isLight ? "text-slate-500" : "text-gray-400"
+            }`}
+          >
             Manage your OperReach subscription, OperDeal bundle discount, agent headshot, brokerage marketing logo, white-label theme, and social auto-posting
           </p>
         </div>
@@ -916,7 +1077,9 @@ export default function SettingsClient({
             <div className="bg-red-500/15 border border-red-500/40 rounded-xl p-4 flex items-center gap-3 text-sm text-red-500">
               <AlertTriangle size={20} className="shrink-0" />
               <div>
-                <div className="font-semibold">Your 14-Day Free Trial Has Ended</div>
+                <div className="font-semibold">
+                  Your 14-Day Free Trial Has Ended
+                </div>
                 <p className="text-xs opacity-80">
                   Select an OperReach subscription tier below to unlock your pipeline, listings, and AI Concierge.
                 </p>
@@ -958,7 +1121,7 @@ export default function SettingsClient({
                   >
                     {isUnlimited ? "UNLIMITED ENTERPRISE" : planTier}
                   </span>{" "}
-                  - Status:{" "}
+                  • Status:{" "}
                   <span className="capitalize">
                     {isUnlimited ? "Active" : subStatus}
                   </span>
@@ -1417,7 +1580,7 @@ export default function SettingsClient({
             </div>
           </div>
 
-          {/* CLEAN SOCIAL AUTO-POSTING CHANNELS (ON/OFF TOGGLES + YOUTUBE SHORTS + AUTO-SYNCED PUBLIC URLS) */}
+          {/* SOCIAL AUTO-POSTING CHANNELS + 1-CLICK SEND TEST POST */}
           <div className={`border rounded-xl p-5 space-y-4 ${subSurface}`}>
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-500/20 pb-3">
               <div>
@@ -1430,7 +1593,16 @@ export default function SettingsClient({
                 </p>
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleOpenTestPostModal}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer transition shadow-xs"
+                >
+                  <Send size={13} />
+                  <span>Send Test Post</span>
+                </button>
+
                 {socialToggleSavedMsg && (
                   <span className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1">
                     <Check size={13} /> {socialToggleSavedMsg}
@@ -1445,6 +1617,25 @@ export default function SettingsClient({
                 </div>
               </div>
             </div>
+
+            {socialSetupNotice && (
+              <div className="bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-3.5 py-2.5 rounded-lg flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    size={15}
+                    className="text-amber-400 shrink-0 mt-0.5"
+                  />
+                  <span>{socialSetupNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSocialSetupNotice("")}
+                  className="text-amber-300 hover:text-white cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
 
             <div className="divide-y divide-gray-500/20">
               {/* Facebook Row */}
@@ -1498,7 +1689,7 @@ export default function SettingsClient({
                     </span>
                   ) : (
                     <span className="text-xs text-gray-400">
-                      Link Instagram Business Account to your Facebook Page
+                      Link Instagram Business Account to your Facebook Page, then click Send Test Post to verify
                     </span>
                   )}
                 </div>
@@ -1507,17 +1698,18 @@ export default function SettingsClient({
                 )}
               </div>
 
-              {/* YouTube Shorts Row (NEW!) */}
+              {/* YouTube Shorts Row */}
               <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-[210px]">
-                  <a
-                    href="/api/social/youtube/connect?returnTo=/settings"
-                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#FF0000] hover:bg-red-600 text-white transition-colors"
+                  <button
+                    type="button"
+                    onClick={() => handleSocialConnectClick("youtube")}
+                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#FF0000] hover:bg-red-600 text-white transition-colors cursor-pointer"
                   >
                     {youtubeConnected
                       ? "▶  YouTube Shorts Connected"
                       : "▶  Connect YouTube Shorts"}
-                  </a>
+                  </button>
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   {youtubeConnected ? (
@@ -1526,7 +1718,9 @@ export default function SettingsClient({
                     </span>
                   ) : (
                     <span className="text-xs text-gray-400">
-                      Connect your YouTube channel to auto-publish vertical listing #Shorts
+                      {oauthConfigured.google
+                        ? "Connect your YouTube channel to auto-publish vertical listing #Shorts"
+                        : "Requires GOOGLE_CLIENT_ID in Vercel (click button for setup steps)"}
                     </span>
                   )}
                 </div>
@@ -1538,14 +1732,15 @@ export default function SettingsClient({
               {/* TikTok Row */}
               <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-[210px]">
-                  <a
-                    href="/api/social/tiktok/connect"
-                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-black hover:bg-gray-900 border border-gray-700 text-white transition-colors"
+                  <button
+                    type="button"
+                    onClick={() => handleSocialConnectClick("tiktok")}
+                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-black hover:bg-gray-900 border border-gray-700 text-white transition-colors cursor-pointer"
                   >
                     {tiktokAccessToken
                       ? "♪  TikTok Connected"
                       : "♪  Connect TikTok"}
-                  </a>
+                  </button>
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   <span className="text-xs text-gray-300">
@@ -1553,7 +1748,7 @@ export default function SettingsClient({
                       ? "Direct TikTok Posting Active"
                       : tiktokUrl
                       ? extractHandle(tiktokUrl, tiktokUrl)
-                      : "Click Connect TikTok to enable direct posting"}
+                      : "Click Connect TikTok to link via OAuth or paste a TikTok token"}
                   </span>
                 </div>
                 {renderToggleSwitch(socialAutoPost.tiktok, () =>
@@ -1564,12 +1759,16 @@ export default function SettingsClient({
               {/* LinkedIn Row */}
               <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-[210px]">
-                  <span className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#0A66C2] text-white">
+                  <button
+                    type="button"
+                    onClick={() => handleSocialConnectClick("linkedin")}
+                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#0A66C2] hover:bg-[#0958A8] text-white transition-colors cursor-pointer"
+                  >
                     in{"  "}
                     {linkedinAccessToken
                       ? "LinkedIn Connected"
                       : "Connect LinkedIn"}
-                  </span>
+                  </button>
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   <span className="text-xs text-gray-300">
@@ -1577,7 +1776,7 @@ export default function SettingsClient({
                       ? "LinkedIn API Token Active"
                       : linkedinUrl
                       ? extractHandle(linkedinUrl, "LinkedIn Profile Linked")
-                      : "Add LinkedIn token in Advanced below to auto-post"}
+                      : "Click Connect LinkedIn to add your token or webhook"}
                   </span>
                 </div>
                 {renderToggleSwitch(socialAutoPost.linkedin, () =>
@@ -1588,15 +1787,19 @@ export default function SettingsClient({
               {/* X (Twitter) Row */}
               <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-[210px]">
-                  <span className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#111315] border border-gray-700 text-white">
+                  <button
+                    type="button"
+                    onClick={() => handleSocialConnectClick("x")}
+                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#111315] hover:bg-gray-900 border border-gray-700 text-white transition-colors cursor-pointer"
+                  >
                     𝕏  {xUrl ? "X Profile Linked" : "Connect X (Twitter)"}
-                  </span>
+                  </button>
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   <span className="text-xs text-gray-300 font-medium">
                     {xUrl
                       ? extractHandle(xUrl, xUrl)
-                      : "Optional via Make/Zapier Webhook below"}
+                      : "Click Connect X to add your Make/Zapier Webhook"}
                   </span>
                 </div>
                 {renderToggleSwitch(socialAutoPost.x, () =>
@@ -1607,9 +1810,13 @@ export default function SettingsClient({
               {/* Google Business Profile Row */}
               <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-[210px]">
-                  <span className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600/80 text-white">
+                  <button
+                    type="button"
+                    onClick={() => handleSocialConnectClick("google_business")}
+                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600/80 hover:bg-indigo-600 text-white transition-colors cursor-pointer"
+                  >
                     G  Google Business
-                  </span>
+                  </button>
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   <input
@@ -1635,7 +1842,7 @@ export default function SettingsClient({
               </div>
             </div>
 
-            {/* Collapsible Optional Footer / Signature URL Overrides (Replaces Redundant Bottom Card!) */}
+            {/* Collapsible Optional Footer / Signature URL Overrides */}
             <div className="pt-3 border-t border-gray-500/20 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
@@ -2001,7 +2208,9 @@ export default function SettingsClient({
                 </p>
               </div>
             </div>
-            <span className={`text-xs border px-2.5 py-1 rounded-full ${subSurface}`}>
+            <span
+              className={`text-xs border px-2.5 py-1 rounded-full ${subSurface}`}
+            >
               {members.length} Active {members.length === 1 ? "Member" : "Members"}
             </span>
           </div>
@@ -2139,7 +2348,9 @@ export default function SettingsClient({
                       {inv.status === "Pending" && (
                         <button
                           type="button"
-                          onClick={() => handleCopyInviteLink(inv.id, inv.email)}
+                          onClick={() =>
+                            handleCopyInviteLink(inv.id, inv.email)
+                          }
                           className="inline-flex items-center gap-1 bg-gray-500/20 hover:bg-gray-500/30 px-2.5 py-1 rounded cursor-pointer"
                         >
                           <Copy size={12} />
@@ -2166,6 +2377,165 @@ export default function SettingsClient({
           )}
         </div>
       </div>
+
+      {/* 1-Click Send Test Post Modal */}
+      {showTestPostModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !sendingTestPost) {
+              setShowTestPostModal(false);
+            }
+          }}
+        >
+          <div className="bg-[#1A1D1F] border border-gray-700 rounded-2xl w-full max-w-lg p-6 text-white space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-gray-800 pb-3">
+              <div>
+                <h3 className="text-base font-semibold flex items-center gap-2">
+                  <Send size={16} className="text-emerald-400" />
+                  <span>Send Live Social Media Test Post</span>
+                </h3>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Verify your Facebook Page, Instagram Business link, LinkedIn, or Webhook and preview how your posts look live.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={sendingTestPost}
+                onClick={() => setShowTestPostModal(false)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block text-gray-300 font-semibold mb-1.5">
+                  Select Channels to Test
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: "facebook", label: "Facebook Page" },
+                    { id: "instagram", label: "Instagram Business" },
+                    { id: "linkedin", label: "LinkedIn" },
+                    { id: "webhook", label: "Social Webhook (X / GBP)" },
+                  ].map((ch) => {
+                    const checked = testPostChannels.includes(ch.id);
+                    return (
+                      <label
+                        key={ch.id}
+                        className={`flex items-center gap-2 px-3 py-2 rounded-lg border cursor-pointer transition ${
+                          checked
+                            ? "bg-emerald-500/15 border-emerald-500/40 text-white"
+                            : "bg-[#111315] border-gray-800 text-gray-400"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setTestPostChannels((prev) =>
+                              checked
+                                ? prev.filter((x) => x !== ch.id)
+                                : [...prev, ch.id]
+                            )
+                          }
+                          className="accent-emerald-500"
+                        />
+                        <span className="font-medium">{ch.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-gray-300 font-semibold mb-1">
+                  Test Post Caption
+                </label>
+                <textarea
+                  rows={4}
+                  value={testPostCaption}
+                  onChange={(e) => setTestPostCaption(e.target.value)}
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-emerald-500 leading-relaxed"
+                />
+                <p className="text-[10px] text-gray-500 mt-1">
+                  Uses your latest active listing photo (or a crisp fallback home photo if none exist) so Instagram publishes cleanly.
+                </p>
+              </div>
+
+              {testPostError && (
+                <div className="bg-red-500/15 border border-red-500/40 text-red-300 px-3 py-2 rounded-lg">
+                  {testPostError}
+                </div>
+              )}
+
+              {testPostResults && (
+                <div className="space-y-2 pt-1">
+                  {testPostResults.map((r) => (
+                    <div
+                      key={r.channel}
+                      className={`p-3 rounded-lg border flex items-start justify-between gap-2 ${
+                        r.ok
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
+                          : "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                      }`}
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-semibold">
+                          {r.ok ? "✓ " : "⚠ "}
+                          {r.label}
+                        </div>
+                        <div className="text-[11px] opacity-90">{r.detail}</div>
+                      </div>
+                      {r.ok && r.permalink && (
+                        <a
+                          href={r.permalink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                        >
+                          <span>View Post</span>
+                          <ExternalLink size={11} />
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-gray-800">
+              <button
+                type="button"
+                disabled={sendingTestPost}
+                onClick={() => setShowTestPostModal(false)}
+                className="px-4 py-2 text-xs text-gray-400 hover:text-white cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                disabled={sendingTestPost || testPostChannels.length === 0}
+                onClick={handleRunTestPost}
+                className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {sendingTestPost ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Send size={13} />
+                )}
+                <span>
+                  {sendingTestPost
+                    ? "Publishing Test Post..."
+                    : "Publish Live Test Post"}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }
