@@ -20,12 +20,18 @@ import {
   CalendarClock,
   ShieldAlert,
   MessageSquare,
+  Clock,
+  Info,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import ProvisionAiNumberCard from "../../components/ProvisionAiNumberCard";
 import CsvImportModal from "@/components/CsvImportModal";
 import MainlineTriageSettingsModal from "@/components/MainlineTriageSettingsModal";
 import { createClient } from "../../lib/supabase/client";
+import {
+  canContactLeadNow,
+  getNextAllowedOutreachIso,
+} from "@/lib/complianceSchedule";
 
 interface CallCenterClientProps {
   userEmail: string;
@@ -36,7 +42,37 @@ interface CallCenterClientProps {
   initialCallLogs: any[];
 }
 
-function formatNextStepTime(iso?: string | null): string {
+function toLocalDateTimeInputValue(date: Date): string {
+  const offsetMs = date.getTimezoneOffset() * 60000;
+  return new Date(date.getTime() - offsetMs).toISOString().slice(0, 16);
+}
+
+function getDefaultCompliantLocalDateTime(): string {
+  const nextIso = getNextAllowedOutreachIso(new Date());
+  const d = new Date(nextIso);
+  return Number.isNaN(d.getTime())
+    ? toLocalDateTimeInputValue(new Date())
+    : toLocalDateTimeInputValue(d);
+}
+
+function formatCompliantNextStepTime(iso?: string | null): string {
+  if (!iso) return "";
+  const rawDate = new Date(iso);
+  if (Number.isNaN(rawDate.getTime())) return "";
+  // Normalize any legacy off-hours or holiday timestamp into a compliant 9 AM - 7 PM business window
+  const check = canContactLeadNow(rawDate);
+  const safeDate = check.allowed
+    ? rawDate
+    : new Date(getNextAllowedOutreachIso(rawDate));
+  return safeDate.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function formatExactLogTime(iso?: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
@@ -48,10 +84,19 @@ function formatNextStepTime(iso?: string | null): string {
   });
 }
 
-function getDefaultLocalDateTime(): string {
-  const now = new Date();
-  const offsetMs = now.getTimezoneOffset() * 60000;
-  return new Date(now.getTime() - offsetMs).toISOString().slice(0, 16);
+function isLeadDncOrArchived(lead: any): boolean {
+  if (!lead) return true;
+  const st = String(lead.status || "").toLowerCase();
+  return Boolean(
+    lead.opted_out ||
+      lead.sms_opted_out ||
+      lead.qualification_data?.dnc ||
+      st === "archived / dnc" ||
+      st.includes("dnc") ||
+      st.includes("do not call") ||
+      st === "co-broke / agent" ||
+      lead.qualification_data?.is_cobroke_agent
+  );
 }
 
 export default function CallCenterClient({
@@ -72,26 +117,41 @@ export default function CallCenterClient({
   );
 
   const [leads, setLeads] = useState<any[]>(
-    (initialLeads || []).map((l) =>
-      l.status === "Fav Offers" ? { ...l, status: "Active Offers" } : l
-    )
+    (initialLeads || [])
+      .map((l) =>
+        l.status === "Fav Offers" ? { ...l, status: "Active Offers" } : l
+      )
+      .filter((l) => !isLeadDncOrArchived(l))
   );
   const [sessions, setSessions] = useState<any[]>(initialSessions || []);
   const [callLogs, setCallLogs] = useState<any[]>(initialCallLogs || []);
   const [selectedLeadIds, setSelectedLeadIds] = useState<string[]>(
-    (initialLeads || []).slice(0, 5).map((l) => l.id)
+    (initialLeads || [])
+      .filter((l) => !isLeadDncOrArchived(l))
+      .slice(0, 5)
+      .map((l) => l.id)
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [sessionName, setSessionName] = useState("Morning AI ISA Blitz");
   const [blitzDateTime, setBlitzDateTime] = useState<string>(() =>
-    getDefaultLocalDateTime()
+    getDefaultCompliantLocalDateTime()
   );
   const [isLaunching, setIsLaunching] = useState(false);
   const [errorBanner, setErrorBanner] = useState("");
+  const [queuedNoticeBanner, setQueuedNoticeBanner] = useState("");
   const [sessionDoneBanner, setSessionDoneBanner] = useState<any | null>(null);
   const [activeTranscriptLog, setActiveTranscriptLog] = useState<any | null>(
     null
   );
+
+  // Hover / Click Popover State for Already-Called Leads
+  const [hoveredOutcomeLeadId, setHoveredOutcomeLeadId] = useState<
+    string | null
+  >(null);
+  const [pinnedOutcomeLeadId, setPinnedOutcomeLeadId] = useState<string | null>(
+    null
+  );
+  const [highlightedLogId, setHighlightedLogId] = useState<string | null>(null);
 
   // In-Page CSV Upload Modal
   const [showCsvModal, setShowCsvModal] = useState(false);
@@ -121,7 +181,6 @@ export default function CallCenterClient({
 
   const isLight = themeMode === "light";
 
-  // Display active voice line (prioritizing voice mainline number e.g. +19045591723)
   const activeVoiceLine =
     tenantState?.mainline_phone_number ||
     voiceConfig.retell_from_number ||
@@ -137,6 +196,56 @@ export default function CallCenterClient({
     tenantState?.mainline_phone_number || tenantState?.retell_from_number
   );
   const isVoiceConnected = hasCustomKey || hasMasterVoiceLine;
+
+  // Real-time Business Hours & Major US Holiday Check
+  const liveWindowStatus = useMemo(() => {
+    const now = new Date();
+    const check = canContactLeadNow(now);
+    const nextIso = getNextAllowedOutreachIso(now);
+    return {
+      allowed: check.allowed,
+      reason: check.reason || "",
+      nextIso,
+    };
+  }, []);
+
+  // Build fast lookup of prior calls by lead_id and 10-digit phone number
+  const priorCallsByLead = useMemo(() => {
+    const byLeadId = new Map<string, any[]>();
+    const byPhone10 = new Map<string, any[]>();
+
+    for (const log of callLogs) {
+      if (log.lead_id) {
+        const arr = byLeadId.get(log.lead_id) || [];
+        arr.push(log);
+        byLeadId.set(log.lead_id, arr);
+      }
+      const p10 = String(log.phone_dialed || "")
+        .replace(/\D/g, "")
+        .slice(-10);
+      if (p10.length === 10) {
+        const arr = byPhone10.get(p10) || [];
+        arr.push(log);
+        byPhone10.set(p10, arr);
+      }
+    }
+    return { byLeadId, byPhone10 };
+  }, [callLogs]);
+
+  const getPriorCallsForLead = useCallback(
+    (lead: any): any[] => {
+      const direct = priorCallsByLead.byLeadId.get(lead.id) || [];
+      if (direct.length > 0) return direct;
+      const p10 = String(lead.phone || "")
+        .replace(/\D/g, "")
+        .slice(-10);
+      if (p10.length === 10) {
+        return priorCallsByLead.byPhone10.get(p10) || [];
+      }
+      return [];
+    },
+    [priorCallsByLead]
+  );
 
   // Sync live theme changes
   useEffect(() => {
@@ -176,30 +285,31 @@ export default function CallCenterClient({
         .select("*, leads(id, full_name, phone, status, qualification_score)")
         .eq("tenant_id", tenantId)
         .order("created_at", { ascending: false })
-        .limit(100),
+        .limit(150),
       supabase
         .from("leads")
         .select("*")
         .eq("tenant_id", tenantId)
         .neq("status", "Closed Deals")
+        .neq("status", "Archived / DNC")
         .order("created_at", { ascending: false })
-        .limit(200),
+        .limit(250),
       supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
     ]);
 
     if (latestSessions) setSessions(latestSessions);
     if (latestLogs) setCallLogs(latestLogs);
     if (latestLeads) {
-      setLeads(
-        latestLeads.map((l: any) =>
+      const activeOnly = latestLeads
+        .map((l: any) =>
           l.status === "Fav Offers" ? { ...l, status: "Active Offers" } : l
         )
-      );
+        .filter((l: any) => !isLeadDncOrArchived(l));
+      setLeads(activeOnly);
     }
     if (latestTenant) setTenantState(latestTenant);
   }, [tenantId, supabase]);
 
-  // Live Realtime subscription + 15-second background sync + tab-focus refresh
   useEffect(() => {
     if (!tenantId) return;
 
@@ -278,7 +388,10 @@ export default function CallCenterClient({
               payload.new.status === "Fav Offers"
                 ? { ...payload.new, status: "Active Offers" }
                 : payload.new;
-            if (normalized.status !== "Closed Deals") {
+            if (
+              normalized.status !== "Closed Deals" &&
+              !isLeadDncOrArchived(normalized)
+            ) {
               setLeads((prev) =>
                 prev.some((l) => l.id === normalized.id)
                   ? prev
@@ -290,13 +403,21 @@ export default function CallCenterClient({
               payload.new.status === "Fav Offers"
                 ? { ...payload.new, status: "Active Offers" }
                 : payload.new;
+            const removeFromActiveQueue =
+              normalized.status === "Closed Deals" ||
+              isLeadDncOrArchived(normalized);
             setLeads((prev) =>
-              normalized.status === "Closed Deals"
+              removeFromActiveQueue
                 ? prev.filter((l) => l.id !== normalized.id)
                 : prev.map((l) =>
                     l.id === normalized.id ? { ...l, ...normalized } : l
                   )
             );
+            if (removeFromActiveQueue) {
+              setSelectedLeadIds((prev) =>
+                prev.filter((id) => id !== normalized.id)
+              );
+            }
           } else if (payload.eventType === "DELETE") {
             setLeads((prev) => prev.filter((l) => l.id !== payload.old?.id));
           }
@@ -342,13 +463,37 @@ export default function CallCenterClient({
     if (selectedLeadIds.length === 0 || isLaunching) return;
     setIsLaunching(true);
     setErrorBanner("");
+    setQueuedNoticeBanner("");
     setSessionDoneBanner(null);
 
-    const formattedBlitzLabel = blitzDateTime
-      ? `${sessionName.trim() || "Morning AI ISA Blitz"} (${formatNextStepTime(
-          blitzDateTime
-        )})`
-      : sessionName.trim() || "Morning AI ISA Blitz";
+    // Enforce Business Hours (9 AM – 7 PM) + Major US Holidays on every launch!
+    const requestedDate = blitzDateTime ? new Date(blitzDateTime) : new Date();
+    const baseDate = Number.isNaN(requestedDate.getTime())
+      ? new Date()
+      : requestedDate;
+    const requestedCheck = canContactLeadNow(baseDate);
+    const nowCheck = canContactLeadNow(new Date());
+
+    let effectiveScheduledIso: string | null = null;
+    let wasAutoQueuedForCompliance = false;
+
+    if (!requestedCheck.allowed) {
+      effectiveScheduledIso = getNextAllowedOutreachIso(baseDate);
+      wasAutoQueuedForCompliance = true;
+    } else if (baseDate.getTime() > Date.now() + 2 * 60 * 1000) {
+      effectiveScheduledIso = baseDate.toISOString();
+    } else if (!nowCheck.allowed) {
+      effectiveScheduledIso = getNextAllowedOutreachIso(new Date());
+      wasAutoQueuedForCompliance = true;
+    }
+
+    const displayWindowText = effectiveScheduledIso
+      ? formatExactLogTime(effectiveScheduledIso)
+      : formatExactLogTime(new Date().toISOString());
+
+    const formattedBlitzLabel = `${
+      sessionName.trim() || "Morning AI ISA Blitz"
+    } (${displayWindowText})`;
 
     try {
       const res = await fetch("/api/call-center/dial", {
@@ -358,9 +503,7 @@ export default function CallCenterClient({
           tenantId,
           leadIds: selectedLeadIds,
           sessionName: formattedBlitzLabel,
-          scheduledFor: blitzDateTime
-            ? new Date(blitzDateTime).toISOString()
-            : null,
+          scheduledFor: effectiveScheduledIso,
           userEmail,
           simulate: simulateOverride || !isVoiceConnected,
         }),
@@ -369,6 +512,26 @@ export default function CallCenterClient({
       if (!res.ok) {
         setErrorBanner(data.error || "Could not start AI Call Center session.");
       } else {
+        if (wasAutoQueuedForCompliance && effectiveScheduledIso) {
+          setBlitzDateTime(
+            toLocalDateTimeInputValue(new Date(effectiveScheduledIso))
+          );
+          setQueuedNoticeBanner(
+            `Queued ${selectedLeadIds.length} lead(s) in the AI Call Center for ${formatExactLogTime(
+              effectiveScheduledIso
+            )} (${
+              requestedCheck.reason ||
+              nowCheck.reason ||
+              "9:00 AM – 7:00 PM non-holiday window"
+            }).`
+          );
+        } else if (effectiveScheduledIso) {
+          setQueuedNoticeBanner(
+            `Scheduled ${selectedLeadIds.length} lead(s) for ${formatExactLogTime(
+              effectiveScheduledIso
+            )}.`
+          );
+        }
         await refreshCallCenterData();
       }
     } catch (err: unknown) {
@@ -398,18 +561,37 @@ export default function CallCenterClient({
     setIsConfigOpen(false);
   };
 
-  const filteredLeads = leads.filter((l) => {
-    const q = searchQuery.toLowerCase();
-    return (
-      (l.full_name || l.name || "").toLowerCase().includes(q) ||
-      (l.phone || "").toLowerCase().includes(q) ||
-      (l.last_call_status || "").toLowerCase().includes(q)
+  const filteredLeads = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return leads;
+    return leads.filter((l) => {
+      const prior = getPriorCallsForLead(l);
+      const latestLog = prior[0];
+      return (
+        (l.full_name || l.name || "").toLowerCase().includes(q) ||
+        (l.phone || "").toLowerCase().includes(q) ||
+        (l.last_call_status || "").toLowerCase().includes(q) ||
+        (l.last_call_summary || "").toLowerCase().includes(q) ||
+        (latestLog?.outcome || "").toLowerCase().includes(q) ||
+        (latestLog?.summary || "").toLowerCase().includes(q)
+      );
+    });
+  }, [leads, searchQuery, getPriorCallsForLead]);
+
+  const filteredCallLogs = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return callLogs;
+    return callLogs.filter(
+      (log) =>
+        (log.leads?.full_name || "").toLowerCase().includes(q) ||
+        (log.phone_dialed || "").toLowerCase().includes(q) ||
+        (log.outcome || "").toLowerCase().includes(q) ||
+        (log.summary || "").toLowerCase().includes(q)
     );
-  });
+  }, [callLogs, searchQuery]);
 
   const activeSession = sessions[0] || null;
 
-  // Separate accurate counts for Voicemails Left vs. SMS Sent on the latest session
   const activeSessionMetrics = useMemo(() => {
     if (!activeSession) {
       return { voicemailsLeft: 0, smsSent: 0 };
@@ -483,7 +665,7 @@ export default function CallCenterClient({
         </span>
       );
     }
-    if (status === "voicemail") {
+    if (status === "voicemail" || outcome === "Voicemail + SMS") {
       return (
         <span
           className={`inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${
@@ -493,7 +675,7 @@ export default function CallCenterClient({
           }`}
         >
           <Voicemail size={11} />
-          Voicemail Left
+          {outcome || "Voicemail Left"}
         </span>
       );
     }
@@ -515,7 +697,7 @@ export default function CallCenterClient({
       userEmail={userEmail}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
-      searchPlaceholder="Search call queue, phone numbers, or outcomes..."
+      searchPlaceholder="Search lead name, phone, or prior call outcome..."
     >
       {/* Header */}
       <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
@@ -543,9 +725,20 @@ export default function CallCenterClient({
                 <span>Voice Line: {activeVoiceLine}</span>
               </span>
             )}
+            {!liveWindowStatus.allowed && (
+              <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full font-semibold bg-amber-500/15 border border-amber-500/30 text-amber-400">
+                <Clock size={11} />
+                <span>
+                  {liveWindowStatus.reason} — Auto-Queues for{" "}
+                  {formatExactLogTime(liveWindowStatus.nextIso)}
+                </span>
+              </span>
+            )}
           </div>
           <p className={`text-sm mt-0.5 ${mutedText}`}>
-            Autonomous outbound voice ISA — calls on your behalf, drops voicemails, texts follow-ups, warm-transfers lenders, and books tours.
+            Autonomous outbound voice ISA (9:00 AM – 7:00 PM • Major US Holidays
+            auto-paused) — hover or click any called lead to inspect their call
+            outcome.
           </p>
         </div>
 
@@ -599,7 +792,9 @@ export default function CallCenterClient({
             <Play size={15} />
             <span>
               {isLaunching
-                ? "Dialing Queue..."
+                ? "Queueing..."
+                : !liveWindowStatus.allowed
+                ? `Queue for Business Hours (${selectedLeadIds.length})`
                 : `${isVoiceConnected ? "Dial" : "Simulate Dial"} (${
                     selectedLeadIds.length
                   } Leads)`}
@@ -647,6 +842,22 @@ export default function CallCenterClient({
         </div>
       )}
 
+      {queuedNoticeBanner && (
+        <div className="mb-6 bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-xs font-semibold px-4 py-3 rounded-xl flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={16} className="shrink-0" />
+            <span>{queuedNoticeBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setQueuedNoticeBanner("")}
+            className="hover:opacity-80 cursor-pointer"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
       {/* Session Complete Real-Time Notification Banner */}
       {sessionDoneBanner && (
         <div className="mb-6 bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-4 flex items-center justify-between gap-4">
@@ -685,7 +896,7 @@ export default function CallCenterClient({
         </div>
       )}
 
-      {/* Active Session Live Progress Bar (Split Voicemails Left vs. SMS Sent) */}
+      {/* Active Session Live Progress Bar */}
       {activeSession && (
         <div className={`border rounded-xl p-4 mb-6 ${cardSurface}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -700,7 +911,7 @@ export default function CallCenterClient({
               </span>
               {activeSession.created_at && (
                 <span className={`text-[11px] ${mutedText}`}>
-                  • {formatNextStepTime(activeSession.created_at)}
+                  • {formatExactLogTime(activeSession.created_at)}
                 </span>
               )}
             </div>
@@ -762,7 +973,7 @@ export default function CallCenterClient({
 
       {/* 2-Column Floor */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        {/* Left: Lead Queue */}
+        {/* Left: Lead Queue with Prior-Call Hover/Click Outcome Popover */}
         <div className={`border rounded-xl p-5 flex flex-col ${cardSurface}`}>
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
@@ -770,7 +981,8 @@ export default function CallCenterClient({
                 1. Lead Queue ({selectedLeadIds.length} Selected)
               </h2>
               <p className={`text-xs ${mutedText}`}>
-                Check leads or import a CSV right here to launch an instant blitz
+                Hover or click &ldquo;Called&rdquo; on any row to see prior call
+                outcome &amp; transcript
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -779,11 +991,11 @@ export default function CallCenterClient({
                 value={sessionName}
                 onChange={(e) => setSessionName(e.target.value)}
                 placeholder="Session name..."
-                className={`border rounded-lg px-2.5 py-1 text-xs outline-none w-44 ${subSurface}`}
+                className={`border rounded-lg px-2.5 py-1 text-xs outline-none w-40 ${subSurface}`}
               />
               <div
                 className={`inline-flex items-center gap-1.5 border rounded-lg px-2 py-1 text-xs ${subSurface}`}
-                title="Morning Blitz Date & Time"
+                title="Blitz Date & Time (9 AM – 7 PM Non-Holiday Enforced)"
               >
                 <CalendarClock size={12} className={mutedText} />
                 <input
@@ -815,7 +1027,7 @@ export default function CallCenterClient({
             </div>
           </div>
 
-          <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+          <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
             {filteredLeads.length === 0 ? (
               <div
                 className={`text-center text-xs py-14 border border-dashed rounded-xl space-y-2.5 ${
@@ -824,7 +1036,7 @@ export default function CallCenterClient({
                     : "border-gray-800 text-gray-400"
                 }`}
               >
-                <p>No active leads in your dial queue yet.</p>
+                <p>No active leads match your current search.</p>
                 <button
                   type="button"
                   onClick={() => setShowCsvModal(true)}
@@ -837,6 +1049,32 @@ export default function CallCenterClient({
             ) : (
               filteredLeads.map((lead) => {
                 const checked = selectedLeadIds.includes(lead.id);
+                const priorLogs = getPriorCallsForLead(lead);
+                const latestCallLog = priorLogs[0] || null;
+                const wasAlreadyCalled = Boolean(
+                  latestCallLog ||
+                    lead.last_called_at ||
+                    (lead.last_call_status && lead.last_call_status !== "Idle")
+                );
+
+                const outcomeLabel =
+                  latestCallLog?.outcome ||
+                  lead.last_call_status ||
+                  latestCallLog?.status ||
+                  "Idle";
+                const summaryText =
+                  latestCallLog?.summary ||
+                  lead.last_call_summary ||
+                  "Call recorded — no additional summary text.";
+                const calledAtIso =
+                  latestCallLog?.created_at ||
+                  lead.last_called_at ||
+                  lead.last_contacted_at;
+
+                const isPopoverOpen =
+                  hoveredOutcomeLeadId === lead.id ||
+                  pinnedOutcomeLeadId === lead.id;
+
                 return (
                   <div
                     key={lead.id}
@@ -849,7 +1087,7 @@ export default function CallCenterClient({
                           }
                         : undefined
                     }
-                    className={`p-3 rounded-lg border flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                    className={`relative p-3 rounded-lg border flex items-center justify-between gap-3 cursor-pointer transition-colors ${
                       checked
                         ? ""
                         : isLight
@@ -868,8 +1106,15 @@ export default function CallCenterClient({
                         <Square size={17} className="text-gray-400 shrink-0" />
                       )}
                       <div className="min-w-0">
-                        <div className="text-sm font-medium truncate">
-                          {lead.full_name || lead.name || "Unnamed Lead"}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-medium truncate">
+                            {lead.full_name || lead.name || "Unnamed Lead"}
+                          </span>
+                          {priorLogs.length > 0 && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold">
+                              Called {priorLogs.length}×
+                            </span>
+                          )}
                         </div>
                         <div className={`text-xs truncate ${mutedText}`}>
                           {lead.phone || "No phone"} • {lead.status}
@@ -883,9 +1128,9 @@ export default function CallCenterClient({
                               Next: {lead.qualification_data.next_step.label}
                             </span>
                             {lead.qualification_data.next_step.scheduled_at && (
-                              <span className="opacity-80">
+                              <span className="opacity-85">
                                 •{" "}
-                                {formatNextStepTime(
+                                {formatCompliantNextStepTime(
                                   lead.qualification_data.next_step.scheduled_at
                                 )}
                               </span>
@@ -894,16 +1139,151 @@ export default function CallCenterClient({
                         )}
                       </div>
                     </div>
-                    <div className="shrink-0">
-                      {statusBadge(
-                        lead.last_call_status === "Live on Call"
-                          ? "in_progress"
-                          : lead.last_call_status === "Ringing..."
-                          ? "ringing"
-                          : lead.last_call_status === "Spam / Robocall"
-                          ? "spam"
-                          : "idle",
-                        lead.last_call_status || "Idle"
+
+                    {/* Right Side: Interactive Hover / Click Outcome Badge + Popover Box */}
+                    <div
+                      className="shrink-0 relative"
+                      onMouseEnter={() => {
+                        if (wasAlreadyCalled) setHoveredOutcomeLeadId(lead.id);
+                      }}
+                      onMouseLeave={() => {
+                        if (hoveredOutcomeLeadId === lead.id) {
+                          setHoveredOutcomeLeadId(null);
+                        }
+                      }}
+                      onClick={(e) => {
+                        if (!wasAlreadyCalled) return;
+                        e.stopPropagation();
+                        setPinnedOutcomeLeadId((curr) =>
+                          curr === lead.id ? null : lead.id
+                        );
+                      }}
+                    >
+                      {wasAlreadyCalled ? (
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 cursor-pointer transition"
+                          title="Hover or click to view call outcome details"
+                        >
+                          <Info size={11} />
+                          <span>{outcomeLabel}</span>
+                        </button>
+                      ) : (
+                        statusBadge("idle", "In Queue / Not Called")
+                      )}
+
+                      {wasAlreadyCalled && isPopoverOpen && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className={`absolute right-0 top-full mt-2 w-80 z-40 rounded-xl border p-3.5 shadow-2xl space-y-2 text-xs ${
+                            isLight
+                              ? "bg-white border-slate-300 text-slate-900"
+                              : "bg-[#1E2227] border-gray-700 text-white"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2 border-b border-gray-700/50 pb-2">
+                            <div>
+                              <div className="font-bold text-xs">
+                                Last Call Outcome: {outcomeLabel}
+                              </div>
+                              {calledAtIso && (
+                                <div className={`text-[10px] ${mutedText}`}>
+                                  {formatExactLogTime(calledAtIso)}
+                                  {latestCallLog?.duration_seconds != null
+                                    ? ` • ${latestCallLog.duration_seconds}s`
+                                    : ""}
+                                </div>
+                              )}
+                            </div>
+                            {pinnedOutcomeLeadId === lead.id && (
+                              <button
+                                type="button"
+                                onClick={() => setPinnedOutcomeLeadId(null)}
+                                className="opacity-60 hover:opacity-100 cursor-pointer"
+                              >
+                                <X size={14} />
+                              </button>
+                            )}
+                          </div>
+
+                          <p
+                            className={`text-[11px] leading-relaxed ${
+                              isLight ? "text-slate-700" : "text-gray-200"
+                            }`}
+                          >
+                            {summaryText}
+                          </p>
+
+                          {lead.qualification_data?.next_step?.label && (
+                            <div className="text-[10px] px-2 py-1 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-medium">
+                              Scheduled:{" "}
+                              {lead.qualification_data.next_step.label}
+                              {lead.qualification_data.next_step.scheduled_at
+                                ? ` (${formatCompliantNextStepTime(
+                                    lead.qualification_data.next_step
+                                      .scheduled_at
+                                  )})`
+                                : ""}
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between pt-1.5 border-t border-gray-700/40">
+                            <div className="flex items-center gap-2.5">
+                              {latestCallLog?.transcript && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPinnedOutcomeLeadId(null);
+                                    setHoveredOutcomeLeadId(null);
+                                    setActiveTranscriptLog(latestCallLog);
+                                  }}
+                                  style={{ color: brandColor }}
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold hover:underline cursor-pointer"
+                                >
+                                  <FileText size={11} />
+                                  <span>Transcript</span>
+                                </button>
+                              )}
+                              {latestCallLog?.recording_url && (
+                                <a
+                                  href={latestCallLog.recording_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-400 hover:underline"
+                                >
+                                  <Volume2 size={11} />
+                                  <span>Audio</span>
+                                </a>
+                              )}
+                            </div>
+
+                            {latestCallLog && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setHighlightedLogId(latestCallLog.id);
+                                  setPinnedOutcomeLeadId(null);
+                                  setHoveredOutcomeLeadId(null);
+                                  document
+                                    .getElementById(
+                                      `call-log-${latestCallLog.id}`
+                                    )
+                                    ?.scrollIntoView({
+                                      behavior: "smooth",
+                                      block: "center",
+                                    });
+                                  setTimeout(
+                                    () => setHighlightedLogId(null),
+                                    3500
+                                  );
+                                }}
+                                className="text-[11px] font-semibold text-sky-400 hover:underline cursor-pointer"
+                              >
+                                View in Stream →
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -917,15 +1297,17 @@ export default function CallCenterClient({
         <div className={`border rounded-xl p-5 flex flex-col ${cardSurface}`}>
           <div className="mb-4">
             <h2 className="text-base font-semibold">
-              2. Live Call Stream &amp; Post-Call Summaries
+              2. Live Call Stream &amp; Post-Call Summaries (
+              {filteredCallLogs.length})
             </h2>
             <p className={`text-xs ${mutedText}`}>
-              Updates automatically as each call connects, transfers, or finishes
+              Updates automatically as each call connects, transfers, or
+              finishes
             </p>
           </div>
 
-          <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
-            {callLogs.length === 0 ? (
+          <div className="space-y-3 max-h-[540px] overflow-y-auto pr-1">
+            {filteredCallLogs.length === 0 ? (
               <div
                 className={`text-center text-xs py-14 border border-dashed rounded-xl px-4 ${
                   isLight
@@ -933,99 +1315,107 @@ export default function CallCenterClient({
                     : "border-gray-800 text-gray-400"
                 }`}
               >
-                No calls placed yet. Select leads on the left and click{" "}
+                No matching call logs found. Select leads on the left and click{" "}
                 <strong>{isVoiceConnected ? "Dial" : "Simulate Dial"}</strong>{" "}
                 to watch your AI ISA work live.
               </div>
             ) : (
-              callLogs.map((log) => (
-                <div
-                  key={log.id}
-                  className={`border rounded-xl p-3.5 space-y-2 ${subSurface}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-medium text-sm truncate">
-                      {log.leads?.full_name || "Prospect"}{" "}
-                      <span className={`text-xs font-normal ${mutedText}`}>
-                        ({log.phone_dialed})
-                      </span>
-                    </div>
-                    {statusBadge(log.status, log.outcome)}
-                  </div>
-
-                  <p
-                    className={`text-xs leading-relaxed ${
-                      isLight ? "text-slate-600" : "text-gray-300"
+              filteredCallLogs.map((log) => {
+                const isHighlighted = highlightedLogId === log.id;
+                return (
+                  <div
+                    id={`call-log-${log.id}`}
+                    key={log.id}
+                    className={`border rounded-xl p-3.5 space-y-2 transition-all ${subSurface} ${
+                      isHighlighted
+                        ? "ring-2 ring-emerald-500 border-emerald-500"
+                        : ""
                     }`}
                   >
-                    {log.summary || "Waiting for call update..."}
-                  </p>
-
-                  {log.extracted_data?.next_step?.label && (
-                    <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-400 border border-sky-500/30">
-                      <span>
-                        Next Step: {log.extracted_data.next_step.label}
-                      </span>
-                      {log.extracted_data.next_step.scheduled_at && (
-                        <span className="opacity-80 font-normal">
-                          •{" "}
-                          {formatNextStepTime(
-                            log.extracted_data.next_step.scheduled_at
-                          )}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-medium text-sm truncate">
+                        {log.leads?.full_name || "Prospect"}{" "}
+                        <span className={`text-xs font-normal ${mutedText}`}>
+                          ({log.phone_dialed})
                         </span>
-                      )}
+                      </div>
+                      {statusBadge(log.status, log.outcome)}
                     </div>
-                  )}
 
-                  <div
-                    className={`flex items-center justify-between text-[11px] pt-1 ${mutedText}`}
-                  >
-                    <span>
-                      Duration: {log.duration_seconds || 0}s •{" "}
-                      {new Date(log.created_at).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                    <div className="flex items-center gap-3">
-                      {log.recording_url && (
-                        <a
-                          href={log.recording_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-medium"
-                        >
-                          <Volume2 size={12} />
-                          <span>Audio</span>
-                        </a>
-                      )}
-                      {log.transcript && (
-                        <button
-                          type="button"
-                          onClick={() => setActiveTranscriptLog(log)}
-                          style={{ color: brandColor }}
-                          className="inline-flex items-center gap-1 hover:underline font-medium cursor-pointer"
-                        >
-                          <FileText size={12} />
-                          <span>Transcript</span>
-                        </button>
-                      )}
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        isLight ? "text-slate-600" : "text-gray-300"
+                      }`}
+                    >
+                      {log.summary || "Waiting for call update..."}
+                    </p>
+
+                    {log.extracted_data?.next_step?.label && (
+                      <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                        <span>
+                          Next Step: {log.extracted_data.next_step.label}
+                        </span>
+                        {log.extracted_data.next_step.scheduled_at && (
+                          <span className="opacity-85 font-normal">
+                            •{" "}
+                            {formatCompliantNextStepTime(
+                              log.extracted_data.next_step.scheduled_at
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <div
+                      className={`flex items-center justify-between text-[11px] pt-1 ${mutedText}`}
+                    >
+                      <span>
+                        Duration: {log.duration_seconds || 0}s •{" "}
+                        {formatExactLogTime(log.created_at)}
+                      </span>
+                      <div className="flex items-center gap-3">
+                        {log.recording_url && (
+                          <a
+                            href={log.recording_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-indigo-500 hover:underline font-medium"
+                          >
+                            <Volume2 size={12} />
+                            <span>Audio</span>
+                          </a>
+                        )}
+                        {log.transcript && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTranscriptLog(log)}
+                            style={{ color: brandColor }}
+                            className="inline-flex items-center gap-1 hover:underline font-medium cursor-pointer"
+                          >
+                            <FileText size={12} />
+                            <span>Transcript</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
       </div>
 
-      {/* In-Page CSV Upload Modal — Auto-selects imported leads for immediate dialing */}
+      {/* In-Page CSV Upload Modal */}
       {showCsvModal && (
         <CsvImportModal
           onClose={() => setShowCsvModal(false)}
           onImported={(newRows) => {
-            setLeads((prev) => [...newRows, ...prev]);
-            setSelectedLeadIds(newRows.map((r: any) => r.id).filter(Boolean));
+            const activeNew = (newRows || []).filter(
+              (r: any) => !isLeadDncOrArchived(r)
+            );
+            setLeads((prev) => [...activeNew, ...prev]);
+            setSelectedLeadIds(activeNew.map((r: any) => r.id).filter(Boolean));
             setShowCsvModal(false);
           }}
         />
@@ -1159,7 +1549,6 @@ export default function CallCenterClient({
                 </div>
               </div>
 
-              {/* Hidden Advanced Override */}
               <div className="pt-2 border-t border-gray-500/20">
                 <button
                   type="button"

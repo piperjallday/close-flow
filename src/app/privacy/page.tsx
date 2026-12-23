@@ -3,8 +3,9 @@ import { ArrowLeft, Lock } from "lucide-react";
 import OperReachLogo from "../../components/OperReachLogo";
 
 export const metadata = {
-  title: "Privacy Policy — OperReach",
-  description: "Privacy Policy and data protection practices for OperReach.",
+  title: "OperReach — Privacy Policy",
+  description:
+    "Official Privacy Policy and data protection practices for OperReach (https://operreach.com).",
 };
 
 export default function PrivacyPolicyPage() {
@@ -19,7 +20,7 @@ export default function PrivacyPolicyPage() {
           style={{ borderColor: "rgba(255,255,255,0.08)" }}
           className="flex items-center justify-between border-b pb-6"
         >
-          <Link href="/?home=1">
+          <Link href="/?home=1" className="inline-flex items-center gap-2.5">
             <OperReachLogo size="sm" forceWhiteText />
           </Link>
           <Link
@@ -28,27 +29,27 @@ export default function PrivacyPolicyPage() {
             className="inline-flex items-center gap-1.5 text-xs hover:opacity-100 transition-opacity"
           >
             <ArrowLeft size={14} />
-            <span>Back to Overview</span>
+            <span>Back to OperReach Home</span>
           </Link>
         </div>
 
         <div className="space-y-3">
           <div
             style={{
-              backgroundColor: "rgba(244, 63, 94, 0.12)",
-              borderColor: "rgba(244, 63, 94, 0.32)",
-              color: "#FDA4AF",
+              backgroundColor: "rgba(34, 197, 94, 0.12)",
+              borderColor: "rgba(34, 197, 94, 0.32)",
+              color: "#86EFAC",
             }}
             className="inline-flex items-center gap-1.5 text-xs border px-3 py-1 rounded-full font-medium"
           >
             <Lock size={13} />
-            <span>Data Protection &amp; OAuth Privacy</span>
+            <span>OperReach Data Protection &amp; OAuth Privacy</span>
           </div>
           <h1 style={{ color: "#FFFFFF" }} className="text-3xl font-bold">
-            Privacy Policy
+            OperReach Privacy Policy
           </h1>
           <p style={{ color: "#94A3B8" }} className="text-xs">
-            Last Updated: December 18, 2026 • Operated by Guerrido Labs
+            Last Updated: December 23, 2026 • Application: OperReach (https://operreach.com) • Operated by Guerrido Labs
           </p>
         </div>
 
@@ -62,76 +63,103 @@ export default function PrivacyPolicyPage() {
         >
           <section className="space-y-2">
             <h2 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
-              1. Information We Collect
+              1. Who We Are &amp; Scope of This Policy
             </h2>
             <p>
-              OperReach collects workspace account details (such as your name,
-              work email, brokerage name, and brokerage marketing logo), CRM
-              lead and property listing records managed within your isolated
-              tenant workspace, call and SMS qualification logs, and OAuth
-              authorization tokens for third-party services you choose to
+              In this Privacy Policy,{" "}
+              <strong style={{ color: "#FFFFFF" }}>&ldquo;OperReach,&rdquo;</strong>{" "}
+              <strong style={{ color: "#FFFFFF" }}>&ldquo;we,&rdquo;</strong>{" "}
+              <strong style={{ color: "#FFFFFF" }}>&ldquo;us,&rdquo;</strong> and{" "}
+              <strong style={{ color: "#FFFFFF" }}>&ldquo;our&rdquo;</strong>{" "}
+              refer to <strong style={{ color: "#FFFFFF" }}>OperReach</strong>{" "}
+              (operated by Guerrido Labs), the provider of the OperReach
+              platform at{" "}
+              <strong style={{ color: "#FFFFFF" }}>https://operreach.com</strong>.
+              This Privacy Policy explains how we collect, use, store, and
+              protect your information when you use OperReach or connect
+              third-party services to your OperReach workspace.
+            </p>
+          </section>
+
+          <section className="space-y-2">
+            <h2 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
+              2. Information We Collect
+            </h2>
+            <p>
+              We collect workspace account details (such as your name, work
+              email address, phone number, brokerage name, headshot, and
+              brokerage marketing logo), CRM lead and property listing records
+              managed within your isolated tenant workspace, call and SMS
+              qualification logs, connected email sending credentials, and OAuth
+              authorization tokens for third-party social accounts you choose to
               connect.
             </p>
           </section>
 
           <section className="space-y-2">
             <h2 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
-              2. How We Use TikTok &amp; Social OAuth Data
+              3. How We Use TikTok, Meta &amp; Social OAuth Data
             </h2>
             <p>
-              When you connect your TikTok account via TikTok Login Kit,
-              OperReach requests only the minimum scopes required to authenticate
-              your profile and deliver user-initiated video posts (
-              <code style={{ color: "#FDA4AF" }}>user.info.basic</code>,{" "}
-              <code style={{ color: "#FDA4AF" }}>video.upload</code>, and{" "}
-              <code style={{ color: "#FDA4AF" }}>video.publish</code>).
+              When you connect your TikTok account to OperReach via TikTok Login
+              Kit, we request only the minimum scopes required to authenticate
+              your profile and publish user-initiated video posts (
+              <code style={{ color: "#86EFAC" }}>user.info.basic</code>,{" "}
+              <code style={{ color: "#86EFAC" }}>video.upload</code>, and{" "}
+              <code style={{ color: "#86EFAC" }}>video.publish</code>).
             </p>
-            <ul className="list-disc pl-5 space-y-1">
+            <ul className="list-disc pl-5 space-y-1.5">
               <li>
-                We never post or upload content to TikTok without explicit user
-                action inside the OperReach Social &amp; Video Autoposter Studio.
+                We do not upload or publish content to TikTok or any connected
+                social platform unless you initiate or configure that post inside
+                OperReach.
               </li>
               <li>
-                We do not sell, rent, or share your personal data, CRM leads, or
-                OAuth tokens with third-party data brokers or advertisers.
+                We do not sell, rent, or trade your personal data, CRM leads,
+                email credentials, or OAuth tokens to third-party data brokers
+                or advertisers.
               </li>
               <li>
-                Multi-tenant database isolation ensures your workspace records
-                are restricted strictly to authorized members of your team.
+                Multi-tenant database isolation restricts workspace records to
+                authorized members of your team.
               </li>
             </ul>
           </section>
 
           <section className="space-y-2">
             <h2 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
-              3. SMS &amp; Voice Communications Privacy
+              4. SMS, Voice &amp; Email Communications Privacy
             </h2>
             <p>
-              Mobile phone numbers and opt-in consent collected through
-              OperReach property and home valuation capture forms are used
-              solely by the designated real estate workspace to respond to
-              property inquiries and are never shared with unaffiliated third
-              parties for marketing purposes. Recipients may opt out of SMS at
-              any time by replying STOP.
+              Mobile phone numbers, email addresses, and opt-in consent
+              collected through OperReach property and home valuation capture
+              forms are used solely by the designated real estate workspace to
+              respond to consumer inquiries and are not shared with unaffiliated
+              third parties for marketing purposes. Recipients may opt out of
+              SMS or voice outreach at any time by replying STOP or requesting
+              removal, which moves their record to Archived / Do Not Contact.
             </p>
           </section>
 
           <section className="space-y-2">
             <h2 style={{ color: "#FFFFFF" }} className="text-base font-semibold">
-              4. Revoking Access &amp; Data Deletion Requests
+              5. Revoking Access &amp; Data Deletion Requests
             </h2>
             <p>
-              You can remove connected social access tokens at any time in{" "}
-              <strong style={{ color: "#FFFFFF" }}>Workspace Settings</strong> or
-              revoke OperReach directly inside your TikTok account security
-              settings. To request full account and workspace data deletion,
-              submit a request on our{" "}
+              You can disconnect linked social accounts or email mailboxes at
+              any time inside{" "}
+              <strong style={{ color: "#FFFFFF" }}>
+                OperReach Workspace Settings
+              </strong>{" "}
+              or revoke OperReach directly from your TikTok, Google, or Meta
+              account security settings. To request complete account and
+              workspace data deletion, contact us via our{" "}
               <Link
                 href="/support"
-                style={{ color: "#FB7185" }}
+                style={{ color: "#4ADE80" }}
                 className="hover:underline font-medium"
               >
-                Support page
+                OperReach Support page
               </Link>{" "}
               or email{" "}
               <strong style={{ color: "#FFFFFF" }}>support@operreach.com</strong>.

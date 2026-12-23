@@ -26,9 +26,70 @@ import {
   Mail,
   Clock,
   Home,
+  PlayCircle,
+  Download,
+  Palette,
 } from "lucide-react";
 import { matchBrokeragePreset } from "@/lib/brokeragePresets";
 import { createClient } from "@/lib/supabase/client";
+
+type LandingStyleId = "classic_clean" | "luxury_editorial" | "split_showcase";
+
+function upgradeImageToHd(rawUrl?: string | null): string {
+  const clean = String(rawUrl || "").trim();
+  if (!clean) return "";
+  try {
+    const u = new URL(clean);
+    // Remove low-res thumbnail resize params if present on Supabase/CDN URLs
+    if (u.searchParams.has("width") && Number(u.searchParams.get("width")) < 600) {
+      u.searchParams.delete("width");
+      u.searchParams.delete("height");
+      u.searchParams.delete("quality");
+    }
+    return u.toString();
+  } catch {
+    return clean;
+  }
+}
+
+function parseWalkthroughEmbed(rawUrl?: string | null): {
+  kind: "video" | "iframe" | null;
+  src: string;
+} {
+  const url = String(rawUrl || "").trim();
+  if (!url) return { kind: null, src: "" };
+
+  if (/\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(url)) {
+    return { kind: "video", src: url };
+  }
+
+  // YouTube watch, short, embed, or youtu.be
+  const ytMatch = url.match(
+    /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/i
+  );
+  if (ytMatch?.[1]) {
+    return {
+      kind: "iframe",
+      src: `https://www.youtube.com/embed/${ytMatch[1]}?rel=0`,
+    };
+  }
+
+  // Vimeo
+  const vimeoMatch = url.match(/vimeo\.com\/(?:video\/)?(\d+)/i);
+  if (vimeoMatch?.[1]) {
+    return {
+      kind: "iframe",
+      src: `https://player.vimeo.com/video/${vimeoMatch[1]}`,
+    };
+  }
+
+  // Matterport / Loom / Zillow 3D / Generic https tour embed
+  if (/^https?:\/\//i.test(url)) {
+    return { kind: "iframe", src: url };
+  }
+
+  return { kind: null, src: "" };
+}
 
 function getLocalDateString(offsetDays = 0): string {
   const d = new Date();
@@ -94,6 +155,7 @@ type CaptureModalMode =
       subtitle: string;
       cta: string;
       tag: string;
+      reportKey?: "buyers_guide" | "marketing_plan" | "market_comps";
       showSocialGate?: boolean;
     };
 
@@ -107,26 +169,45 @@ export default function PropertySiteClient({
   const supabase = useMemo(() => createClient(), []);
   const preset = matchBrokeragePreset(tenant?.brokerage || tenant?.name);
   const brandColor = tenant?.brand_color || preset.primaryColor || "#dc2626";
-  const themeMode: "light" | "dark" =
-    tenant?.theme_mode === "dark" ? "dark" : "light";
-  const isLight = themeMode === "light";
 
-  // Pull editable overrides from the new "Landing Pages" sidebar tab first
   const lpConfig = tenant?.mainline_config?.landing_page || {};
+  const configuredStyle: LandingStyleId =
+    lpConfig.style === "luxury_editorial" || lpConfig.style === "split_showcase"
+      ? lpConfig.style
+      : "classic_clean";
+
+  const [activeStyle, setActiveStyle] =
+    useState<LandingStyleId>(configuredStyle);
+
+  const themeMode: "light" | "dark" =
+    activeStyle === "luxury_editorial"
+      ? "dark"
+      : tenant?.theme_mode === "dark"
+      ? "dark"
+      : "light";
+  const isLight = themeMode === "light";
 
   const showCourtesyCredit = Boolean(
     listing?.is_borrowed && String(listing?.courtesy_of || "").trim()
   );
   const courtesyText = String(listing?.courtesy_of || "").trim();
 
+  const walkthrough = useMemo(
+    () =>
+      parseWalkthroughEmbed(
+        listing?.video_walkthrough_url || listing?.virtual_tour_url || ""
+      ),
+    [listing?.video_walkthrough_url, listing?.virtual_tour_url]
+  );
+
   const rawPhotos: string[] = useMemo(() => {
     const set = new Set<string>();
     if (listing.image_url && String(listing.image_url).trim()) {
-      set.add(String(listing.image_url).trim());
+      set.add(upgradeImageToHd(listing.image_url));
     }
     if (Array.isArray(listing.image_urls)) {
       listing.image_urls.forEach((u: any) => {
-        if (typeof u === "string" && u.trim()) set.add(u.trim());
+        if (typeof u === "string" && u.trim()) set.add(upgradeImageToHd(u));
       });
     }
     return Array.from(set);
@@ -140,7 +221,15 @@ export default function PropertySiteClient({
   const [errorMsg, setErrorMsg] = useState("");
   const [shareCopied, setShareCopied] = useState(false);
   const [fbAuthLoading, setFbAuthLoading] = useState(false);
+  const [fbProviderEnabled, setFbProviderEnabled] = useState<boolean | null>(
+    null
+  );
   const [fbWelcomeBanner, setFbWelcomeBanner] = useState("");
+
+  // Active printable / downloadable Free Report viewer
+  const [unlockedReportKey, setUnlockedReportKey] = useState<
+    null | "buyers_guide" | "marketing_plan" | "market_comps"
+  >(null);
 
   const [captureModal, setCaptureModal] = useState<CaptureModalMode>(null);
   const [showEmailFormInGate, setShowEmailFormInGate] = useState(false);
@@ -176,6 +265,36 @@ export default function PropertySiteClient({
     preferredTime: "10:00 AM",
   });
 
+  // Check URL `?style=` override + pre-check whether Supabase Facebook OAuth is enabled so we NEVER hit the raw JSON error screen
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const qStyle = sp.get("style");
+      if (
+        qStyle === "classic_clean" ||
+        qStyle === "luxury_editorial" ||
+        qStyle === "split_showcase"
+      ) {
+        setActiveStyle(qStyle);
+      }
+    }
+
+    const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const sbAnon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (sbUrl && sbAnon) {
+      fetch(`${sbUrl}/auth/v1/settings`, {
+        headers: { apikey: sbAnon },
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((settings) => {
+          if (settings?.external) {
+            setFbProviderEnabled(Boolean(settings.external.facebook));
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
+
   useEffect(() => {
     setForm((prev) =>
       prev.preferredDate ? prev : { ...prev, preferredDate: day1.iso }
@@ -191,7 +310,6 @@ export default function PropertySiteClient({
       } catch {}
     }
 
-    // Complete Facebook OAuth photo unlock automatically on redirect (no re-typing Name or Email!)
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       if (params.get("fb_unlock") === "1") {
@@ -213,7 +331,6 @@ export default function PropertySiteClient({
             localStorage.setItem(`operreach_unlocked_${listing.id}`, "1");
           } catch {}
 
-          // Pre-fill tour form so they don't re-type Name/Email if they want to book a tour
           setForm((prev) => ({
             ...prev,
             fullName: prev.fullName || fbName,
@@ -226,7 +343,6 @@ export default function PropertySiteClient({
           );
           setTimeout(() => setFbWelcomeBanner(""), 7000);
 
-          // Log lead quietly in background
           fetch("/api/p/tour", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -244,7 +360,6 @@ export default function PropertySiteClient({
             }),
           }).catch(() => {});
 
-          // Clean query parameter from URL
           const cleanUrl = window.location.pathname;
           window.history.replaceState({}, "", cleanUrl);
         });
@@ -319,7 +434,8 @@ export default function PropertySiteClient({
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(
-        data.error || "Could not submit request. Please verify your phone number."
+        data.error ||
+          "Could not submit request. Please verify your phone number."
       );
     }
 
@@ -329,11 +445,53 @@ export default function PropertySiteClient({
     } catch {}
   };
 
-  // Real Facebook OAuth Sign-In Handler (Unlocks automatically using Facebook Name & Email)
+  // Safe Facebook OAuth Handler — checks provider readiness first so visitors never land on a raw JSON error page
   const handleContinueWithFacebook = async () => {
-    setFbAuthLoading(true);
     setModalError("");
+
+    if (fbProviderEnabled === false) {
+      if (!captureModal) {
+        setCaptureModal({
+          title: "Unlock All Photos & Property Details",
+          subtitle:
+            "Enter your name, mobile, and email below for instant access to all interior photos and price updates.",
+          cta: "Unlock All Photos Now",
+          tag: "Photo Gallery Unlock",
+          showSocialGate: false,
+        });
+      }
+      setShowEmailFormInGate(true);
+      return;
+    }
+
+    setFbAuthLoading(true);
     try {
+      const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const sbAnon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      if (sbUrl && sbAnon && fbProviderEnabled === null) {
+        const check = await fetch(`${sbUrl}/auth/v1/settings`, {
+          headers: { apikey: sbAnon },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        if (check?.external && !check.external.facebook) {
+          setFbProviderEnabled(false);
+          if (!captureModal) {
+            setCaptureModal({
+              title: "Unlock All Photos & Property Details",
+              subtitle:
+                "Enter your name, mobile, and email below for instant access to all interior photos and price updates.",
+              cta: "Unlock All Photos Now",
+              tag: "Photo Gallery Unlock",
+              showSocialGate: false,
+            });
+          }
+          setShowEmailFormInGate(true);
+          setFbAuthLoading(false);
+          return;
+        }
+      }
+
       const redirectTo = `${window.location.origin}${window.location.pathname}?fb_unlock=1`;
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "facebook",
@@ -343,15 +501,9 @@ export default function PropertySiteClient({
         },
       });
       if (error) {
-        setModalError(
-          "Facebook quick sign-in isn't enabled on this site yet — enter your email below to unlock all photos immediately."
-        );
         setShowEmailFormInGate(true);
       }
     } catch {
-      setModalError(
-        "Could not connect to Facebook right now — please use your email below to unlock all photos."
-      );
       setShowEmailFormInGate(true);
     } finally {
       setFbAuthLoading(false);
@@ -391,7 +543,7 @@ export default function PropertySiteClient({
       });
 
       setSubmittedMsg(
-        "Tour request confirmed! Our team will text/call you shortly to confirm."
+        "Tour request confirmed! Our team will reach out during business hours to confirm your showing."
       );
     } catch (err: any) {
       setErrorMsg(err.message || "Submission failed.");
@@ -407,6 +559,8 @@ export default function PropertySiteClient({
     setModalError("");
     setModalSuccess("");
 
+    const targetReport = captureModal.reportKey || null;
+
     try {
       await submitLeadPayload({
         fullName: modalForm.fullName,
@@ -420,13 +574,18 @@ export default function PropertySiteClient({
         requestType: "photos",
       });
 
-      setModalSuccess(
-        `Sent! Check your phone & email shortly — and all photos for ${listing.address} are now unlocked!`
-      );
-      setTimeout(() => {
+      if (targetReport) {
         setCaptureModal(null);
-        setModalSuccess("");
-      }, 2000);
+        setUnlockedReportKey(targetReport);
+      } else {
+        setModalSuccess(
+          `Confirmed! All ${rawPhotos.length} photos and updates for ${listing.address} are now unlocked.`
+        );
+        setTimeout(() => {
+          setCaptureModal(null);
+          setModalSuccess("");
+        }, 1800);
+      }
     } catch (err: any) {
       setModalError(err.message || "Could not submit.");
     } finally {
@@ -437,28 +596,30 @@ export default function PropertySiteClient({
   const openPhotoUnlockGate = () => {
     setModalError("");
     setModalSuccess("");
-    setShowEmailFormInGate(false);
+    setShowEmailFormInGate(fbProviderEnabled === false);
     setCaptureModal({
       title: "Continue to View All Photos & Property Details!",
       subtitle:
-        "Continue with Facebook for 1-click access, or enter your email & mobile below to unlock the full photo gallery, disclosures, and price updates.",
+        fbProviderEnabled === false
+          ? "Enter your contact info below to immediately unlock the full interior photo gallery, disclosures, and price updates."
+          : "Continue with Facebook for 1-click access, or enter your email & mobile below to unlock the full photo gallery.",
       cta: "Unlock All Photos Now",
       tag: "Photo Gallery Unlock",
-      showSocialGate: true,
+      showSocialGate: fbProviderEnabled !== false,
     });
   };
 
   const openFollowModal = () => {
     setModalError("");
     setModalSuccess("");
-    setShowEmailFormInGate(false);
+    setShowEmailFormInGate(fbProviderEnabled === false);
     setCaptureModal({
       title: `Follow ${listing.address}`,
       subtitle:
         "Receive instant price-change alerts, status updates, and open house notifications.",
       cta: "Follow Home",
       tag: "Follow This Home Alert",
-      showSocialGate: true,
+      showSocialGate: fbProviderEnabled !== false,
     });
   };
 
@@ -475,16 +636,20 @@ export default function PropertySiteClient({
     });
   };
 
-  const openResourceModal = (guideTitle: string) => {
+  const openResourceModal = (
+    guideTitle: string,
+    reportKey?: "buyers_guide" | "marketing_plan" | "market_comps"
+  ) => {
     setModalError("");
     setModalSuccess("");
     setShowEmailFormInGate(true);
     setCaptureModal({
       title: guideTitle,
       subtitle:
-        "Enter your contact info below and our team will text & email your personalized local copy immediately.",
-      cta: "Send My Free Report",
+        "Enter your contact info below to open & download your personalized local report immediately.",
+      cta: "Open & Download Free Report",
       tag: `Report: ${guideTitle}`,
+      reportKey,
       showSocialGate: false,
     });
   };
@@ -525,14 +690,13 @@ export default function PropertySiteClient({
     );
   };
 
-  // Agent Contact Card Fields (Driven by Landing Pages Tab -> Voice Mainline First!)
   const agentName =
     lpConfig.agent_name || tenant?.agent_name || "Licensed Real Estate Agent";
   const agentTitle = lpConfig.agent_title || "Licensed Real Estate Agent";
   const brokerageName =
     lpConfig.brokerage_name || tenant?.brokerage || tenant?.name || preset.name;
-  const agentHeadshot = tenant?.agent_headshot_url || "";
-  const brokerageLogo = tenant?.brokerage_logo_url || "";
+  const agentHeadshot = upgradeImageToHd(tenant?.agent_headshot_url);
+  const brokerageLogo = upgradeImageToHd(tenant?.brokerage_logo_url);
   const showBrokerageLogo =
     lpConfig.show_brokerage_logo !== false && Boolean(brokerageLogo);
 
@@ -546,7 +710,10 @@ export default function PropertySiteClient({
     "";
   const showOfficePhone = lpConfig.show_office_phone !== false;
   const officePhone = showOfficePhone
-    ? lpConfig.office_phone || tenant?.office_phone || tenant?.business_phone || ""
+    ? lpConfig.office_phone ||
+      tenant?.office_phone ||
+      tenant?.business_phone ||
+      ""
     : "";
   const showLicenseNumber = lpConfig.show_license_number !== false;
   const licenseNumber = showLicenseNumber
@@ -558,7 +725,19 @@ export default function PropertySiteClient({
   const contactCtaLabel =
     lpConfig.cta_label || `Contact ${agentName.split(" ")[0]}`;
 
-  const valuationHref = tenant?.id ? `/valuation/${tenant.id}` : "#schedule-tour";
+  // Pass listing price & sqft context into the valuation link so comps anchor accurately to real local PPSF
+  const listPriceNum = Number(listing.price || 0);
+  const listSqftNum = Number(listing.sqft || 0);
+  const localPpsf =
+    listPriceNum > 50000 && listSqftNum > 400
+      ? Math.round(listPriceNum / listSqftNum)
+      : 215;
+
+  const valuationHref = tenant?.id
+    ? `/valuation/${tenant.id}?refListing=${encodeURIComponent(
+        listing.id || ""
+      )}&ppsf=${localPpsf}`
+    : "#schedule-tour";
 
   const mechanics = [
     { label: "Roof", value: listing.roof_age },
@@ -584,11 +763,11 @@ export default function PropertySiteClient({
       label: "Bedrooms / Bathrooms",
       value: `${listing.beds || 0} Beds / ${listing.baths || 0} Baths`,
     },
-    ...(Number(listing.sqft) > 0
+    ...(listSqftNum > 0
       ? [
           {
             label: "Living Area",
-            value: `${Number(listing.sqft).toLocaleString()} SqFt`,
+            value: `${listSqftNum.toLocaleString()} SqFt ($${localPpsf}/SqFt)`,
           },
         ]
       : []),
@@ -601,7 +780,6 @@ export default function PropertySiteClient({
     },
   ];
 
-  // Single photo -> never gatekeep. Multiple photos -> 1–3 crisp previews + gatekeep the rest.
   const interiorPhotos = rawPhotos.slice(1);
   const previewCount =
     interiorPhotos.length >= 5
@@ -624,10 +802,10 @@ export default function PropertySiteClient({
 
   const pageBg = isLight
     ? "bg-slate-50 text-slate-900"
-    : "bg-[#0D0F12] text-white";
+    : "bg-[#0B0D10] text-white";
   const cardBg = isLight
     ? "bg-white border-slate-200 text-slate-900 shadow-sm"
-    : "bg-[#16191F] border-white/10 text-white";
+    : "bg-[#14181F] border-white/10 text-white";
   const subCardBg = isLight
     ? "bg-slate-50 border-slate-200 text-slate-900"
     : "bg-[#0D0F12] border-white/10 text-white";
@@ -665,12 +843,12 @@ export default function PropertySiteClient({
               className="text-3xl font-extrabold"
               style={{ color: brandColor }}
             >
-              ${Number(listing.price || 0).toLocaleString()}
+              ${listPriceNum.toLocaleString()}
             </div>
             <div className="text-xs font-semibold text-slate-600">
               {listing.beds || 0} Beds • {listing.baths || 0} Baths
-              {Number(listing.sqft) > 0
-                ? ` • ${Number(listing.sqft).toLocaleString()} SqFt`
+              {listSqftNum > 0
+                ? ` • ${listSqftNum.toLocaleString()} SqFt`
                 : ""}
             </div>
           </div>
@@ -721,26 +899,8 @@ export default function PropertySiteClient({
                   listing.beds || 3
                 } bedrooms and ${
                   listing.baths || 2
-                } bathrooms in a prime location. Contact ${agentName} with ${brokerageName} for complete disclosures, showing times, and financing options.`}
+                } bathrooms. Contact ${agentName} with ${brokerageName} for complete disclosures, showing times, and financing options.`}
             </p>
-            {mechanics.length > 0 && (
-              <div className="pt-2">
-                <div className="text-xs font-bold uppercase text-slate-800 mb-1.5">
-                  4-Point Systems
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  {mechanics.map((m) => (
-                    <div
-                      key={m.label}
-                      className="bg-slate-50 border border-slate-200 rounded p-2"
-                    >
-                      <span className="text-slate-500">{m.label}: </span>
-                      <strong>{m.value}</strong>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
 
           <div className="col-span-5 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2">
@@ -765,7 +925,8 @@ export default function PropertySiteClient({
               <img
                 src={agentHeadshot}
                 alt={agentName}
-                className="w-16 h-16 rounded-full object-cover object-top border-2"
+                decoding="async"
+                className="w-20 h-20 rounded-2xl object-cover object-top border-2"
                 style={{ borderColor: brandColor }}
               />
             )}
@@ -804,6 +965,7 @@ export default function PropertySiteClient({
 
       {/* INTERACTIVE WEB EXPERIENCE */}
       <div className="print:hidden">
+        {/* Floating Share & Style Switcher Dock */}
         <div className="hidden md:flex fixed left-3 top-1/2 -translate-y-1/2 z-40 flex-col gap-2 bg-black/75 backdrop-blur-md p-2 rounded-2xl border border-white/15 text-white shadow-xl">
           <button
             type="button"
@@ -837,10 +999,29 @@ export default function PropertySiteClient({
           >
             {shareCopied ? <CheckCircle2 size={15} /> : <Share2 size={15} />}
           </button>
+          <button
+            type="button"
+            onClick={() =>
+              setActiveStyle((curr) =>
+                curr === "classic_clean"
+                  ? "luxury_editorial"
+                  : curr === "luxury_editorial"
+                  ? "split_showcase"
+                  : "classic_clean"
+              )
+            }
+            title="Switch Landing Page Theme Style"
+            className="w-9 h-9 rounded-xl hover:bg-amber-500/30 text-amber-300 flex items-center justify-center transition cursor-pointer border-t border-white/10 pt-1"
+          >
+            <Palette size={15} />
+          </button>
         </div>
 
         <div
-          style={{ backgroundColor: "#003da5" }}
+          style={{
+            backgroundColor:
+              activeStyle === "luxury_editorial" ? "#111827" : brandColor,
+          }}
           className="w-full py-2 px-4 text-center text-white text-xs font-extrabold uppercase tracking-widest shadow-sm"
         >
           {listing.status || "FOR SALE"} • {listing.address}
@@ -853,6 +1034,7 @@ export default function PropertySiteClient({
           </div>
         )}
 
+        {/* Sticky Top Header with Crisp HD Agent Avatar */}
         <header
           className={`border-b backdrop-blur sticky top-0 z-30 ${
             isLight
@@ -862,7 +1044,17 @@ export default function PropertySiteClient({
         >
           <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
-              {showBrokerageLogo ? (
+              {agentHeadshot ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={agentHeadshot}
+                  alt={agentName}
+                  decoding="async"
+                  fetchPriority="high"
+                  style={{ borderColor: brandColor }}
+                  className="w-11 h-11 rounded-full object-cover object-top border-2 shrink-0 bg-slate-100"
+                />
+              ) : showBrokerageLogo ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={brokerageLogo}
@@ -872,13 +1064,13 @@ export default function PropertySiteClient({
               ) : (
                 <div
                   style={{ backgroundColor: brandColor, color: "#ffffff" }}
-                  className="w-9 h-9 rounded-lg flex items-center justify-center font-bold text-sm shrink-0"
+                  className="w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm shrink-0"
                 >
                   <Building2 size={18} />
                 </div>
               )}
               <div className="min-w-0">
-                <div className="text-sm font-semibold truncate">{agentName}</div>
+                <div className="text-sm font-bold truncate">{agentName}</div>
                 <div className={`text-[11px] truncate ${mutedText}`}>
                   {brokerageName}
                 </div>
@@ -886,6 +1078,20 @@ export default function PropertySiteClient({
             </div>
 
             <div className="flex items-center gap-2.5">
+              {walkthrough.kind && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    document
+                      .getElementById("video-walkthrough")
+                      ?.scrollIntoView({ behavior: "smooth" })
+                  }
+                  className="hidden md:inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30 cursor-pointer"
+                >
+                  <PlayCircle size={14} />
+                  <span>Video Walkthrough</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={openFollowModal}
@@ -922,99 +1128,196 @@ export default function PropertySiteClient({
           </div>
         </header>
 
-        {/* Full-Bleed Hero */}
-        <section className="relative h-[62vh] min-h-[430px] w-full bg-slate-900 overflow-hidden">
-          {rawPhotos[0] ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={rawPhotos[0]}
-              alt={listing.address}
-              onClick={() => setLightboxIdx(0)}
-              className="w-full h-full object-cover cursor-pointer"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center text-gray-400 text-sm">
-              Property Hero Photo
-            </div>
-          )}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-black/20 pointer-events-none" />
-
-          <div className="absolute inset-0 max-w-6xl mx-auto px-5 flex flex-col justify-center">
-            <div className="max-w-2xl space-y-4">
-              <span
-                style={{ backgroundColor: brandColor, color: "#ffffff" }}
-                className="inline-block text-[11px] font-bold uppercase tracking-wider px-3 py-1 rounded-full shadow"
-              >
-                {listing.status || "For Sale"}
-              </span>
-
-              <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-white uppercase drop-shadow-md leading-tight">
-                {listing.address}
-              </h1>
-
-              <div className="flex flex-wrap items-center gap-4 text-sm font-medium text-slate-100 drop-shadow">
-                <span className="inline-flex items-center gap-1.5">
-                  <BedDouble size={16} /> {listing.beds || 0} Beds
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <Bath size={16} /> {listing.baths || 0} Baths
-                </span>
-                {Number(listing.sqft) > 0 && (
-                  <span className="inline-flex items-center gap-1.5">
-                    <Maximize2 size={15} />{" "}
-                    {Number(listing.sqft).toLocaleString()} SqFt
-                  </span>
+        {/* HERO SECTION — Adapts to Active Landing Page Style (Split Showcase vs Full-Bleed Classic / Luxury) */}
+        {activeStyle === "split_showcase" ? (
+          <section className="max-w-6xl mx-auto px-5 pt-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 rounded-3xl overflow-hidden border border-slate-200 dark:border-white/10 shadow-xl bg-slate-900">
+              <div className="lg:col-span-8 h-[420px] relative">
+                {rawPhotos[0] ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={rawPhotos[0]}
+                    alt={listing.address}
+                    onClick={() => setLightboxIdx(0)}
+                    className="w-full h-full object-cover cursor-pointer"
+                  />
+                ) : (
+                  <div className="w-full h-full flex items-center justify-center text-gray-400">
+                    Property Hero Photo
+                  </div>
                 )}
-                {listing.lot_size && <span>• {listing.lot_size}</span>}
+                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent pointer-events-none" />
+                <div className="absolute bottom-5 left-5 right-5 text-white space-y-2">
+                  <span
+                    style={{ backgroundColor: brandColor }}
+                    className="inline-block text-[11px] font-bold uppercase px-3 py-1 rounded-full"
+                  >
+                    {listing.status || "For Sale"}
+                  </span>
+                  <h1 className="text-2xl sm:text-4xl font-extrabold uppercase">
+                    {listing.address}
+                  </h1>
+                </div>
               </div>
+              <div className="lg:col-span-4 p-6 flex flex-col justify-between bg-slate-950 text-white space-y-4">
+                <div className="space-y-3">
+                  <div className="text-xs uppercase tracking-wider text-slate-400 font-semibold">
+                    Offered At
+                  </div>
+                  <div className="text-3xl font-extrabold text-white">
+                    ${listPriceNum.toLocaleString()}
+                  </div>
+                  <div className="flex flex-wrap gap-3 text-xs text-slate-300 pt-1">
+                    <span>{listing.beds || 0} Beds</span>•
+                    <span>{listing.baths || 0} Baths</span>
+                    {listSqftNum > 0 && (
+                      <>
+                        •<span>{listSqftNum.toLocaleString()} SqFt</span>
+                      </>
+                    )}
+                  </div>
+                  {showCourtesyCredit && (
+                    <p className="text-xs text-amber-300 pt-1">
+                      Listing courtesy of {courtesyText}
+                    </p>
+                  )}
+                </div>
 
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={openFollowModal}
-                  className="px-5 py-2.5 rounded-lg border-2 border-white bg-black/45 hover:bg-white hover:text-slate-900 text-white text-sm font-bold transition cursor-pointer backdrop-blur-xs"
-                >
-                  Follow This Home
-                </button>
-
-                {hasMultiplePhotos && (
+                <div className="space-y-2.5">
+                  {walkthrough.kind && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        document
+                          .getElementById("video-walkthrough")
+                          ?.scrollIntoView({ behavior: "smooth" })
+                      }
+                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <PlayCircle size={15} />
+                      <span>Watch Video Walkthrough</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() =>
-                      document
-                        .getElementById("photo-gallery")
-                        ?.scrollIntoView({ behavior: "smooth" })
-                    }
-                    className="px-4 py-2.5 rounded-lg bg-white/15 hover:bg-white/25 backdrop-blur-xs text-white text-xs font-semibold border border-white/25 transition cursor-pointer inline-flex items-center gap-1.5"
+                    onClick={openFollowModal}
+                    style={{ backgroundColor: brandColor }}
+                    className="w-full py-2.5 px-4 rounded-xl text-white font-bold text-xs cursor-pointer"
                   >
-                    {!galleryUnlocked && remainingLockedPhotos.length > 0 && (
-                      <Lock size={13} />
-                    )}
-                    <span>View All {rawPhotos.length} Photos</span>
+                    Follow This Home
                   </button>
+                </div>
+              </div>
+            </div>
+          </section>
+        ) : (
+          <section className="relative h-[62vh] min-h-[430px] w-full bg-slate-900 overflow-hidden">
+            {rawPhotos[0] ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={rawPhotos[0]}
+                alt={listing.address}
+                onClick={() => setLightboxIdx(0)}
+                className="w-full h-full object-cover cursor-pointer"
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center text-gray-400 text-sm">
+                Property Hero Photo
+              </div>
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-black/20 pointer-events-none" />
+
+            <div className="absolute inset-0 max-w-6xl mx-auto px-5 flex flex-col justify-center">
+              <div className="max-w-2xl space-y-4">
+                <span
+                  style={{ backgroundColor: brandColor, color: "#ffffff" }}
+                  className="inline-block text-[11px] font-bold uppercase tracking-wider px-3 py-1 rounded-full shadow"
+                >
+                  {listing.status || "For Sale"}
+                </span>
+
+                <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-white uppercase drop-shadow-md leading-tight">
+                  {listing.address}
+                </h1>
+
+                <div className="flex flex-wrap items-center gap-4 text-sm font-medium text-slate-100 drop-shadow">
+                  <span className="inline-flex items-center gap-1.5">
+                    <BedDouble size={16} /> {listing.beds || 0} Beds
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Bath size={16} /> {listing.baths || 0} Baths
+                  </span>
+                  {listSqftNum > 0 && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Maximize2 size={15} /> {listSqftNum.toLocaleString()} SqFt
+                    </span>
+                  )}
+                  {listing.lot_size && <span>• {listing.lot_size}</span>}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={openFollowModal}
+                    className="px-5 py-2.5 rounded-lg border-2 border-white bg-black/45 hover:bg-white hover:text-slate-900 text-white text-sm font-bold transition cursor-pointer backdrop-blur-xs"
+                  >
+                    Follow This Home
+                  </button>
+
+                  {walkthrough.kind && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        document
+                          .getElementById("video-walkthrough")
+                          ?.scrollIntoView({ behavior: "smooth" })
+                      }
+                      className="px-4 py-2.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer inline-flex items-center gap-1.5 shadow"
+                    >
+                      <PlayCircle size={15} />
+                      <span>Watch Video Walkthrough</span>
+                    </button>
+                  )}
+
+                  {hasMultiplePhotos && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        document
+                          .getElementById("photo-gallery")
+                          ?.scrollIntoView({ behavior: "smooth" })
+                      }
+                      className="px-4 py-2.5 rounded-lg bg-white/15 hover:bg-white/25 backdrop-blur-xs text-white text-xs font-semibold border border-white/25 transition cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      {!galleryUnlocked && remainingLockedPhotos.length > 0 && (
+                        <Lock size={13} />
+                      )}
+                      <span>View All {rawPhotos.length} Photos</span>
+                    </button>
+                  )}
+                </div>
+
+                {showCourtesyCredit && (
+                  <div className="text-xs font-medium text-amber-200 drop-shadow">
+                    Listing courtesy of {courtesyText}
+                  </div>
                 )}
               </div>
-
-              {showCourtesyCredit && (
-                <div className="text-xs font-medium text-amber-200 drop-shadow">
-                  Listing courtesy of {courtesyText}
-                </div>
-              )}
             </div>
-          </div>
 
-          <div className="absolute bottom-6 left-5 sm:left-auto sm:right-8 max-w-6xl">
-            <div
-              style={{ backgroundColor: brandColor }}
-              className="px-5 py-3 rounded-xl text-white shadow-2xl flex items-center gap-2.5"
-            >
-              <Home size={20} />
-              <span className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-                ${Number(listing.price || 0).toLocaleString()}
-              </span>
+            <div className="absolute bottom-6 left-5 sm:left-auto sm:right-8 max-w-6xl">
+              <div
+                style={{ backgroundColor: brandColor }}
+                className="px-5 py-3 rounded-xl text-white shadow-2xl flex items-center gap-2.5"
+              >
+                <Home size={20} />
+                <span className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+                  ${listPriceNum.toLocaleString()}
+                </span>
+              </div>
             </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {/* Two-Column Conversion Layout */}
         <main className="max-w-6xl mx-auto px-5 py-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -1040,11 +1343,14 @@ export default function PropertySiteClient({
                 <button
                   type="button"
                   onClick={() =>
-                    openResourceModal("Active & Off-Market Homes List")
+                    openResourceModal(
+                      "Local Market & Comps Report",
+                      "market_comps"
+                    )
                   }
                   className="w-full py-2.5 text-left hover:underline flex items-center justify-between cursor-pointer"
                 >
-                  <span>Search All Homes For Sale</span>
+                  <span>Get Neighborhood Comps &amp; Off-Market List</span>
                   <ExternalLink size={12} className={mutedText} />
                 </button>
                 <a
@@ -1058,7 +1364,9 @@ export default function PropertySiteClient({
             </div>
 
             {/* Schedule a Tour */}
-            <div className={`border rounded-2xl p-5 space-y-4 shadow-md ${cardBg}`}>
+            <div
+              className={`border rounded-2xl p-5 space-y-4 shadow-md ${cardBg}`}
+            >
               <div>
                 <h2 className="text-lg font-bold">Schedule a Tour</h2>
                 <p className={`text-xs mt-0.5 ${mutedText}`}>
@@ -1092,7 +1400,10 @@ export default function PropertySiteClient({
                           onClick={() => setForm({ ...form, tourType: type })}
                           style={
                             active
-                              ? { backgroundColor: brandColor, color: "#ffffff" }
+                              ? {
+                                  backgroundColor: brandColor,
+                                  color: "#ffffff",
+                                }
                               : undefined
                           }
                           className={`py-2.5 font-semibold transition cursor-pointer ${
@@ -1287,41 +1598,41 @@ export default function PropertySiteClient({
                         : "Schedule a Tour"}
                     </span>
                   </button>
-
-                  <p className={`text-[11px] text-center ${mutedText}`}>
-                    Choose your date. Free to reschedule or cancel anytime.
-                  </p>
                 </form>
               )}
             </div>
 
-            {/* Agent Profile Card (Synced with Landing Pages Sidebar Tab) */}
+            {/* Crisp HD Agent Profile Card */}
             <div className={`border rounded-2xl p-5 space-y-4 ${cardBg}`}>
-              <div className="flex items-start gap-3.5">
+              <div className="flex items-center gap-4">
                 {agentHeadshot ? (
                   <div
                     style={{ borderColor: brandColor }}
-                    className="w-16 h-16 rounded-full overflow-hidden border-2 shrink-0 bg-slate-100"
+                    className="w-20 h-20 rounded-2xl overflow-hidden border-2 shrink-0 bg-slate-100 shadow-sm"
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={agentHeadshot}
                       alt={agentName}
+                      decoding="async"
+                      fetchPriority="high"
                       className="w-full h-full object-cover object-top"
                     />
                   </div>
                 ) : (
                   <div
                     style={{ backgroundColor: brandColor }}
-                    className="w-16 h-16 rounded-full text-white font-bold text-lg flex items-center justify-center shrink-0"
+                    className="w-20 h-20 rounded-2xl text-white font-bold text-xl flex items-center justify-center shrink-0"
                   >
                     {agentName.slice(0, 2).toUpperCase()}
                   </div>
                 )}
 
-                <div className="min-w-0 text-xs space-y-0.5">
-                  <div className="font-bold text-sm">{agentName}</div>
-                  <div className="font-semibold">{agentTitle}</div>
+                <div className="min-w-0 text-xs space-y-1">
+                  <div className="font-extrabold text-base leading-snug">
+                    {agentName}
+                  </div>
+                  <div className="font-medium opacity-85">{agentTitle}</div>
                   <div className="font-bold" style={{ color: brandColor }}>
                     {brokerageName}
                   </div>
@@ -1329,7 +1640,7 @@ export default function PropertySiteClient({
               </div>
 
               <div className={`text-xs space-y-1 ${mutedText}`}>
-                {displayPhone && <div>Phone: {displayPhone}</div>}
+                {displayPhone && <div>Direct: {displayPhone}</div>}
                 {officePhone && officePhone !== displayPhone && (
                   <div>Office: {officePhone}</div>
                 )}
@@ -1356,6 +1667,7 @@ export default function PropertySiteClient({
                   <img
                     src={brokerageLogo}
                     alt={brokerageName}
+                    decoding="async"
                     className="h-12 w-auto object-contain"
                   />
                 </div>
@@ -1365,6 +1677,45 @@ export default function PropertySiteClient({
 
           {/* RIGHT COLUMN (8 cols) */}
           <div className="lg:col-span-8 space-y-8 order-1 lg:order-2">
+            {/* VIDEO WALKTHROUGH SECTION (Renders automatically when video_walkthrough_url is added in Listings!) */}
+            {walkthrough.kind && (
+              <div
+                id="video-walkthrough"
+                className={`border rounded-2xl p-6 space-y-4 ${cardBg}`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-lg font-bold flex items-center gap-2">
+                    <PlayCircle size={20} style={{ color: brandColor }} />
+                    <span>Property Video Walkthrough</span>
+                  </h2>
+                  <span className={`text-xs ${mutedText}`}>
+                    Full HD Tour • {listing.address?.split(",")[0]}
+                  </span>
+                </div>
+
+                <div className="w-full aspect-video rounded-xl overflow-hidden bg-black border border-slate-200 dark:border-white/10 shadow-lg">
+                  {walkthrough.kind === "video" ? (
+                    <video
+                      src={walkthrough.src}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      poster={rawPhotos[0] || undefined}
+                      className="w-full h-full object-contain bg-black"
+                    />
+                  ) : (
+                    <iframe
+                      src={walkthrough.src}
+                      title={`${listing.address} Video Walkthrough`}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                      allowFullScreen
+                      className="w-full h-full border-0"
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* INTERIOR PHOTO GALLERY */}
             {hasMultiplePhotos && (
               <div
@@ -1379,11 +1730,12 @@ export default function PropertySiteClient({
                     <span className="text-xs font-semibold text-amber-500 inline-flex items-center gap-1">
                       <Lock size={13} /> Showing {unlockedPreviewPhotos.length}{" "}
                       Preview{unlockedPreviewPhotos.length === 1 ? "" : "s"} •
-                      Sign In for {remainingLockedPhotos.length} More
+                      Unlock {remainingLockedPhotos.length} More
                     </span>
                   ) : (
                     <span className={`text-xs ${mutedText}`}>
-                      All {rawPhotos.length} photos unlocked • Click any photo to enlarge
+                      All {rawPhotos.length} photos unlocked • Click any photo
+                      to enlarge
                     </span>
                   )}
                 </div>
@@ -1401,6 +1753,7 @@ export default function PropertySiteClient({
                         <img
                           src={url}
                           alt={`${listing.address} photo ${idx + 2}`}
+                          decoding="async"
                           className="w-full h-44 object-cover rounded-xl group-hover:scale-105 transition duration-300"
                         />
                       </button>
@@ -1408,7 +1761,6 @@ export default function PropertySiteClient({
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {/* 1–3 CRISP UNLOCKED PREVIEW PHOTOS */}
                     {unlockedPreviewPhotos.length > 0 && (
                       <div
                         className={`grid gap-3 ${
@@ -1430,6 +1782,7 @@ export default function PropertySiteClient({
                             <img
                               src={url}
                               alt={`${listing.address} preview ${idx + 1}`}
+                              decoding="async"
                               className="w-full h-48 object-cover rounded-xl group-hover:scale-105 transition duration-300"
                             />
                             <span className="absolute bottom-2 right-2 bg-black/65 text-white text-[10px] font-semibold px-2 py-0.5 rounded-full">
@@ -1440,7 +1793,6 @@ export default function PropertySiteClient({
                       </div>
                     )}
 
-                    {/* BLURRED / GATEKEPT REMAINING REAL PHOTOS */}
                     <div className="relative">
                       <div className="grid grid-cols-2 gap-3 blur-md select-none pointer-events-none opacity-65">
                         {remainingLockedPhotos.slice(0, 4).map((url, idx) => (
@@ -1466,38 +1818,60 @@ export default function PropertySiteClient({
                           <Lock size={22} className="mx-auto text-amber-500" />
                           <div className="text-base font-bold">
                             Unlock {remainingLockedPhotos.length} More Photo
-                            {remainingLockedPhotos.length === 1 ? "" : "s"} &amp;
-                            Price Sheet
+                            {remainingLockedPhotos.length === 1
+                              ? ""
+                              : "s"}{" "}
+                            &amp; Price Sheet
                           </div>
                           <p className={`text-xs ${mutedText}`}>
-                            Continue with Facebook for 1-click access, or use your email to view the rest of the interior gallery.
+                            {fbProviderEnabled === false
+                              ? "Enter your email & mobile to unlock the full interior gallery immediately."
+                              : "Continue with Facebook for 1-click access, or use your email to view the full interior gallery."}
                           </p>
-                          <button
-                            type="button"
-                            disabled={fbAuthLoading}
-                            onClick={handleContinueWithFacebook}
-                            className="w-full py-2.5 px-4 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs font-bold transition cursor-pointer inline-flex items-center justify-center gap-2"
-                          >
-                            {fbAuthLoading ? (
-                              <Loader2 size={14} className="animate-spin" />
-                            ) : (
-                              <span className="font-extrabold text-sm">f</span>
-                            )}
-                            <span>
-                              {fbAuthLoading
-                                ? "Connecting to Facebook..."
-                                : "Continue with Facebook"}
-                            </span>
-                          </button>
+                          {fbProviderEnabled !== false && (
+                            <button
+                              type="button"
+                              disabled={fbAuthLoading}
+                              onClick={handleContinueWithFacebook}
+                              className="w-full py-2.5 px-4 rounded-lg bg-[#1877F2] hover:bg-[#166FE5] disabled:opacity-60 text-white text-xs font-bold transition cursor-pointer inline-flex items-center justify-center gap-2"
+                            >
+                              {fbAuthLoading ? (
+                                <Loader2 size={14} className="animate-spin" />
+                              ) : (
+                                <span className="font-extrabold text-sm">
+                                  f
+                                </span>
+                              )}
+                              <span>
+                                {fbAuthLoading
+                                  ? "Connecting..."
+                                  : "Continue with Facebook"}
+                              </span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
                               openPhotoUnlockGate();
                               setShowEmailFormInGate(true);
                             }}
-                            className={`text-xs underline cursor-pointer ${mutedText}`}
+                            style={
+                              fbProviderEnabled === false
+                                ? {
+                                    backgroundColor: brandColor,
+                                    color: "#ffffff",
+                                  }
+                                : undefined
+                            }
+                            className={
+                              fbProviderEnabled === false
+                                ? "w-full py-2.5 px-4 rounded-lg text-xs font-bold cursor-pointer"
+                                : `text-xs underline cursor-pointer ${mutedText}`
+                            }
                           >
-                            or continue with your email instead
+                            {fbProviderEnabled === false
+                              ? "Unlock All Photos Now"
+                              : "or continue with your email instead"}
                           </button>
                         </div>
                       </div>
@@ -1508,7 +1882,9 @@ export default function PropertySiteClient({
             )}
 
             {/* Property Overview & Details Table */}
-            <div className={`border rounded-2xl p-6 sm:p-7 space-y-6 ${cardBg}`}>
+            <div
+              className={`border rounded-2xl p-6 sm:p-7 space-y-6 ${cardBg}`}
+            >
               <div>
                 <h2 className="text-2xl font-extrabold tracking-tight">
                   {listing.address}
@@ -1587,13 +1963,14 @@ export default function PropertySiteClient({
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
                 <div className="md:col-span-6 space-y-2">
                   <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                    How&apos;s The Market?
+                    Neighborhood Valuation Benchmark (${localPpsf}/SqFt)
                   </div>
                   <h2 className="text-2xl font-extrabold leading-tight">
                     Nearby Sales Affect Your Home&apos;s Value
                   </h2>
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    ✓ See how active listings and recent neighborhood closings impact what buyers would pay for your home today.
+                    See how active listings and recent neighborhood closings
+                    impact what qualified buyers would pay for your home today.
                   </p>
                 </div>
 
@@ -1602,7 +1979,8 @@ export default function PropertySiteClient({
                     What Is Your Home Worth NOW?
                   </h3>
                   <p className="text-xs text-teal-50 leading-relaxed">
-                    Recent home sales have affected your home&apos;s value! Get your updated neighborhood home value estimate for free.
+                    Get your updated neighborhood home value range &amp; net
+                    proceeds estimate in 15 seconds.
                   </p>
                   <a
                     href={valuationHref}
@@ -1614,37 +1992,45 @@ export default function PropertySiteClient({
               </div>
             </div>
 
-            {/* Real Estate Resource Center */}
+            {/* Real Estate Resource Center — Opens Instant Printable / Downloadable Branded Reports! */}
             <div className={`border rounded-2xl p-6 space-y-4 ${cardBg}`}>
               <div>
-                <h2 className="text-lg font-bold">Real Estate Resource Center</h2>
+                <h2 className="text-lg font-bold">
+                  Real Estate Resource Center
+                </h2>
                 <p className={`text-xs ${mutedText}`}>
-                  Free Real Estate Reports for Homeowners, Sellers &amp; Buyers
+                  Instant Downloadable Reports for Homeowners, Sellers &amp;
+                  Buyers
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                {[
-                  {
-                    title: "Complete Home Buyer's Guide",
-                    desc: "Step-by-step financing, inspection & closing checklist.",
-                    accent: "from-blue-600 to-indigo-700",
-                  },
-                  {
-                    title: "100+ Point Home Marketing Plan",
-                    desc: "How we position listings for maximum buyer competition.",
-                    accent: "from-emerald-600 to-teal-700",
-                  },
-                  {
-                    title: "Local Market & Comps Report",
-                    desc: "Recent neighborhood price trends & days on market.",
-                    accent: "from-amber-500 to-orange-600",
-                  },
-                ].map((guide) => (
+                {(
+                  [
+                    {
+                      key: "buyers_guide",
+                      title: "Complete Home Buyer's Guide",
+                      desc: "Step-by-step financing, inspection & closing checklist.",
+                      accent: "from-blue-600 to-indigo-700",
+                    },
+                    {
+                      key: "marketing_plan",
+                      title: "100+ Point Home Marketing Plan",
+                      desc: "How we position listings for maximum buyer competition.",
+                      accent: "from-emerald-600 to-teal-700",
+                    },
+                    {
+                      key: "market_comps",
+                      title: "Local Market & Comps Report",
+                      desc: `Neighborhood price/SqFt ($${localPpsf}/sf) & pricing benchmarks.`,
+                      accent: "from-amber-500 to-orange-600",
+                    },
+                  ] as const
+                ).map((guide) => (
                   <button
-                    key={guide.title}
+                    key={guide.key}
                     type="button"
-                    onClick={() => openResourceModal(guide.title)}
+                    onClick={() => openResourceModal(guide.title, guide.key)}
                     className={`text-left border rounded-xl p-4 flex flex-col justify-between gap-3 hover:scale-[1.01] transition cursor-pointer ${subCardBg}`}
                   >
                     <div className="space-y-2">
@@ -1662,14 +2048,15 @@ export default function PropertySiteClient({
                       style={{ color: brandColor }}
                       className="text-xs font-bold inline-flex items-center gap-1"
                     >
-                      Download Free Report -&gt;
+                      <Download size={13} />
+                      <span>Download Free Report</span>
                     </span>
                   </button>
                 ))}
               </div>
             </div>
 
-            {/* Interactive Map + LIVE Populated Schools & Amenities Directory */}
+            {/* Interactive Map + Nearby Schools & Amenities */}
             <div className={`border rounded-2xl p-6 space-y-5 ${cardBg}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-lg font-bold flex items-center gap-2">
@@ -1755,11 +2142,6 @@ export default function PropertySiteClient({
                       {listing.address?.split(",")[0]}
                     </span>
                   </div>
-                  {activeNearbyCategory === "Schools" && (
-                    <span className={`text-[11px] ${mutedText}`}>
-                      Estimated Rating &amp; Distance
-                    </span>
-                  )}
                 </div>
 
                 {loadingNearby ? (
@@ -1832,7 +2214,8 @@ export default function PropertySiteClient({
                       Print Property Brochure
                     </div>
                     <div className={`text-xs ${mutedText}`}>
-                      Generates a clean 1-page branded PDF property flyer with photos &amp; specs
+                      Generates a clean 1-page branded PDF property flyer with
+                      photos &amp; specs
                     </div>
                   </div>
                 </div>
@@ -1849,7 +2232,7 @@ export default function PropertySiteClient({
           </div>
         </main>
 
-        {/* Compliance Footer */}
+        {/* Compliance Footer with Crisp HD Headshot */}
         <footer
           className={`border-t mt-12 py-10 px-5 text-xs ${
             isLight
@@ -1864,13 +2247,15 @@ export default function PropertySiteClient({
                 <img
                   src={agentHeadshot}
                   alt={agentName}
-                  className="w-16 h-16 rounded-full object-cover object-top border border-slate-300"
+                  decoding="async"
+                  style={{ borderColor: brandColor }}
+                  className="w-20 h-20 rounded-2xl object-cover object-top border-2 shadow-sm"
                 />
               )}
               <div className="font-bold text-sm">{agentName}</div>
               <div className="font-semibold">{brokerageName}</div>
               <div className={mutedText}>{agentTitle}</div>
-              {displayPhone && <div>Phone: {displayPhone}</div>}
+              {displayPhone && <div>Direct: {displayPhone}</div>}
               {officePhone && officePhone !== displayPhone && (
                 <div>Office: {officePhone}</div>
               )}
@@ -1880,13 +2265,14 @@ export default function PropertySiteClient({
                 <img
                   src={brokerageLogo}
                   alt={brokerageName}
+                  decoding="async"
                   className="h-10 w-auto object-contain pt-1"
                 />
               )}
             </div>
 
             <div className="space-y-2">
-              <div className="font-bold text-sm">Resources</div>
+              <div className="font-bold text-sm">Resources &amp; Reports</div>
               <div>
                 <button
                   type="button"
@@ -1900,11 +2286,14 @@ export default function PropertySiteClient({
                 <button
                   type="button"
                   onClick={() =>
-                    openResourceModal("Active & Off-Market Homes List")
+                    openResourceModal(
+                      "Complete Home Buyer's Guide",
+                      "buyers_guide"
+                    )
                   }
                   className="hover:underline cursor-pointer"
                 >
-                  Search All Homes For Sale
+                  Download Complete Home Buyer&apos;s Guide
                 </button>
               </div>
               <div>
@@ -1957,11 +2346,188 @@ export default function PropertySiteClient({
                 Equal Housing Opportunity • REALTOR®. Information deemed
                 reliable but not guaranteed. By submitting your contact
                 information, you agree to receive property updates via call,
-                text, or email (reply STOP anytime to opt out).
+                text, or email during standard business hours (reply STOP
+                anytime to opt out).
               </p>
             </div>
           </div>
         </footer>
+
+        {/* INSTANT FREE REPORT VIEWER & PDF DOWNLOAD MODAL */}
+        {unlockedReportKey && (
+          <div
+            onClick={() => setUnlockedReportKey(null)}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[88vh] overflow-y-auto bg-white text-slate-900 rounded-2xl shadow-2xl p-6 sm:p-8 space-y-5"
+            >
+              <div
+                className="flex items-start justify-between gap-4 border-b-2 pb-4"
+                style={{ borderColor: brandColor }}
+              >
+                <div>
+                  <div
+                    className="text-xs font-bold uppercase tracking-wider"
+                    style={{ color: brandColor }}
+                  >
+                    {brokerageName} • Complimentary Client Report
+                  </div>
+                  <h3 className="text-xl font-extrabold mt-0.5">
+                    {unlockedReportKey === "buyers_guide"
+                      ? "Complete Home Buyer's Guide & Closing Checklist"
+                      : unlockedReportKey === "marketing_plan"
+                      ? "100+ Point High-Exposure Home Marketing Plan"
+                      : `Local Market & Comps Snapshot: ${listing.address}`}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUnlockedReportKey(null)}
+                  className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {unlockedReportKey === "buyers_guide" && (
+                <div className="space-y-3 text-xs leading-relaxed text-slate-700">
+                  <p className="font-semibold text-slate-900 text-sm">
+                    5-Step Roadmap from Pre-Approval to Keys in Hand:
+                  </p>
+                  <ol className="list-decimal pl-5 space-y-2">
+                    <li>
+                      <strong>Same-Day Pre-Approval &amp; Rate Strategy:</strong>{" "}
+                      Locking your comfortable monthly payment range and seller
+                      closing-cost credits before touring.
+                    </li>
+                    <li>
+                      <strong>Private Showings &amp; Off-Market Access:</strong>{" "}
+                      Touring active MLS listings plus upcoming homes around{" "}
+                      {listing.address?.split(",")[1]?.trim() || "your target area"}.
+                    </li>
+                    <li>
+                      <strong>Comparable Sales Offer Protection:</strong>{" "}
+                      Structuring price, inspection periods, and appraisal
+                      contingencies using verified sold comps.
+                    </li>
+                    <li>
+                      <strong>4-Point Inspection &amp; Insurance Check:</strong>{" "}
+                      Verifying Roof, HVAC, Electrical, and Plumbing age to keep
+                      homeowners insurance low.
+                    </li>
+                    <li>
+                      <strong>Final Walkthrough &amp; Closing Day:</strong>{" "}
+                      Confirming agreed repairs, wire-fraud verification, and
+                      homestead exemption filing.
+                    </li>
+                  </ol>
+                </div>
+              )}
+
+              {unlockedReportKey === "marketing_plan" && (
+                <div className="space-y-3 text-xs leading-relaxed text-slate-700">
+                  <p className="font-semibold text-slate-900 text-sm">
+                    How {agentName} &amp; {brokerageName} Maximize Your Sale
+                    Price:
+                  </p>
+                  <ul className="list-disc pl-5 space-y-2">
+                    <li>
+                      <strong>HD Photography, Aerials &amp; Video Walkthrough:</strong>{" "}
+                      Dedicated single-property website with interactive lead
+                      capture and instant buyer text follow-up.
+                    </li>
+                    <li>
+                      <strong>Targeted Meta &amp; Social Media Ad Campaigns:</strong>{" "}
+                      Geo-targeted Facebook, Instagram, and relocation ads
+                      reaching active buyers within 15–50 miles.
+                    </li>
+                    <li>
+                      <strong>Database &amp; AI Buyer Matching:</strong>{" "}
+                      Immediate SMS alerts to pre-qualified buyers searching
+                      your zip code and bedroom count.
+                    </li>
+                    <li>
+                      <strong>Offer Negotiation &amp; Net-Sheet Transparency:</strong>{" "}
+                      Side-by-side net proceeds comparison across financing
+                      types, contingencies, and closing timelines.
+                    </li>
+                  </ul>
+                </div>
+              )}
+
+              {unlockedReportKey === "market_comps" && (
+                <div className="space-y-3 text-xs leading-relaxed text-slate-700">
+                  <div className="grid grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-4 text-center">
+                    <div>
+                      <div className="text-[11px] text-slate-500">
+                        Subject List Price
+                      </div>
+                      <div className="text-base font-extrabold text-slate-900">
+                        ${listPriceNum.toLocaleString()}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500">
+                        Price / SqFt Benchmark
+                      </div>
+                      <div className="text-base font-extrabold text-emerald-700">
+                        ${localPpsf}/SqFt
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500">
+                        Est. Comp Range (±5%)
+                      </div>
+                      <div className="text-sm font-extrabold text-slate-900">
+                        $
+                        {Math.round((listPriceNum * 0.95) / 1000).toLocaleString()}
+                        k – $
+                        {Math.round((listPriceNum * 1.05) / 1000).toLocaleString()}
+                        k
+                      </div>
+                    </div>
+                  </div>
+                  <p>
+                    Comparable properties around{" "}
+                    <strong>{listing.address}</strong> with{" "}
+                    {listing.beds || 3} bedrooms and {listing.baths || 2}{" "}
+                    bathrooms are currently benchmarking near{" "}
+                    <strong>${localPpsf} per square foot</strong>. Contact{" "}
+                    {agentName} directly{displayPhone ? ` at ${displayPhone}` : ""}{" "}
+                    for the 3 most recent closed street-level MLS sold sheets.
+                  </p>
+                </div>
+              )}
+
+              <div className="border-t border-slate-200 pt-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs">
+                  <strong>{agentName}</strong> • {brokerageName}
+                  {displayPhone ? ` • ${displayPhone}` : ""}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    style={{ backgroundColor: brandColor }}
+                    className="px-4 py-2 rounded-lg text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer size={14} />
+                    <span>Print / Save as PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUnlockedReportKey(null)}
+                    className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Lead Capture Modal */}
         {captureModal && (
@@ -2022,7 +2588,9 @@ export default function PropertySiteClient({
                     <CheckCircle2 size={16} />
                     <span>{modalSuccess}</span>
                   </div>
-                ) : captureModal.showSocialGate && !showEmailFormInGate ? (
+                ) : captureModal.showSocialGate &&
+                  fbProviderEnabled !== false &&
+                  !showEmailFormInGate ? (
                   <div className="space-y-3">
                     <button
                       type="button"
@@ -2037,7 +2605,7 @@ export default function PropertySiteClient({
                       )}
                       <span>
                         {fbAuthLoading
-                          ? "Connecting to Facebook..."
+                          ? "Connecting..."
                           : "Continue with Facebook"}
                       </span>
                     </button>
@@ -2048,15 +2616,6 @@ export default function PropertySiteClient({
                     >
                       or use your email instead
                     </button>
-                    <p
-                      className={`text-[11px] pt-2 border-t ${mutedText} ${
-                        isLight ? "border-slate-200" : "border-white/10"
-                      }`}
-                    >
-                      If you would like to view all photos &amp; receive updates
-                      about this property, click &ldquo;Continue with
-                      Facebook&rdquo; or &ldquo;use your email instead&rdquo;.
-                    </p>
                   </div>
                 ) : (
                   <form
@@ -2076,7 +2635,7 @@ export default function PropertySiteClient({
                     <input
                       type="tel"
                       required
-                      placeholder="Mobile Phone (for instant text updates) *"
+                      placeholder="Mobile Phone *"
                       value={modalForm.phone}
                       onChange={(e) =>
                         setModalForm({ ...modalForm, phone: e.target.value })

@@ -7,6 +7,7 @@ import LeadDistributionTools from "@/components/LeadDistributionTools";
 import EmailSignatureGeneratorCard from "@/components/EmailSignatureGeneratorCard";
 import MetaAdAccountCard from "@/components/MetaAdAccountCard";
 import { TwilioOnboardingCard } from "../../components/TwilioOnboardingCard";
+import ConnectedEmailCard from "@/components/ConnectedEmailCard";
 import {
   Building2,
   Users,
@@ -629,7 +630,10 @@ export default function SettingsClient({
       const filePath = `${tenantId}/headshot-${Date.now()}.${ext}`;
       const { error: upErr } = await supabase.storage
         .from("branding")
-        .upload(filePath, file, { upsert: true });
+        .upload(filePath, file, {
+          cacheControl: "31536000",
+          upsert: true,
+        });
 
       if (!upErr) {
         const { data: pub } = supabase.storage
@@ -660,7 +664,8 @@ export default function SettingsClient({
       const uploadedUrl = data.headshotUrl || data.logoUrl;
       if (!res.ok || !uploadedUrl) {
         setWorkspaceErrorMsg(
-          data.error || "Headshot upload failed. You can also paste an image URL."
+          data.error ||
+            "Headshot upload failed. You can also paste an image URL."
         );
       } else {
         setAgentHeadshotUrl(uploadedUrl);
@@ -705,7 +710,8 @@ export default function SettingsClient({
       const data = await res.json();
       if (!res.ok || !data.logoUrl) {
         setWorkspaceErrorMsg(
-          data.error || "Logo upload failed. Make sure the branding bucket exists."
+          data.error ||
+            "Logo upload failed. Make sure the branding bucket exists."
         );
       } else {
         setBrokerageLogoUrl(data.logoUrl);
@@ -877,7 +883,10 @@ export default function SettingsClient({
     }
   };
 
-  const handleToggleLender = async (lenderId: string, currentActive: boolean) => {
+  const handleToggleLender = async (
+    lenderId: string,
+    currentActive: boolean
+  ) => {
     setLenders((prev) =>
       prev.map((l) =>
         l.id === lenderId ? { ...l, is_active: !currentActive } : l
@@ -1015,6 +1024,14 @@ export default function SettingsClient({
           themeMode={themeMode}
           brandColor={brandColor}
         />
+        <ConnectedEmailCard
+          tenantId={tenantId}
+          isAdmin={isAdmin}
+          themeMode={themeMode}
+          brandColor={brandColor}
+          defaultFromName={agentName.trim() || fallbackEmailName}
+          defaultEmail={userEmail}
+        />
 
         {/* In-Place Facebook Ad Account & Default Pages Connection */}
         <MetaAdAccountCard
@@ -1052,7 +1069,9 @@ export default function SettingsClient({
               isLight ? "text-slate-500" : "text-gray-400"
             }`}
           >
-            Manage your OperReach subscription, OperDeal bundle discount, agent headshot, brokerage marketing logo, white-label theme, and social auto-posting
+            Manage your OperReach subscription, OperDeal bundle discount, agent
+            headshot, brokerage marketing logo, white-label theme, and social
+            auto-posting
           </p>
         </div>
 
@@ -1062,7 +1081,8 @@ export default function SettingsClient({
               <ShieldCheck size={18} className="text-emerald-500 shrink-0" />
               <span>
                 <strong>Unlimited OperReach Enterprise Workspace Active:</strong>{" "}
-                Your founder account and all invited teammates have unrestricted access with no trial limits.
+                Your founder account and all invited teammates have unrestricted
+                access with no trial limits.
               </span>
             </div>
             <span className="bg-emerald-500/20 text-emerald-500 px-3 py-1 rounded-full font-semibold shrink-0">
@@ -1081,7 +1101,8 @@ export default function SettingsClient({
                   Your 14-Day Free Trial Has Ended
                 </div>
                 <p className="text-xs opacity-80">
-                  Select an OperReach subscription tier below to unlock your pipeline, listings, and AI Concierge.
+                  Select an OperReach subscription tier below to unlock your
+                  pipeline, listings, and AI Concierge.
                 </p>
               </div>
             </div>
@@ -1095,7 +1116,8 @@ export default function SettingsClient({
                 <Clock size={16} className="shrink-0" />
                 <span>
                   <strong>14-Day OperReach Free Trial Active:</strong>{" "}
-                  {daysRemaining} {daysRemaining === 1 ? "day" : "days"} remaining.
+                  {daysRemaining} {daysRemaining === 1 ? "day" : "days"}{" "}
+                  remaining.
                 </span>
               </div>
               <span className="bg-emerald-500/20 text-emerald-500 px-2.5 py-1 rounded-full font-medium shrink-0">
@@ -1169,7 +1191,9 @@ export default function SettingsClient({
 
                     <div className="flex items-baseline gap-2 mb-1">
                       <span className="text-3xl font-bold">{displayPrice}</span>
-                      <span className="text-xs text-gray-400">{plan.period}</span>
+                      <span className="text-xs text-gray-400">
+                        {plan.period}
+                      </span>
                       {hasOperDealBundle && (
                         <span className="text-xs text-gray-400 line-through">
                           {plan.price}
@@ -1177,7 +1201,8 @@ export default function SettingsClient({
                       )}
                     </div>
                     <p className="text-[11px] text-emerald-500 font-medium mb-3">
-                      Or {plan.bundlePrice}/mo with OperDeal (20% Bundle Savings)
+                      Or {plan.bundlePrice}/mo with OperDeal (20% Bundle
+                      Savings)
                     </p>
 
                     <p className="text-xs text-gray-400 mb-4 leading-relaxed">
@@ -1238,7 +1263,8 @@ export default function SettingsClient({
             <div className="flex flex-wrap items-center gap-2">
               <Sparkles size={18} className="text-purple-400" />
               <h2 className="text-base font-medium">
-                OperDeal Transaction Suite — Save 20% When Bundled With OperReach
+                OperDeal Transaction Suite — Save 20% When Bundled With
+                OperReach
               </h2>
               <span
                 className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
@@ -1251,7 +1277,9 @@ export default function SettingsClient({
               </span>
             </div>
             <p className="text-xs text-gray-400 max-w-xl">
-              Run both OperReach CRM &amp; Voice ISA alongside OperDeal Offer &amp; Transaction Management to unlock 20% off OperReach plus 1-click Active Offer handoffs.
+              Run both OperReach CRM &amp; Voice ISA alongside OperDeal Offer
+              &amp; Transaction Management to unlock 20% off OperReach plus
+              1-click Active Offer handoffs.
             </p>
           </div>
 
@@ -1281,10 +1309,12 @@ export default function SettingsClient({
               <Building2 size={18} style={{ color: brandColor }} />
               <div>
                 <h2 className="text-base font-medium">
-                  OperReach Workspace Profile, Agent Headshot &amp; Brokerage Logo
+                  OperReach Workspace Profile, Agent Headshot &amp; Brokerage
+                  Logo
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Configure your agent name, agent headshot, brokerage logo, Dark/Light mode, brand colors, and social auto-posting
+                  Configure your agent name, agent headshot, brokerage logo,
+                  Dark/Light mode, brand colors, and social auto-posting
                 </p>
               </div>
             </div>
@@ -1326,7 +1356,8 @@ export default function SettingsClient({
               <p className="text-[11px] text-gray-400 mt-1">
                 AI says: &ldquo;Calling on behalf of{" "}
                 <strong>{agentName.trim() || fallbackEmailName}</strong> with{" "}
-                <strong>{workspaceName.trim() || "Your Brokerage"}</strong>&rdquo;
+                <strong>{workspaceName.trim() || "Your Brokerage"}</strong>
+                &rdquo;
               </p>
             </div>
           </div>
@@ -1335,7 +1366,8 @@ export default function SettingsClient({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div>
               <label className="block text-xs text-gray-400 mb-1.5">
-                Agent Headshot (Stamped on Ad Banners, Social Posts &amp; Email Signature)
+                Agent Headshot (Stamped on Ad Banners, Social Posts &amp; Email
+                Signature)
               </label>
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
                 <div
@@ -1346,7 +1378,8 @@ export default function SettingsClient({
                     <img
                       src={agentHeadshotUrl}
                       alt="Agent Headshot"
-                      className="h-full w-full object-cover"
+                      decoding="async"
+                      className="h-full w-full object-cover object-top"
                     />
                   ) : (
                     <UserCircle2 size={24} className="text-gray-400" />
@@ -1380,13 +1413,14 @@ export default function SettingsClient({
                 />
               </div>
               <p className="text-[11px] text-gray-400 mt-1">
-                Upload a 400×400px+ headshot for crisp HD ad banners.
+                Upload a 500×500px+ headshot for crisp HD ad banners.
               </p>
             </div>
 
             <div>
               <label className="block text-xs text-gray-400 mb-1.5">
-                Brokerage Logo (Auto-stamped on Social Posts, Email Signature &amp; AI Videos)
+                Brokerage Logo (Auto-stamped on Social Posts, Email Signature
+                &amp; AI Videos)
               </label>
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
                 <div
@@ -1397,6 +1431,7 @@ export default function SettingsClient({
                     <img
                       src={brokerageLogoUrl}
                       alt="Brokerage Logo"
+                      decoding="async"
                       className="max-h-9 max-w-14 object-contain"
                     />
                   ) : (
@@ -1429,7 +1464,8 @@ export default function SettingsClient({
                 />
               </div>
               <p className="text-[11px] text-gray-400 mt-1">
-                Transparent PNG/SVG recommended for brokerage advertising compliance.
+                Transparent PNG/SVG recommended for brokerage advertising
+                compliance.
               </p>
             </div>
           </div>
@@ -1529,7 +1565,8 @@ export default function SettingsClient({
             <div className="pt-3 border-t border-gray-500/20 space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-gray-400">
-                  1-Click Brokerage Brand Presets (Applies Official Colors to CRM &amp; Property Sites)
+                  1-Click Brokerage Brand Presets (Applies Official Colors to
+                  CRM &amp; Property Sites)
                 </label>
                 <span className="text-[10px] text-gray-400">
                   Click &ldquo;Save Workspace Settings&rdquo; below to lock in
@@ -1589,7 +1626,9 @@ export default function SettingsClient({
                   <span>Connect Social Media Accounts &amp; Auto-Posting</span>
                 </div>
                 <p className="text-[11px] text-gray-400 mt-0.5">
-                  Connect once here — auto-publishes listing posts &amp; vertical videos (Reels, TikTok, YouTube Shorts) and syncs your public profile links automatically
+                  Connect once here — auto-publishes listing posts &amp;
+                  vertical videos (Reels, TikTok, YouTube Shorts) and syncs your
+                  public profile links automatically
                 </p>
               </div>
 
@@ -1689,7 +1728,8 @@ export default function SettingsClient({
                     </span>
                   ) : (
                     <span className="text-xs text-gray-400">
-                      Link Instagram Business Account to your Facebook Page, then click Send Test Post to verify
+                      Link Instagram Business Account to your Facebook Page,
+                      then click Send Test Post to verify
                     </span>
                   )}
                 </div>
@@ -1994,7 +2034,8 @@ export default function SettingsClient({
                   </div>
                   <div className="md:col-span-2">
                     <label className="block text-[11px] text-gray-400 mb-1">
-                      Universal Social Webhook URL (Optional — Make / Zapier for X &amp; Google Business)
+                      Universal Social Webhook URL (Optional — Make / Zapier for
+                      X &amp; Google Business)
                     </label>
                     <input
                       type="url"
@@ -2071,9 +2112,12 @@ export default function SettingsClient({
             <div className="flex items-center gap-2.5">
               <Landmark size={18} style={{ color: brandColor }} />
               <div>
-                <h2 className="text-base font-medium">Partner Lender Network</h2>
+                <h2 className="text-base font-medium">
+                  Partner Lender Network
+                </h2>
                 <p className="text-xs text-gray-400">
-                  Unapproved buyers warm-transfer here during AI calls — referral counts update automatically on transfer
+                  Unapproved buyers warm-transfer here during AI calls —
+                  referral counts update automatically on transfer
                 </p>
               </div>
             </div>
@@ -2138,7 +2182,8 @@ export default function SettingsClient({
 
           {lenders.length === 0 ? (
             <p className="text-xs text-gray-400 italic">
-              No partner lenders added yet. Add a loan officer above to enable automatic pre-qualification warm transfers.
+              No partner lenders added yet. Add a loan officer above to enable
+              automatic pre-qualification warm transfers.
             </p>
           ) : (
             <div className="divide-y divide-gray-500/20 border border-gray-500/20 rounded-lg overflow-hidden">
@@ -2204,14 +2249,16 @@ export default function SettingsClient({
                   Team Members &amp; Automated Invites
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Invited teammates receive an email link and join this OperReach workspace automatically
+                  Invited teammates receive an email link and join this
+                  OperReach workspace automatically
                 </p>
               </div>
             </div>
             <span
               className={`text-xs border px-2.5 py-1 rounded-full ${subSurface}`}
             >
-              {members.length} Active {members.length === 1 ? "Member" : "Members"}
+              {members.length} Active{" "}
+              {members.length === 1 ? "Member" : "Members"}
             </span>
           </div>
 
@@ -2396,7 +2443,8 @@ export default function SettingsClient({
                   <span>Send Live Social Media Test Post</span>
                 </h3>
                 <p className="text-xs text-gray-400 mt-0.5">
-                  Verify your Facebook Page, Instagram Business link, LinkedIn, or Webhook and preview how your posts look live.
+                  Verify your Facebook Page, Instagram Business link, LinkedIn,
+                  or Webhook and preview how your posts look live.
                 </p>
               </div>
               <button
@@ -2461,7 +2509,8 @@ export default function SettingsClient({
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-emerald-500 leading-relaxed"
                 />
                 <p className="text-[10px] text-gray-500 mt-1">
-                  Uses your latest active listing photo (or a crisp fallback home photo if none exist) so Instagram publishes cleanly.
+                  Uses your latest active listing photo (or a crisp fallback
+                  home photo if none exist) so Instagram publishes cleanly.
                 </p>
               </div>
 

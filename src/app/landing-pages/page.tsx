@@ -14,9 +14,35 @@ import {
   UserCircle2,
   Sparkles,
   Home,
+  Palette,
 } from "lucide-react";
 
+type LandingStyleId = "classic_clean" | "luxury_editorial" | "split_showcase";
+
+const LANDING_STYLES: Array<{
+  id: LandingStyleId;
+  name: string;
+  subtitle: string;
+}> = [
+  {
+    id: "classic_clean",
+    name: "Classic Clean",
+    subtitle: "Crisp light layout with full-bleed hero",
+  },
+  {
+    id: "luxury_editorial",
+    name: "Luxury Editorial Dark",
+    subtitle: "High-contrast dark showcase for estates",
+  },
+  {
+    id: "split_showcase",
+    name: "Bold Split-Hero",
+    subtitle: "Photo + price/tour panel side-by-side",
+  },
+];
+
 interface LandingPageConfig {
+  style: LandingStyleId;
   agent_name: string;
   agent_title: string;
   brokerage_name: string;
@@ -32,6 +58,7 @@ interface LandingPageConfig {
 }
 
 const DEFAULT_CONFIG: LandingPageConfig = {
+  style: "classic_clean",
   agent_name: "",
   agent_title: "Licensed Real Estate Agent",
   brokerage_name: "",
@@ -119,7 +146,6 @@ export default function LandingPagesPage() {
             tenant.agent_name || user.email?.split("@")[0] || "Agent";
           const fallbackFirst = fallbackAgent.trim().split(" ")[0] || "Agent";
 
-          // Prefer voice mainline / business phone over SMS-only Twilio line
           const defaultVoicePhone =
             tenant.mainline_phone_number ||
             tenant.business_phone ||
@@ -127,7 +153,14 @@ export default function LandingPagesPage() {
             tenant.twilio_phone_number ||
             "";
 
+          const validStyle: LandingStyleId =
+            savedLp.style === "luxury_editorial" ||
+            savedLp.style === "split_showcase"
+              ? savedLp.style
+              : "classic_clean";
+
           setConfig({
+            style: validStyle,
             agent_name: savedLp.agent_name ?? fallbackAgent,
             agent_title: savedLp.agent_title ?? "Licensed Real Estate Agent",
             brokerage_name:
@@ -136,8 +169,7 @@ export default function LandingPagesPage() {
               tenant.name ??
               "Real Estate",
             direct_phone: savedLp.direct_phone ?? defaultVoicePhone,
-            office_phone:
-              savedLp.office_phone ?? tenant.business_phone ?? "",
+            office_phone: savedLp.office_phone ?? tenant.business_phone ?? "",
             license_number: savedLp.license_number ?? "",
             cta_label: savedLp.cta_label ?? `Contact ${fallbackFirst}`,
             show_office_phone: savedLp.show_office_phone ?? true,
@@ -183,7 +215,7 @@ export default function LandingPagesPage() {
 
       if (error) throw error;
 
-      setSavedMsg("Landing page contact card & valuation settings saved!");
+      setSavedMsg("Landing page style, contact card & valuation settings saved!");
       setTimeout(() => setSavedMsg(""), 4000);
     } catch (err: any) {
       setErrorMsg(err?.message || "Could not save landing page settings.");
@@ -217,7 +249,8 @@ export default function LandingPagesPage() {
               <span>Landing Pages &amp; Agent Contact Card</span>
             </h1>
             <p className="text-sm text-gray-400 mt-0.5">
-              Control the exact phone numbers, title, license/MLS#, and headlines displayed on your Property &amp; Home Valuation pages
+              Choose your property page layout style, phone numbers, title,
+              license/MLS#, and valuation headlines
             </p>
           </div>
           {valuationUrl && (
@@ -264,12 +297,45 @@ export default function LandingPagesPage() {
               onSubmit={handleSave}
               className="lg:col-span-7 bg-[#24282B] border border-gray-800 rounded-xl p-6 space-y-5 text-xs text-white"
             >
+              {/* Layout Style Selector */}
+              <div className="space-y-2.5 border-b border-gray-800 pb-4">
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <Palette size={15} style={{ color: brandColor }} />
+                  <span>Property Landing Page Style</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {LANDING_STYLES.map((st) => {
+                    const active = config.style === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setConfig({ ...config, style: st.id })}
+                        className={`p-3 rounded-xl border text-left cursor-pointer transition ${
+                          active
+                            ? "bg-emerald-600/15 border-emerald-500 text-white"
+                            : "bg-[#111315] border-gray-800 text-gray-300 hover:border-gray-600"
+                        }`}
+                      >
+                        <div className="font-bold text-xs text-white">
+                          {st.name}
+                        </div>
+                        <div className="text-[10px] text-gray-400 mt-0.5">
+                          {st.subtitle}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="border-b border-gray-800 pb-3">
                 <h2 className="text-base font-semibold">
                   Public Agent Contact Card
                 </h2>
                 <p className="text-gray-400 mt-0.5">
-                  Use your AI Voice Mainline or personal cell here so callers aren&apos;t shown your SMS-only Twilio number.
+                  Use your AI Voice Mainline or personal cell here so callers
+                  aren&apos;t shown your SMS-only Twilio number.
                 </p>
               </div>
 
@@ -490,21 +556,27 @@ export default function LandingPagesPage() {
             {/* RIGHT: Live Preview Card & Quick Links (5 cols) */}
             <div className="lg:col-span-5 space-y-5">
               <div className="bg-[#181B1E] border border-gray-800 rounded-2xl p-6 space-y-4">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                  Live Contact Card Preview
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+                    Live Contact Card Preview
+                  </span>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-white/10 text-gray-200 font-semibold">
+                    {LANDING_STYLES.find((s) => s.id === config.style)?.name}
+                  </span>
                 </div>
 
                 <div className="flex items-center gap-4">
                   <div
                     style={{ borderColor: brandColor }}
-                    className="w-16 h-16 rounded-full border-2 overflow-hidden bg-[#111315] flex items-center justify-center shrink-0"
+                    className="w-20 h-20 rounded-2xl border-2 overflow-hidden bg-[#111315] flex items-center justify-center shrink-0"
                   >
                     {headshotUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
+                      /* eslint-disable-next-line @next/next/no-img-element */
                       <img
                         src={headshotUrl}
                         alt={config.agent_name}
-                        className="w-full h-full object-cover"
+                        decoding="async"
+                        className="w-full h-full object-cover object-top"
                       />
                     ) : (
                       <UserCircle2 size={32} className="text-gray-500" />
@@ -557,10 +629,11 @@ export default function LandingPagesPage() {
                 {config.show_brokerage_logo && brokerageLogoUrl && (
                   <div className="pt-3 border-t border-gray-800">
                     <div className="w-14 h-14 rounded-lg bg-white p-1.5 flex items-center justify-center overflow-hidden">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      /* eslint-disable-next-line @next/next/no-img-element */
                       <img
                         src={brokerageLogoUrl}
                         alt={config.brokerage_name}
+                        decoding="async"
                         className="max-w-full max-h-full object-contain"
                       />
                     </div>
@@ -576,7 +649,8 @@ export default function LandingPagesPage() {
                 </div>
                 {recentListings.length === 0 ? (
                   <p className="text-gray-400">
-                    Add a listing in the Listings tab to generate a single-property landing page automatically.
+                    Add a listing in the Listings tab to generate a
+                    single-property landing page automatically.
                   </p>
                 ) : (
                   <div className="space-y-2">

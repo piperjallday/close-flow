@@ -19,7 +19,6 @@ function roundToThousand(n: number): number {
   return Math.max(50000, Math.round(n / 1000) * 1000);
 }
 
-// Attempt live public AVM lookup (RentCast API if configured -> Redfin public autocomplete/AVM -> Zillow/public search fallback)
 async function lookupLiveMarketValue(params: {
   address: string;
   city: string;
@@ -28,7 +27,12 @@ async function lookupLiveMarketValue(params: {
   beds: number;
   baths: number;
   sqft: number;
-}): Promise<{ estimate: number; low?: number; high?: number; source: string } | null> {
+}): Promise<{
+  estimate: number;
+  low?: number;
+  high?: number;
+  source: string;
+} | null> {
   const { address, city, state, zipCode, beds, baths, sqft } = params;
   const fullAddress = [
     address.trim(),
@@ -38,7 +42,7 @@ async function lookupLiveMarketValue(params: {
     .filter(Boolean)
     .join(", ");
 
-  // 1. RentCast AVM API (if RENTCAST_API_KEY is set in Vercel — high accuracy)
+  // 1. RentCast AVM API (when RENTCAST_API_KEY is configured)
   if (process.env.RENTCAST_API_KEY) {
     try {
       const sp = new URLSearchParams({
@@ -68,7 +72,7 @@ async function lookupLiveMarketValue(params: {
     } catch {}
   }
 
-  // 2. Redfin Public Autocomplete -> Property AVM (free, real street-level public data)
+  // 2. Redfin public AVM lookup (best-effort; often blocked or unindexed)
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 3500);
@@ -178,25 +182,20 @@ export async function POST(req: NextRequest) {
       sqft,
     });
 
-    let rawMid: number;
-    let lowEstimate: number;
-    let highEstimate: number;
-    let sourceLabel: string;
-
     if (live && live.estimate > 40000) {
-      rawMid =
+      const rawMid =
         ownerEstimate >= 75000
           ? Math.round(live.estimate * 0.75 + ownerEstimate * 0.25)
-          : Math.round(live.estimate * (condition === "Full Renovation" ? 0.9 : 1.0));
+          : Math.round(
+              live.estimate * (condition === "Full Renovation" ? 0.9 : 1.0)
+            );
       const midEstimate = roundToThousand(rawMid);
-      lowEstimate = live.low
+      const lowEstimate = live.low
         ? roundToThousand(Math.min(live.low, midEstimate * 0.94))
         : roundToThousand(midEstimate * 0.92);
-      highEstimate = live.high
+      const highEstimate = live.high
         ? roundToThousand(Math.max(live.high, midEstimate * 1.06))
         : roundToThousand(midEstimate * 1.08);
-      sourceLabel = live.source;
-
       const estPricePerSqft = Math.round(midEstimate / Math.max(sqft, 800));
       const estSellingCosts = Math.round(midEstimate * 0.07);
 
@@ -208,30 +207,32 @@ export async function POST(req: NextRequest) {
         estNetProceeds: midEstimate - estSellingCosts,
         estSellingCosts,
         conditionLabel: condition,
-        sourceLabel,
-        confidenceNote: `Based on ${sourceLabel} data for ${
+        sourceLabel: live.source,
+        confidenceNote: `Based on ${live.source} data for ${
           zipCode ? `ZIP ${zipCode}` : city || "your neighborhood"
         } and your property specs.`,
         disclaimer:
-          "Important: This is an automated preliminary estimate only and is not a formal appraisal or CMA. Actual market value may be higher or lower depending on recent upgrades, lot features, and street-level comparable sales.",
+          "Preliminary automated estimate only — not a formal appraisal or CMA. Actual market value depends on upgrades, lot features, and recent closed comps.",
       };
       return NextResponse.json(response);
     }
 
-    // Fallback when public AVM is unavailable: realistic conservative baseline (never inflated)
+    // Fallback when public AVM is unavailable (note: Zillow's public Zestimate is not pulled directly here)
     const effectiveSqft = sqft > 400 ? sqft : 1500 + (beds >= 4 ? 400 : 100);
     const basePpsf = 145;
     const modeledValue = Math.round(effectiveSqft * basePpsf * conditionFactor);
 
-    rawMid =
+    const rawMid =
       ownerEstimate >= 50000
         ? Math.round(ownerEstimate * 0.7 + modeledValue * 0.3)
         : modeledValue;
 
     const midEstimate = roundToThousand(rawMid);
-    lowEstimate = roundToThousand(midEstimate * 0.9);
-    highEstimate = roundToThousand(midEstimate * 1.1);
-    const estPricePerSqft = Math.round(midEstimate / Math.max(effectiveSqft, 800));
+    const lowEstimate = roundToThousand(midEstimate * 0.9);
+    const highEstimate = roundToThousand(midEstimate * 1.1);
+    const estPricePerSqft = Math.round(
+      midEstimate / Math.max(effectiveSqft, 800)
+    );
     const estSellingCosts = Math.round(midEstimate * 0.07);
 
     const response: ValuationResponse = {
@@ -247,7 +248,7 @@ export async function POST(req: NextRequest) {
         zipCode ? `ZIP ${zipCode}` : city || "your area"
       } — request a 5-minute CMA review below to verify exact street-level sold comps.`,
       disclaimer:
-        "Important: This is an automated preliminary estimate only and is not a formal appraisal or CMA. Actual market value may be higher or lower depending on recent upgrades, lot features, and street-level comparable sales.",
+        "Preliminary automated estimate only — not a formal appraisal or CMA. Add a RentCast API key for live AVM comps; actual market value depends on recent closed sales.",
     };
 
     return NextResponse.json(response);

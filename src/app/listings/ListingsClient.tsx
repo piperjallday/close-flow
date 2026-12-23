@@ -9,6 +9,7 @@ import {
   Trash2,
   Share2,
   Image as ImageIcon,
+  Film,
   Sparkles,
   UploadCloud,
   Power,
@@ -348,6 +349,7 @@ export default function ListingsClient({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadingWalkthrough, setUploadingWalkthrough] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
 
   // Courtesy Farm Finder (BETA) — Criteria, Results Table & Single Review/Import Tabs
@@ -416,6 +418,7 @@ export default function ListingsClient({
     baths: "2",
     sqft: "",
     description: "",
+    video_walkthrough_url: "",
     imageUrls: "",
     autoPostSocial: true,
     repostCount: "3",
@@ -461,6 +464,7 @@ export default function ListingsClient({
     plumbing_type: "",
     hoa_cdd_notes: "",
     showing_instructions: "",
+    video_walkthrough_url: "",
     imageUrls: "",
     autoPostSocial: true,
     textMatchedBuyers: true,
@@ -918,7 +922,6 @@ export default function ListingsClient({
   const handleAddLocationTag = (rawVal?: string) => {
     const val = String(rawVal ?? locationInput).trim();
     if (!val) return;
-    // Allow pasting multiple zip codes separated by spaces, commas, or semicolons (up to 20 locations)
     const zipOnlyTokens = val.split(/[\s,;]+/).filter((t) => /^\d{5}$/.test(t));
     if (zipOnlyTokens.length > 1) {
       setLocationTags((prev) =>
@@ -1313,6 +1316,7 @@ export default function ListingsClient({
       baths: String(sug.baths || "2"),
       sqft: sug.sqft ? String(sug.sqft) : "",
       description: sug.description || "",
+      video_walkthrough_url: sug.videoWalkthroughUrl || "",
       imageUrls: sug.imageUrl ? sug.imageUrl : "",
       autoPostSocial: autoPostEnabled,
       repostCount: defaultRepostCount,
@@ -1377,6 +1381,8 @@ export default function ListingsClient({
           sqft: ex.sqft ? String(ex.sqft) : prev.sqft,
           courtesy_of: mergedCourtesy || prev.courtesy_of,
           description: ex.description || prev.description,
+          video_walkthrough_url:
+            ex.videoWalkthroughUrl || prev.video_walkthrough_url,
           imageUrls:
             pulledPhotos.length > 0 ? pulledPhotos.join("\n") : prev.imageUrls,
         }));
@@ -1439,6 +1445,8 @@ export default function ListingsClient({
           courtesy_of:
             sanitizeCourtesyText(ex.courtesyOf || "") || prev.courtesy_of,
           description: ex.description || prev.description,
+          video_walkthrough_url:
+            ex.videoWalkthroughUrl || prev.video_walkthrough_url,
           imageUrls:
             pulledPhotos.length > 0 ? pulledPhotos.join("\n") : prev.imageUrls,
         }));
@@ -1501,6 +1509,8 @@ export default function ListingsClient({
           ? { lat: courtesyForm.latitude, lng: courtesyForm.longitude }
           : await geocodeAddress(fullAddress);
 
+      const cleanWalkthrough = courtesyForm.video_walkthrough_url.trim() || null;
+
       const payload: Record<string, any> = {
         ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
         address: fullAddress,
@@ -1519,6 +1529,9 @@ export default function ListingsClient({
         is_borrowed: true,
         courtesy_of: courtesyCredit,
         description: courtesyForm.description.trim() || null,
+        ...(cleanWalkthrough
+          ? { video_walkthrough_url: cleanWalkthrough }
+          : {}),
         image_url: primaryPhoto,
         image_urls: parsedPhotos,
         latitude: coords?.lat ?? 30.3322,
@@ -1530,6 +1543,17 @@ export default function ListingsClient({
         .insert([payload])
         .select()
         .single();
+
+      if (error && !saved && error.message?.includes("video_walkthrough_url")) {
+        delete payload.video_walkthrough_url;
+        const retryCol = await supabase
+          .from("listings")
+          .insert([payload])
+          .select()
+          .single();
+        saved = retryCol.data;
+        error = retryCol.error;
+      }
 
       if (error && !saved && error.message?.includes("listings_slug_unique_idx")) {
         payload.slug = `${computedSlug}-${Math.floor(100 + Math.random() * 900)}`;
@@ -1703,6 +1727,86 @@ export default function ListingsClient({
     }
   };
 
+  const handleWalkthroughVideoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    target: "new" | "edit" | "courtesy"
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 150 * 1024 * 1024) {
+      alert("Walkthrough video must be under 150 MB (or paste a YouTube / Vimeo / Matterport link).");
+      e.target.value = "";
+      return;
+    }
+
+    setUploadingWalkthrough(true);
+    try {
+      const ext = file.name.split(".").pop()?.toLowerCase() || "mp4";
+      const folder = tenantId || "shared";
+      const filePath = `${folder}/walkthroughs/tour_${Date.now()}_${Math.random()
+        .toString(36)
+        .slice(2, 7)}.${ext}`;
+
+      // Try branding bucket first, fallback to property-photos bucket
+      let publicUrl = "";
+      const { error: brandErr } = await supabase.storage
+        .from("branding")
+        .upload(filePath, file, {
+          contentType: file.type || "video/mp4",
+          cacheControl: "31536000",
+          upsert: true,
+        });
+
+      if (!brandErr) {
+        const { data: pub } = supabase.storage
+          .from("branding")
+          .getPublicUrl(filePath);
+        publicUrl = pub?.publicUrl || "";
+      } else {
+        const { error: propErr } = await supabase.storage
+          .from("property-photos")
+          .upload(filePath, file, {
+            contentType: file.type || "video/mp4",
+            upsert: true,
+          });
+        if (propErr) throw propErr;
+        const { data: pub } = supabase.storage
+          .from("property-photos")
+          .getPublicUrl(filePath);
+        publicUrl = pub?.publicUrl || "";
+      }
+
+      if (publicUrl) {
+        if (target === "edit") {
+          setEditingListing((prev: any) =>
+            prev ? { ...prev, video_walkthrough_url: publicUrl } : prev
+          );
+        } else if (target === "courtesy") {
+          setCourtesyForm((prev) => ({
+            ...prev,
+            video_walkthrough_url: publicUrl,
+          }));
+        } else {
+          setNewListing((prev) => ({
+            ...prev,
+            video_walkthrough_url: publicUrl,
+          }));
+        }
+        setToast("Video walkthrough uploaded! Click Save to publish it on your Property Site.");
+        setTimeout(() => setToast(""), 4500);
+      }
+    } catch (err: any) {
+      alert(
+        err?.message ||
+          "Could not upload walkthrough video. You can also paste any YouTube, Vimeo, or Matterport URL."
+      );
+    } finally {
+      setUploadingWalkthrough(false);
+      e.target.value = "";
+    }
+  };
+
   const runListingProspecting = async (
     listingObj: any,
     mode:
@@ -1813,6 +1917,7 @@ export default function ListingsClient({
       }
 
       const coords = await geocodeAddress(fullAddress);
+      const cleanWalkthrough = newListing.video_walkthrough_url.trim() || null;
 
       const fullPayload: Record<string, any> = {
         ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
@@ -1841,6 +1946,9 @@ export default function ListingsClient({
         plumbing_type: newListing.plumbing_type.trim() || null,
         hoa_cdd_notes: newListing.hoa_cdd_notes.trim() || null,
         showing_instructions: newListing.showing_instructions.trim() || null,
+        ...(cleanWalkthrough
+          ? { video_walkthrough_url: cleanWalkthrough }
+          : {}),
         image_url: primaryPhoto,
         image_urls: parsedPhotos,
         latitude: coords?.lat ?? 30.3322,
@@ -1852,6 +1960,21 @@ export default function ListingsClient({
         .insert([fullPayload])
         .select()
         .single();
+
+      if (
+        error &&
+        !savedListing &&
+        error.message?.includes("video_walkthrough_url")
+      ) {
+        delete fullPayload.video_walkthrough_url;
+        const colRetry = await supabase
+          .from("listings")
+          .insert([fullPayload])
+          .select()
+          .single();
+        savedListing = colRetry.data;
+        error = colRetry.error;
+      }
 
       if (error && !savedListing) {
         if (error.message?.includes("listings_slug_unique_idx")) {
@@ -1919,6 +2042,7 @@ export default function ListingsClient({
         plumbing_type: "",
         hoa_cdd_notes: "",
         showing_instructions: "",
+        video_walkthrough_url: "",
         imageUrls: "",
         autoPostSocial: autoPostEnabled,
         textMatchedBuyers: buyerBlastEnabled,
@@ -1966,6 +2090,7 @@ export default function ListingsClient({
       plumbing_type: item.plumbing_type || "",
       hoa_cdd_notes: item.hoa_cdd_notes || "",
       showing_instructions: item.showing_instructions || "",
+      video_walkthrough_url: item.video_walkthrough_url || "",
     });
   };
 
@@ -2014,15 +2139,35 @@ export default function ListingsClient({
         hoa_cdd_notes: editingListing.hoa_cdd_notes.trim() || null,
         showing_instructions:
           editingListing.showing_instructions.trim() || null,
+        video_walkthrough_url:
+          (editingListing.video_walkthrough_url || "").trim() || null,
         ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
       };
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from("listings")
         .update(updates)
         .eq("id", editingListing.id)
         .select()
         .single();
+
+      if (error && error.message?.includes("video_walkthrough_url")) {
+        const { video_walkthrough_url: _vw, ...fallbackUpdates } = updates;
+        const retry = await supabase
+          .from("listings")
+          .update(fallbackUpdates)
+          .eq("id", editingListing.id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+        if (!error && editingListing.video_walkthrough_url?.trim()) {
+          setEditErrorMsg(
+            "Run `ALTER TABLE public.listings ADD COLUMN IF NOT EXISTS video_walkthrough_url text;` in Supabase SQL Editor so walkthrough links persist."
+          );
+          return;
+        }
+      }
 
       if (error) {
         if (error.message?.includes("listings_slug_unique_idx")) {
@@ -2120,7 +2265,7 @@ export default function ListingsClient({
             Property Listings &amp; Auto-Prospecting
           </h1>
           <p className="text-sm text-gray-400">
-            Zip-code farm finder, custom property links, expiration reminders, courtesy compliance, and 1-click Meta ads
+            Zip-code farm finder, video walkthroughs, custom property links, expiration reminders, courtesy compliance, and 1-click Meta ads
           </p>
         </div>
 
@@ -2533,6 +2678,10 @@ export default function ListingsClient({
                   const cleanCourtesy = sanitizeCourtesyText(
                     item.courtesy_of || ""
                   );
+                  const hasWalkthrough = Boolean(
+                    item.video_walkthrough_url &&
+                      String(item.video_walkthrough_url).trim()
+                  );
 
                   return (
                     <tr
@@ -2567,6 +2716,12 @@ export default function ListingsClient({
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                                   <Handshake size={10} />
                                   Courtesy Listing
+                                </span>
+                              )}
+                              {hasWalkthrough && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                                  <Film size={10} />
+                                  Video Tour
                                 </span>
                               )}
                             </div>
@@ -2737,7 +2892,7 @@ export default function ListingsClient({
 
                           <button
                             type="button"
-                            title="Edit Listing, Zip Code, Custom Property Link & Expiration"
+                            title="Edit Listing, Video Walkthrough, Zip Code & Expiration"
                             onClick={() => handleOpenEdit(item)}
                             className="text-gray-400 hover:text-white p-1.5 rounded-lg hover:bg-gray-800 transition cursor-pointer"
                           >
@@ -2792,6 +2947,10 @@ export default function ListingsClient({
             const listingUrl = getListingUrl(item);
             const daysLeft = getDaysUntilExpiration(item.expires_at);
             const cleanCourtesy = sanitizeCourtesyText(item.courtesy_of || "");
+            const hasWalkthrough = Boolean(
+              item.video_walkthrough_url &&
+                String(item.video_walkthrough_url).trim()
+            );
 
             return (
               <div
@@ -2817,13 +2976,18 @@ export default function ListingsClient({
                       <span className="text-xs">No Photo Available</span>
                     </div>
                   )}
-                  <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                  <div className="absolute top-3 left-3 flex items-center gap-1.5 flex-wrap">
                     <span className="bg-black/70 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded border border-gray-700">
                       {item.status || item.tag || "New"}
                     </span>
                     {item.is_borrowed && (
                       <span className="bg-amber-600/85 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded font-semibold">
                         Courtesy Listing
+                      </span>
+                    )}
+                    {hasWalkthrough && (
+                      <span className="bg-sky-600/85 backdrop-blur-md text-white text-[10px] px-2 py-1 rounded font-semibold inline-flex items-center gap-1">
+                        <Film size={10} /> Video Tour
                       </span>
                     )}
                   </div>
@@ -3988,6 +4152,43 @@ export default function ListingsClient({
                   </div>
                 </div>
 
+                {/* Video Walkthrough for Courtesy Listing */}
+                <div className="bg-[#111315] border border-sky-500/30 rounded-xl p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-sky-300 font-semibold inline-flex items-center gap-1.5">
+                      <Film size={13} />
+                      <span>Video Walkthrough (Optional — YouTube, Vimeo, Matterport, or MP4)</span>
+                    </label>
+                    <label
+                      className={`text-[11px] inline-flex items-center gap-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 px-2.5 py-1 rounded-lg cursor-pointer font-semibold ${
+                        uploadingWalkthrough ? "opacity-50 pointer-events-none" : ""
+                      }`}
+                    >
+                      <UploadCloud size={12} />
+                      <span>{uploadingWalkthrough ? "Uploading..." : "Upload MP4"}</span>
+                      <input
+                        type="file"
+                        accept="video/mp4,video/webm,video/quicktime"
+                        onChange={(e) => handleWalkthroughVideoUpload(e, "courtesy")}
+                        className="hidden"
+                        disabled={uploadingWalkthrough}
+                      />
+                    </label>
+                  </div>
+                  <input
+                    type="url"
+                    placeholder="https://www.youtube.com/watch?v=... or uploaded .mp4 link"
+                    value={courtesyForm.video_walkthrough_url}
+                    onChange={(e) =>
+                      setCourtesyForm((prev) => ({
+                        ...prev,
+                        video_walkthrough_url: e.target.value,
+                      }))
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-sky-500"
+                  />
+                </div>
+
                 <div>
                   <label className="block text-gray-400 mb-1">
                     Property Description (Auto-Pulled from MLS)
@@ -4232,7 +4433,7 @@ export default function ListingsClient({
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h2 className="text-lg font-semibold">
-                  Edit Listing, Zip Code &amp; Custom Property Link
+                  Edit Listing, Video Walkthrough &amp; Custom Property Link
                 </h2>
                 <p className="text-xs text-gray-400">
                   Updating the address &amp; zip code automatically re-pins the exact house on your map
@@ -4660,6 +4861,47 @@ export default function ListingsClient({
                 />
               </div>
 
+              {/* VIDEO WALKTHROUGH UPLOAD OR LINK (EDIT LISTING) */}
+              <div className="bg-[#111315] border border-sky-500/30 rounded-xl p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-sky-300 font-semibold inline-flex items-center gap-1.5">
+                    <Film size={13} />
+                    <span>
+                      Video Walkthrough (YouTube, Vimeo, Matterport, or Upload MP4)
+                    </span>
+                  </label>
+                  <label
+                    className={`text-[11px] inline-flex items-center gap-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 px-2.5 py-1 rounded-lg cursor-pointer font-semibold ${
+                      uploadingWalkthrough ? "opacity-50 pointer-events-none" : ""
+                    }`}
+                  >
+                    <UploadCloud size={12} />
+                    <span>
+                      {uploadingWalkthrough ? "Uploading..." : "Upload MP4"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime"
+                      onChange={(e) => handleWalkthroughVideoUpload(e, "edit")}
+                      className="hidden"
+                      disabled={uploadingWalkthrough}
+                    />
+                  </label>
+                </div>
+                <input
+                  type="url"
+                  placeholder="https://www.youtube.com/watch?v=... or uploaded .mp4 link"
+                  value={editingListing.video_walkthrough_url || ""}
+                  onChange={(e) =>
+                    setEditingListing({
+                      ...editingListing,
+                      video_walkthrough_url: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-sky-500"
+                />
+              </div>
+
               <div>
                 <label className="block text-gray-400 mb-1">
                   Property Description &amp; Notes
@@ -4693,7 +4935,7 @@ export default function ListingsClient({
                 </button>
                 <button
                   type="submit"
-                  disabled={savingEdit}
+                  disabled={savingEdit || uploadingWalkthrough}
                   className="bg-green-600 hover:bg-green-500 text-white font-semibold px-5 py-2 rounded-lg cursor-pointer disabled:opacity-50"
                 >
                   {savingEdit ? "Geocoding & Saving..." : "Save Listing Updates"}
@@ -4710,7 +4952,7 @@ export default function ListingsClient({
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <h2 className="text-xl font-semibold mb-1">Add My Own Listing</h2>
             <p className="text-xs text-gray-400 mb-5">
-              Builds your single-property landing page, pins the exact address on your map, and tracks expiration reminders.
+              Builds your single-property landing page with video walkthrough support, pins the exact address on your map, and tracks expiration reminders.
             </p>
             <form onSubmit={handleAddListing} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs">
@@ -5123,6 +5365,47 @@ export default function ListingsClient({
                 />
               </div>
 
+              {/* VIDEO WALKTHROUGH UPLOAD OR LINK (ADD MY OWN LISTING) */}
+              <div className="p-3.5 bg-[#111315] border border-sky-500/30 rounded-lg space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-sky-300 font-semibold inline-flex items-center gap-1.5">
+                    <Film size={13} />
+                    <span>
+                      Video Walkthrough (YouTube, Vimeo, Matterport, or Upload MP4)
+                    </span>
+                  </label>
+                  <label
+                    className={`text-[11px] inline-flex items-center gap-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 px-2.5 py-1 rounded-lg cursor-pointer font-semibold ${
+                      uploadingWalkthrough ? "opacity-50 pointer-events-none" : ""
+                    }`}
+                  >
+                    <UploadCloud size={12} />
+                    <span>
+                      {uploadingWalkthrough ? "Uploading..." : "Upload MP4"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime"
+                      onChange={(e) => handleWalkthroughVideoUpload(e, "new")}
+                      className="hidden"
+                      disabled={uploadingWalkthrough}
+                    />
+                  </label>
+                </div>
+                <input
+                  type="url"
+                  placeholder="https://www.youtube.com/watch?v=... or uploaded .mp4 link"
+                  value={newListing.video_walkthrough_url}
+                  onChange={(e) =>
+                    setNewListing({
+                      ...newListing,
+                      video_walkthrough_url: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-sky-500"
+                />
+              </div>
+
               <div>
                 <label className="block text-xs text-gray-400 mb-1">
                   Property Description
@@ -5237,14 +5520,14 @@ export default function ListingsClient({
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
-                  disabled={isSaving || isUploading}
+                  disabled={isSaving || isUploading || uploadingWalkthrough}
                   className="px-4 py-2 text-sm text-gray-400 hover:text-white cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={isSaving || isUploading}
+                  disabled={isSaving || isUploading || uploadingWalkthrough}
                   className="bg-green-600 hover:bg-green-500 text-white text-sm font-medium px-5 py-2 rounded-lg cursor-pointer flex items-center gap-2 transition-colors disabled:opacity-70"
                 >
                   {isSaving ? saveStatus || "Saving..." : "Save Listing"}

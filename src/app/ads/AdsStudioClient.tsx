@@ -9,6 +9,7 @@ import {
   MapPin,
   Loader2,
   Image as ImageIcon,
+  Film,
   X,
   Eye,
   Calendar,
@@ -125,6 +126,11 @@ const CTA_OPTIONS = [
   { label: "Apply Now", value: "APPLY_NOW" },
 ];
 
+function isVideoUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return /\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(String(url).trim());
+}
+
 function getLocalIsoDate(offsetDays = 0): string {
   const d = new Date();
   d.setDate(d.getDate() + offsetDays);
@@ -171,7 +177,9 @@ function extractCityName(
 
 function appendCourtesyIfBorrowed(text: string, listing?: any | null): string {
   if (listing?.is_borrowed && String(listing?.courtesy_of || "").trim()) {
-    return `${text}\n\nListing courtesy of ${String(listing.courtesy_of).trim()}.`;
+    return `${text}\n\nListing courtesy of ${String(
+      listing.courtesy_of
+    ).trim()}.`;
   }
   return text;
 }
@@ -208,36 +216,36 @@ function buildTransitionCopy(params: {
         result = {
           bannerTitle: `UNDER CONTRACT IN ${city.toUpperCase()}!`,
           bannerSubtitle: "CLICK TO GET YOUR FREE HOME PRICE ESTIMATE NOW!",
-          headline: "Tap to View Now 👉",
+          headline: "Tap to View Now",
           description: "Get Your FREE Home Price Estimate Now!",
-          primaryText: `Another home in ${city}, FL is now Under Contract and is expected to close soon. 👍🏼💰\n\nWhen this home is sold, it will affect YOUR home's value. 🏡😄📈\n\nClick below to get your new updated home value estimate for FREE.`,
+          primaryText: `Another home in ${city}, FL is now Under Contract and is expected to close soon.\n\nWhen this home is sold, it will affect YOUR home's value.\n\nClick below to get your new updated home value estimate for FREE.`,
         };
         break;
       case "Just Sold":
         result = {
           bannerTitle: `JUST SOLD IN ${city.toUpperCase()}!`,
           bannerSubtitle: "SEE WHAT THIS SALE MEANS FOR YOUR HOME'S VALUE!",
-          headline: "Tap to Check Your Home Value 👉",
+          headline: "Tap to Check Your Home Value",
           description: "Get Your FREE Updated Home Price Estimate!",
-          primaryText: `We just closed ${street} in ${city}! 🎉🏡\n\nRecent neighborhood sales directly impact what buyers will pay for YOUR home right now. 📈💰\n\nTap below to get your instant, updated home valuation for FREE.`,
+          primaryText: `We just closed ${street} in ${city}!\n\nRecent neighborhood sales directly impact what buyers will pay for YOUR home right now.\n\nTap below to get your instant, updated home valuation for FREE.`,
         };
         break;
       case "Price Reduced":
         result = {
           bannerTitle: `MARKET SHIFT IN ${city.toUpperCase()}!`,
           bannerSubtitle: "FIND OUT WHAT YOUR HOME COULD SELL FOR TODAY!",
-          headline: "Get Your Free Valuation 👉",
-          description: "Instant 2026 Neighborhood Home Value Report",
-          primaryText: `The ${city} market is moving fast! 📊🏡\n\nCurious how today's buyer demand affects your home's equity? Tap below for your FREE instant home price estimate.`,
+          headline: "Get Your Free Valuation",
+          description: "Instant Neighborhood Home Value Report",
+          primaryText: `The ${city} market is moving fast!\n\nCurious how today's buyer demand affects your home's equity? Tap below for your FREE instant home price estimate.`,
         };
         break;
       default:
         result = {
           bannerTitle: `${transition.toUpperCase()} IN ${city.toUpperCase()}!`,
           bannerSubtitle: "CLICK TO GET YOUR FREE HOME PRICE ESTIMATE NOW!",
-          headline: "Tap to View Now 👉",
+          headline: "Tap to View Now",
           description: "Get Your FREE Home Price Estimate Now!",
-          primaryText: `Buyer demand is active around ${street} in ${city}! 🏡🔥\n\nThinking about selling in the next 3–12 months? Click below to see what your home could sell for in today's market.`,
+          primaryText: `Buyer demand is active around ${street} in ${city}!\n\nThinking about selling in the next 3–12 months? Click below to see what your home could sell for in today's market.`,
         };
         break;
     }
@@ -247,54 +255,54 @@ function buildTransitionCopy(params: {
         result = {
           bannerTitle: `PRICE REDUCED IN ${city.toUpperCase()}!`,
           bannerSubtitle: "TAP TO SEE THE NEW PRICE, PHOTOS & PAYMENT INFO!",
-          headline: `New Price on ${street} 👉`,
+          headline: `New Price on ${street}`,
           description: `${beds} Bed • ${baths} Bath — Tap for Photos & New Price!`,
-          primaryText: `🔥 PRICE IMPROVED in ${city}! Don't miss this ${beds} bed / ${baths} bath home at ${street}.\n\n📸 Tap below to unlock all interior photos, the new price (${priceStr}), and private tour times!`,
+          primaryText: `PRICE IMPROVED in ${city}! Don't miss this ${beds} bed / ${baths} bath home at ${street}.\n\nTap below to unlock all interior photos, the new price (${priceStr}), and private tour times!`,
         };
         break;
       case "Open House":
         result = {
           bannerTitle: `OPEN HOUSE IN ${city.toUpperCase()}!`,
           bannerSubtitle: "TAP FOR TIMES, DIRECTIONS & FULL PHOTO GALLERY!",
-          headline: "Get Open House Details & Photos 👉",
+          headline: "Get Open House Details & Photos",
           description: "Tap to RSVP or Book a Private Showing",
-          primaryText: `🚪 OPEN HOUSE ALERT in ${city}! Come tour ${street} (${beds} bd • ${baths} ba).\n\nTap below for exact Open House hours, full interior photos, and pricing details! 🏡✨`,
+          primaryText: `OPEN HOUSE ALERT in ${city}! Come tour ${street} (${beds} bd • ${baths} ba).\n\nTap below for exact Open House hours, full interior photos, and pricing details!`,
         };
         break;
       case "Coming Soon":
         result = {
           bannerTitle: `COMING SOON TO ${city.toUpperCase()}!`,
           bannerSubtitle: "GET VIP EARLY ACCESS BEFORE IT HITS THE MARKET!",
-          headline: "Unlock Early Access & Photos 👉",
+          headline: "Unlock Early Access & Photos",
           description: "VIP Buyer Preview — Tap to View Now!",
-          primaryText: `👀 Sneak Peek in ${city}! This ${beds} bed / ${baths} bath home near ${street} is Coming Soon.\n\nTap below to get early photos, price details, and priority showing access!`,
+          primaryText: `Sneak Peek in ${city}! This ${beds} bed / ${baths} bath home near ${street} is Coming Soon.\n\nTap below to get early photos, price details, and priority showing access!`,
         };
         break;
       case "Under Contract":
         result = {
           bannerTitle: `UNDER CONTRACT IN ${city.toUpperCase()}!`,
           bannerSubtitle: "TAP TO SEE SIMILAR HOMES AVAILABLE RIGHT NOW!",
-          headline: `See Available ${city} Homes 👉`,
+          headline: `See Available ${city} Homes`,
           description: "Get Our Updated List of Off-Market & Active Homes!",
-          primaryText: `${street} just went Under Contract — congrats to our clients! 🎉🏡\n\nStill looking for a home in ${city}? Tap below to see similar homes available right now before they're gone!`,
+          primaryText: `${street} just went Under Contract — congrats to our clients!\n\nStill looking for a home in ${city}? Tap below to see similar homes available right now before they're gone!`,
         };
         break;
       case "Just Sold":
         result = {
           bannerTitle: `JUST SOLD IN ${city.toUpperCase()}!`,
           bannerSubtitle: "LOOKING TO BUY NEARBY? SEE AVAILABLE HOMES NOW!",
-          headline: `Browse Active ${city} Listings 👉`,
+          headline: `Browse Active ${city} Listings`,
           description: "Tap for Photos, Prices & Private Tours!",
-          primaryText: `Just Sold at ${street} in ${city}! 🏆🔑\n\nWant access to the best active & coming-soon homes in the area? Tap below to view photos and current pricing!`,
+          primaryText: `Just Sold at ${street} in ${city}!\n\nWant access to the best active & coming-soon homes in the area? Tap below to view photos and current pricing!`,
         };
         break;
       default:
         result = {
           bannerTitle: `JUST LISTED IN ${city.toUpperCase()}!`,
           bannerSubtitle: "TAP TO SEE ALL PHOTOS, PRICE & TOUR TIMES!",
-          headline: "Tap to View Photos & Price 👉",
+          headline: "Tap to View Photos & Price",
           description: `${beds} Bed • ${baths} Bath in ${city} — See Inside!`,
-          primaryText: `🏡 JUST LISTED in ${city}! Check out this ${beds} bed / ${baths} bath home at ${street}.\n\n📸 Tap below for all interior photos, price details, and private showing availability!`,
+          primaryText: `JUST LISTED in ${city}! Check out this ${beds} bed / ${baths} bath home at ${street}.\n\nTap below for all interior photos, price details, and private showing availability!`,
         };
         break;
     }
@@ -357,6 +365,7 @@ export default function AdsStudioClient({
 }: AdsStudioClientProps) {
   const supabase = useMemo(() => createClient(), []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
   const startDateInputRef = useRef<HTMLInputElement | null>(null);
   const endDateInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -434,13 +443,14 @@ export default function AdsStudioClient({
     "instant_form" | "landing_page"
   >("instant_form");
 
-  // Media Picker / Carousel State
+  // Media Picker / Carousel / MP4 Video State
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
   const [selectedMediaUrls, setSelectedMediaUrls] = useState<string[]>(
     firstListing?.image_url ? [firstListing.image_url] : []
   );
   const [customImageInput, setCustomImageInput] = useState("");
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
   const [mediaError, setMediaError] = useState("");
 
   // Audience Locations
@@ -453,7 +463,7 @@ export default function AdsStudioClient({
   const [newLocationInput, setNewLocationInput] = useState("");
   const [radiusMiles, setRadiusMiles] = useState<number>(15);
 
-  // Budget & Schedule (Start Date + End Date!)
+  // Budget & Schedule
   const [budgetType, setBudgetType] = useState<"lifetime" | "daily">(
     "lifetime"
   );
@@ -482,6 +492,7 @@ export default function AdsStudioClient({
     if (Array.isArray(selectedListing?.images)) {
       selectedListing.images.forEach((u: any) => {
         if (typeof u === "string" && u.trim()) urls.add(u.trim());
+        else if (u?.url) urls.add(u.url);
       });
     }
     if (Array.isArray(selectedListing?.photos)) {
@@ -565,6 +576,57 @@ export default function AdsStudioClient({
     } finally {
       setUploadingPhoto(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handleUploadMp4Video = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setMediaError("");
+    if (file.size > 150 * 1024 * 1024) {
+      setMediaError("Video file must be under 150 MB.");
+      return;
+    }
+
+    setUploadingVideo(true);
+    try {
+      const tenantFolder = initialTenant?.id || "shared";
+      const ext = file.name.split(".").pop()?.toLowerCase() || "mp4";
+      const path = `${tenantFolder}/ad-videos/reel-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 7)}.${ext}`;
+
+      const { error: upErr } = await supabase.storage
+        .from("branding")
+        .upload(path, file, {
+          contentType: file.type || "video/mp4",
+          cacheControl: "31536000",
+          upsert: true,
+        });
+
+      if (upErr) {
+        throw new Error(upErr.message || "MP4 video upload failed.");
+      }
+
+      const { data: pub } = supabase.storage
+        .from("branding")
+        .getPublicUrl(path);
+
+      if (pub?.publicUrl) {
+        setSelectedMediaUrls((prev) => [
+          pub.publicUrl,
+          ...prev.filter((u) => u !== pub.publicUrl),
+        ].slice(0, 5));
+        setBanner("MP4 video uploaded and set as your primary Ad Studio preview!");
+      }
+    } catch (err: any) {
+      setMediaError(err?.message || "Could not upload MP4 video.");
+    } finally {
+      setUploadingVideo(false);
+      if (videoInputRef.current) videoInputRef.current.value = "";
     }
   };
 
@@ -901,6 +963,10 @@ export default function AdsStudioClient({
     }
   };
 
+  const activePreviewMedia =
+    selectedMediaUrls[0] || selectedListing?.image_url || "";
+  const isVideoSelected = isVideoUrl(activePreviewMedia);
+
   const handleLaunchCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isWorkspaceAdmin) {
@@ -961,8 +1027,9 @@ export default function AdsStudioClient({
           headline,
           primaryText,
           destinationUrl: effectiveDestinationUrl,
-          imageUrl:
-            selectedMediaUrls[0] || selectedListing?.image_url || null,
+          mediaType: isVideoSelected ? "video" : "image",
+          imageUrl: activePreviewMedia || null,
+          videoUrl: isVideoSelected ? activePreviewMedia : null,
           mediaUrls: selectedMediaUrls,
           metaAdAccountId: metaState.adAccountId || null,
           metaPageId: metaState.pageId || null,
@@ -1051,9 +1118,6 @@ export default function AdsStudioClient({
     );
   }, [campaigns, searchQuery]);
 
-  const activePreviewImage =
-    selectedMediaUrls[0] || selectedListing?.image_url || "";
-
   const ctaDisplayLabel =
     CTA_OPTIONS.find((c) => c.value === ctaType)?.label || "Learn More";
 
@@ -1068,14 +1132,20 @@ export default function AdsStudioClient({
     sp.set("brokerage", brokerageDisplay);
     sp.set("phone", agentPhone);
     sp.set("email", userEmail);
-    if (activePreviewImage) sp.set("imageUrl", activePreviewImage);
-    if (selectedMediaUrls[1]) sp.set("imageUrl2", selectedMediaUrls[1]);
-    if (selectedMediaUrls[2]) sp.set("imageUrl3", selectedMediaUrls[2]);
+    if (activePreviewMedia && !isVideoSelected) {
+      sp.set("imageUrl", activePreviewMedia);
+    }
+    if (selectedMediaUrls[1] && !isVideoUrl(selectedMediaUrls[1])) {
+      sp.set("imageUrl2", selectedMediaUrls[1]);
+    }
+    if (selectedMediaUrls[2] && !isVideoUrl(selectedMediaUrls[2])) {
+      sp.set("imageUrl3", selectedMediaUrls[2]);
+    }
     if (agentHeadshot) sp.set("headshotUrl", agentHeadshot);
     if (brokerageLogo) sp.set("logoUrl", brokerageLogo);
     return `/api/ads/render-banner?${sp.toString()}`;
   }, [
-    activePreviewImage,
+    activePreviewMedia,
     agentHeadshot,
     agentNameRaw,
     agentPhone,
@@ -1085,12 +1155,12 @@ export default function AdsStudioClient({
     bannerTitle,
     brokerageDisplay,
     brokerageLogo,
+    isVideoSelected,
     selectedMediaUrls,
     transition,
     userEmail,
   ]);
 
-  // Debounce the HD 1200x628 preview image so the main preview matches the crisp PNG output
   const [debouncedBannerSrc, setDebouncedBannerSrc] =
     useState<string>(flattenedPreviewHref);
 
@@ -1113,7 +1183,7 @@ export default function AdsStudioClient({
             Ad Studio &amp; 1-Click Listing Lead Ads
           </h1>
           <p className="text-sm text-gray-400">
-            Pick a listing, choose your transition &amp; layout template, and publish Housing-compliant Facebook &amp; Instagram ads
+            Pick a listing or upload an MP4 video, choose your transition &amp; layout, and publish Housing-compliant Facebook &amp; Instagram ads
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1169,7 +1239,10 @@ export default function AdsStudioClient({
           { label: "Seller Leads", value: kpis.sellerLeads },
           { label: "Live Ad Spend", value: `$${kpis.spendDollars}` },
           { label: "Clicks", value: kpis.clicks.toLocaleString() },
-          { label: "Views / Impressions", value: kpis.impressions.toLocaleString() },
+          {
+            label: "Views / Impressions",
+            value: kpis.impressions.toLocaleString(),
+          },
           {
             label: "Campaigns",
             value: `${kpis.totalCampaigns} (${kpis.activeCount} Active)`,
@@ -1250,7 +1323,9 @@ export default function AdsStudioClient({
               </div>
 
               <div>
-                <label className="block text-gray-400 mb-1">Lead Funnel Goal</label>
+                <label className="block text-gray-400 mb-1">
+                  Lead Funnel Goal
+                </label>
                 <div className="grid grid-cols-2 gap-2">
                   {(["Buyer", "Seller"] as const).map((t) => (
                     <button
@@ -1397,25 +1472,52 @@ export default function AdsStudioClient({
             <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="font-semibold text-gray-200 flex items-center gap-1.5">
-                  <Layers size={14} className="text-blue-400" />
+                  {isVideoSelected ? (
+                    <Film size={14} className="text-emerald-400" />
+                  ) : (
+                    <Layers size={14} className="text-blue-400" />
+                  )}
                   <span>
-                    Media ({selectedMediaUrls.length || 1} selected — up to 5 for Carousel / Collage)
+                    {isVideoSelected ? "MP4 Video Ad Selected" : "Media"} (
+                    {selectedMediaUrls.length || 1} selected — up to 5)
                   </span>
                 </div>
                 <p className="text-[11px] text-gray-400 mt-0.5">
-                  Upload photos from your computer/phone, pick from listing gallery, or paste URLs.
+                  Upload photos or drop an .mp4 social video, pick from listing gallery, or paste URLs.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setMediaError("");
-                  setMediaModalOpen(true);
-                }}
-                className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
-              >
-                Change Image / Carousel
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={videoInputRef}
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime"
+                  onChange={handleUploadMp4Video}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingVideo}
+                  onClick={() => videoInputRef.current?.click()}
+                  className="px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {uploadingVideo ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Film size={13} />
+                  )}
+                  <span>{uploadingVideo ? "Uploading MP4..." : "Upload MP4"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMediaError("");
+                    setMediaModalOpen(true);
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
+                >
+                  Change Image / Video
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1527,7 +1629,9 @@ export default function AdsStudioClient({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
-                <label className="block text-gray-400 mb-1">Target Presence</label>
+                <label className="block text-gray-400 mb-1">
+                  Target Presence
+                </label>
                 <select
                   value={targetMode}
                   onChange={(e) => setTargetMode(e.target.value)}
@@ -1636,7 +1740,7 @@ export default function AdsStudioClient({
             </div>
           </div>
 
-          {/* Section 5: Budget & Schedule (White Calendar Icons + Direct Meta Billing) */}
+          {/* Section 5: Budget & Schedule */}
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold">Budget &amp; Schedule</h3>
@@ -1676,7 +1780,6 @@ export default function AdsStudioClient({
                 />
               </div>
 
-              {/* Start Date with Bright White Dark-Mode Calendar Icon */}
               <div>
                 <label className="block text-gray-400 mb-1">Start Date</label>
                 <div className="relative flex items-center">
@@ -1709,7 +1812,6 @@ export default function AdsStudioClient({
                 </div>
               </div>
 
-              {/* End Date with Bright White Dark-Mode Calendar Icon */}
               <div>
                 <label className="block text-gray-400 mb-1">
                   End Date ({durationDays}d)
@@ -1760,7 +1862,8 @@ export default function AdsStudioClient({
                 <div className="flex justify-between">
                   <span>100% Applied Directly to Meta Ad Spend:</span>
                   <span className="text-emerald-400 font-semibold">
-                    ${totalChargedDollars.toFixed(2)} USD ({durationDays} days • $0 OperReach markup)
+                    ${totalChargedDollars.toFixed(2)} USD ({durationDays} days
+                    • $0 OperReach markup)
                   </span>
                 </div>
               </div>
@@ -1768,7 +1871,10 @@ export default function AdsStudioClient({
               <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 text-[11px] text-amber-200 flex items-center gap-2">
                 <AlertTriangle size={15} className="text-amber-400 shrink-0" />
                 <span>
-                  Connect your personal <strong>Meta Ad Account</strong> in the card above to publish. 100% of your ad budget (${totalChargedDollars.toFixed(2)}) bills directly to your own Meta account with no platform markup.
+                  Connect your personal <strong>Meta Ad Account</strong> in the
+                  card above to publish. 100% of your ad budget ($
+                  {totalChargedDollars.toFixed(2)}) bills directly to your own
+                  Meta account with no platform markup.
                 </span>
               </div>
             )}
@@ -1787,44 +1893,51 @@ export default function AdsStudioClient({
                 {!isWorkspaceAdmin
                   ? "Admin Only — Workspace Owner Required to Publish"
                   : launching
-                  ? "Rendering HD Banner & Publishing to Meta..."
-                  : `Publish ${transition} (${leadTargetType}) Ad — $${totalChargedDollars}`}
+                  ? isVideoSelected
+                    ? "Uploading MP4 & Publishing to Meta..."
+                    : "Rendering HD Banner & Publishing to Meta..."
+                  : `Publish ${transition} (${leadTargetType}) ${
+                      isVideoSelected ? "Video " : ""
+                    }Ad — $${totalChargedDollars}`}
               </span>
             </button>
           </div>
         </form>
 
-        {/* RIGHT COLUMN (5 cols): Sticky Live Preview Rendering the Exact Crisp 1200x628 HD Banner */}
+        {/* RIGHT COLUMN (5 cols): Sticky Live Preview (HD Headshots + Video / Banner) */}
         <div className="lg:col-span-5 lg:sticky lg:top-6 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
               Live Facebook &amp; Instagram Ad Preview
             </span>
-            <a
-              href={flattenedPreviewHref}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 font-medium"
-            >
-              <span>Open Full 1200×628 PNG</span>
-              <ExternalLink size={11} />
-            </a>
+            {!isVideoSelected && (
+              <a
+                href={flattenedPreviewHref}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 font-medium"
+              >
+                <span>Open Full 1200×628 PNG</span>
+                <ExternalLink size={11} />
+              </a>
+            )}
           </div>
 
           <div className="bg-white text-slate-900 rounded-xl overflow-hidden border border-gray-300 shadow-xl max-w-md mx-auto">
-            {/* Page Header */}
+            {/* Page Header with HD Headshot */}
             <div className="p-3 flex items-center gap-2.5">
               {agentHeadshot ? (
-                <div className="w-10 h-10 rounded-full overflow-hidden ring-1 ring-slate-200 shrink-0 bg-slate-100">
+                <div className="w-11 h-11 rounded-full overflow-hidden ring-1 ring-slate-200 shrink-0 bg-slate-100">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={agentHeadshot}
                     alt={agentNameRaw}
+                    decoding="async"
                     className="w-full h-full object-cover object-top"
                   />
                 </div>
               ) : (
-                <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center text-xs font-bold text-white shrink-0">
+                <div className="w-11 h-11 rounded-full bg-blue-600 flex items-center justify-center text-xs font-bold text-white shrink-0">
                   {agentNameRaw.slice(0, 2).toUpperCase()}
                 </div>
               )}
@@ -1833,9 +1946,9 @@ export default function AdsStudioClient({
                   {pageHeaderName}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Sponsored · 🌍
+                  Sponsored • Public
                   {metaState.instagramUsername
-                    ? ` · IG @${metaState.instagramUsername}`
+                    ? ` • IG @${metaState.instagramUsername}`
                     : ""}
                 </div>
               </div>
@@ -1846,27 +1959,38 @@ export default function AdsStudioClient({
               {primaryText}
             </div>
 
-            {/* Exact Crisp 1200x628 Rendered Banner Image (Matches Published Meta Ad 1:1!) */}
+            {/* Media Area: MP4 Video Player OR 1200x628 Rendered Banner */}
             <div className="w-full aspect-[1200/628] bg-slate-900 relative overflow-hidden">
-              {activePreviewImage ? (
+              {isVideoSelected ? (
+                <video
+                  src={activePreviewMedia}
+                  controls
+                  playsInline
+                  muted
+                  loop
+                  className="w-full h-full object-cover bg-black"
+                />
+              ) : activePreviewMedia ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={debouncedBannerSrc}
                   alt="HD Ad Preview"
+                  decoding="async"
                   className="w-full h-full object-cover"
                 />
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 space-y-1">
                   <ImageIcon size={28} />
                   <div className="text-xs">
-                    Select a listing or click Change Image
+                    Select a listing, upload MP4, or click Change Image
                   </div>
                 </div>
               )}
 
               {selectedMediaUrls.length > 1 && (
                 <span className="absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold">
-                  Carousel: 1 of {selectedMediaUrls.length}
+                  {isVideoSelected ? "Video + Media" : "Carousel"}: 1 of{" "}
+                  {selectedMediaUrls.length}
                 </span>
               )}
             </div>
@@ -1925,7 +2049,8 @@ export default function AdsStudioClient({
               Campaigns ({filteredCampaigns.length})
             </h2>
             <p className="text-xs text-gray-400">
-              Housing Special Ad Category • Live Meta Views, Spend, Edit/Extend &amp; Delete Controls
+              Housing Special Ad Category • Live Meta Views, Spend, Edit/Extend
+              &amp; Delete Controls
               {lastSyncedAt && (
                 <span className="ml-2 text-emerald-400">
                   • Synced{" "}
@@ -1958,7 +2083,8 @@ export default function AdsStudioClient({
 
         {filteredCampaigns.length === 0 ? (
           <p className="text-xs text-gray-500 py-8 text-center">
-            No campaigns launched yet. Select a listing and status transition above to publish your first ad!
+            No campaigns launched yet. Select a listing or upload an MP4 above to
+            publish your first ad!
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -2008,11 +2134,19 @@ export default function AdsStudioClient({
                 >
                   <div>
                     <div className="h-36 bg-[#111315] relative">
-                      {c.image_url ? (
+                      {c.image_url && isVideoUrl(c.image_url) ? (
+                        <video
+                          src={c.image_url}
+                          muted
+                          playsInline
+                          className="w-full h-full object-cover"
+                        />
+                      ) : c.image_url ? (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={c.image_url}
                           alt={c.name}
+                          decoding="async"
                           className="w-full h-full object-cover"
                         />
                       ) : (
@@ -2061,7 +2195,8 @@ export default function AdsStudioClient({
                                 durationDays: Number(c.duration_days || 7),
                                 headline: c.headline || "",
                                 primaryText: c.primary_text || "",
-                                reactivate: isEnded || statusUpper === "PAUSED",
+                                reactivate:
+                                  isEnded || statusUpper === "PAUSED",
                               });
                             }}
                             title="Edit / Extend Budget & Dates"
@@ -2284,7 +2419,8 @@ export default function AdsStudioClient({
                   Edit / Extend Ad Campaign
                 </h3>
                 <p className="text-xs text-gray-400">
-                  Add budget, extend dates, or update campaign details directly on Meta
+                  Add budget, extend dates, or update campaign details directly
+                  on Meta
                 </p>
               </div>
               <button
@@ -2325,7 +2461,10 @@ export default function AdsStudioClient({
                     onChange={(e) =>
                       setEditingCampaign({
                         ...editingCampaign,
-                        budgetDollars: Math.max(25, Number(e.target.value) || 25),
+                        budgetDollars: Math.max(
+                          25,
+                          Number(e.target.value) || 25
+                        ),
                       })
                     }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
@@ -2343,7 +2482,10 @@ export default function AdsStudioClient({
                     onChange={(e) =>
                       setEditingCampaign({
                         ...editingCampaign,
-                        durationDays: Math.max(1, Number(e.target.value) || 7),
+                        durationDays: Math.max(
+                          1,
+                          Number(e.target.value) || 7
+                        ),
                       })
                     }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
@@ -2423,7 +2565,7 @@ export default function AdsStudioClient({
         </div>
       )}
 
-      {/* Media Picker & Device Photo Upload Modal */}
+      {/* Media Picker, MP4 Video Upload & Device Photo Upload Modal */}
       {mediaModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-2xl max-w-3xl w-full p-6 text-white space-y-4 max-h-[85vh] overflow-y-auto">
@@ -2431,10 +2573,12 @@ export default function AdsStudioClient({
               <div>
                 <h3 className="text-base font-semibold">
                   {selectedListing?.address ||
-                    "Select Ad Media (Up to 5 Photos for Carousel / Collage)"}
+                    "Select Ad Media (Photos or MP4 Video — Up to 5 Slots)"}
                 </h3>
                 <p className="text-xs text-gray-400">
-                  Upload from your device, paste a photo URL, or click listing photos below ({selectedMediaUrls.length}/5 selected)
+                  Upload photos or an MP4 video from your device, paste a URL, or
+                  pick listing photos below ({selectedMediaUrls.length}/5
+                  selected)
                 </p>
               </div>
               <button
@@ -2446,38 +2590,62 @@ export default function AdsStudioClient({
               </button>
             </div>
 
-            <div className="bg-[#111315] border border-dashed border-gray-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-semibold text-white">
-                  Upload Photos from Computer or Phone
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="bg-[#111315] border border-dashed border-gray-700 rounded-xl p-4 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold text-white">
+                    Upload Photos
+                  </div>
+                  <div className="text-[11px] text-gray-400">
+                    JPG, PNG, or WebP
+                  </div>
                 </div>
-                <div className="text-[11px] text-gray-400">
-                  Select up to {Math.max(1, 5 - selectedMediaUrls.length)} high-res JPG/PNG photos
-                </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  multiple
+                  onChange={handleUploadCarouselPhotos}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingPhoto || selectedMediaUrls.length >= 5}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {uploadingPhoto ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Upload size={14} />
+                  )}
+                  <span>{uploadingPhoto ? "Uploading..." : "Photos"}</span>
+                </button>
               </div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                multiple
-                onChange={handleUploadCarouselPhotos}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={uploadingPhoto || selectedMediaUrls.length >= 5}
-                onClick={() => fileInputRef.current?.click()}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
-              >
-                {uploadingPhoto ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Upload size={14} />
-                )}
-                <span>
-                  {uploadingPhoto ? "Uploading..." : "Upload Photos"}
-                </span>
-              </button>
+
+              <div className="bg-[#111315] border border-dashed border-emerald-500/40 rounded-xl p-4 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold text-emerald-300">
+                    Upload MP4 Video
+                  </div>
+                  <div className="text-[11px] text-gray-400">
+                    MP4, MOV, or WebM (up to 150 MB)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={uploadingVideo}
+                  onClick={() => videoInputRef.current?.click()}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {uploadingVideo ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Film size={14} />
+                  )}
+                  <span>{uploadingVideo ? "Uploading..." : "MP4 Video"}</span>
+                </button>
+              </div>
             </div>
 
             <div className="flex gap-2 text-xs">
@@ -2485,7 +2653,7 @@ export default function AdsStudioClient({
                 type="url"
                 value={customImageInput}
                 onChange={(e) => setCustomImageInput(e.target.value)}
-                placeholder="Or paste any image URL (https://...)..."
+                placeholder="Or paste any image or .mp4 video URL (https://...)..."
                 className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
               />
               <button
@@ -2497,7 +2665,7 @@ export default function AdsStudioClient({
                     return;
                   }
                   if (!/^https?:\/\//i.test(clean)) {
-                    setMediaError("Please enter a valid https:// image URL.");
+                    setMediaError("Please enter a valid https:// media URL.");
                     return;
                   }
                   setMediaError("");
@@ -2506,7 +2674,7 @@ export default function AdsStudioClient({
                 }}
                 className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
               >
-                + Add Photo
+                + Add Media
               </button>
             </div>
 
@@ -2518,13 +2686,15 @@ export default function AdsStudioClient({
 
             {availableListingImages.length === 0 ? (
               <p className="text-xs text-gray-400 py-8 text-center">
-                No photos on this listing yet — click <strong>Upload Photos</strong> above to add up to 5 images.
+                No media on this listing yet — click <strong>Photos</strong> or{" "}
+                <strong>MP4 Video</strong> above.
               </p>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {availableListingImages.map((url) => {
                   const idx = selectedMediaUrls.indexOf(url);
                   const isPicked = idx !== -1;
+                  const isVid = isVideoUrl(url);
                   return (
                     <button
                       key={url}
@@ -2536,12 +2706,27 @@ export default function AdsStudioClient({
                           : "border-gray-800 opacity-80 hover:opacity-100"
                       }`}
                     >
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={url}
-                        alt="Listing media"
-                        className="w-full h-full object-cover"
-                      />
+                      {isVid ? (
+                        <video
+                          src={url}
+                          muted
+                          playsInline
+                          className="w-full h-full object-cover bg-black"
+                        />
+                      ) : (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={url}
+                          alt="Listing media"
+                          decoding="async"
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                      {isVid && (
+                        <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[9px] font-bold text-emerald-300 uppercase">
+                          MP4
+                        </span>
+                      )}
                       {isPicked && (
                         <span className="absolute top-2 left-2 w-6 h-6 rounded-full bg-emerald-500 text-white text-xs font-bold flex items-center justify-center shadow">
                           {idx + 1}

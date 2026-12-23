@@ -10,6 +10,7 @@ import {
   PhoneCall,
   Building2,
   Megaphone,
+  Share2,
   Globe,
   DollarSign,
   Contact2,
@@ -32,6 +33,7 @@ const NAV_ITEMS = [
   { label: "AI Call Center", href: "/call-center", icon: PhoneCall },
   { label: "Listings", href: "/listings", icon: Building2 },
   { label: "Ad Studio", href: "/ads", icon: Megaphone },
+  { label: "Social Media", href: "/social-media", icon: Share2 },
   { label: "Landing Pages", href: "/landing-pages", icon: Globe },
   { label: "Deals", href: "/deals", icon: DollarSign },
   { label: "Contacts", href: "/contacts", icon: Contact2 },
@@ -332,7 +334,7 @@ export default function AppShell({
               title: `Session Complete: ${session.name}`,
               detail: `${session.connected_count || 0} connected • ${
                 session.voicemail_count || 0
-              } voicemail+SMS • ${session.hot_handoffs_count || 0} hot handoffs`,
+              } voicemails • ${session.hot_handoffs_count || 0} hot handoffs`,
               time: "Just now",
               unread: true,
               href: "/call-center",
@@ -378,7 +380,10 @@ export default function AppShell({
   const handleClearAllAlerts = () => {
     const nowIso = new Date().toISOString();
     if (activeTenantId) {
-      localStorage.setItem(`operreach_alerts_cleared_${activeTenantId}`, nowIso);
+      localStorage.setItem(
+        `operreach_alerts_cleared_${activeTenantId}`,
+        nowIso
+      );
     }
     setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
   };
@@ -645,7 +650,9 @@ export default function AppShell({
                     }`}
                   >
                     {notifications.length === 0 ? (
-                      <p className="p-4 text-xs text-gray-400">No recent alerts.</p>
+                      <p className="p-4 text-xs text-gray-400">
+                        No recent alerts.
+                      </p>
                     ) : (
                       notifications.map((n) => (
                         <Link
@@ -658,7 +665,9 @@ export default function AppShell({
                         >
                           <div className="flex items-center justify-between text-xs font-semibold">
                             <span>{n.title}</span>
-                            <span className="text-[10px] text-gray-400">{n.time}</span>
+                            <span className="text-[10px] text-gray-400">
+                              {n.time}
+                            </span>
                           </div>
                           <p
                             className={`text-[11px] mt-0.5 line-clamp-2 ${
