@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
 
 export type FulfillmentIntent =
@@ -30,7 +30,129 @@ export interface FulfillmentResult {
 }
 
 const SITE_URL =
-  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://operreach.com";
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+  process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
+  "https://operreach.com";
+
+export async function archiveLeadToDnc(params: {
+  supabase: SupabaseClient;
+  leadId?: string | null;
+  phone?: string | null;
+  tenantId?: string | null;
+  channel: string;
+  reason: string;
+  tag?: string;
+}) {
+  const {
+    supabase,
+    leadId,
+    phone,
+    tenantId,
+    channel,
+    reason,
+    tag = "Do Not Call",
+  } = params;
+
+  let targetLeads: any[] = [];
+  if (leadId) {
+    const { data } = await supabase
+      .from("leads")
+      .select("id, notes, qualification_data")
+      .eq("id", leadId);
+    targetLeads = data || [];
+  } else if (phone) {
+    const e164 = formatE164(phone) || phone;
+    const digits10 = e164.replace(/\D/g, "").slice(-10);
+    let q = supabase
+      .from("leads")
+      .select("id, notes, qualification_data")
+      .or(`phone.eq.${e164},phone.ilike.%${digits10}`);
+    if (tenantId) q = q.eq("tenant_id", tenantId);
+    const { data } = await q;
+    targetLeads = data || [];
+  }
+
+  if (targetLeads.length === 0) return;
+
+  const nowIso = new Date().toISOString();
+  const stamp = new Date().toLocaleString("en-US", {
+    timeZone: "America/New_York",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const noteLine = `[${stamp} • ARCHIVED / DNC (${channel})] ${reason}`;
+
+  await Promise.all(
+    targetLeads.map(async (lead) => {
+      await supabase
+        .from("workflow_enrollments")
+        .update({ status: "stopped", updated_at: nowIso })
+        .eq("lead_id", lead.id)
+        .eq("status", "active");
+
+      const nextQual = {
+        ...(lead.qualification_data || {}),
+        dnc: true,
+        dnc_reason: reason,
+        dnc_channel: channel,
+        dnc_at: nowIso,
+        ai_paused: true,
+        routing_lane: "ARCHIVED_DNC",
+        revival_queue: {
+          sms_status: "stopped",
+          email_status: "stopped",
+        },
+        next_step: {
+          label: `Archived / DNC (${tag})`,
+          channel: "None",
+          scheduled_at: null,
+          status: "stopped",
+        },
+      };
+
+      const combinedNotes = [noteLine, lead.notes || ""]
+        .filter(Boolean)
+        .join("\n");
+
+      const fullPayload: Record<string, any> = {
+        status: "Archived / DNC",
+        tag,
+        opted_out: true,
+        sms_opted_out: true,
+        opted_out_at: nowIso,
+        opt_out_channel: channel,
+        opt_out_reason: reason,
+        outreach_track: "paused",
+        qualification_score: 0,
+        intent_score: 0,
+        last_activity_label: `Archived / DNC: ${tag}`,
+        last_activity_at: nowIso,
+        qualification_data: nextQual,
+        notes: combinedNotes,
+      };
+
+      const { error } = await supabase
+        .from("leads")
+        .update(fullPayload)
+        .eq("id", lead.id);
+
+      if (error) {
+        await supabase
+          .from("leads")
+          .update({
+            status: "Archived / DNC",
+            tag,
+            sms_opted_out: true,
+            qualification_data: nextQual,
+            notes: combinedNotes,
+          })
+          .eq("id", lead.id);
+      }
+    })
+  );
+}
 
 export function extractCriteriaFromText(text: string): ExtractedCriteria {
   const cleaned = String(text || "").trim();
@@ -99,11 +221,18 @@ export function detectFulfillmentIntent(text: string): {
 } {
   const lower = String(text || "").toLowerCase().trim();
 
-  if (
-    /^(stop|unsubscribe|opt out|remove me|do not contact|cancel)[.! ]*$/i.test(
+  const isExactStopKeyword =
+    /^(stop|stopall|unsubscribe|opt\s*out|remove\s*me|do\s*not\s*contact|cancel|end|quit)[.! ]*$/i.test(
       lower
-    )
-  ) {
+    );
+
+  const isNaturalOptOutPhrase =
+    !/\bdon'?t\s+stop\b/i.test(lower) &&
+    /\b(stop\s+(?:texting|messaging|calling|contacting)|take\s+me\s+off|remove\s+(?:me|my\s+number)|do\s+not\s+(?:call|text|contact|message)|don'?t\s+(?:call|text|contact|message)\s+me|put\s+me\s+on\s+(?:the\s+|your\s+)?dnc|unsubscribe\s+me|opt\s+me\s+out|leave\s+me\s+alone)\b/i.test(
+      lower
+    );
+
+  if (isExactStopKeyword || isNaturalOptOutPhrase) {
     return { intent: "OPT_OUT" };
   }
 
@@ -189,7 +318,7 @@ export async function runAutonomousFulfillment(params: {
       handledAutonomously: true,
       criteria,
       shouldEscalateAgent: false,
-      reply: `Understood, ${firstName} - you have been unsubscribed and we won't send any further messages.`,
+      reply: `Understood, ${firstName} — you have been removed from our contact list and won't receive any further messages.`,
     };
   }
 
@@ -421,21 +550,61 @@ export async function sendTwilioSms(params: {
     return false;
   }
 
-  const attemptSend = async (fromNum: string) =>
-    fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString(
-          "base64"
-        )}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: new URLSearchParams({
-        To: to,
-        From: fromNum,
-        Body: params.body.trim(),
-      }),
+  const usePublicStatusCallback =
+    SITE_URL.startsWith("https://") && !SITE_URL.includes("localhost");
+
+  const attemptSend = async (fromNum: string) => {
+    const formParams = new URLSearchParams({
+      To: to,
+      From: fromNum,
+      Body: params.body.trim(),
     });
+    if (usePublicStatusCallback) {
+      formParams.set("StatusCallback", `${SITE_URL}/api/twilio/status`);
+    }
+
+    return fetch(
+      `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString(
+            "base64"
+          )}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: formParams,
+      }
+    );
+  };
+
+  const handlePermanentNumberError = async (errText: string) => {
+    // 21610 = Carrier STOP opt-out; 21614 = Landline / non-mobile; 21211 = Invalid 'To' phone
+    const isOptOut = errText.includes("21610");
+    const isLandlineOrInvalid =
+      errText.includes("21614") || errText.includes("21211");
+
+    if (!isOptOut && !isLandlineOrInvalid) return;
+
+    const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const sbKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!sbUrl || !sbKey) return;
+
+    try {
+      const sb = createClient(sbUrl, sbKey);
+      await archiveLeadToDnc({
+        supabase: sb,
+        phone: to,
+        channel: "Twilio SMS Check",
+        tag: isOptOut ? "Do Not Call" : "Undeliverable / Bad #",
+        reason: isOptOut
+          ? "Recipient previously replied STOP (Carrier 21610) — moved to Archived / DNC"
+          : "Undeliverable SMS (Landline or invalid mobile number) — moved to Archived / DNC",
+      });
+    } catch {}
+  };
 
   try {
     const firstFrom = primaryFrom || envFallbackFrom!;
@@ -444,6 +613,8 @@ export async function sendTwilioSms(params: {
 
     const errText = await res.text().catch(() => "");
     console.error("Twilio SMS delivery error:", res.status, errText);
+
+    await handlePermanentNumberError(errText);
 
     // Auto-retry with account's master TWILIO_FROM_PHONE / TWILIO_PHONE_NUMBER on Error 21660
     if (
@@ -454,7 +625,12 @@ export async function sendTwilioSms(params: {
       const retryRes = await attemptSend(envFallbackFrom);
       if (!retryRes.ok) {
         const retryErr = await retryRes.text().catch(() => "");
-        console.error("Twilio SMS fallback retry failed:", retryRes.status, retryErr);
+        console.error(
+          "Twilio SMS fallback retry failed:",
+          retryRes.status,
+          retryErr
+        );
+        await handlePermanentNumberError(retryErr);
         return false;
       }
       return true;

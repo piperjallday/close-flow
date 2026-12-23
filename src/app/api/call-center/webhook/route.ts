@@ -6,12 +6,63 @@ import {
   escalateToAgentOnlyWhenNeeded,
   sendTwilioSms,
 } from "@/lib/autonomous-fulfillment";
+import {
+  canContactLeadNow,
+  getNextAllowedOutreachIso,
+} from "@/lib/complianceSchedule";
 
 const ROBOCALL_OR_SPAM_REGEX =
   /\b(robocall|automated\s+(?:message|recording|call|system|voice)|pre-?recorded|student\s+loan|loan\s+forgiveness|loan\s+default|auto\s+warranty|vehicle\s+service\s+contract|extended\s+warranty|medicare\s+advantage|final\s+expense|tax\s+relief|irs\s+debt|back\s+taxes|credit\s+card\s+debt|lower\s+your\s+interest\s+rate|press\s+1\s+to|press\s+2\s+to|press\s+9\s+to\s+be\s+removed|google\s+business\s+listing\s+verification|duct\s+cleaning|solar\s+incentive|telemarket|spam\s+call|scam\s+call)\b/i;
 
 const WRONG_NUMBER_NON_LEAD_REGEX =
   /\b(informed\s+the\s+user\s+they\s+had\s+the\s+wrong\s+number|caller\s+had\s+the\s+wrong\s+number|dialed\s+the\s+wrong\s+number)\b/i;
+
+const BAD_NUMBER_OR_FAX_REGEX =
+  /\b(fax\s+machine|fax\s+tone|modem\s+tone|number\s+(?:is\s+)?(?:disconnected|no\s+longer\s+in\s+service|not\s+in\s+service|unassigned|invalid)|cannot\s+be\s+completed\s+as\s+dialed|fast\s+busy)\b/i;
+
+const VOICE_DNC_REGEX =
+  /\b(do\s+not\s+call|don'?t\s+call\s+me|take\s+me\s+off|remove\s+(?:me|my\s+number)|stop\s+calling|put\s+me\s+on\s+(?:the\s+)?dnc|never\s+call\s+again|not\s+interested\s+stop|quit\s+calling|leave\s+me\s+alone)\b/i;
+
+function inferConfirmedRoleFromCall(
+  custom: any,
+  transcript: string,
+  summary: string
+): string | null {
+  const explicit = String(custom?.caller_role || custom?.lead_role || "")
+    .trim()
+    .toLowerCase();
+  if (explicit.includes("both")) return "Buyer & Seller";
+  if (explicit.includes("sell")) return "Seller";
+  if (explicit.includes("invest")) return "Investor";
+
+  const userSpeech = transcript
+    .split("\n")
+    .filter((l) => /^User:/i.test(l.trim()))
+    .join(" ");
+  const combined = `${userSpeech}\n${summary}`;
+
+  const mentionsSelling =
+    /\b(sell\s+my\s+(?:home|house|property)|thinking\s+of\s+selling|looking\s+to\s+sell|list\s+my\s+(?:home|house)|what\s+my\s+(?:home|house)\s+is\s+worth|home\s+value)\b/i.test(
+      combined
+    );
+  const mentionsBuying =
+    /\b(looking\s+to\s+buy|want\s+to\s+buy|buying\s+a\s+(?:home|house)|pre-?approved|schedule\s+a\s+(?:tour|showing)|see\s+the\s+(?:home|house|property))\b/i.test(
+      combined
+    );
+  const mentionsInvestor =
+    /\b(rental\s+property|investment\s+property|cap\s+rate|fix\s+and\s+flip|cash\s+investor|portfolio)\b/i.test(
+      combined
+    );
+
+  if (mentionsSelling && mentionsBuying) return "Buyer & Seller";
+  if (mentionsInvestor) return "Investor";
+  if (mentionsSelling) return "Seller";
+  if (mentionsBuying) return "Buyer";
+  if (explicit === "buyer" && userSpeech.length > 15) return "Buyer";
+
+  // Do NOT guess Buyer if we never reached them or they didn't state intent!
+  return null;
+}
 
 export async function POST(request: Request) {
   try {
@@ -104,6 +155,8 @@ export async function POST(request: Request) {
       }
     }
 
+    const tz = tenant?.timezone || "America/New_York";
+
     // Check if a call_logs row already exists by retell_call_id
     let existingLog: any = null;
     if (callLogId) {
@@ -170,7 +223,18 @@ export async function POST(request: Request) {
 
     // 2. Post-Call Completion & Analysis
     if (event === "call_analyzed" || event === "call_ended") {
-      if (event === "call_ended" && !call.call_analysis && !payload.simulated) {
+      const disconnectReason = String(call.disconnection_reason || "");
+      const isHardDialFailureOrFax =
+        /^(dial_failed|invalid_destination|number_unallocated|error_twilio|fax_detected|machine_detected_fax)$/i.test(
+          disconnectReason
+        );
+
+      if (
+        event === "call_ended" &&
+        !call.call_analysis &&
+        !payload.simulated &&
+        !isHardDialFailureOrFax
+      ) {
         const nowIso = new Date().toISOString();
         if (callLogId) {
           await supabase
@@ -197,7 +261,7 @@ export async function POST(request: Request) {
 
       const alreadyProcessed = Boolean(
         existingLog &&
-          ["completed", "voicemail", "transferred", "spam"].includes(
+          ["completed", "voicemail", "transferred", "spam", "failed"].includes(
             existingLog.status
           )
       );
@@ -211,44 +275,60 @@ export async function POST(request: Request) {
       const transcript = String(call.transcript || "").trim();
       const summary =
         analysis.call_summary ||
-        (inVoicemail
-          ? "Reached voicemail — queued instant SMS follow-up."
+        (isHardDialFailureOrFax
+          ? `Undeliverable / Bad Number (${disconnectReason.replace(/_/g, " ")})`
+          : inVoicemail
+          ? "Reached voicemail — queued SMS follow-up."
           : isInbound
           ? "Inbound AI receptionist call completed."
           : "AI qualification call completed.");
 
       const combinedSummaryTranscript = `${summary}\n${transcript}`;
 
+      // Detect Fax Machine, Disconnected Number, or Hard Carrier Dial Failure
+      const isBadNumberOrFax =
+        isHardDialFailureOrFax ||
+        BAD_NUMBER_OR_FAX_REGEX.test(combinedSummaryTranscript) ||
+        (!isInbound &&
+          WRONG_NUMBER_NON_LEAD_REGEX.test(combinedSummaryTranscript));
+
       // Detect automated robocalls, student-loan/warranty spam, or wrong-number bots
       const isRobocallOrSpam =
-        Boolean(custom.is_spam || custom.is_robocall) ||
-        /spam|robocall|telemarket/i.test(
-          String(custom.call_outcome || custom.outcome || "")
-        ) ||
-        ROBOCALL_OR_SPAM_REGEX.test(combinedSummaryTranscript) ||
-        (isInbound &&
-          WRONG_NUMBER_NON_LEAD_REGEX.test(combinedSummaryTranscript) &&
-          !/\b(house|home|property|listing|buying|selling|realtor|real estate)\b/i.test(
-            combinedSummaryTranscript
-          ));
+        !isBadNumberOrFax &&
+        (Boolean(custom.is_spam || custom.is_robocall) ||
+          /spam|robocall|telemarket/i.test(
+            String(custom.call_outcome || custom.outcome || "")
+          ) ||
+          ROBOCALL_OR_SPAM_REGEX.test(combinedSummaryTranscript) ||
+          (isInbound &&
+            WRONG_NUMBER_NON_LEAD_REGEX.test(combinedSummaryTranscript) &&
+            !/\b(house|home|property|listing|buying|selling|realtor|real estate)\b/i.test(
+              combinedSummaryTranscript
+            )));
+
+      const callerAskedToStop =
+        !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
+        VOICE_DNC_REGEX.test(combinedSummaryTranscript);
 
       const wasTransferredToTeam =
         !isRobocallOrSpam &&
-        /transfer/i.test(String(call.disconnection_reason || "")) &&
+        !isBadNumberOrFax &&
+        /transfer/i.test(disconnectReason) &&
         !/lender|pre-approv|loan|financing/i.test(combinedSummaryTranscript);
 
       const wasTransferredToLender =
         !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
         (custom.call_outcome === "Lender Transfer" ||
           custom.outcome === "Lender Transfer" ||
-          (/transfer/i.test(String(call.disconnection_reason || "")) &&
+          (/transfer/i.test(disconnectReason) &&
             /lender|pre-approv|loan|financing/i.test(
               combinedSummaryTranscript
             )) ||
           (/lender|pre-approv/i.test(summary) &&
             /transfer|connect|routed/i.test(summary)));
 
-      // Detect silent / dead-air calls (including when Retell summarizes "the user did not respond and hung up")
       const userLines = transcript
         .split("\n")
         .filter((l) => /^User:/i.test(l.trim()))
@@ -257,11 +337,12 @@ export async function POST(request: Request) {
 
       const isDeadAir =
         !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
         !inVoicemail &&
         !wasTransferredToLender &&
         !wasTransferredToTeam &&
-        (/inactivity|no_answer|dial_no_answer/i.test(
-          String(call.disconnection_reason || "")
+        (/inactivity|no_answer|dial_no_answer|dial_busy/i.test(
+          disconnectReason
         ) ||
           /\b(user did not respond|caller did not respond|no response from the caller|remained silent|hung up without speaking)\b/i.test(
             summary
@@ -271,18 +352,21 @@ export async function POST(request: Request) {
 
       const explicitlyWantsOffer =
         !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
         /\b(submit|write|make|place|draft|put in)\s+(an?\s+)?(purchase\s+)?offer\b|\bready to (make|submit|write)\s+(an?\s+)?offer\b/i.test(
           combinedSummaryTranscript
         );
 
       const requestedOrBookedTour =
         !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
         /\b(booked|scheduled|confirmed|set up|agreed to|wants to schedule)\s+(a\s+)?(private\s+)?(tour|showing|appointment)\b|\b(private tour|showing)\?\s*\n*User:\s*(sure|yes|yeah|yep|okay|please|definitely)\b/i.test(
           combinedSummaryTranscript
         );
 
       const callerIsAgent =
         !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
         ((/\b(i'?m a real estate agent|i am a real estate agent|buyer'?s agent|calling for a client|my client|my buyer)\b/i.test(
           `${custom.caller_role || ""} ${custom.lead_role || ""} ${transcript}`
         ) ||
@@ -300,6 +384,7 @@ export async function POST(request: Request) {
 
       const isPropertyInquiry =
         !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
         isInbound &&
         !isDeadAir &&
         /\b(property|listing|house|home|street|ave|avenue|road|drive|lane|way|court|blvd|details|info)\b/i.test(
@@ -307,7 +392,11 @@ export async function POST(request: Request) {
         );
 
       const rawCustomOutcome = custom.call_outcome || custom.outcome || "";
-      const outcome = isRobocallOrSpam
+      const outcome = callerAskedToStop
+        ? "Do Not Call (Opt-Out)"
+        : isBadNumberOrFax
+        ? "Bad Number / Fax"
+        : isRobocallOrSpam
         ? "Spam / Robocall"
         : wasTransferredToLender
         ? "Lender Transfer"
@@ -331,9 +420,27 @@ export async function POST(request: Request) {
         ? "Property Inquiry"
         : "Nurture Drip";
 
+      // Ensure ALL scheduled follow-up times land inside 9 AM – 7 PM on a non-holiday!
       const nowMs = Date.now();
+      const safeScheduleIn = (offsetMs: number) =>
+        getNextAllowedOutreachIso(new Date(nowMs + offsetMs), tz);
+
       const nextStep =
-        outcome === "Spam / Robocall"
+        outcome === "Do Not Call (Opt-Out)"
+          ? {
+              label: "Archived / Do Not Call (Requested Removal)",
+              channel: "None",
+              scheduled_at: null,
+              status: "stopped",
+            }
+          : outcome === "Bad Number / Fax"
+          ? {
+              label: "Archived / DNC (Undeliverable / Fax / Disconnected)",
+              channel: "None",
+              scheduled_at: null,
+              status: "stopped",
+            }
+          : outcome === "Spam / Robocall"
           ? {
               label: "Blocked — Robocall / Spam (No Follow-Up)",
               channel: "None",
@@ -358,60 +465,62 @@ export async function POST(request: Request) {
             : {
                 label: "Concierge Follow-Up with Agent",
                 channel: "Call",
-                scheduled_at: new Date(nowMs + 30 * 60 * 1000).toISOString(),
+                scheduled_at: safeScheduleIn(30 * 60 * 1000),
                 status: "scheduled",
               }
           : outcome === "Tour Requested" || outcome === "Hot Appointment"
           ? {
               label: "Confirm Showing Slot with Lead",
               channel: "Agent",
-              scheduled_at: new Date(nowMs + 15 * 60 * 1000).toISOString(),
+              scheduled_at: safeScheduleIn(15 * 60 * 1000),
               status: "scheduled",
             }
           : outcome === "Offer Ready"
           ? {
               label: "Send OperDeal Offer Package",
               channel: "Agent",
-              scheduled_at: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+              scheduled_at: safeScheduleIn(2 * 60 * 60 * 1000),
               status: "scheduled",
             }
           : outcome === "Lender Transfer"
           ? {
               label: "Follow Up on Pre-Approval",
               channel: "SMS",
-              scheduled_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
+              scheduled_at: safeScheduleIn(24 * 60 * 60 * 1000),
               status: "scheduled",
             }
           : outcome === "Voicemail + SMS"
           ? {
               label: "AI Follow-Up Call & SMS Check-In",
               channel: "SMS",
-              scheduled_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
+              scheduled_at: safeScheduleIn(24 * 60 * 60 * 1000),
               status: "scheduled",
             }
           : outcome === "Missed / Silent Call"
           ? {
               label: "AI Conversion SMS Follow-Up",
               channel: "SMS",
-              scheduled_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
+              scheduled_at: safeScheduleIn(24 * 60 * 60 * 1000),
               status: "scheduled",
             }
           : outcome === "Property Inquiry"
           ? {
               label: "Concierge Follow-Up Call / Text",
               channel: "SMS",
-              scheduled_at: new Date(nowMs + 30 * 60 * 1000).toISOString(),
+              scheduled_at: safeScheduleIn(30 * 60 * 1000),
               status: "scheduled",
             }
           : {
               label: "AI Nurture SMS Check-In",
               channel: "SMS",
-              scheduled_at: new Date(nowMs + 24 * 60 * 60 * 1000).toISOString(),
+              scheduled_at: safeScheduleIn(24 * 60 * 60 * 1000),
               status: "scheduled",
             };
 
       const finalCallStatus = isRobocallOrSpam
         ? "spam"
+        : isBadNumberOrFax
+        ? "failed"
         : inVoicemail
         ? "voicemail"
         : outcome === "Lender Transfer" || outcome === "Warm Transfer"
@@ -431,7 +540,13 @@ export async function POST(request: Request) {
               extractAddressFromTranscript(transcript, summary)
           );
 
-      // Handle Robocall / Spam cleanly: if an inbound caller row already exists, move it immediately to Archived / DNC & pause all AI nurture; if none exists, do NOT pollute active Leads!
+      const confirmedRole = inferConfirmedRoleFromCall(
+        custom,
+        transcript,
+        summary
+      );
+
+      // Handle Robocall / Spam cleanly
       if (isRobocallOrSpam) {
         if (tenantId && leadPhoneOnCall) {
           const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
@@ -448,13 +563,13 @@ export async function POST(request: Request) {
             leadId = existingSpamLead.id;
             const nowIso = new Date().toISOString();
             const stamp = new Date().toLocaleString("en-US", {
-              timeZone: tenant?.timezone || "America/New_York",
+              timeZone: tz,
               month: "short",
               day: "numeric",
               hour: "numeric",
               minute: "2-digit",
             });
-            const spamNote = `[${stamp} • AUTO-BLOCKED ROBOCALL / SPAM] Removed from nurture drip & archived. (${summary})`;
+            const spamNote = `[${stamp} • AUTO-BLOCKED ROBOCALL / SPAM] Removed from nurture drip & moved to Archived / DNC. (${summary})`;
 
             await supabase
               .from("leads")
@@ -471,13 +586,15 @@ export async function POST(request: Request) {
                 intent_score: 0,
                 last_call_status: "Spam / Robocall",
                 last_call_summary: summary,
-                last_activity_label: "Blocked: Spam / Robocall",
+                last_activity_label: "Archived / DNC: Spam / Robocall",
                 last_activity_at: nowIso,
                 qualification_data: {
                   ...(existingSpamLead.qualification_data || {}),
+                  dnc: true,
+                  dnc_reason: "Automated robocall / spam detected",
                   is_spam_robocall: true,
                   ai_paused: true,
-                  routing_lane: "BLOCKED_SPAM",
+                  routing_lane: "ARCHIVED_DNC",
                   next_step: nextStep,
                   summary,
                 },
@@ -490,7 +607,7 @@ export async function POST(request: Request) {
         }
       }
 
-      // Resolve existing lead ONLY if caller is NOT a fellow Buyer's Agent and NOT a Robocall
+      // Resolve existing lead (including for Bad Number / Fax or Opt-Out so we archive it out of Nurture!)
       let lead: any = null;
       if (!callerIsAgent && !isRobocallOrSpam) {
         if (leadId) {
@@ -518,7 +635,7 @@ export async function POST(request: Request) {
           }
         }
 
-        if (!lead && tenantId && isInbound) {
+        if (!lead && tenantId && isInbound && !isBadNumberOrFax) {
           const displayCallerName =
             extractedCallerName ||
             (leadPhoneOnCall
@@ -528,26 +645,28 @@ export async function POST(request: Request) {
           const parsedBudget =
             Number(String(custom.budget || "").replace(/[^0-9]/g, "")) || 0;
 
-          const initialScore =
-            outcome === "Tour Requested" ||
-            outcome === "Hot Appointment" ||
-            outcome === "Offer Ready"
-              ? 88
-              : outcome === "Property Inquiry" ||
-                outcome === "Lender Transfer" ||
-                outcome === "Warm Transfer"
-              ? 75
-              : 60;
+          const initialScore = callerAskedToStop
+            ? 0
+            : outcome === "Tour Requested" ||
+              outcome === "Hot Appointment" ||
+              outcome === "Offer Ready"
+            ? 88
+            : outcome === "Property Inquiry" ||
+              outcome === "Lender Transfer" ||
+              outcome === "Warm Transfer"
+            ? 75
+            : 60;
 
-          const initialStage =
-            outcome === "Offer Ready"
-              ? "Active Offers"
-              : outcome === "Tour Requested" || outcome === "Hot Appointment"
-              ? "Property Tours"
-              : "Contacted";
+          const initialStage = callerAskedToStop
+            ? "Archived / DNC"
+            : outcome === "Offer Ready"
+            ? "Active Offers"
+            : outcome === "Tour Requested" || outcome === "Hot Appointment"
+            ? "Property Tours"
+            : "Contacted";
 
-          const resolvedRole =
-            custom.caller_role || custom.lead_role || "Buyer";
+          // Default unconfirmed inbound callers to "Unclassified" instead of dumping everyone into "Buyer"
+          const resolvedRole = confirmedRole || "Unclassified";
 
           const baseLeadPayload: Record<string, any> = {
             tenant_id: tenantId,
@@ -558,7 +677,7 @@ export async function POST(request: Request) {
             estimated_value: parsedBudget,
             lead_role: resolvedRole,
             status: initialStage,
-            tag: "Inbound Call",
+            tag: callerAskedToStop ? "Do Not Call" : "Inbound Call",
             source: "AI Inbound Call",
             added_via: "AI Inbound Call",
             qualification_score: initialScore,
@@ -581,7 +700,7 @@ export async function POST(request: Request) {
                   full_name: displayCallerName,
                   phone: leadPhoneOnCall || null,
                   status: initialStage,
-                  tag: "Inbound Call",
+                  tag: callerAskedToStop ? "Do Not Call" : "Inbound Call",
                 },
               ])
               .select()
@@ -601,7 +720,6 @@ export async function POST(request: Request) {
         isInbound &&
         leadPhoneOnCall
       ) {
-        // Buyer's Agent: save to Contacts Directory (hidden from Leads & Assignment + paused from buyer drips)
         const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
         const { data: existingAgent } = await supabase
           .from("leads")
@@ -614,7 +732,7 @@ export async function POST(request: Request) {
         const agentDisplay =
           extractedCallerName || `Buyer's Agent (${leadPhoneOnCall})`;
         const stamp = new Date().toLocaleString("en-US", {
-          timeZone: tenant?.timezone || "America/New_York",
+          timeZone: tz,
           month: "short",
           day: "numeric",
           hour: "numeric",
@@ -691,8 +809,11 @@ export async function POST(request: Request) {
             extracted_data: {
               ...custom,
               caller_name: extractedCallerName || custom.caller_name || null,
+              confirmed_role: confirmedRole,
               is_cobroke_agent: callerIsAgent,
               is_spam_robocall: isRobocallOrSpam,
+              is_bad_number: isBadNumberOrFax,
+              dnc_requested: callerAskedToStop,
               next_step: nextStep,
             },
             updated_at: new Date().toISOString(),
@@ -716,8 +837,11 @@ export async function POST(request: Request) {
               extracted_data: {
                 ...custom,
                 caller_name: extractedCallerName || custom.caller_name || null,
+                confirmed_role: confirmedRole,
                 is_cobroke_agent: callerIsAgent,
                 is_spam_robocall: isRobocallOrSpam,
+                is_bad_number: isBadNumberOrFax,
+                dnc_requested: callerAskedToStop,
                 next_step: nextStep,
               },
             },
@@ -727,10 +851,9 @@ export async function POST(request: Request) {
         if (insertedLog?.id) callLogId = insertedLog.id;
       }
 
-      // Increment Partner Lender referrals_count (once per transferred call)
+      // Increment Partner Lender referrals_count
       if (!alreadyProcessed && outcome === "Lender Transfer" && tenantId) {
         let targetLender: any = null;
-
         if (partnerLenderId) {
           const { data } = await supabase
             .from("partner_lenders")
@@ -739,7 +862,6 @@ export async function POST(request: Request) {
             .maybeSingle();
           targetLender = data;
         }
-
         if (!targetLender) {
           const { data } = await supabase
             .from("partner_lenders")
@@ -751,7 +873,6 @@ export async function POST(request: Request) {
             .maybeSingle();
           targetLender = data;
         }
-
         if (targetLender?.id) {
           await supabase
             .from("partner_lenders")
@@ -793,9 +914,10 @@ export async function POST(request: Request) {
           .eq("id", tenant.id);
       }
 
-      // Update Lead Profile ONLY for real Buyers/Sellers/Investors (Never Robocalls or Co-Broke Agents)
+      // Update Lead Profile (Handles real leads, Voice Opt-Outs, AND Bad Number / Fax auto-archiving!)
       if (lead && leadId && !callerIsAgent && !isRobocallOrSpam) {
         const nowIso = new Date().toISOString();
+        const canTextRightNow = canContactLeadNow(new Date(), tz).allowed;
         const fromPhone =
           formatE164(
             tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
@@ -826,9 +948,21 @@ export async function POST(request: Request) {
             ? extractedCallerName?.split(" ")[0] || "there"
             : rawLeadName.split(" ")[0];
 
+        const shouldArchiveToDnc = callerAskedToStop || isBadNumberOrFax;
+        const dncReasonText = callerAskedToStop
+          ? "Lead requested Do Not Call / opt-out during phone call"
+          : isBadNumberOrFax
+          ? `Undeliverable / Fax / Disconnected Number (${
+              disconnectReason || summary
+            })`
+          : "";
+
         const callTextForFulfillment = `${summary}\n${transcript}`;
         const fulfillment =
-          !inVoicemail && !isDeadAir && !alreadyProcessed
+          !inVoicemail &&
+          !isDeadAir &&
+          !shouldArchiveToDnc &&
+          !alreadyProcessed
             ? await runAutonomousFulfillment({
                 supabase,
                 tenant,
@@ -846,15 +980,12 @@ export async function POST(request: Request) {
               fulfillment.criteria.maxPrice)
         );
 
-        const VOICE_DNC_REGEX =
-          /\b(do not call|take me off|remove my number|stop calling|put me on the dnc|never call again)\b/i;
-        const callerAskedToStop = VOICE_DNC_REGEX.test(
-          `${summary} ${transcript}`
-        );
-
         const prevQual = lead.qualification_data || {};
         const nextQual = {
           ...prevQual,
+          ...(confirmedRole
+            ? { lead_role_confirmed: true, asset_type: confirmedRole }
+            : {}),
           ...(extractedAddress ? { location: extractedAddress } : {}),
           ...(custom.budget ? { budget: custom.budget } : {}),
           ...(custom.financing_status
@@ -870,50 +1001,60 @@ export async function POST(request: Request) {
                 },
               }
             : {}),
-          routing_lane:
-            outcome === "Offer Ready"
-              ? "OPERDEAL_OFFER"
-              : outcome === "Tour Requested" ||
-                outcome === "Hot Appointment" ||
-                outcome === "Warm Transfer" ||
-                fulfillment?.shouldEscalateAgent
-              ? "HUMAN_CALL_NOW"
-              : outcome === "Lender Transfer"
-              ? "LENDER_WARM_TRANSFER"
-              : "NURTURE_DRIP",
-          next_step: callerAskedToStop
+          ...(shouldArchiveToDnc
             ? {
-                label: "Archived / Do Not Contact",
-                channel: "None",
-                scheduled_at: null,
-                status: "stopped",
+                dnc: true,
+                dnc_reason: dncReasonText,
+                dnc_at: nowIso,
+                ai_paused: true,
+                revival_queue: {
+                  sms_status: "stopped",
+                  email_status: "stopped",
+                },
               }
-            : nextStep,
+            : {}),
+          routing_lane: shouldArchiveToDnc
+            ? "ARCHIVED_DNC"
+            : outcome === "Offer Ready"
+            ? "OPERDEAL_OFFER"
+            : outcome === "Tour Requested" ||
+              outcome === "Hot Appointment" ||
+              outcome === "Warm Transfer" ||
+              fulfillment?.shouldEscalateAgent
+            ? "HUMAN_CALL_NOW"
+            : outcome === "Lender Transfer"
+            ? "LENDER_WARM_TRANSFER"
+            : "NURTURE_DRIP",
+          next_step: nextStep,
           routing_reason: summary,
           summary,
         };
 
-        let nextScore = Number(
-          lead.qualification_score ?? lead.intent_score ?? 50
-        );
-        if (
-          outcome === "Tour Requested" ||
-          outcome === "Hot Appointment" ||
-          outcome === "Offer Ready"
-        ) {
-          nextScore = Math.max(nextScore, 88);
-        } else if (
-          outcome === "Lender Transfer" ||
-          outcome === "Warm Transfer" ||
-          outcome === "Property Inquiry"
-        ) {
-          nextScore = Math.max(nextScore, 75);
-        } else if (!inVoicemail && !isDeadAir) {
-          nextScore = Math.max(nextScore, 60);
+        let nextScore = shouldArchiveToDnc
+          ? 0
+          : Number(lead.qualification_score ?? lead.intent_score ?? 50);
+        if (!shouldArchiveToDnc) {
+          if (
+            outcome === "Tour Requested" ||
+            outcome === "Hot Appointment" ||
+            outcome === "Offer Ready"
+          ) {
+            nextScore = Math.max(nextScore, 88);
+          } else if (
+            outcome === "Lender Transfer" ||
+            outcome === "Warm Transfer" ||
+            outcome === "Property Inquiry"
+          ) {
+            nextScore = Math.max(nextScore, 75);
+          } else if (!inVoicemail && !isDeadAir) {
+            nextScore = Math.max(nextScore, 60);
+          }
         }
 
         let nextStage = lead.status || "New Leads";
-        if (outcome === "Offer Ready" && nextStage !== "Closed Deals") {
+        if (shouldArchiveToDnc) {
+          nextStage = "Archived / DNC";
+        } else if (outcome === "Offer Ready" && nextStage !== "Closed Deals") {
           nextStage = "Active Offers";
         } else if (
           (outcome === "Tour Requested" ||
@@ -940,10 +1081,20 @@ export async function POST(request: Request) {
           },
         ];
 
-        // A) Autonomous Post-Call SMS Delivery
+        // Stop any active workflow enrollments immediately if moved to DNC
+        if (shouldArchiveToDnc) {
+          await supabase
+            .from("workflow_enrollments")
+            .update({ status: "stopped", updated_at: nowIso })
+            .eq("lead_id", leadId)
+            .eq("status", "active");
+        }
+
+        // A) Autonomous Post-Call SMS Delivery (Only if allowed hours & NOT DNC/Bad Number)
         if (
           !alreadyProcessed &&
-          !callerAskedToStop &&
+          !shouldArchiveToDnc &&
+          canTextRightNow &&
           !payload.simulated &&
           tenant?.automation_enabled !== false &&
           fulfillment?.handledAutonomously &&
@@ -995,32 +1146,42 @@ export async function POST(request: Request) {
           0;
 
         const stamp = new Date().toLocaleString("en-US", {
-          timeZone: tenant?.timezone || "America/New_York",
+          timeZone: tz,
           month: "short",
           day: "numeric",
           hour: "numeric",
           minute: "2-digit",
         });
+
         const newCallNoteLine = callerAskedToStop
-          ? `[${stamp} • LEAD OPT-OUT (Voice Call)] Caller requested removal — marked Do Not Contact & moved to Archived / DNC. (${summary})`
+          ? `[${stamp} • DO NOT CALL (Voice Opt-Out)] Lead asked not to be contacted — moved to Archived / DNC. (${summary})`
+          : isBadNumberOrFax
+          ? `[${stamp} • UNDELIVERABLE / BAD NUMBER] Call failed or reached fax/disconnected tone — moved to Archived / DNC. (${summary})`
           : `[${stamp} • ${callLabel} (${outcome})] ${summary}`;
+
         const combinedNotes = [newCallNoteLine, lead.notes || ""]
           .filter(Boolean)
           .join("\n");
 
-        const finalStage = callerAskedToStop ? "Archived / DNC" : nextStage;
+        const dncTag = callerAskedToStop
+          ? "Do Not Call"
+          : isBadNumberOrFax
+          ? "Bad Number / Fax"
+          : confirmedRole || lead.tag;
+
         const finalActivityLabel = callerAskedToStop
-          ? "Lead Requested DNC (Call)"
+          ? "Archived / DNC: Voice Opt-Out"
+          : isBadNumberOrFax
+          ? "Archived / DNC: Bad Number / Fax"
           : `${callLabel}: ${outcome}`;
 
         const leadUpdatePayload: Record<string, any> = {
           full_name: updatedFullName,
-          status: finalStage,
+          status: nextStage,
+          tag: dncTag,
           location: resolvedLocation,
           ...(parsedBudget ? { estimated_value: parsedBudget } : {}),
-          ...(custom.caller_role || custom.lead_role
-            ? { lead_role: custom.caller_role || custom.lead_role }
-            : {}),
+          ...(confirmedRole ? { lead_role: confirmedRole } : {}),
           qualification_score: nextScore,
           intent_score: nextScore,
           qualification_data: nextQual,
@@ -1030,13 +1191,15 @@ export async function POST(request: Request) {
           last_contacted_at: nowIso,
           last_activity_label: finalActivityLabel,
           last_activity_at: nowIso,
-          ...(callerAskedToStop
+          ...(shouldArchiveToDnc
             ? {
                 opted_out: true,
                 sms_opted_out: true,
                 opted_out_at: nowIso,
-                opt_out_channel: "Voice Call",
-                opt_out_reason: "Requested removal during AI voice call",
+                opt_out_channel: callerAskedToStop
+                  ? "Voice Call"
+                  : "Carrier / Line Check",
+                opt_out_reason: dncReasonText,
                 outreach_track: "paused",
               }
             : {}),
@@ -1050,36 +1213,30 @@ export async function POST(request: Request) {
           .eq("id", leadId);
 
         if (leadUpdateErr) {
-          const { error: retryErr } = await supabase
+          await supabase
             .from("leads")
             .update({
               full_name: updatedFullName,
-              status: finalStage,
+              status: nextStage,
+              tag: dncTag,
               location: resolvedLocation,
               ...(parsedBudget ? { estimated_value: parsedBudget } : {}),
               qualification_score: nextScore,
               qualification_data: nextQual,
+              ...(shouldArchiveToDnc ? { sms_opted_out: true } : {}),
               notes: combinedNotes,
               conversation_history: nextHistory,
               last_contacted_at: nowIso,
             })
             .eq("id", leadId);
-
-          if (retryErr) {
-            await supabase
-              .from("leads")
-              .update({
-                notes: combinedNotes,
-                last_contacted_at: nowIso,
-              })
-              .eq("id", leadId);
-          }
         }
 
-        // B1) Outbound Voicemail Auto-SMS Fallback (With Clear Human Intro)
+        // B1) Outbound Voicemail Auto-SMS Fallback (Only within Business Hours & non-holiday!)
+        let voicemailSmsSent = false;
         if (
           !alreadyProcessed &&
-          !callerAskedToStop &&
+          !shouldArchiveToDnc &&
+          canTextRightNow &&
           !isInbound &&
           inVoicemail &&
           !payload.simulated &&
@@ -1094,15 +1251,15 @@ export async function POST(request: Request) {
             humanIntro.charAt(0).toUpperCase() + humanIntro.slice(1)
           }. I just left you a quick voicemail${
             agentName ? ` for ${agentName}` : ""
-          } — are you still thinking about making a move${areaHint} this year, or would you like me to text over active homes or recent solds? (Reply STOP to opt out)`;
+          } — are you thinking about buying, selling, or staying put${areaHint} this year? (Reply STOP to opt out)`;
 
-          const sent = await sendTwilioSms({
+          voicemailSmsSent = await sendTwilioSms({
             to: toLeadPhone,
             from: fromPhone,
             body: followUpSms,
           });
 
-          if (sent) {
+          if (voicemailSmsSent) {
             await supabase.from("lead_messages").insert([
               {
                 lead_id: leadId,
@@ -1113,10 +1270,11 @@ export async function POST(request: Request) {
           }
         }
 
-        // B2) Inbound Silent / Missed Call Instant Conversion SMS (Converts real callers who got quiet & hung up!)
+        // B2) Inbound Silent / Missed Call Instant Conversion SMS (Only within Business Hours)
         if (
           !alreadyProcessed &&
-          !callerAskedToStop &&
+          !shouldArchiveToDnc &&
+          canTextRightNow &&
           isInbound &&
           isDeadAir &&
           !payload.simulated &&
@@ -1148,7 +1306,7 @@ export async function POST(request: Request) {
         }
 
         // C) Strict Agent Escalation
-        if (!alreadyProcessed && !callerAskedToStop && tenant) {
+        if (!alreadyProcessed && !shouldArchiveToDnc && tenant) {
           const escalationReason =
             fulfillment?.escalationReason ||
             (outcome === "Tour Requested" || outcome === "Hot Appointment"
@@ -1161,7 +1319,7 @@ export async function POST(request: Request) {
               tenant,
               lead: {
                 ...lead,
-                status: finalStage,
+                status: nextStage,
                 qualification_data: nextQual,
               },
               reason: escalationReason,
@@ -1188,9 +1346,7 @@ export async function POST(request: Request) {
                   } - ${summary.slice(0, 80)}`,
                   task_type: "OperDeal Handoff",
                   priority: "High",
-                  due_date: new Date(
-                    Date.now() + 2 * 60 * 60 * 1000
-                  ).toISOString(),
+                  due_date: safeScheduleIn(2 * 60 * 60 * 1000),
                   assigned_to_email:
                     meta.userEmail ||
                     lead.assigned_agent_email ||
@@ -1239,7 +1395,17 @@ export async function POST(request: Request) {
               l.outcome === "Warm Transfer"
           ).length;
 
-          const isDone = completedCalls >= allLogs.length;
+          const { data: currentSess } = await supabase
+            .from("call_sessions")
+            .select("total_leads, lead_ids")
+            .eq("id", sessionId)
+            .maybeSingle();
+
+          const remainingQueuedWaves = Array.isArray(currentSess?.lead_ids)
+            ? currentSess.lead_ids.length
+            : 0;
+          const isDone =
+            remainingQueuedWaves === 0 && completedCalls >= allLogs.length;
 
           const { data: updatedSession } = await supabase
             .from("call_sessions")
@@ -1247,6 +1413,7 @@ export async function POST(request: Request) {
               completed_calls: completedCalls,
               connected_count: connectedCount,
               voicemail_count: voicemailCount,
+              sms_sent_count: voicemailCount,
               hot_handoffs_count: hotHandoffsCount,
               status: isDone ? "completed" : "running",
               completed_at: isDone ? new Date().toISOString() : null,

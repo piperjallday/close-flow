@@ -5,6 +5,8 @@ import {
   runAutonomousFulfillment,
   escalateToAgentOnlyWhenNeeded,
   sendTwilioSms,
+  archiveLeadToDnc,
+  detectFulfillmentIntent,
 } from "@/lib/autonomous-fulfillment";
 
 function escapeXml(unsafe: string): string {
@@ -18,7 +20,9 @@ function escapeXml(unsafe: string): string {
 
 function twimlResponse(message?: string) {
   const xml = message
-    ? `<?xml version="1.0" encoding="UTF-8"?><Response><Message>${escapeXml(message)}</Message></Response>`
+    ? `<?xml version="1.0" encoding="UTF-8"?><Response><Message>${escapeXml(
+        message
+      )}</Message></Response>`
     : `<?xml version="1.0" encoding="UTF-8"?><Response/>`;
   return new NextResponse(xml, {
     status: 200,
@@ -49,6 +53,38 @@ function extractNameAndEmailFromSms(text: string): {
     }
   }
   return { name, email: emailMatch?.[0] };
+}
+
+function inferLeadRoleFromSms(text: string): string | null {
+  const cleaned = String(text || "").trim();
+  if (!cleaned) return null;
+
+  const mentionsBoth =
+    /\b(both|buy\s+and\s+sell|sell\s+and\s+buy|selling\s+and\s+buying|buying\s+and\s+selling)\b/i.test(
+      cleaned
+    );
+  const mentionsInvestor =
+    /\b(investor|investing|investment\s+property|rental\s+property|cap\s+rate|fix\s+and\s+flip|cash\s+buyer\s+investor)\b/i.test(
+      cleaned
+    );
+  const mentionsSelling =
+    /^\s*selling\s*[.!]*$/i.test(cleaned) ||
+    /\b(sell\s+my\s+(?:home|house|property|place)|looking\s+to\s+sell|thinking\s+(?:of|about)\s+selling|list\s+my\s+(?:home|house)|what(?:'s|\s+is)\s+my\s+(?:home|house|property)\s+worth|home\s+value|home\s+valuation|sold\s+comps)\b/i.test(
+      cleaned
+    );
+  const mentionsBuying =
+    /^\s*buying\s*[.!]*$/i.test(cleaned) ||
+    /\b(looking\s+to\s+buy|want\s+to\s+buy|thinking\s+(?:of|about)\s+buying|buying\s+a\s+(?:home|house)|homes\s+for\s+sale|pre-?approved|schedule\s+a\s+(?:tour|showing)|tour\s+(?:this|the))\b/i.test(
+      cleaned
+    );
+
+  if (mentionsBoth || (mentionsSelling && mentionsBuying)) {
+    return "Buyer & Seller";
+  }
+  if (mentionsInvestor) return "Investor";
+  if (mentionsSelling) return "Seller";
+  if (mentionsBuying) return "Buyer";
+  return null;
 }
 
 export async function POST(request: Request) {
@@ -100,6 +136,8 @@ export async function POST(request: Request) {
       );
     }
 
+    const tz = tenant.timezone || "America/New_York";
+
     // 2. Find existing lead by E.164 or last 10 digits, or create a clean new lead
     const digits10 = fromPhone.replace(/\D/g, "").slice(-10);
     const { data: matchedLeads } = await supabase
@@ -113,11 +151,13 @@ export async function POST(request: Request) {
     let lead = matchedLeads?.[0] || null;
     const now = new Date().toISOString();
     const extractedIdentity = extractNameAndEmailFromSms(incomingBody);
+    const detectedRole = inferLeadRoleFromSms(incomingBody);
 
     if (!lead) {
       const initialDisplayName = extractedIdentity.name
         ? `${extractedIdentity.name} (SMS Lead)`
         : `SMS Lead (${fromPhone})`;
+      const initialRole = detectedRole || "Unclassified";
 
       let { data: createdLead, error: insertErr } = await supabase
         .from("leads")
@@ -127,15 +167,21 @@ export async function POST(request: Request) {
             full_name: initialDisplayName,
             phone: fromPhone,
             email: extractedIdentity.email || null,
+            lead_role: initialRole,
             source: "Inbound SMS",
+            added_via: "Inbound SMS",
             lead_source: "Inbound SMS",
             status: "New Leads",
-            tag: "Inbound SMS",
+            tag: detectedRole || "Inbound SMS",
             qualification_score: 50,
             intent_score: 50,
             tcpa_consent: true,
             tcpa_consent_at: now,
             sms_opted_out: false,
+            qualification_data: {
+              lead_role_confirmed: Boolean(detectedRole),
+              ...(detectedRole ? { asset_type: detectedRole } : {}),
+            },
             conversation_history: [],
             last_contacted_at: now,
           },
@@ -154,7 +200,7 @@ export async function POST(request: Request) {
               email: extractedIdentity.email || null,
               source: "Inbound SMS",
               status: "New Leads",
-              tag: "Inbound SMS",
+              tag: detectedRole || "Inbound SMS",
               qualification_score: 50,
               intent_score: 50,
             },
@@ -166,21 +212,46 @@ export async function POST(request: Request) {
 
       lead = createdLead;
     } else if (lead?.id) {
-      // Capture provided name/email on existing SMS Lead and update last_contacted_at
       const currentName = String(lead.full_name || "");
-      const isGenericSmsName = /^sms lead/i.test(currentName);
+      const isGenericSmsName = /^(sms lead|inbound caller)/i.test(currentName);
       const identityPatch: Record<string, any> = { last_contacted_at: now };
 
       if (extractedIdentity.name && isGenericSmsName) {
-        identityPatch.full_name = `${extractedIdentity.name} (SMS Lead)`;
+        identityPatch.full_name = extractedIdentity.name;
         lead.full_name = identityPatch.full_name;
       }
       if (extractedIdentity.email && !lead.email) {
         identityPatch.email = extractedIdentity.email;
         lead.email = identityPatch.email;
       }
+      if (
+        detectedRole &&
+        (!lead.lead_role ||
+          lead.lead_role === "Unclassified" ||
+          !lead.qualification_data?.lead_role_confirmed)
+      ) {
+        identityPatch.lead_role = detectedRole;
+        if (!lead.tag || lead.tag === "Unclassified" || lead.tag === "Cold Revival") {
+          identityPatch.tag = detectedRole;
+        }
+        identityPatch.qualification_data = {
+          ...(lead.qualification_data || {}),
+          lead_role_confirmed: true,
+          asset_type: detectedRole,
+        };
+        lead.lead_role = detectedRole;
+        lead.qualification_data = identityPatch.qualification_data;
+      }
 
-      await supabase.from("leads").update(identityPatch).eq("id", lead.id);
+      const { error: patchErr } = await supabase
+        .from("leads")
+        .update(identityPatch)
+        .eq("id", lead.id);
+
+      if (patchErr && identityPatch.lead_role) {
+        const { lead_role: _lr, ...fallbackPatch } = identityPatch;
+        await supabase.from("leads").update(fallbackPatch).eq("id", lead.id);
+      }
     }
 
     // Always log inbound SMS so cron drips stop and Leads SMS inbox stays in sync
@@ -194,39 +265,20 @@ export async function POST(request: Request) {
       ]);
     }
 
-    // 2b. Immediate Lead-Requested Opt-Out (DNC) — stops 8x8 / 36-Touch & archives lead
-    const OPT_OUT_REGEX =
-      /\b(stop|unsubscribe|cancel|end|quit|opt\s*out|remove\s*me|do\s*not\s*(call|text|contact)|take\s*me\s*off)\b/i;
-
-    if (lead?.id && OPT_OUT_REGEX.test(incomingBody)) {
-      const stamp = new Date().toLocaleString("en-US", {
-        month: "short",
-        day: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
+    // 2b. Immediate Lead-Requested Opt-Out (DNC) — moves to Archived / DNC, stops workflows & labels Do Not Call
+    const preIntent = detectFulfillmentIntent(incomingBody);
+    if (lead?.id && preIntent.intent === "OPT_OUT") {
+      await archiveLeadToDnc({
+        supabase,
+        leadId: lead.id,
+        tenantId: tenant.id,
+        channel: "SMS Opt-Out",
+        tag: "Do Not Call",
+        reason: `Lead opted out via SMS ("${incomingBody.slice(
+          0,
+          120
+        )}") — moved to Archived / DNC.`,
       });
-      const dncNote = `[${stamp} • LEAD OPT-OUT (SMS)] Lead replied "${incomingBody.slice(0, 120)}" — marked Do Not Contact & moved to Archived / DNC.`;
-
-      await supabase
-        .from("leads")
-        .update({
-          opted_out: true,
-          sms_opted_out: true,
-          opted_out_at: now,
-          opt_out_channel: "SMS",
-          opt_out_reason: `Lead replied: "${incomingBody.slice(0, 120)}"`,
-          outreach_track: "paused",
-          status: "Archived / DNC",
-          last_activity_label: "Lead Opted Out (DNC)",
-          last_activity_at: now,
-          last_contacted_at: now,
-          notes: lead.notes ? `${dncNote}\n${lead.notes}` : dncNote,
-          qualification_data: {
-            ...(lead.qualification_data || {}),
-            opted_out: true,
-          },
-        })
-        .eq("id", lead.id);
 
       const confirmText =
         "You have been unsubscribed and removed from our contact list. You will not receive further messages.";
@@ -236,18 +288,38 @@ export async function POST(request: Request) {
       return twimlResponse(confirmText);
     }
 
+    // Handle explicit START / UNSTOP re-subscription
+    if (lead?.id && /^(start|unstop)$/i.test(incomingBody.trim())) {
+      await supabase
+        .from("leads")
+        .update({
+          opted_out: false,
+          sms_opted_out: false,
+          status: lead.status === "Archived / DNC" ? "Contacted" : lead.status,
+          tag: lead.tag === "Do Not Call" ? detectedRole || "Inbound SMS" : lead.tag,
+          qualification_data: {
+            ...(lead.qualification_data || {}),
+            dnc: false,
+            ai_paused: false,
+          },
+        })
+        .eq("id", lead.id);
+    }
+
     // 3. Respect workspace master automation pause OR per-lead human takeover
     if (
       tenant.automation_enabled === false ||
       (lead?.qualification_data?.ai_paused &&
-        !/^(start|unstop)$/i.test(incomingBody))
+        !/^(start|unstop)$/i.test(incomingBody.trim()))
     ) {
       const agentPhone = formatE164(tenant.agent_alert_phone) || "";
       if (agentPhone && toPhone) {
         await sendTwilioSms({
           to: agentPhone,
           from: toPhone,
-          body: `[Reply from ${lead?.full_name || fromPhone}]: "${incomingBody.slice(0, 140)}"`,
+          body: `[Reply from ${
+            lead?.full_name || fromPhone
+          }]: "${incomingBody.slice(0, 140)}"`,
         });
       }
       return twimlResponse();
@@ -262,24 +334,24 @@ export async function POST(request: Request) {
     });
 
     if (fulfillment.intent === "OPT_OUT" && lead?.id) {
-      await supabase
-        .from("leads")
-        .update({
-          opted_out: true,
-          sms_opted_out: true,
-          opted_out_at: now,
-          opt_out_channel: "SMS",
-          opt_out_reason: `Lead replied: "${incomingBody.slice(0, 120)}"`,
-          outreach_track: "paused",
-          status: "Archived / DNC",
-          last_activity_label: "Lead Opted Out (DNC)",
-          last_activity_at: now,
-          qualification_data: {
-            ...(lead.qualification_data || {}),
-            opted_out: true,
-          },
-        })
-        .eq("id", lead.id);
+      await archiveLeadToDnc({
+        supabase,
+        leadId: lead.id,
+        tenantId: tenant.id,
+        channel: "SMS Opt-Out",
+        tag: "Do Not Call",
+        reason: `Lead opted out via SMS ("${incomingBody.slice(
+          0,
+          120
+        )}") — moved to Archived / DNC.`,
+      });
+      const confirmText =
+        fulfillment.reply ||
+        "You have been unsubscribed and removed from our contact list.";
+      await supabase.from("lead_messages").insert([
+        { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
+      ]);
+      return twimlResponse(confirmText);
     }
 
     const currentScore = Number(
@@ -290,24 +362,33 @@ export async function POST(request: Request) {
       fulfillment.intent === "HUMAN_REQUESTED"
         ? Math.max(currentScore, 90)
         : fulfillment.intent === "VALUATION"
-        ? Math.max(currentScore, fulfillment.criteria.address ? 72 : 60)
+        ? Math.max(currentScore, fulfillment.criteria.address ? 75 : 62)
         : fulfillment.intent === "SOLD_COMPS" ||
           fulfillment.intent === "ACTIVE_LISTINGS"
-        ? Math.max(currentScore, 65)
-        : Math.max(currentScore, 50);
+        ? Math.max(currentScore, 68)
+        : Math.max(currentScore, 52);
 
     const currentStage = lead?.status || "New Leads";
     const nextAutonomousStage =
       fulfillment.intent === "APPOINTMENT_SET" &&
       (currentStage === "New Leads" || currentStage === "Contacted")
         ? "Property Tours"
-        : currentStage === "New Leads"
+        : currentStage === "New Leads" || currentStage === "Archived / DNC"
         ? "Contacted"
         : currentStage;
+
+    const resolvedFulfillmentRole =
+      detectedRole ||
+      (fulfillment.intent === "VALUATION" || fulfillment.intent === "SOLD_COMPS"
+        ? "Seller"
+        : fulfillment.intent === "ACTIVE_LISTINGS"
+        ? "Buyer"
+        : null);
 
     let replyText = fulfillment.reply || "";
 
     const stamp = new Date().toLocaleString("en-US", {
+      timeZone: tz,
       month: "short",
       day: "numeric",
       hour: "numeric",
@@ -325,6 +406,12 @@ export async function POST(request: Request) {
     ) {
       const mergedQual = {
         ...(lead.qualification_data || {}),
+        ...(resolvedFulfillmentRole
+          ? {
+              lead_role_confirmed: true,
+              asset_type: resolvedFulfillmentRole,
+            }
+          : {}),
         ...(fulfillment.criteria.address ||
         fulfillment.criteria.city ||
         fulfillment.criteria.zipCode
@@ -334,10 +421,6 @@ export async function POST(request: Request) {
                 fulfillment.criteria.city ||
                 fulfillment.criteria.zipCode,
             }
-          : {}),
-        ...(fulfillment.intent === "VALUATION" ? { asset_type: "Seller" } : {}),
-        ...(fulfillment.intent === "ACTIVE_LISTINGS"
-          ? { asset_type: "Buyer" }
           : {}),
         saved_search: {
           ...(lead.qualification_data?.saved_search || {}),
@@ -357,36 +440,46 @@ export async function POST(request: Request) {
         .filter(Boolean)
         .join("\n");
 
-      await supabase
+      const updateObj: Record<string, any> = {
+        status: nextAutonomousStage,
+        ...(resolvedFulfillmentRole
+          ? { lead_role: resolvedFulfillmentRole }
+          : {}),
+        qualification_score: autonomousScore,
+        intent_score: autonomousScore,
+        ...(fulfillment.criteria.maxPrice && !lead.estimated_value
+          ? { estimated_value: fulfillment.criteria.maxPrice }
+          : {}),
+        location:
+          fulfillment.criteria.address ||
+          fulfillment.criteria.city ||
+          fulfillment.criteria.zipCode ||
+          lead.location,
+        qualification_data: mergedQual,
+        notes: nextNotes,
+        last_contacted_at: now,
+        last_activity_label: "Inbound SMS Reply",
+        last_activity_at: now,
+        ...(fulfillment.handledAutonomously && replyText
+          ? {
+              conversation_history: [
+                ...prevHistory,
+                { role: "user", content: incomingBody, timestamp: now },
+                { role: "assistant", content: replyText, timestamp: now },
+              ],
+            }
+          : {}),
+      };
+
+      const { error: uErr } = await supabase
         .from("leads")
-        .update({
-          status: nextAutonomousStage,
-          qualification_score: autonomousScore,
-          intent_score: autonomousScore,
-          ...(fulfillment.criteria.maxPrice && !lead.estimated_value
-            ? { estimated_value: fulfillment.criteria.maxPrice }
-            : {}),
-          location:
-            fulfillment.criteria.address ||
-            fulfillment.criteria.city ||
-            fulfillment.criteria.zipCode ||
-            lead.location,
-          qualification_data: mergedQual,
-          notes: nextNotes,
-          last_contacted_at: now,
-          last_activity_label: "Inbound SMS Reply",
-          last_activity_at: now,
-          ...(fulfillment.handledAutonomously && replyText
-            ? {
-                conversation_history: [
-                  ...prevHistory,
-                  { role: "user", content: incomingBody, timestamp: now },
-                  { role: "assistant", content: replyText, timestamp: now },
-                ],
-              }
-            : {}),
-        })
+        .update(updateObj)
         .eq("id", lead.id);
+
+      if (uErr && updateObj.lead_role) {
+        const { lead_role: _lr, ...restObj } = updateObj;
+        await supabase.from("leads").update(restObj).eq("id", lead.id);
+      }
     } else if (fulfillment.handledAutonomously && replyText && lead?.id) {
       const prevHistory = Array.isArray(lead.conversation_history)
         ? lead.conversation_history
@@ -398,26 +491,36 @@ export async function POST(request: Request) {
         .filter(Boolean)
         .join("\n");
 
-      await supabase
+      const updateObj: Record<string, any> = {
+        status: nextAutonomousStage,
+        ...(resolvedFulfillmentRole
+          ? { lead_role: resolvedFulfillmentRole }
+          : {}),
+        qualification_score: autonomousScore,
+        intent_score: autonomousScore,
+        notes: nextNotes,
+        last_contacted_at: now,
+        last_activity_label: "Inbound SMS Reply",
+        last_activity_at: now,
+        conversation_history: [
+          ...prevHistory,
+          { role: "user", content: incomingBody, timestamp: now },
+          { role: "assistant", content: replyText, timestamp: now },
+        ],
+      };
+
+      const { error: uErr } = await supabase
         .from("leads")
-        .update({
-          status: nextAutonomousStage,
-          qualification_score: autonomousScore,
-          intent_score: autonomousScore,
-          notes: nextNotes,
-          last_contacted_at: now,
-          last_activity_label: "Inbound SMS Reply",
-          last_activity_at: now,
-          conversation_history: [
-            ...prevHistory,
-            { role: "user", content: incomingBody, timestamp: now },
-            { role: "assistant", content: replyText, timestamp: now },
-          ],
-        })
+        .update(updateObj)
         .eq("id", lead.id);
+
+      if (uErr && updateObj.lead_role) {
+        const { lead_role: _lr, ...restObj } = updateObj;
+        await supabase.from("leads").update(restObj).eq("id", lead.id);
+      }
     }
 
-    // 5. If not a special fulfillment request, hand off to the v2 Reach AI Concierge
+    // 5. If not a special fulfillment request, hand off to the Reach AI Concierge
     let conciergeEscalation: "APPOINTMENT_SET" | "HUMAN_REQUESTED" | null = null;
     if (!fulfillment.handledAutonomously && lead?.id) {
       const origin = new URL(request.url).origin;

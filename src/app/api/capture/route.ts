@@ -7,6 +7,10 @@ import {
   escalateToAgentOnlyWhenNeeded,
   sendTwilioSms,
 } from "@/lib/autonomous-fulfillment";
+import {
+  canContactLeadNow,
+  getNextAllowedOutreachIso,
+} from "@/lib/complianceSchedule";
 
 export async function POST(request: Request) {
   try {
@@ -94,11 +98,13 @@ export async function POST(request: Request) {
       }
     }
 
-    const { data: tenant } = await supabase
-      .from("tenants")
-      .select("*")
-      .eq("id", resolvedTenantId)
-      .maybeSingle();
+    const { data: tenant } = resolvedTenantId
+      ? await supabase
+          .from("tenants")
+          .select("*")
+          .eq("id", resolvedTenantId)
+          .maybeSingle()
+      : { data: null };
 
     const workspaceName =
       tenant?.brokerage?.trim() ||
@@ -108,25 +114,39 @@ export async function POST(request: Request) {
     const brandColor = tenant?.brand_color || "#16a34a";
     const targetTenantId = tenant?.id || resolvedTenantId || null;
     const firstName = fullName.trim().split(" ")[0];
-    const now = new Date().toISOString();
+
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    const contactWindow = canContactLeadNow(nowDate);
+    const isAllowedRightNow = contactWindow.allowed;
+    const nextBusinessWindowIso = getNextAllowedOutreachIso(nowDate);
 
     const isValuation =
       sourceType === "Valuation Funnel" ||
-      String(leadRole).toLowerCase() === "seller";
+      String(leadRole).toLowerCase().includes("sell");
+
+    const resolvedLeadRole = isValuation
+      ? "Seller"
+      : String(leadRole).trim() ||
+        (sourceType.toLowerCase().includes("property") || listingId
+          ? "Buyer"
+          : "Unclassified");
 
     const origin =
       process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
       process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
       new URL(request.url).origin;
 
-    // Resolve valuation figures & live report URL (never links back to a blank form!)
     const midEst = Number(estimatedValue) || 0;
     const lowEst =
-      Number(valuationRangeLow) || (midEst > 0 ? Math.round((midEst * 0.94) / 1000) * 1000 : 0);
+      Number(valuationRangeLow) ||
+      (midEst > 0 ? Math.round((midEst * 0.94) / 1000) * 1000 : 0);
     const highEst =
-      Number(valuationRangeHigh) || (midEst > 0 ? Math.round((midEst * 1.06) / 1000) * 1000 : 0);
+      Number(valuationRangeHigh) ||
+      (midEst > 0 ? Math.round((midEst * 1.06) / 1000) * 1000 : 0);
     const netEst =
-      Number(estimatedNetProceeds) || (midEst > 0 ? Math.round(midEst * 0.93) : 0);
+      Number(estimatedNetProceeds) ||
+      (midEst > 0 ? Math.round(midEst * 0.93) : 0);
 
     const resolvedReportUrl =
       String(reportUrl || "").trim() ||
@@ -136,7 +156,11 @@ export async function POST(request: Request) {
           )}${midEst > 0 ? `&mid=${midEst}` : ""}`
         : `${origin}/valuation/${targetTenantId || ""}`);
 
-    const initialContext = propertyAddress
+    const initialContext = isValuation
+      ? `[Home Valuation Request] ${propertyAddress || "Property"} | Est. $${lowEst.toLocaleString()} – $${highEst.toLocaleString()} (Mid: $${midEst.toLocaleString()})${
+          inquiryNotes ? ` | ${inquiryNotes}` : ""
+        }`
+      : propertyAddress
       ? `Inquired about ${propertyAddress}${
           inquiryNotes ? ` — "${inquiryNotes}"` : ""
         }`
@@ -160,7 +184,7 @@ export async function POST(request: Request) {
       history: initialHistory,
       sourceType,
       existingData: {
-        asset_type: isValuation ? "Seller" : "Buyer",
+        asset_type: resolvedLeadRole === "Seller" ? "Seller" : "Buyer",
         location: propertyAddress || undefined,
         timeline: timelineMatch ? timelineMatch[0] : undefined,
         summary: initialContext,
@@ -231,8 +255,12 @@ export async function POST(request: Request) {
     const mergedQualData = {
       ...(existingLead?.qualification_data || {}),
       ...concierge.qualificationData,
+      dnc: false,
+      ai_paused: false,
+      lead_role_confirmed: resolvedLeadRole !== "Unclassified",
       ...(isValuation
         ? {
+            asset_type: "Seller",
             valuation_low: lowEst,
             valuation_mid: midEst,
             valuation_high: highEst,
@@ -240,80 +268,202 @@ export async function POST(request: Request) {
             valuation_report_url: resolvedReportUrl,
           }
         : {}),
+      ...(!isAllowedRightNow
+        ? {
+            revival_queue: {
+              sms_status: Boolean(tcpaConsent) && formattedPhone ? "queued" : "none",
+              queued_at: now,
+            },
+            next_step: {
+              label: `Queued Overnight Lead Follow-Up (${
+                contactWindow.reason || "Next Business Morning"
+              })`,
+              channel: formattedPhone ? "SMS & Call" : "Email",
+              scheduled_at: nextBusinessWindowIso,
+              status: "scheduled",
+            },
+          }
+        : {}),
       ...(fulfillment.criteria && Object.keys(fulfillment.criteria).length > 0
         ? { saved_search: { ...fulfillment.criteria, updated_at: now } }
         : {}),
     };
 
+    const stamp = nowDate.toLocaleString("en-US", {
+      timeZone: tenant?.timezone || "America/New_York",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    const captureNoteLine = `[${stamp} • ${sourceType}] ${initialContext}`;
+    const activityLabel = !isAllowedRightNow
+      ? `${sourceType} (Queued for Business Hours)`
+      : isValuation
+      ? "Home Valuation Submitted"
+      : `${sourceType} Captured`;
+
     let createdLead: any = null;
+
     if (existingLead?.id) {
-      const { data: updated, error: updateErr } = await supabase
+      // Re-activate and promote existing lead back into active "New Leads" (unless already in Active Offers / Property Tours)
+      const keepAdvancedStage =
+        existingLead.status === "Active Offers" ||
+        existingLead.status === "Property Tours";
+      const nextStatus = keepAdvancedStage ? existingLead.status : "New Leads";
+      const combinedNotes = [captureNoteLine, existingLead.notes || ""]
+        .filter(Boolean)
+        .join("\n");
+
+      const fullUpdatePayload: Record<string, any> = {
+        full_name: fullName.trim() || existingLead.full_name,
+        email: email?.trim() || existingLead.email,
+        phone: formattedPhone || existingLead.phone,
+        location: propertyAddress || existingLead.location,
+        estimated_value: midEst || existingLead.estimated_value || 0,
+        status: nextStatus,
+        lead_role:
+          isValuation || !existingLead.lead_role || existingLead.lead_role === "Unclassified"
+            ? resolvedLeadRole
+            : existingLead.lead_role,
+        tag: isValuation ? "Seller / Valuation" : existingLead.tag || "Property Inquiry",
+        source: sourceType,
+        lead_source: sourceType,
+        qualification_score: Math.max(
+          Number(existingLead.qualification_score || 0),
+          isValuation ? 78 : concierge.score
+        ),
+        intent_score: Math.max(
+          Number(existingLead.intent_score || 0),
+          isValuation ? 78 : concierge.score
+        ),
+        qualification_data: mergedQualData,
+        conversation_history: [
+          ...(Array.isArray(existingLead.conversation_history)
+            ? existingLead.conversation_history
+            : []),
+          ...fullHistory,
+        ],
+        notes: combinedNotes,
+        last_contacted_at: now,
+        last_activity_label: activityLabel,
+        last_activity_at: now,
+        // Bump created_at on re-submission if it was previously archived/old so it surfaces at top of Leads!
+        ...(existingLead.status === "Archived / DNC" ? { created_at: now } : {}),
+        tcpa_consent:
+          Boolean(tcpaConsent) || Boolean(existingLead.tcpa_consent),
+        tcpa_consent_at: tcpaConsent ? now : existingLead.tcpa_consent_at,
+        opted_out: false,
+        sms_opted_out: false,
+      };
+
+      let { data: updated, error: updateErr } = await supabase
         .from("leads")
-        .update({
-          full_name: fullName.trim() || existingLead.full_name,
-          email: email?.trim() || existingLead.email,
-          phone: formattedPhone || existingLead.phone,
-          location: propertyAddress || existingLead.location,
-          estimated_value: midEst || existingLead.estimated_value || 0,
-          qualification_score: Math.max(
-            Number(existingLead.qualification_score || 0),
-            concierge.score
-          ),
-          intent_score: Math.max(
-            Number(existingLead.intent_score || 0),
-            concierge.score
-          ),
-          qualification_data: mergedQualData,
-          conversation_history: [
-            ...(Array.isArray(existingLead.conversation_history)
-              ? existingLead.conversation_history
-              : []),
-            ...fullHistory,
-          ],
-          notes: concierge.qualificationData.summary || initialContext,
-          last_contacted_at: now,
-          tcpa_consent:
-            Boolean(tcpaConsent) || Boolean(existingLead.tcpa_consent),
-          tcpa_consent_at: tcpaConsent ? now : existingLead.tcpa_consent_at,
-          tcpa_consent_url: consentUrl || existingLead.tcpa_consent_url,
-          sms_opted_out: false,
-        })
+        .update(fullUpdatePayload)
         .eq("id", existingLead.id)
         .select()
         .single();
+
+      // Schema fallback if optional columns don't exist yet
+      if (updateErr && !updated) {
+        const retry = await supabase
+          .from("leads")
+          .update({
+            full_name: fullName.trim() || existingLead.full_name,
+            email: email?.trim() || existingLead.email,
+            phone: formattedPhone || existingLead.phone,
+            location: propertyAddress || existingLead.location,
+            estimated_value: midEst || existingLead.estimated_value || 0,
+            status: nextStatus,
+            tag: isValuation ? "Seller / Valuation" : "Property Inquiry",
+            qualification_score: Math.max(
+              Number(existingLead.qualification_score || 0),
+              isValuation ? 78 : concierge.score
+            ),
+            qualification_data: mergedQualData,
+            notes: combinedNotes,
+            last_contacted_at: now,
+            tcpa_consent:
+              Boolean(tcpaConsent) || Boolean(existingLead.tcpa_consent),
+            sms_opted_out: false,
+          })
+          .eq("id", existingLead.id)
+          .select()
+          .single();
+        updated = retry.data;
+        updateErr = retry.error;
+      }
 
       if (updateErr) {
         return NextResponse.json({ error: updateErr.message }, { status: 400 });
       }
       createdLead = updated;
     } else {
-      const { data: inserted, error: leadError } = await supabase
+      const fullInsertPayload: Record<string, any> = {
+        ...(targetTenantId ? { tenant_id: targetTenantId } : {}),
+        full_name: fullName.trim(),
+        email: email?.trim() || null,
+        phone: formattedPhone,
+        location: propertyAddress || null,
+        estimated_value: midEst,
+        status: "New Leads",
+        lead_role: resolvedLeadRole,
+        tag: isValuation ? "Seller / Valuation" : "Property Inquiry",
+        source: sourceType,
+        added_via: sourceType,
+        lead_source: sourceType,
+        qualification_score: isValuation
+          ? Math.max(78, concierge.score)
+          : concierge.score,
+        intent_score: isValuation
+          ? Math.max(78, concierge.score)
+          : concierge.score,
+        qualification_data: mergedQualData,
+        conversation_history: fullHistory,
+        notes: captureNoteLine,
+        last_contacted_at: now,
+        last_activity_label: activityLabel,
+        last_activity_at: now,
+        tcpa_consent: Boolean(tcpaConsent),
+        tcpa_consent_at: tcpaConsent ? now : null,
+        tcpa_consent_url: consentUrl || null,
+        sms_opted_out: false,
+      };
+
+      let { data: inserted, error: leadError } = await supabase
         .from("leads")
-        .insert([
-          {
-            ...(targetTenantId ? { tenant_id: targetTenantId } : {}),
-            full_name: fullName.trim(),
-            email: email?.trim() || null,
-            phone: formattedPhone,
-            location: propertyAddress || null,
-            estimated_value: midEst,
-            status: "New Leads",
-            tag: isValuation ? "Seller / Valuation" : "Property Inquiry",
-            lead_source: sourceType,
-            qualification_score: concierge.score,
-            intent_score: concierge.score,
-            qualification_data: mergedQualData,
-            conversation_history: fullHistory,
-            notes: concierge.qualificationData.summary || initialContext,
-            last_contacted_at: now,
-            tcpa_consent: Boolean(tcpaConsent),
-            tcpa_consent_at: tcpaConsent ? now : null,
-            tcpa_consent_url: consentUrl || null,
-            sms_opted_out: false,
-          },
-        ])
+        .insert([fullInsertPayload])
         .select()
         .single();
+
+      // Resilient fallback so missing optional DB columns never drop a captured lead!
+      if (leadError && !inserted) {
+        const fallbackInsert = await supabase
+          .from("leads")
+          .insert([
+            {
+              ...(targetTenantId ? { tenant_id: targetTenantId } : {}),
+              full_name: fullName.trim(),
+              email: email?.trim() || null,
+              phone: formattedPhone,
+              location: propertyAddress || null,
+              estimated_value: midEst,
+              status: "New Leads",
+              tag: isValuation ? "Seller / Valuation" : "Property Inquiry",
+              lead_source: sourceType,
+              qualification_score: isValuation ? 78 : concierge.score,
+              qualification_data: mergedQualData,
+              notes: captureNoteLine,
+              last_contacted_at: now,
+              tcpa_consent: Boolean(tcpaConsent),
+              sms_opted_out: false,
+            },
+          ])
+          .select()
+          .single();
+        inserted = fallbackInsert.data;
+        leadError = fallbackInsert.error;
+      }
 
       if (leadError) {
         return NextResponse.json({ error: leadError.message }, { status: 400 });
@@ -331,12 +481,13 @@ export async function POST(request: Request) {
           process.env.TWILIO_PHONE_NUMBER
       ) || "";
 
-    // 1. Instant Autonomous SMS Speed-to-Lead (logged to lead_messages)
+    // 1. Autonomous SMS Speed-to-Lead (ONLY during 9 AM – 7 PM non-holiday business hours; otherwise queued cleanly for morning!)
     let smsSent = false;
-    if (Boolean(tcpaConsent) && cleanPhone && twilioFrom) {
-      const smsText = isValuation && lowEst > 0 && highEst > 0
-        ? `Hi ${firstName}! Your ${workspaceName} home value estimate for ${propertyAddress} is $${lowEst.toLocaleString()}-$${highEst.toLocaleString()}. Full report: ${resolvedReportUrl} (Reply STOP to opt out)`
-        : `${finalReply}\n\n(Reply STOP to opt out)`;
+    if (Boolean(tcpaConsent) && cleanPhone && twilioFrom && isAllowedRightNow) {
+      const smsText =
+        isValuation && lowEst > 0 && highEst > 0
+          ? `Hi ${firstName}! Your ${workspaceName} preliminary home value estimate for ${propertyAddress} is $${lowEst.toLocaleString()}-$${highEst.toLocaleString()}. Full report: ${resolvedReportUrl} (Reply STOP to opt out)`
+          : `${finalReply}\n\n(Reply STOP to opt out)`;
 
       smsSent = await sendTwilioSms({
         to: cleanPhone,
@@ -355,60 +506,9 @@ export async function POST(request: Request) {
       }
     }
 
-    // 2. Instant Branded Email Speed-to-Lead via Resend
-    if (cleanEmail && process.env.RESEND_API_KEY) {
-      const emailSubject = isValuation
-        ? propertyAddress
-          ? `Your Home Value Estimate for ${propertyAddress}${
-              lowEst > 0 && highEst > 0
-                ? ` ($${lowEst.toLocaleString()} – $${highEst.toLocaleString()})`
-                : ""
-            }`
-          : `Your ${workspaceName} Home Value Estimate`
-        : propertyAddress
-        ? `Info & Showing Times for ${propertyAddress}`
-        : `Your ${workspaceName} Request`;
-
-      const emailHtml = isValuation
-        ? `
-          <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;color:#0f172a;">
-            <div style="background:${brandColor};padding:22px 26px;color:#ffffff;">
-              <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1px;opacity:0.9;">${workspaceName} • Home Valuation Report</div>
-              <h2 style="margin:6px 0 0 0;font-size:20px;">Estimated Value for ${
-                propertyAddress || "Your Property"
-              }</h2>
-            </div>
-            <div style="padding:26px;font-size:15px;line-height:1.6;">
-              <p style="margin:0 0 14px 0;">Hi ${firstName},</p>
-              <p style="margin:0 0 18px 0;">Here is your preliminary home value and net-proceeds breakdown prepared by <strong>${agentName}</strong> with <strong>${workspaceName}</strong>:</p>
-              ${
-                midEst > 0
-                  ? `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:12px;padding:20px;margin-bottom:20px;text-align:center;">
-                      <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#64748b;letter-spacing:0.8px;">Estimated Market Value</div>
-                      <div style="font-size:34px;font-weight:800;color:#0f172a;margin:6px 0;">$${midEst.toLocaleString()}</div>
-                      <div style="font-size:14px;font-weight:700;color:${brandColor};">Estimated Range: $${lowEst.toLocaleString()} – $${highEst.toLocaleString()}</div>
-                      <div style="margin-top:12px;padding-top:12px;border-top:1px solid #e2e8f0;font-size:13px;color:#475569;">
-                        Est. Sale Proceeds (Before Mortgage Payoff): <strong style="color:#0f172a;">$${netEst.toLocaleString()}</strong>
-                      </div>
-                    </div>`
-                  : ""
-              }
-              <p style="margin:0 0 18px 0;font-size:14px;color:#334155;">Click below anytime to view your saved report, adjust property upgrades, or request recent street-level sold comps:</p>
-              <a href="${resolvedReportUrl}" style="display:inline-block;background:${brandColor};color:#ffffff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px;font-size:14px;">
-                View My Full Valuation Report
-              </a>
-              <p style="margin:22px 0 0 0;font-size:13px;color:#475569;">Reply directly to this email if you'd like the 3 closest recently sold homes or a quick 5-minute equity call.</p>
-              <div style="margin-top:20px;padding-top:16px;border-top:1px solid #e2e8f0;font-size:13px;color:#64748b;">
-                <strong style="color:#0f172a;">${agentName}</strong><br/>
-                ${workspaceName}
-              </div>
-            </div>
-          </div>`
-        : `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.6;">
-            <p style="white-space:pre-line;">${finalReply}</p>
-            <p style="font-size:12px;color:#6b7280;margin-top:20px;">— ${workspaceName} Concierge</p>
-          </div>`;
-
+    // 2. System Alert Email to the Agent via Resend (Pipe 1: Platform Alerts Only!)
+    const agentAlertEmail = String(tenant?.agent_alert_email || "").trim();
+    if (agentAlertEmail && process.env.RESEND_API_KEY) {
       await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {
@@ -418,21 +518,39 @@ export async function POST(request: Request) {
         body: JSON.stringify({
           from:
             process.env.RESEND_FROM_EMAIL ||
-            `${workspaceName} <concierge@operreach.com>`,
-          to: [cleanEmail],
-          subject: emailSubject,
-          html: emailHtml,
+            `OperReach Alerts <concierge@operreach.com>`,
+          to: [agentAlertEmail],
+          subject: `New ${resolvedLeadRole} Lead Captured: ${fullName.trim()} (${sourceType})`,
+          html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#0f172a;border:1px solid #e2e8f0;border-radius:12px;">
+            <div style="font-size:12px;font-weight:700;color:${brandColor};text-transform:uppercase;">New ${sourceType} Lead</div>
+            <h2 style="margin:6px 0 12px;">${fullName.trim()}</h2>
+            <p style="margin:4px 0;font-size:14px;"><strong>Role:</strong> ${resolvedLeadRole}</p>
+            ${cleanPhone ? `<p style="margin:4px 0;font-size:14px;"><strong>Phone:</strong> ${cleanPhone}</p>` : ""}
+            ${cleanEmail ? `<p style="margin:4px 0;font-size:14px;"><strong>Email:</strong> ${cleanEmail}</p>` : ""}
+            ${propertyAddress ? `<p style="margin:4px 0;font-size:14px;"><strong>Property:</strong> ${propertyAddress}</p>` : ""}
+            ${
+              isValuation && midEst > 0
+                ? `<p style="margin:4px 0;font-size:14px;"><strong>Preliminary Range:</strong> $${lowEst.toLocaleString()} – $${highEst.toLocaleString()} (Mid: $${midEst.toLocaleString()})</p>`
+                : ""
+            }
+            <p style="margin:12px 0 0;font-size:13px;color:#475569;">${
+              isAllowedRightNow
+                ? "Instant AI speed-to-lead outreach has been triggered."
+                : `Captured outside calling hours (${contactWindow.reason}) — automatically queued for next business morning.`
+            }</p>
+          </div>`,
         }),
-      }).catch((err) => console.error("Resend welcome email failed:", err));
+      }).catch(() => null);
     }
 
-    // 3. Instant Autonomous Outbound AI Voice Call (only if live voice is configured & opted in)
+    // 3. Autonomous Outbound AI Voice Call (Schedules for 9:05 AM next business day if captured overnight or on a holiday!)
     const hasLiveVoice = Boolean(
       (tenant?.retell_api_key || process.env.RETELL_API_KEY) &&
         (tenant?.retell_agent_id ||
           process.env.RETELL_MASTER_AGENT_ID ||
           process.env.RETELL_AGENT_ID) &&
-        (tenant?.retell_from_number ||
+        (tenant?.mainline_phone_number ||
+          tenant?.retell_from_number ||
           tenant?.twilio_phone_number ||
           process.env.TWILIO_PHONE_NUMBER)
     );
@@ -453,6 +571,7 @@ export async function POST(request: Request) {
           tenantId: targetTenantId,
           leadIds: [createdLead.id],
           sessionName: `Auto Speed-to-Lead (${sourceType})`,
+          scheduledFor: isAllowedRightNow ? null : nextBusinessWindowIso,
           simulate: false,
         }),
       }).catch(() => null);
@@ -503,7 +622,9 @@ export async function POST(request: Request) {
                 step_index: 1,
                 channel: stepOne.channel || (cleanPhone ? "SMS" : "Email"),
                 message_sent: renderedMsg,
-                status: "Auto-Triggered on Capture",
+                status: isAllowedRightNow
+                  ? "Auto-Triggered on Capture"
+                  : "Queued for Business Hours",
               },
             ]),
             supabase
@@ -519,10 +640,13 @@ export async function POST(request: Request) {
       success: true,
       leadId: createdLead?.id,
       smsSent,
+      queuedForBusinessHours: !isAllowedRightNow,
+      nextOutreachWindow: !isAllowedRightNow ? nextBusinessWindowIso : null,
       reportUrl: isValuation ? resolvedReportUrl : null,
       conciergeReply: finalReply,
-      qualificationScore: concierge.score,
+      qualificationScore: createdLead?.qualification_score || concierge.score,
       stage: createdLead?.status || "New Leads",
+      leadRole: resolvedLeadRole,
       listingId: listingId || null,
       bookingUrl: tenant?.booking_url || null,
     });

@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
 
+const MAX_IMMEDIATE_WAVE = 25;
+
 export async function POST(request: Request) {
   try {
     const body = await request.json();
@@ -9,6 +11,8 @@ export async function POST(request: Request) {
       tenantId,
       leadIds = [],
       sessionName = "Outbound AI ISA Session",
+      scheduledFor = null,
+      existingSessionId = null,
       userEmail = "",
       simulate = false,
     } = body;
@@ -53,6 +57,7 @@ export async function POST(request: Request) {
       process.env.RETELL_AGENT_ID ||
       "";
     const rawFromNumber =
+      tenant?.mainline_phone_number ||
       tenant?.retell_from_number ||
       tenant?.twilio_phone_number ||
       process.env.TWILIO_PHONE_NUMBER ||
@@ -100,34 +105,151 @@ export async function POST(request: Request) {
       );
     }
 
-    // 1. Create Call Session
-    const { data: session, error: sessionErr } = await supabase
-      .from("call_sessions")
-      .insert([
-        {
-          tenant_id: tenantId,
-          created_by_email: userEmail || null,
-          name: sessionName,
-          status: "running",
-          total_leads: leads.length,
-          mode: useSimulation ? "simulated" : "live",
-        },
-      ])
-      .select()
-      .single();
+    // Check if this Morning Blitz is scheduled for a future time (> 2 mins from now)
+    const parsedScheduleMs = scheduledFor ? new Date(scheduledFor).getTime() : 0;
+    const isFutureSchedule =
+      !existingSessionId &&
+      Boolean(parsedScheduleMs) &&
+      !Number.isNaN(parsedScheduleMs) &&
+      parsedScheduleMs > Date.now() + 2 * 60 * 1000;
 
-    if (sessionErr || !session) {
-      return NextResponse.json(
-        { error: sessionErr?.message || "Failed to create call session" },
-        { status: 500 }
+    if (isFutureSchedule) {
+      const scheduledIso = new Date(parsedScheduleMs).toISOString();
+      const baseInsert: Record<string, any> = {
+        tenant_id: tenantId,
+        created_by_email: userEmail || null,
+        name: sessionName,
+        status: "scheduled",
+        total_leads: leads.length,
+        completed_calls: 0,
+        connected_count: 0,
+        voicemail_count: 0,
+        hot_handoffs_count: 0,
+        mode: useSimulation ? "simulated" : "live",
+        scheduled_for: scheduledIso,
+        lead_ids: leads.map((l) => l.id),
+      };
+
+      let { data: scheduledSession, error: schedErr } = await supabase
+        .from("call_sessions")
+        .insert([baseInsert])
+        .select()
+        .single();
+
+      if (schedErr && !scheduledSession) {
+        return NextResponse.json(
+          {
+            error:
+              "Please run the 1-line SQL migration to add scheduled_for and lead_ids to call_sessions: " +
+              schedErr.message,
+          },
+          { status: 400 }
+        );
+      }
+
+      // Stamp selected leads so the UI queue shows they are queued for the Morning Blitz
+      await Promise.all(
+        leads.map((l) =>
+          supabase
+            .from("leads")
+            .update({
+              last_call_status: "Scheduled Blitz",
+              qualification_data: {
+                ...(l.qualification_data || {}),
+                next_step: {
+                  label: `Scheduled: ${sessionName}`,
+                  channel: "Call",
+                  scheduled_at: scheduledIso,
+                  status: "scheduled",
+                },
+              },
+            })
+            .eq("id", l.id)
+        )
       );
+
+      return NextResponse.json({
+        success: true,
+        scheduled: true,
+        scheduledFor: scheduledIso,
+        mode: useSimulation ? "simulated" : "live",
+        sessionId: scheduledSession.id,
+        queuedCount: leads.length,
+      });
+    }
+
+    // Immediate Execution (or Cron-Triggered Wave): slice large lists so serverless never times out
+    const waveLeads = leads.slice(0, MAX_IMMEDIATE_WAVE);
+    const remainingLeadIds = leads.slice(MAX_IMMEDIATE_WAVE).map((l) => l.id);
+
+    let session: any = null;
+    if (existingSessionId) {
+      const { data: updated } = await supabase
+        .from("call_sessions")
+        .update({
+          status: "running",
+          lead_ids: remainingLeadIds,
+        })
+        .eq("id", existingSessionId)
+        .select()
+        .single();
+      session = updated;
+    } else {
+      const sessionPayload: Record<string, any> = {
+        tenant_id: tenantId,
+        created_by_email: userEmail || null,
+        name: sessionName,
+        status: "running",
+        total_leads: leads.length,
+        mode: useSimulation ? "simulated" : "live",
+        ...(remainingLeadIds.length > 0
+          ? {
+              lead_ids: remainingLeadIds,
+              scheduled_for: new Date(Date.now() + 3 * 60 * 1000).toISOString(),
+            }
+          : {}),
+      };
+
+      let { data: insertedSession, error: sessionErr } = await supabase
+        .from("call_sessions")
+        .insert([sessionPayload])
+        .select()
+        .single();
+
+      // Fallback if scheduled_for / lead_ids columns aren't migrated yet
+      if (sessionErr && !insertedSession) {
+        const retry = await supabase
+          .from("call_sessions")
+          .insert([
+            {
+              tenant_id: tenantId,
+              created_by_email: userEmail || null,
+              name: sessionName,
+              status: "running",
+              total_leads: waveLeads.length,
+              mode: useSimulation ? "simulated" : "live",
+            },
+          ])
+          .select()
+          .single();
+        insertedSession = retry.data;
+        sessionErr = retry.error;
+      }
+
+      if (sessionErr || !insertedSession) {
+        return NextResponse.json(
+          { error: sessionErr?.message || "Failed to create call session" },
+          { status: 500 }
+        );
+      }
+      session = insertedSession;
     }
 
     const createdLogs: any[] = [];
 
-    // 2. Queue & dial each lead
-    for (let i = 0; i < leads.length; i++) {
-      const lead = leads[i];
+    // 2. Queue & dial each lead in the current wave
+    for (let i = 0; i < waveLeads.length; i++) {
+      const lead = waveLeads[i];
       const rawPhone = String(lead.phone || "").trim();
       const formattedPhone = formatE164(rawPhone);
       const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
@@ -199,7 +321,8 @@ export async function POST(request: Request) {
                 known_budget:
                   lead.qualification_data?.budget ||
                   (lead.estimated_value ? `$${lead.estimated_value}` : ""),
-                partner_lender_name: partnerLender?.full_name || "our local lender",
+                partner_lender_name:
+                  partnerLender?.full_name || "our local lender",
                 partner_lender_phone: formattedLenderPhone,
                 agent_transfer_phone: formattedAgentTransferPhone,
               },
@@ -315,6 +438,7 @@ export async function POST(request: Request) {
       mode: useSimulation ? "simulated" : "live",
       sessionId: session.id,
       queuedCount: createdLogs.length,
+      remainingInQueue: remainingLeadIds.length,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Dialer launch failed";
