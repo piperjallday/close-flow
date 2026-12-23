@@ -27,6 +27,8 @@ import {
   Trash2,
   Upload,
   ShieldAlert,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -448,6 +450,7 @@ export default function AdsStudioClient({
   const [selectedMediaUrls, setSelectedMediaUrls] = useState<string[]>(
     firstListing?.image_url ? [firstListing.image_url] : []
   );
+  const [previewSlideIdx, setPreviewSlideIdx] = useState<number>(0);
   const [customImageInput, setCustomImageInput] = useState("");
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
@@ -484,6 +487,9 @@ export default function AdsStudioClient({
   const availableListingImages = useMemo(() => {
     const urls = new Set<string>();
     if (selectedListing?.image_url) urls.add(selectedListing.image_url);
+    if (selectedListing?.video_walkthrough_url) {
+      urls.add(selectedListing.video_walkthrough_url);
+    }
     if (Array.isArray(selectedListing?.image_urls)) {
       selectedListing.image_urls.forEach((u: any) => {
         if (typeof u === "string" && u.trim()) urls.add(u.trim());
@@ -504,6 +510,14 @@ export default function AdsStudioClient({
     selectedMediaUrls.forEach((u) => urls.add(u));
     return Array.from(urls);
   }, [selectedListing, selectedMediaUrls]);
+
+  // Keep previewSlideIdx within bounds when media list changes
+  useEffect(() => {
+    const maxIdx = Math.max(0, selectedMediaUrls.length - 1);
+    if (previewSlideIdx > maxIdx) {
+      setPreviewSlideIdx(maxIdx);
+    }
+  }, [selectedMediaUrls.length, previewSlideIdx]);
 
   // Debounced verified U.S. City / County Autocomplete
   useEffect(() => {
@@ -579,6 +593,7 @@ export default function AdsStudioClient({
     }
   };
 
+  // Adds MP4 video IN ADDITION to selected photos (or video-only if no photos are selected)
   const handleUploadMp4Video = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -586,16 +601,11 @@ export default function AdsStudioClient({
     if (!file) return;
 
     setMediaError("");
-    if (file.size > 150 * 1024 * 1024) {
-      setMediaError("Video file must be under 150 MB.");
-      return;
-    }
-
     setUploadingVideo(true);
     try {
       const tenantFolder = initialTenant?.id || "shared";
       const ext = file.name.split(".").pop()?.toLowerCase() || "mp4";
-      const path = `${tenantFolder}/ad-videos/reel-${Date.now()}-${Math.random()
+      const path = `${tenantFolder}/ad-videos/video-${Date.now()}-${Math.random()
         .toString(36)
         .slice(2, 7)}.${ext}`;
 
@@ -616,11 +626,18 @@ export default function AdsStudioClient({
         .getPublicUrl(path);
 
       if (pub?.publicUrl) {
-        setSelectedMediaUrls((prev) => [
-          pub.publicUrl,
-          ...prev.filter((u) => u !== pub.publicUrl),
-        ].slice(0, 5));
-        setBanner("MP4 video uploaded and set as your primary Ad Studio preview!");
+        setSelectedMediaUrls((prev) => {
+          const withoutDup = prev.filter((u) => u !== pub.publicUrl);
+          const next =
+            withoutDup.length >= 5
+              ? [...withoutDup.slice(0, 4), pub.publicUrl]
+              : [...withoutDup, pub.publicUrl];
+          setPreviewSlideIdx(next.length - 1);
+          return next;
+        });
+        setBanner(
+          "MP4 video added to your ad carousel! Use the arrows on the preview to flip between photos and video."
+        );
       }
     } catch (err: any) {
       setMediaError(err?.message || "Could not upload MP4 video.");
@@ -855,6 +872,7 @@ export default function AdsStudioClient({
       }
       if (listingImgs.length > 0) {
         setSelectedMediaUrls(listingImgs.slice(0, 5));
+        setPreviewSlideIdx(0);
       }
     }
     applyAutoCopy(found, transition, leadTargetType);
@@ -963,9 +981,25 @@ export default function AdsStudioClient({
     }
   };
 
-  const activePreviewMedia =
-    selectedMediaUrls[0] || selectedListing?.image_url || "";
-  const isVideoSelected = isVideoUrl(activePreviewMedia);
+  // Interactive Carousel Slides (Photos + MP4 Videos Combined!)
+  const previewSlides = useMemo(() => {
+    if (selectedMediaUrls.length > 0) return selectedMediaUrls;
+    if (selectedListing?.image_url) return [selectedListing.image_url];
+    return [];
+  }, [selectedMediaUrls, selectedListing?.image_url]);
+
+  const safeSlideIdx = Math.min(
+    previewSlideIdx,
+    Math.max(0, previewSlides.length - 1)
+  );
+  const currentSlideUrl = previewSlides[safeSlideIdx] || "";
+  const currentSlideIsVideo = isVideoUrl(currentSlideUrl);
+  const selectedPhotosOnly = previewSlides.filter((u) => !isVideoUrl(u));
+  const selectedVideosOnly = previewSlides.filter((u) => isVideoUrl(u));
+  const isVideoOnlyAd =
+    selectedVideosOnly.length > 0 && selectedPhotosOnly.length === 0;
+  const isMixedCarousel =
+    previewSlides.length > 1 && selectedVideosOnly.length > 0;
 
   const handleLaunchCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -986,8 +1020,8 @@ export default function AdsStudioClient({
     if (isBelowMinBudget) {
       setErrorMsg(
         durationDays >= 7
-          ? `Minimum budget for a ${durationDays}-day ad is $35 total (recommended $35+ so Meta can optimize lead delivery).`
-          : `Minimum budget for a ${durationDays}-day ad is $25 total ($35 recommended for 7+ days).`
+          ? `Minimum budget for a ${durationDays}-day ad is $35 total.`
+          : `Minimum budget for a ${durationDays}-day ad is $25 total.`
       );
       return;
     }
@@ -1027,10 +1061,14 @@ export default function AdsStudioClient({
           headline,
           primaryText,
           destinationUrl: effectiveDestinationUrl,
-          mediaType: isVideoSelected ? "video" : "image",
-          imageUrl: activePreviewMedia || null,
-          videoUrl: isVideoSelected ? activePreviewMedia : null,
-          mediaUrls: selectedMediaUrls,
+          mediaType: isVideoOnlyAd
+            ? "video"
+            : previewSlides.length > 1
+            ? "carousel"
+            : "image",
+          imageUrl: selectedPhotosOnly[0] || previewSlides[0] || null,
+          videoUrl: selectedVideosOnly[0] || null,
+          mediaUrls: previewSlides,
           metaAdAccountId: metaState.adAccountId || null,
           metaPageId: metaState.pageId || null,
           metaInstagramId: metaState.instagramId || null,
@@ -1132,20 +1170,13 @@ export default function AdsStudioClient({
     sp.set("brokerage", brokerageDisplay);
     sp.set("phone", agentPhone);
     sp.set("email", userEmail);
-    if (activePreviewMedia && !isVideoSelected) {
-      sp.set("imageUrl", activePreviewMedia);
-    }
-    if (selectedMediaUrls[1] && !isVideoUrl(selectedMediaUrls[1])) {
-      sp.set("imageUrl2", selectedMediaUrls[1]);
-    }
-    if (selectedMediaUrls[2] && !isVideoUrl(selectedMediaUrls[2])) {
-      sp.set("imageUrl3", selectedMediaUrls[2]);
-    }
+    if (selectedPhotosOnly[0]) sp.set("imageUrl", selectedPhotosOnly[0]);
+    if (selectedPhotosOnly[1]) sp.set("imageUrl2", selectedPhotosOnly[1]);
+    if (selectedPhotosOnly[2]) sp.set("imageUrl3", selectedPhotosOnly[2]);
     if (agentHeadshot) sp.set("headshotUrl", agentHeadshot);
     if (brokerageLogo) sp.set("logoUrl", brokerageLogo);
     return `/api/ads/render-banner?${sp.toString()}`;
   }, [
-    activePreviewMedia,
     agentHeadshot,
     agentNameRaw,
     agentPhone,
@@ -1155,8 +1186,7 @@ export default function AdsStudioClient({
     bannerTitle,
     brokerageDisplay,
     brokerageLogo,
-    isVideoSelected,
-    selectedMediaUrls,
+    selectedPhotosOnly,
     transition,
     userEmail,
   ]);
@@ -1183,7 +1213,8 @@ export default function AdsStudioClient({
             Ad Studio &amp; 1-Click Listing Lead Ads
           </h1>
           <p className="text-sm text-gray-400">
-            Pick a listing or upload an MP4 video, choose your transition &amp; layout, and publish Housing-compliant Facebook &amp; Instagram ads
+            Pick a listing, combine photos &amp; MP4 videos into a carousel, and
+            publish Housing-compliant Facebook &amp; Instagram ads
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1227,7 +1258,8 @@ export default function AdsStudioClient({
         <div className="mb-5 bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-4 py-3 rounded-xl flex items-center gap-2.5">
           <ShieldAlert size={16} className="text-amber-400 shrink-0" />
           <span>
-            <strong>View-Only Team Access:</strong> Only the Workspace Owner / Admin can launch, edit, pause, or delete paid ad campaigns.
+            <strong>View-Only Team Access:</strong> Only the Workspace Owner /
+            Admin can launch, edit, pause, or delete paid ad campaigns.
           </span>
         </div>
       )}
@@ -1258,15 +1290,32 @@ export default function AdsStudioClient({
         ))}
       </div>
 
+      {/* Dismissible Error & Success Banners (with X close buttons!) */}
       {errorMsg && (
-        <div className="mb-5 bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-4 py-3 rounded-xl">
-          {errorMsg}
+        <div className="mb-5 bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-2">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg("")}
+            className="text-red-200 hover:text-white cursor-pointer shrink-0"
+          >
+            <X size={15} />
+          </button>
         </div>
       )}
       {banner && (
-        <div className="mb-5 bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs px-4 py-3 rounded-xl flex items-center gap-2">
-          <CheckCircle2 size={16} className="shrink-0" />
-          <span>{banner}</span>
+        <div className="mb-5 bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={16} className="shrink-0" />
+            <span>{banner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBanner("")}
+            className="text-emerald-200 hover:text-white cursor-pointer shrink-0"
+          >
+            <X size={15} />
+          </button>
         </div>
       )}
 
@@ -1472,18 +1521,24 @@ export default function AdsStudioClient({
             <div className="bg-[#111315] border border-gray-800 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="font-semibold text-gray-200 flex items-center gap-1.5">
-                  {isVideoSelected ? (
+                  {isVideoOnlyAd ? (
                     <Film size={14} className="text-emerald-400" />
                   ) : (
                     <Layers size={14} className="text-blue-400" />
                   )}
                   <span>
-                    {isVideoSelected ? "MP4 Video Ad Selected" : "Media"} (
-                    {selectedMediaUrls.length || 1} selected — up to 5)
+                    {isVideoOnlyAd
+                      ? "Video Ad Selected"
+                      : isMixedCarousel
+                      ? `Photo + Video Carousel (${previewSlides.length} slides)`
+                      : previewSlides.length > 1
+                      ? `Carousel (${previewSlides.length} photos selected)`
+                      : "Single Photo Ad"}
                   </span>
                 </div>
                 <p className="text-[11px] text-gray-400 mt-0.5">
-                  Upload photos or drop an .mp4 social video, pick from listing gallery, or paste URLs.
+                  Add photos and/or an MP4 video together (or uncheck photos in
+                  Change Image / Video for a video-only ad).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1505,7 +1560,7 @@ export default function AdsStudioClient({
                   ) : (
                     <Film size={13} />
                   )}
-                  <span>{uploadingVideo ? "Uploading MP4..." : "Upload MP4"}</span>
+                  <span>{uploadingVideo ? "Adding MP4..." : "+ Add MP4"}</span>
                 </button>
                 <button
                   type="button"
@@ -1599,7 +1654,8 @@ export default function AdsStudioClient({
                   Meta Native Instant Lead Form (Auto-Generated)
                 </div>
                 <div className="text-[11px] text-gray-400 mt-0.5">
-                  Creates a native Facebook/IG Instant Form (Name, Phone, Email) on your Page &amp; triggers OperReach AI SMS.
+                  Creates a native Facebook/IG Instant Form (Name, Phone, Email)
+                  on your Page &amp; triggers OperReach AI SMS.
                 </div>
               </button>
               <button
@@ -1615,7 +1671,8 @@ export default function AdsStudioClient({
                   OperReach Capture Page Link
                 </div>
                 <div className="text-[11px] text-gray-400 mt-0.5">
-                  Sends traffic directly to your Single-Property Site or Seller Valuation page.
+                  Sends traffic directly to your Single-Property Site or Seller
+                  Valuation page.
                 </div>
               </button>
             </div>
@@ -1740,14 +1797,9 @@ export default function AdsStudioClient({
             </div>
           </div>
 
-          {/* Section 5: Budget & Schedule */}
+          {/* Section 5: Budget & Schedule (Clean & Direct) */}
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold">Budget &amp; Schedule</h3>
-              <span className="text-[11px] text-emerald-400 font-medium">
-                Recommended: $35+ total (Min $25 for 5d • $35 for 7+d)
-              </span>
-            </div>
+            <h3 className="text-sm font-semibold">Budget &amp; Schedule</h3>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div>
@@ -1844,37 +1896,33 @@ export default function AdsStudioClient({
                 <AlertTriangle size={14} className="shrink-0" />
                 <span>
                   Minimum budget for a {durationDays}-day campaign is{" "}
-                  <strong>${requiredMinTotal} total</strong> ($25 min for 5-day
-                  ads; $35 recommended/min for 7+ day ads). Increase your budget
-                  to publish.
+                  <strong>${requiredMinTotal} total</strong>. Increase your
+                  budget to publish.
                 </span>
               </div>
             )}
 
             {metaState.connected && metaState.adAccountId ? (
-              <div className="bg-[#111315] border border-blue-500/30 rounded-lg p-3 space-y-1 text-[11px] text-gray-300">
-                <div className="flex justify-between">
-                  <span>Billing Method:</span>
-                  <span className="text-blue-300 font-semibold">
-                    Direct to Your Meta Ad Account ({metaState.adAccountId})
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>100% Applied Directly to Meta Ad Spend:</span>
-                  <span className="text-emerald-400 font-semibold">
-                    ${totalChargedDollars.toFixed(2)} USD ({durationDays} days
-                    • $0 OperReach markup)
-                  </span>
-                </div>
+              <div className="bg-[#111315] border border-blue-500/30 rounded-lg p-3 flex flex-wrap justify-between gap-2 text-[11px] text-gray-300">
+                <span>
+                  Meta Ad Account:{" "}
+                  <strong className="text-blue-300">
+                    {metaState.adAccountId}
+                  </strong>
+                </span>
+                <span>
+                  Budget:{" "}
+                  <strong className="text-emerald-400">
+                    ${totalChargedDollars.toFixed(2)} USD ({durationDays} days)
+                  </strong>
+                </span>
               </div>
             ) : (
               <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 text-[11px] text-amber-200 flex items-center gap-2">
                 <AlertTriangle size={15} className="text-amber-400 shrink-0" />
                 <span>
-                  Connect your personal <strong>Meta Ad Account</strong> in the
-                  card above to publish. 100% of your ad budget ($
-                  {totalChargedDollars.toFixed(2)}) bills directly to your own
-                  Meta account with no platform markup.
+                  Connect your <strong>Meta Ad Account</strong> in the card
+                  above to publish.
                 </span>
               </div>
             )}
@@ -1893,24 +1941,26 @@ export default function AdsStudioClient({
                 {!isWorkspaceAdmin
                   ? "Admin Only — Workspace Owner Required to Publish"
                   : launching
-                  ? isVideoSelected
-                    ? "Uploading MP4 & Publishing to Meta..."
-                    : "Rendering HD Banner & Publishing to Meta..."
+                  ? "Publishing to Meta..."
                   : `Publish ${transition} (${leadTargetType}) ${
-                      isVideoSelected ? "Video " : ""
+                      isVideoOnlyAd
+                        ? "Video "
+                        : previewSlides.length > 1
+                        ? "Carousel "
+                        : ""
                     }Ad — $${totalChargedDollars}`}
               </span>
             </button>
           </div>
         </form>
 
-        {/* RIGHT COLUMN (5 cols): Sticky Live Preview (HD Headshots + Video / Banner) */}
+        {/* RIGHT COLUMN (5 cols): Sticky Live Interactive Carousel & Video Preview */}
         <div className="lg:col-span-5 lg:sticky lg:top-6 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
               Live Facebook &amp; Instagram Ad Preview
             </span>
-            {!isVideoSelected && (
+            {!currentSlideIsVideo && safeSlideIdx === 0 && (
               <a
                 href={flattenedPreviewHref}
                 target="_blank"
@@ -1928,7 +1978,6 @@ export default function AdsStudioClient({
             <div className="p-3 flex items-center gap-2.5">
               {agentHeadshot ? (
                 <div className="w-11 h-11 rounded-full overflow-hidden ring-1 ring-slate-200 shrink-0 bg-slate-100">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={agentHeadshot}
                     alt={agentNameRaw}
@@ -1959,22 +2008,24 @@ export default function AdsStudioClient({
               {primaryText}
             </div>
 
-            {/* Media Area: MP4 Video Player OR 1200x628 Rendered Banner */}
+            {/* Interactive Carousel Media Frame (Supports Banner + Photos + MP4 Video Slides!) */}
             <div className="w-full aspect-[1200/628] bg-slate-900 relative overflow-hidden">
-              {isVideoSelected ? (
+              {currentSlideIsVideo ? (
                 <video
-                  src={activePreviewMedia}
+                  key={currentSlideUrl}
+                  src={currentSlideUrl}
                   controls
                   playsInline
                   muted
                   loop
-                  className="w-full h-full object-cover bg-black"
+                  className="w-full h-full object-contain bg-black"
                 />
-              ) : activePreviewMedia ? (
-                // eslint-disable-next-line @next/next/no-img-element
+              ) : currentSlideUrl ? (
                 <img
-                  src={debouncedBannerSrc}
-                  alt="HD Ad Preview"
+                  src={
+                    safeSlideIdx === 0 ? debouncedBannerSrc : currentSlideUrl
+                  }
+                  alt={`Ad Preview Slide ${safeSlideIdx + 1}`}
                   decoding="async"
                   className="w-full h-full object-cover"
                 />
@@ -1982,18 +2033,86 @@ export default function AdsStudioClient({
                 <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 space-y-1">
                   <ImageIcon size={28} />
                   <div className="text-xs">
-                    Select a listing, upload MP4, or click Change Image
+                    Select a listing, add MP4, or click Change Image
                   </div>
                 </div>
               )}
 
-              {selectedMediaUrls.length > 1 && (
-                <span className="absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold">
-                  {isVideoSelected ? "Video + Media" : "Carousel"}: 1 of{" "}
-                  {selectedMediaUrls.length}
-                </span>
+              {/* Carousel Counter Badge + Prev / Next Arrows */}
+              {previewSlides.length > 1 && (
+                <>
+                  <span className="absolute top-2.5 right-2.5 z-20 px-2.5 py-1 rounded-full bg-black/75 text-white text-[10px] font-semibold">
+                    Carousel: {safeSlideIdx + 1} of {previewSlides.length}
+                    {currentSlideIsVideo ? " (Video)" : ""}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewSlideIdx(
+                        (prev) =>
+                          (prev - 1 + previewSlides.length) %
+                          previewSlides.length
+                      )
+                    }
+                    aria-label="Previous carousel slide"
+                    className="absolute left-2 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center shadow cursor-pointer"
+                  >
+                    <ChevronLeft size={16} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPreviewSlideIdx(
+                        (prev) => (prev + 1) % previewSlides.length
+                      )
+                    }
+                    aria-label="Next carousel slide"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 z-20 w-8 h-8 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center shadow cursor-pointer"
+                  >
+                    <ChevronRight size={16} />
+                  </button>
+                </>
               )}
             </div>
+
+            {/* Clickable Carousel Thumbnail Strip so you can see all cards at a glance */}
+            {previewSlides.length > 1 && (
+              <div className="px-3 py-2 bg-slate-50 border-t border-slate-200 flex items-center gap-1.5 overflow-x-auto">
+                {previewSlides.map((url, idx) => {
+                  const isVid = isVideoUrl(url);
+                  const active = idx === safeSlideIdx;
+                  return (
+                    <button
+                      key={`${url}-${idx}`}
+                      type="button"
+                      onClick={() => setPreviewSlideIdx(idx)}
+                      className={`relative w-14 h-9 rounded-md overflow-hidden border-2 shrink-0 cursor-pointer transition ${
+                        active
+                          ? "border-blue-600 ring-1 ring-blue-500"
+                          : "border-slate-300 opacity-75 hover:opacity-100"
+                      }`}
+                    >
+                      {isVid ? (
+                        <div className="w-full h-full bg-slate-900 flex items-center justify-center text-emerald-400">
+                          <Film size={13} />
+                        </div>
+                      ) : (
+                        <img
+                          src={url}
+                          alt={`Slide ${idx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                      <span className="absolute bottom-0 right-0 px-1 bg-black/75 text-white text-[8px] font-bold">
+                        {idx + 1}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Link Preview Footer */}
             <div className="p-3 bg-slate-100 flex items-center justify-between gap-2 border-t border-slate-200">
@@ -2083,7 +2202,7 @@ export default function AdsStudioClient({
 
         {filteredCampaigns.length === 0 ? (
           <p className="text-xs text-gray-500 py-8 text-center">
-            No campaigns launched yet. Select a listing or upload an MP4 above to
+            No campaigns launched yet. Select a listing or add an MP4 above to
             publish your first ad!
           </p>
         ) : (
@@ -2142,7 +2261,6 @@ export default function AdsStudioClient({
                           className="w-full h-full object-cover"
                         />
                       ) : c.image_url ? (
-                        // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={c.image_url}
                           alt={c.name}
@@ -2573,12 +2691,12 @@ export default function AdsStudioClient({
               <div>
                 <h3 className="text-base font-semibold">
                   {selectedListing?.address ||
-                    "Select Ad Media (Photos or MP4 Video — Up to 5 Slots)"}
+                    "Select Ad Media (Photos + MP4 Videos — Up to 5 Slots)"}
                 </h3>
                 <p className="text-xs text-gray-400">
-                  Upload photos or an MP4 video from your device, paste a URL, or
-                  pick listing photos below ({selectedMediaUrls.length}/5
-                  selected)
+                  Check photos + MP4 video together for a mixed carousel, or
+                  uncheck photos for a video-only ad ({selectedMediaUrls.length}
+                  /5 selected)
                 </p>
               </div>
               <button
@@ -2626,10 +2744,10 @@ export default function AdsStudioClient({
               <div className="bg-[#111315] border border-dashed border-emerald-500/40 rounded-xl p-4 flex items-center justify-between gap-3">
                 <div>
                   <div className="text-xs font-semibold text-emerald-300">
-                    Upload MP4 Video
+                    Add MP4 Video
                   </div>
                   <div className="text-[11px] text-gray-400">
-                    MP4, MOV, or WebM (up to 150 MB)
+                    MP4, MOV, or WebM
                   </div>
                 </div>
                 <button
@@ -2643,7 +2761,7 @@ export default function AdsStudioClient({
                   ) : (
                     <Film size={14} />
                   )}
-                  <span>{uploadingVideo ? "Uploading..." : "MP4 Video"}</span>
+                  <span>{uploadingVideo ? "Uploading..." : "+ Add MP4"}</span>
                 </button>
               </div>
             </div>
@@ -2687,7 +2805,7 @@ export default function AdsStudioClient({
             {availableListingImages.length === 0 ? (
               <p className="text-xs text-gray-400 py-8 text-center">
                 No media on this listing yet — click <strong>Photos</strong> or{" "}
-                <strong>MP4 Video</strong> above.
+                <strong>+ Add MP4</strong> above.
               </p>
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -2714,7 +2832,6 @@ export default function AdsStudioClient({
                           className="w-full h-full object-cover bg-black"
                         />
                       ) : (
-                        // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={url}
                           alt="Listing media"
@@ -2738,7 +2855,18 @@ export default function AdsStudioClient({
               </div>
             )}
 
-            <div className="flex justify-end pt-2 border-t border-gray-800">
+            <div className="flex justify-between items-center pt-2 border-t border-gray-800">
+              {selectedMediaUrls.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMediaUrls([])}
+                  className="text-xs text-red-400 hover:underline cursor-pointer"
+                >
+                  Clear All Selected
+                </button>
+              ) : (
+                <span />
+              )}
               <button
                 type="button"
                 onClick={() => setMediaModalOpen(false)}

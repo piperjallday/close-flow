@@ -15,6 +15,7 @@ import {
   Sparkles,
   Home,
   Palette,
+  X,
 } from "lucide-react";
 
 type LandingStyleId = "classic_clean" | "luxury_editorial" | "split_showcase";
@@ -32,12 +33,12 @@ const LANDING_STYLES: Array<{
   {
     id: "luxury_editorial",
     name: "Luxury Editorial Dark",
-    subtitle: "High-contrast dark showcase for estates",
+    subtitle: "High-contrast obsidian dark showcase",
   },
   {
     id: "split_showcase",
     name: "Bold Split-Hero",
-    subtitle: "Photo + price/tour panel side-by-side",
+    subtitle: "Photo + dark pricing panel side-by-side",
   },
 ];
 
@@ -82,6 +83,7 @@ export default function LandingPagesPage() {
   const [savedMsg, setSavedMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [logoLoadFailed, setLogoLoadFailed] = useState(false);
 
   const [userEmail, setUserEmail] = useState("");
   const [tenantId, setTenantId] = useState("");
@@ -128,7 +130,7 @@ export default function LandingPagesPage() {
             .maybeSingle(),
           supabase
             .from("listings")
-            .select("id, slug, address, price")
+            .select("id, slug, address, price, image_url, beds, baths")
             .eq("tenant_id", resolvedTenantId)
             .order("created_at", { ascending: false })
             .limit(5),
@@ -140,6 +142,7 @@ export default function LandingPagesPage() {
           setBrandColor(tenant.brand_color || "#dc2626");
           setHeadshotUrl(tenant.agent_headshot_url || "");
           setBrokerageLogoUrl(tenant.brokerage_logo_url || "");
+          setLogoLoadFailed(false);
 
           const savedLp = tenant.mainline_config?.landing_page || {};
           const fallbackAgent =
@@ -216,7 +219,6 @@ export default function LandingPagesPage() {
       if (error) throw error;
 
       setSavedMsg("Landing page style, contact card & valuation settings saved!");
-      setTimeout(() => setSavedMsg(""), 4000);
     } catch (err: any) {
       setErrorMsg(err?.message || "Could not save landing page settings.");
     } finally {
@@ -229,6 +231,10 @@ export default function LandingPagesPage() {
       ? window.location.origin
       : "https://operreach.com";
   const valuationUrl = tenantId ? `${origin}/valuation/${tenantId}` : "";
+  const sampleListing = recentListings[0] || null;
+  const sampleLivePreviewUrl = sampleListing
+    ? `${origin}/p/${sampleListing.slug || sampleListing.id}?style=${config.style}`
+    : "";
 
   const handleCopy = (url: string) => {
     navigator.clipboard.writeText(url);
@@ -238,6 +244,8 @@ export default function LandingPagesPage() {
 
   const firstName =
     (config.agent_name || "Agent").trim().split(" ")[0] || "Agent";
+  const previewIsDark = config.style === "luxury_editorial";
+  const previewIsSplit = config.style === "split_showcase";
 
   return (
     <AppShell userEmail={userEmail} searchPlaceholder="Search landing pages...">
@@ -250,7 +258,7 @@ export default function LandingPagesPage() {
             </h1>
             <p className="text-sm text-gray-400 mt-0.5">
               Choose your property page layout style, phone numbers, title,
-              license/MLS#, and valuation headlines
+              optional license number, and valuation headlines
             </p>
           </div>
           {valuationUrl && (
@@ -299,9 +307,22 @@ export default function LandingPagesPage() {
             >
               {/* Layout Style Selector */}
               <div className="space-y-2.5 border-b border-gray-800 pb-4">
-                <div className="flex items-center gap-2 text-sm font-semibold">
-                  <Palette size={15} style={{ color: brandColor }} />
-                  <span>Property Landing Page Style</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    <Palette size={15} style={{ color: brandColor }} />
+                    <span>Property Landing Page Style</span>
+                  </div>
+                  {sampleLivePreviewUrl && (
+                    <a
+                      href={sampleLivePreviewUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] text-sky-400 hover:underline font-semibold"
+                    >
+                      <span>Open Full Live Preview</span>
+                      <ExternalLink size={11} />
+                    </a>
+                  )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   {LANDING_STYLES.map((st) => {
@@ -313,12 +334,15 @@ export default function LandingPagesPage() {
                         onClick={() => setConfig({ ...config, style: st.id })}
                         className={`p-3 rounded-xl border text-left cursor-pointer transition ${
                           active
-                            ? "bg-emerald-600/15 border-emerald-500 text-white"
+                            ? "bg-emerald-600/15 border-emerald-500 text-white ring-1 ring-emerald-500/40"
                             : "bg-[#111315] border-gray-800 text-gray-300 hover:border-gray-600"
                         }`}
                       >
-                        <div className="font-bold text-xs text-white">
-                          {st.name}
+                        <div className="font-bold text-xs text-white flex items-center justify-between">
+                          <span>{st.name}</span>
+                          {active && (
+                            <Check size={13} className="text-emerald-400" />
+                          )}
                         </div>
                         <div className="text-[10px] text-gray-400 mt-0.5">
                           {st.subtitle}
@@ -381,7 +405,7 @@ export default function LandingPagesPage() {
                     onChange={(e) =>
                       setConfig({ ...config, brokerage_name: e.target.value })
                     }
-                    placeholder="REMAX Specialists"
+                    placeholder="RE/MAX Specialists"
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -432,7 +456,7 @@ export default function LandingPagesPage() {
                 </div>
                 <div>
                   <label className="block text-gray-300 font-semibold mb-1">
-                    License / MLS ID (Optional)
+                    License Number (Optional)
                   </label>
                   <input
                     type="text"
@@ -473,7 +497,7 @@ export default function LandingPagesPage() {
                     }
                     className="accent-emerald-500"
                   />
-                  <span>Show License / MLS #</span>
+                  <span>Show License Number</span>
                 </label>
                 <label className="inline-flex items-center gap-2 text-gray-300 cursor-pointer">
                   <input
@@ -531,12 +555,19 @@ export default function LandingPagesPage() {
               </div>
 
               {errorMsg && (
-                <div className="bg-red-500/15 border border-red-500/40 text-red-300 px-3 py-2 rounded-lg">
-                  {errorMsg}
+                <div className="bg-red-500/15 border border-red-500/40 text-red-300 px-3 py-2 rounded-lg flex items-center justify-between gap-2">
+                  <span>{errorMsg}</span>
+                  <button
+                    type="button"
+                    onClick={() => setErrorMsg("")}
+                    className="text-red-200 hover:text-white cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
                 </div>
               )}
 
-              <div className="flex items-center gap-3 pt-2 border-t border-gray-800">
+              <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-gray-800">
                 <button
                   type="submit"
                   disabled={saving}
@@ -546,99 +577,216 @@ export default function LandingPagesPage() {
                   {saving ? "Saving..." : "Save Landing Page Settings"}
                 </button>
                 {savedMsg && (
-                  <span className="text-emerald-400 font-semibold inline-flex items-center gap-1">
-                    <Check size={14} /> {savedMsg}
+                  <span className="text-emerald-400 font-semibold inline-flex items-center gap-1.5 bg-emerald-500/15 border border-emerald-500/30 px-3 py-1.5 rounded-lg">
+                    <Check size={14} />
+                    <span>{savedMsg}</span>
+                    <button
+                      type="button"
+                      onClick={() => setSavedMsg("")}
+                      className="text-emerald-200 hover:text-white cursor-pointer ml-1"
+                    >
+                      <X size={13} />
+                    </button>
                   </span>
                 )}
               </div>
             </form>
 
-            {/* RIGHT: Live Preview Card & Quick Links (5 cols) */}
+            {/* RIGHT: Live Visual Style Mockup + Contact Card Preview (5 cols) */}
             <div className="lg:col-span-5 space-y-5">
-              <div className="bg-[#181B1E] border border-gray-800 rounded-2xl p-6 space-y-4">
+              {/* Interactive Miniature Property Page Preview (Updates Instantly When Style Changes!) */}
+              <div className="bg-[#181B1E] border border-gray-800 rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                    Live Contact Card Preview
+                    Live Style Preview:{" "}
+                    <strong className="text-white">
+                      {LANDING_STYLES.find((s) => s.id === config.style)?.name}
+                    </strong>
                   </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-white/10 text-gray-200 font-semibold">
-                    {LANDING_STYLES.find((s) => s.id === config.style)?.name}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-4">
-                  <div
-                    style={{ borderColor: brandColor }}
-                    className="w-20 h-20 rounded-2xl border-2 overflow-hidden bg-[#111315] flex items-center justify-center shrink-0"
-                  >
-                    {headshotUrl ? (
-                      /* eslint-disable-next-line @next/next/no-img-element */
-                      <img
-                        src={headshotUrl}
-                        alt={config.agent_name}
-                        decoding="async"
-                        className="w-full h-full object-cover object-top"
-                      />
-                    ) : (
-                      <UserCircle2 size={32} className="text-gray-500" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-base font-bold text-white truncate">
-                      {config.agent_name || "Your Name"}
-                    </div>
-                    <div className="text-xs text-gray-300 truncate">
-                      {config.agent_title || "Licensed Real Estate Agent"}
-                    </div>
-                    <div
-                      style={{ color: brandColor }}
-                      className="text-xs font-semibold truncate mt-0.5"
+                  {sampleLivePreviewUrl && (
+                    <a
+                      href={sampleLivePreviewUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[11px] text-sky-400 hover:underline inline-flex items-center gap-1 font-semibold"
                     >
-                      {config.brokerage_name || "Your Brokerage"}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 text-xs text-gray-300 pt-1">
-                  {config.direct_phone && (
-                    <div className="flex items-center gap-2">
-                      <Phone size={12} className="text-gray-400" />
-                      <span>Phone: {config.direct_phone}</span>
-                    </div>
-                  )}
-                  {config.show_office_phone && config.office_phone && (
-                    <div className="flex items-center gap-2">
-                      <Building2 size={12} className="text-gray-400" />
-                      <span>Office: {config.office_phone}</span>
-                    </div>
-                  )}
-                  {config.show_license_number && config.license_number && (
-                    <div className="text-gray-400">
-                      License / MLS#: {config.license_number}
-                    </div>
+                      <span>Open Full Page</span>
+                      <ExternalLink size={11} />
+                    </a>
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  style={{ backgroundColor: brandColor }}
-                  className="w-full py-2.5 rounded-lg text-white font-semibold text-xs"
+                <div
+                  className={`rounded-xl overflow-hidden border transition-all ${
+                    previewIsDark
+                      ? "bg-[#0B0D10] border-white/15 text-white"
+                      : "bg-slate-50 border-slate-300 text-slate-900"
+                  }`}
                 >
-                  {config.cta_label || `Contact ${firstName}`}
-                </button>
-
-                {config.show_brokerage_logo && brokerageLogoUrl && (
-                  <div className="pt-3 border-t border-gray-800">
-                    <div className="w-14 h-14 rounded-lg bg-white p-1.5 flex items-center justify-center overflow-hidden">
-                      /* eslint-disable-next-line @next/next/no-img-element */
-                      <img
-                        src={brokerageLogoUrl}
-                        alt={config.brokerage_name}
-                        decoding="async"
-                        className="max-w-full max-h-full object-contain"
-                      />
-                    </div>
+                  {/* Top Bar */}
+                  <div
+                    style={{
+                      backgroundColor: previewIsDark ? "#111827" : brandColor,
+                    }}
+                    className="py-1 px-3 text-center text-[9px] font-extrabold uppercase tracking-widest text-white"
+                  >
+                    FOR SALE •{" "}
+                    {sampleListing?.address?.split(",")[0] ||
+                      "209 Greenway Ln"}
                   </div>
-                )}
+
+                  {/* Hero Area */}
+                  {previewIsSplit ? (
+                    <div className="grid grid-cols-12 bg-slate-950 text-white h-32">
+                      <div className="col-span-7 relative bg-slate-800 overflow-hidden">
+                        {sampleListing?.image_url && (
+                          <img
+                            src={sampleListing.image_url}
+                            alt="Preview"
+                            className="w-full h-full object-cover"
+                          />
+                        )}
+                      </div>
+                      <div className="col-span-5 p-2.5 flex flex-col justify-between">
+                        <div>
+                          <div className="text-[8px] uppercase text-slate-400">
+                            Offered At
+                          </div>
+                          <div className="text-sm font-extrabold">
+                            $
+                            {Number(
+                              sampleListing?.price || 475000
+                            ).toLocaleString()}
+                          </div>
+                          <div className="text-[9px] text-slate-300 mt-0.5">
+                            {sampleListing?.beds || 4} bd •{" "}
+                            {sampleListing?.baths || 2} ba
+                          </div>
+                        </div>
+                        <span
+                          style={{ backgroundColor: brandColor }}
+                          className="text-[9px] text-center py-1 rounded font-bold text-white"
+                        >
+                          Follow This Home
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="relative h-32 bg-slate-900 overflow-hidden">
+                      {sampleListing?.image_url && (
+                        <img
+                          src={sampleListing.image_url}
+                          alt="Preview"
+                          className="w-full h-full object-cover opacity-80"
+                        />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
+                      <div className="absolute bottom-2.5 left-3 right-3 flex items-end justify-between text-white">
+                        <div className="min-w-0">
+                          <span
+                            style={{ backgroundColor: brandColor }}
+                            className="text-[8px] font-bold uppercase px-1.5 py-0.5 rounded"
+                          >
+                            FOR SALE
+                          </span>
+                          <div className="text-xs font-extrabold truncate mt-0.5">
+                            {sampleListing?.address ||
+                              "209 Greenway Ln, St Augustine, FL"}
+                          </div>
+                        </div>
+                        <span
+                          style={{ backgroundColor: brandColor }}
+                          className="px-2 py-1 rounded text-[10px] font-extrabold shrink-0"
+                        >
+                          $
+                          {Number(
+                            sampleListing?.price || 475000
+                          ).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Miniature Body + Agent Card Preview */}
+                  <div className="p-3.5 space-y-3">
+                    <div className="flex items-center gap-3">
+                      <div
+                        style={{ borderColor: brandColor }}
+                        className="w-12 h-12 rounded-xl border-2 overflow-hidden bg-slate-800 flex items-center justify-center shrink-0"
+                      >
+                        {headshotUrl ? (
+                          <img
+                            src={headshotUrl}
+                            alt={config.agent_name}
+                            decoding="async"
+                            className="w-full h-full object-cover object-top"
+                          />
+                        ) : (
+                          <UserCircle2 size={24} className="text-gray-500" />
+                        )}
+                      </div>
+                      <div className="min-w-0 text-xs">
+                        <div className="font-bold truncate">
+                          {config.agent_name || "Your Name"}
+                        </div>
+                        <div className="text-[11px] opacity-75 truncate">
+                          {config.agent_title || "Licensed Real Estate Agent"}
+                        </div>
+                        <div
+                          style={{ color: brandColor }}
+                          className="text-[11px] font-bold truncate"
+                        >
+                          {config.brokerage_name || "Your Brokerage"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 text-[11px] opacity-80">
+                      {config.direct_phone && (
+                        <div className="flex items-center gap-1.5">
+                          <Phone size={11} />
+                          <span>Phone: {config.direct_phone}</span>
+                        </div>
+                      )}
+                      {config.show_office_phone && config.office_phone && (
+                        <div className="flex items-center gap-1.5">
+                          <Building2 size={11} />
+                          <span>Office: {config.office_phone}</span>
+                        </div>
+                      )}
+                      {config.show_license_number && config.license_number && (
+                        <div>License #: {config.license_number}</div>
+                      )}
+                    </div>
+
+                    <div
+                      style={{ backgroundColor: brandColor }}
+                      className="w-full py-2 rounded-lg text-center text-white font-bold text-xs"
+                    >
+                      {config.cta_label || `Contact ${firstName}`}
+                    </div>
+
+                    {config.show_brokerage_logo &&
+                      brokerageLogoUrl &&
+                      !logoLoadFailed && (
+                        <div
+                          className={`pt-2.5 border-t ${
+                            previewIsDark
+                              ? "border-white/10"
+                              : "border-slate-200"
+                          }`}
+                        >
+                          <img
+                            src={brokerageLogoUrl}
+                            alt={config.brokerage_name}
+                            decoding="async"
+                            onError={() => setLogoLoadFailed(true)}
+                            className="h-9 w-auto max-w-[140px] object-contain"
+                          />
+                        </div>
+                      )}
+                  </div>
+                </div>
               </div>
 
               {/* Active Property Landing Pages */}
@@ -683,11 +831,11 @@ export default function LandingPagesPage() {
                               )}
                             </button>
                             <a
-                              href={url}
+                              href={`${url}?style=${config.style}`}
                               target="_blank"
                               rel="noreferrer"
                               className="p-1.5 rounded bg-gray-800 hover:bg-gray-700 text-sky-400"
-                              title="Open property landing page"
+                              title="Open property landing page with selected style"
                             >
                               <ExternalLink size={12} />
                             </a>

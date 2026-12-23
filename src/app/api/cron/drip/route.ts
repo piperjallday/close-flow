@@ -4,6 +4,7 @@ import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
 import {
   canContactLeadNow,
   getMajorUsHolidayName,
+  getNextAllowedOutreachIso,
 } from "@/lib/complianceSchedule";
 
 const SITE_URL =
@@ -94,7 +95,6 @@ export async function GET(request: Request) {
       supabase
         .from("leads")
         .select("*")
-        .eq("sms_opted_out", false)
         .neq("status", "Archived / DNC")
         .order("created_at", { ascending: false })
         .limit(400),
@@ -131,7 +131,6 @@ export async function GET(request: Request) {
     const queuedCountPerTenant = new Map<string, number>();
 
     for (const lead of leads) {
-      // Strictly skip DNC, opted-out, AI-paused, or co-broke agents
       if (
         isDncOrOptedOut(lead) ||
         lead.qualification_data?.ai_paused ||
@@ -158,13 +157,9 @@ export async function GET(request: Request) {
           ? "there"
           : rawFirst;
       const area =
-        lead.location ||
-        lead.qualification_data?.location ||
-        "your area";
+        lead.location || lead.qualification_data?.location || "your area";
 
-      // ==========================================================
       // A) DRAIN QUEUED OVERNIGHT / CSV OVERFLOW SMS (During Business Hours)
-      // ==========================================================
       const queuedSmsStatus =
         lead.qualification_data?.revival_queue?.sms_status;
       if (
@@ -233,14 +228,12 @@ export async function GET(request: Request) {
         continue;
       }
 
-      // ==========================================================
       // B) AUTOMATED ZIP-CODE / SAVED-SEARCH PROPERTY ALERTS (Business Hours Only)
-      // ==========================================================
       const savedSearch = lead.qualification_data?.saved_search;
       if (
         savedSearch &&
         canSendSmsNow &&
-        Boolean(lead.tcpa_consent) &&
+        lead.tcpa_consent !== false &&
         lead.phone &&
         fromPhone &&
         lead.tenant_id
@@ -344,6 +337,8 @@ export async function GET(request: Request) {
                   .from("leads")
                   .update({
                     last_contacted_at: nowIso,
+                    last_activity_label: "Auto Property Alert Sent",
+                    last_activity_at: nowIso,
                     qualification_data: {
                       ...(lead.qualification_data || {}),
                       sent_listing_ids: updatedIds,
@@ -358,11 +353,14 @@ export async function GET(request: Request) {
         }
       }
 
-      // ==========================================================
       // C) GHOST FOLLOW-UP DRIP SMS: 24h (Stage 1), 3d (Stage 2), 7d (Stage 3)
-      // (Strictly Business Hours Only; Resend locked out of lead drips)
-      // ==========================================================
-      if (!canSendSmsNow || !lead.tcpa_consent || !lead.phone || !fromPhone) {
+      // Fixed: allows leads where tcpa_consent is null (manual/CSV imports) as long as not opted out/DNC
+      if (
+        !canSendSmsNow ||
+        lead.tcpa_consent === false ||
+        !lead.phone ||
+        !fromPhone
+      ) {
         continue;
       }
 
@@ -403,11 +401,6 @@ export async function GET(request: Request) {
 
       if (!targetStage) continue;
 
-      const score = Number(
-        lead.qualification_score ?? lead.intent_score ?? 50
-      );
-      if (score < 45) continue;
-
       const sent = await sendTwilioSms({
         to: String(lead.phone).trim(),
         from: fromPhone,
@@ -416,6 +409,14 @@ export async function GET(request: Request) {
 
       if (sent) {
         ghostDripsSent++;
+        const nextDays = targetStage === 1 ? 2 : targetStage === 2 ? 4 : 0;
+        const nextFollowIso =
+          nextDays > 0
+            ? getNextAllowedOutreachIso(
+                new Date(nowMs + nextDays * 24 * 60 * 60 * 1000)
+              )
+            : null;
+
         await Promise.all([
           supabase.from("lead_messages").insert([
             {
@@ -429,15 +430,27 @@ export async function GET(request: Request) {
             .update({
               drip_stage: targetStage,
               last_drip_sent_at: nowIso,
+              last_contacted_at: nowIso,
+              last_activity_label: `Auto-Drip SMS #${targetStage}`,
+              last_activity_at: nowIso,
+              ...(nextFollowIso
+                ? {
+                    qualification_data: {
+                      ...(lead.qualification_data || {}),
+                      next_step: {
+                        label: `Auto-Drip Follow-Up #${targetStage + 1}`,
+                        scheduled_at: nextFollowIso,
+                      },
+                    },
+                  }
+                : {}),
             })
             .eq("id", lead.id),
         ]);
       }
     }
 
-    // ==========================================================
-    // D) MULTI-STEP WORKFLOW ENROLLMENTS (SMS during Business Hours; skips DNC)
-    // ==========================================================
+    // D) MULTI-STEP WORKFLOW ENROLLMENTS (Logs to lead_messages + schedules next step in business hours)
     let workflowStepsSent = 0;
     if (canSendSmsNow) {
       try {
@@ -482,7 +495,7 @@ export async function GET(request: Request) {
             .select("id", { count: "exact", head: true })
             .eq("lead_id", lead.id)
             .eq("direction", "INBOUND")
-            .gte("created_at", enrollment.enrolled_at);
+            .gte("created_at", enrollment.enrolled_at || enrollment.created_at);
 
           if ((repliesSinceEnroll || 0) > 0) {
             await supabase
@@ -493,7 +506,7 @@ export async function GET(request: Request) {
           }
 
           const steps = Array.isArray(wf.steps) ? wf.steps : [];
-          const stepIdx = Number(enrollment.current_step_index || 1);
+          const stepIdx = Number(enrollment.current_step_index ?? 0);
           const step = steps[stepIdx];
 
           if (!step) {
@@ -504,8 +517,7 @@ export async function GET(request: Request) {
             continue;
           }
 
-          const tenant =
-            tenantMap.get(enrollment.tenant_id) || fallbackTenant;
+          const tenant = tenantMap.get(enrollment.tenant_id) || fallbackTenant;
           const workspaceName =
             tenant?.brokerage || tenant?.name || "our real estate team";
           const fromPhone =
@@ -528,6 +540,26 @@ export async function GET(request: Request) {
               body: `${rendered} (Reply STOP to opt out)`,
             });
             statusLabel = sent ? "sent_sms" : "sms_failed";
+
+            if (sent) {
+              await Promise.all([
+                supabase.from("lead_messages").insert([
+                  {
+                    lead_id: lead.id,
+                    direction: "OUTBOUND",
+                    body: `[Workflow: ${wf.title} • Step ${stepIdx + 1}] ${rendered}`,
+                  },
+                ]),
+                supabase
+                  .from("leads")
+                  .update({
+                    last_contacted_at: nowIso,
+                    last_activity_label: `Workflow SMS (${wf.title})`,
+                    last_activity_at: nowIso,
+                  })
+                  .eq("id", lead.id),
+              ]);
+            }
           }
 
           await supabase.from("workflow_logs").insert([
@@ -551,16 +583,31 @@ export async function GET(request: Request) {
               1,
               Number(nextStep.day || stepIdx + 2) - Number(step.day || 0)
             );
-            await supabase
-              .from("workflow_enrollments")
-              .update({
-                current_step_index: stepIdx + 1,
-                next_run_at: new Date(
-                  nowMs + deltaDays * 24 * 60 * 60 * 1000
-                ).toISOString(),
-                updated_at: nowIso,
-              })
-              .eq("id", enrollment.id);
+            const nextRunAt = getNextAllowedOutreachIso(
+              new Date(nowMs + deltaDays * 24 * 60 * 60 * 1000)
+            );
+            await Promise.all([
+              supabase
+                .from("workflow_enrollments")
+                .update({
+                  current_step_index: stepIdx + 1,
+                  next_run_at: nextRunAt,
+                  updated_at: nowIso,
+                })
+                .eq("id", enrollment.id),
+              supabase
+                .from("leads")
+                .update({
+                  qualification_data: {
+                    ...(lead.qualification_data || {}),
+                    next_step: {
+                      label: `${wf.title} (Step ${stepIdx + 2} ${nextStep.channel})`,
+                      scheduled_at: nextRunAt,
+                    },
+                  },
+                })
+                .eq("id", lead.id),
+            ]);
           } else {
             await supabase
               .from("workflow_enrollments")
@@ -568,9 +615,7 @@ export async function GET(request: Request) {
               .eq("id", enrollment.id);
           }
         }
-      } catch {
-        // Safe fallback if workflow_enrollments table isn't created yet
-      }
+      } catch {}
     }
 
     return NextResponse.json({

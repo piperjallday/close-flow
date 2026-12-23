@@ -35,8 +35,6 @@ import {
   PauseCircle,
   PlayCircle,
   AlertTriangle,
-  Percent,
-  TrendingUp,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -47,6 +45,10 @@ import CsvImportModal from "@/components/CsvImportModal";
 import OperDealHandoffModal from "@/components/OperDealHandoffModal";
 import BuyerAgreementModal from "@/components/BuyerAgreementModal";
 import { formatE164 } from "@/lib/formatE164";
+import {
+  canContactLeadNow,
+  getNextAllowedOutreachIso,
+} from "@/lib/complianceSchedule";
 
 const STAGES = [
   "All",
@@ -181,8 +183,12 @@ function formatRelativeTime(iso?: string | null): string {
 
 function formatScheduledNextStepDate(iso?: string | null): string {
   if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
+  const rawDate = new Date(iso);
+  if (Number.isNaN(rawDate.getTime())) return "";
+  const check = canContactLeadNow(rawDate);
+  const d = check.allowed
+    ? rawDate
+    : new Date(getNextAllowedOutreachIso(rawDate));
   const now = new Date();
   const isToday =
     d.getFullYear() === now.getFullYear() &&
@@ -232,10 +238,8 @@ export default function LeadsClient({
   const [addError, setAddError] = useState("");
   const [pausingLeadId, setPausingLeadId] = useState<string | null>(null);
 
-  // Editable Default Commission % (Defaults to 3.0% instead of 2.5%)
+  // Synced Default Commission % (3.0% default, edited inside LeadSourceRoiCard)
   const [defaultCommissionPct, setDefaultCommissionPct] = useState<number>(3.0);
-  const [editingCommission, setEditingCommission] = useState(false);
-  const [commissionDraft, setCommissionDraft] = useState("3.0");
 
   // Edit & Assign Lead Modal state
   const [editingLead, setEditingLead] = useState<any | null>(null);
@@ -279,7 +283,6 @@ export default function LeadsClient({
     assigned_agent_email: userEmail || "",
   });
 
-  // Load saved default commission rate from localStorage (3.0% default)
   useEffect(() => {
     try {
       const saved = localStorage.getItem("operreach_default_commission_pct");
@@ -287,26 +290,10 @@ export default function LeadsClient({
         const parsed = Number(saved);
         if (Number.isFinite(parsed) && parsed > 0 && parsed <= 15) {
           setDefaultCommissionPct(parsed);
-          setCommissionDraft(String(parsed));
         }
       }
     } catch {}
   }, []);
-
-  const handleSaveDefaultCommission = () => {
-    const parsed = Number(commissionDraft);
-    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 15) {
-      const clean = Math.round(parsed * 100) / 100;
-      setDefaultCommissionPct(clean);
-      setCommissionDraft(String(clean));
-      try {
-        localStorage.setItem("operreach_default_commission_pct", String(clean));
-      } catch {}
-    } else {
-      setCommissionDraft(String(defaultCommissionPct));
-    }
-    setEditingCommission(false);
-  };
 
   // Only actual sales pipeline leads (excludes Buyer's Agents / Co-Broke contacts)
   const pipelineLeads = useMemo(
@@ -314,35 +301,11 @@ export default function LeadsClient({
     [leads]
   );
 
-  // Active Pipeline Volume & Est. GCI (honors per-deal commission % overrides + editable default %)
-  const pipelineMetrics = useMemo(() => {
-    let activeCount = 0;
-    let activeVolume = 0;
-    let estimatedGci = 0;
-    let dncCount = 0;
+  const dncCount = useMemo(
+    () => pipelineLeads.filter((l) => isLeadArchivedDnc(l)).length,
+    [pipelineLeads]
+  );
 
-    for (const l of pipelineLeads) {
-      if (isLeadArchivedDnc(l)) {
-        dncCount += 1;
-        continue;
-      }
-      if (l.status === "Closed Deals") continue;
-      activeCount += 1;
-      const val = Number(l.estimated_value || 0);
-      if (val > 0) {
-        activeVolume += val;
-        const customPct = Number(l.qualification_data?.commission_pct);
-        const pct =
-          Number.isFinite(customPct) && customPct > 0
-            ? customPct
-            : defaultCommissionPct;
-        estimatedGci += Math.round(val * (pct / 100));
-      }
-    }
-    return { activeCount, activeVolume, estimatedGci, dncCount };
-  }, [pipelineLeads, defaultCommissionPct]);
-
-  // Strict Pause AI Gate: blocks all services for paused leads until unpaused
   const blockIfPaused = (lead: any, serviceName: string): boolean => {
     if (isAiPaused(lead)) {
       const name = lead.full_name || lead.name || "This lead";
@@ -649,7 +612,9 @@ export default function LeadsClient({
       ...(editingLead.qualification_data || {}),
       lead_role_confirmed: editingLead.lead_role !== "Unclassified",
       asset_type: editingLead.lead_role,
-      ...(parsedCustomPct && Number.isFinite(parsedCustomPct) && parsedCustomPct > 0
+      ...(parsedCustomPct &&
+      Number.isFinite(parsedCustomPct) &&
+      parsedCustomPct > 0
         ? { commission_pct: parsedCustomPct }
         : { commission_pct: null }),
     };
@@ -669,7 +634,6 @@ export default function LeadsClient({
         return;
       }
 
-      // Persist per-deal commission % & role confirmation into qualification_data
       await supabase
         .from("leads")
         .update({
@@ -1065,6 +1029,9 @@ export default function LeadsClient({
         tag: newLead.tag.trim() || "New",
         source: "Manual Entry",
         added_via: "Manual Entry",
+        tcpa_consent: true,
+        tcpa_consent_at: nowIso,
+        sms_opted_out: false,
         last_activity_label: "Lead Created",
         last_activity_at: nowIso,
         assigned_agent_email: assignee,
@@ -1094,6 +1061,20 @@ export default function LeadsClient({
       setLeads((prev) =>
         prev.some((l) => l.id === data.id) ? prev : [data, ...prev]
       );
+
+      // Automatically trigger matching stage workflows for the newly added lead
+      if (activeTenantId && data.status !== "Archived / DNC") {
+        fetch("/api/workflows/trigger", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId: activeTenantId,
+            leadId: data.id,
+            stage: data.status,
+          }),
+        }).catch(() => {});
+      }
+
       setNewLead({
         full_name: "",
         email: "",
@@ -1115,6 +1096,7 @@ export default function LeadsClient({
   };
 
   const handleStageChange = async (id: string, status: string) => {
+    const targetLead = leads.find((l) => l.id === id);
     const nowIso = new Date().toISOString();
     const closedPatch = status === "Closed Deals" ? { closed_at: nowIso } : {};
     const dncPatch =
@@ -1136,6 +1118,24 @@ export default function LeadsClient({
       .from("leads")
       .update({ status, ...closedPatch, ...dncPatch, ...activityPatch })
       .eq("id", id);
+
+    // Fire matching active workflow when a lead moves into a new pipeline stage
+    const activeTenant = targetLead?.tenant_id || tenantId;
+    if (
+      activeTenant &&
+      status !== "Archived / DNC" &&
+      !isAiPaused(targetLead)
+    ) {
+      fetch("/api/workflows/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: activeTenant,
+          leadId: id,
+          stage: status,
+        }),
+      }).catch(() => {});
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -1287,7 +1287,8 @@ export default function LeadsClient({
         <div>
           <h1 className="text-2xl font-semibold">Leads Directory</h1>
           <p className="text-sm text-gray-400">
-            Unclassified / Buyer / Seller / Investor pipeline, editable GCI %, 1-click AI Pause, SMS, and Buyer&apos;s Agreements
+            Unclassified / Buyer / Seller / Investor pipeline, editable GCI %,
+            1-click AI Pause, SMS, and Buyer&apos;s Agreements
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1358,7 +1359,12 @@ export default function LeadsClient({
         onOpenVoiceNote={handleOpenVoiceNote}
       />
 
-      <LeadSourceRoiCard leads={pipelineLeads} />
+      {/* Single Unified ROI & Editable 3% GCI Card */}
+      <LeadSourceRoiCard
+        leads={pipelineLeads}
+        defaultCommissionPct={defaultCommissionPct}
+        onChangeCommissionPct={(nextPct) => setDefaultCommissionPct(nextPct)}
+      />
 
       <TeamRoutingLeaderboardCard
         leads={pipelineLeads}
@@ -1369,72 +1375,6 @@ export default function LeadsClient({
           );
         }}
       />
-
-      {/* Active Pipeline & Editable Commission % Bar */}
-      <div className="mb-5 bg-[#24282B] border border-gray-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-4 text-xs">
-        <div className="flex flex-wrap items-center gap-5">
-          <div className="flex items-center gap-2">
-            <TrendingUp size={15} className="text-emerald-400" />
-            <span className="text-gray-400">Active Pipeline:</span>
-            <strong className="text-white text-sm">
-              ${pipelineMetrics.activeVolume.toLocaleString()}
-            </strong>
-            <span className="text-gray-500">
-              ({pipelineMetrics.activeCount} active)
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-gray-400">Est. GCI:</span>
-            <strong className="text-emerald-400 text-sm">
-              ${pipelineMetrics.estimatedGci.toLocaleString()}
-            </strong>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <span className="text-gray-400 flex items-center gap-1">
-            <Percent size={12} className="text-emerald-400" />
-            Default Commission:
-          </span>
-          {editingCommission ? (
-            <div className="inline-flex items-center gap-1.5">
-              <input
-                type="number"
-                step="0.1"
-                min="0.5"
-                max="15"
-                value={commissionDraft}
-                onChange={(e) => setCommissionDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleSaveDefaultCommission();
-                }}
-                className="w-16 bg-[#111315] border border-emerald-500 rounded px-2 py-0.5 text-xs text-white outline-none"
-                autoFocus
-              />
-              <button
-                type="button"
-                onClick={handleSaveDefaultCommission}
-                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
-              >
-                Save
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setCommissionDraft(String(defaultCommissionPct));
-                setEditingCommission(true);
-              }}
-              title="Click to edit your default commission % (you can also override per deal in Edit Lead)"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-emerald-300 font-semibold cursor-pointer"
-            >
-              <span>{defaultCommissionPct}%</span>
-              <Pencil size={10} className="opacity-70" />
-            </button>
-          )}
-        </div>
-      </div>
 
       {/* Role + Stage Filter Pills */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
@@ -1471,15 +1411,15 @@ export default function LeadsClient({
               }`}
             >
               {stage}
-              {stage === "Archived / DNC" && pipelineMetrics.dncCount > 0
-                ? ` (${pipelineMetrics.dncCount})`
+              {stage === "Archived / DNC" && dncCount > 0
+                ? ` (${dncCount})`
                 : ""}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Resized Full-Fit Leads Table */}
+      {/* Full-Fit Leads Table */}
       <div className="bg-[#24282B] rounded-xl border border-gray-800 overflow-hidden text-white">
         <table className="w-full lg:table-fixed text-left border-collapse">
           <thead>
@@ -1544,7 +1484,6 @@ export default function LeadsClient({
                     key={lead.id}
                     className="hover:bg-[#2A2E32]/60 transition-colors align-top"
                   >
-                    {/* Column 1: Lead & Assignment */}
                     <td className="py-3.5 px-3.5 min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span
@@ -1633,7 +1572,6 @@ export default function LeadsClient({
                       </div>
                     </td>
 
-                    {/* Column 2: Contact */}
                     <td className="py-3.5 px-2.5 text-[11px] text-gray-400 space-y-1 min-w-0">
                       {lead.email && (
                         <div
@@ -1661,7 +1599,6 @@ export default function LeadsClient({
                       )}
                     </td>
 
-                    {/* Column 3: Activity & Source */}
                     <td className="py-3.5 px-2.5 text-[11px] space-y-0.5 min-w-0">
                       <div
                         className="text-gray-200 font-medium truncate"
@@ -1702,10 +1639,8 @@ export default function LeadsClient({
                         )}
                     </td>
 
-                    {/* Column 4: Intent Score */}
                     <td className="py-3.5 px-2">{renderTierBadge(lead)}</td>
 
-                    {/* Column 5: Est. Value + Custom Deal % */}
                     <td className="py-3.5 px-2 whitespace-nowrap">
                       <div className="text-green-400 font-semibold">
                         {valueDisplay}
@@ -1717,7 +1652,6 @@ export default function LeadsClient({
                       )}
                     </td>
 
-                    {/* Column 6: Pipeline Stage */}
                     <td className="py-3.5 px-2">
                       <select
                         value={
@@ -1738,7 +1672,6 @@ export default function LeadsClient({
                       </select>
                     </td>
 
-                    {/* Column 7: Compact 2-Row Action Cluster */}
                     <td className="py-3 px-3.5 text-right">
                       <div className="flex flex-col items-end gap-1.5">
                         <div className="flex flex-wrap items-center justify-end gap-1">
@@ -1920,7 +1853,7 @@ export default function LeadsClient({
         />
       )}
 
-      {/* Edit Lead & Assign/Unassign Modal (with Per-Deal Commission % Override) */}
+      {/* Edit Lead & Assign/Unassign Modal */}
       {editingLead && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-lg p-6 text-white">
@@ -2368,7 +2301,8 @@ export default function LeadsClient({
               </p>
             ) : smsMessages.length === 0 ? (
               <p className="text-xs text-gray-500 text-center py-6">
-                No SMS messages logged yet for this lead. Click &ldquo;AI Draft Reply&rdquo; below to write a tailored opener.
+                No SMS messages logged yet for this lead. Click &ldquo;AI Draft
+                Reply&rdquo; below to write a tailored opener.
               </p>
             ) : (
               <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
@@ -2473,7 +2407,8 @@ export default function LeadsClient({
                   Voice &amp; Call Notes — {noteLead.full_name || noteLead.name}
                 </h3>
                 <p className="text-xs text-gray-400">
-                  Tap the mic right after a call or showing to dictate hands-free notes
+                  Tap the mic right after a call or showing to dictate
+                  hands-free notes
                 </p>
               </div>
               <button
@@ -2523,7 +2458,8 @@ export default function LeadsClient({
                 </ul>
               ) : (
                 <p className="text-xs text-gray-500">
-                  Click &ldquo;Generate Brief&rdquo; (or save a voice note) to build a 3-bullet pre-call summary.
+                  Click &ldquo;Generate Brief&rdquo; (or save a voice note) to
+                  build a 3-bullet pre-call summary.
                 </p>
               )}
             </div>

@@ -16,6 +16,7 @@ import {
   Save,
   Sparkles,
   User,
+  Users,
   ArrowRight,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
@@ -87,7 +88,7 @@ const WORKFLOW_TEMPLATES: Array<{
         channel: "Email",
         delay_label: "Day 1",
         message:
-          "Hi {{first_name}}, here is a quick reminder before our showing—let me know if any other properties caught your eye so I can add them to our route!",
+          "Hi {{first_name}}, here is a quick reminder before our showing — let me know if any other properties caught your eye so I can add them to our route!",
       },
     ],
   },
@@ -167,10 +168,11 @@ export default function WorkflowsClient({
   const [editSteps, setEditSteps] = useState<DripStep[]>([]);
   const [savingEdits, setSavingEdits] = useState(false);
 
-  // Create Modal State
+  // Create Modal & Runner State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [savingNew, setSavingNew] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [enrollingId, setEnrollingId] = useState<string | null>(null);
   const [toast, setToast] = useState("");
 
   const [newCampaign, setNewCampaign] = useState<{
@@ -186,15 +188,15 @@ export default function WorkflowsClient({
   const selectedWorkflow =
     workflows.find((w) => w.id === selectedWorkflowId) || workflows[0] || null;
 
-  // Load workspace leads for the Real Lead Test Picker
   useEffect(() => {
     if (!tenantId) return;
     supabase
       .from("leads")
       .select("id, full_name, name, email, phone, status")
       .eq("tenant_id", tenantId)
+      .neq("status", "Archived / DNC")
       .order("created_at", { ascending: false })
-      .limit(50)
+      .limit(100)
       .then(({ data }) => {
         if (data && data.length > 0) {
           setLeads(data);
@@ -203,7 +205,6 @@ export default function WorkflowsClient({
       });
   }, [tenantId, supabase]);
 
-  // Sync inline editor whenever selectedWorkflow changes
   useEffect(() => {
     if (!selectedWorkflow) return;
     setEditTitle(selectedWorkflow.title || "");
@@ -217,7 +218,6 @@ export default function WorkflowsClient({
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(""), 3500);
   };
 
   const handleToggleStatus = async (wf: any) => {
@@ -377,10 +377,62 @@ export default function WorkflowsClient({
           }`
         );
       } else {
-        showToast(`No steps fired for "${wf.title}".`);
+        showToast(data.skippedReason || `No steps fired for "${wf.title}".`);
       }
     } finally {
       setTestingId(null);
+    }
+  };
+
+  const handleEnrollExistingStageLeads = async (wf: any) => {
+    setEnrollingId(wf.id);
+    try {
+      const res = await fetch("/api/workflows/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          workflowId: wf.id,
+          enrollExisting: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(`Error: ${data.error || "Could not enroll leads."}`);
+        return;
+      }
+      if (data.logs?.length > 0) {
+        setLogs((prev) => [...data.logs, ...prev]);
+      }
+      if (data.queuedForBusinessHours > 0) {
+        showToast(
+          `Enrolled ${data.queuedForBusinessHours} existing "${wf.trigger_stage}" lead(s) — queued for next business morning (9 AM – 7 PM, non-holiday)!`
+        );
+      } else if (data.triggered > 0 || data.enrolled > 0) {
+        setWorkflows((prev) =>
+          prev.map((item) =>
+            item.id === wf.id
+              ? {
+                  ...item,
+                  triggers_count:
+                    Number(item.triggers_count || 0) + (data.triggered || 0),
+                }
+              : item
+          )
+        );
+        showToast(
+          `Enrolled ${Math.max(data.triggered || 0, data.enrolled || 0)} existing "${
+            wf.trigger_stage
+          }" lead(s) into "${wf.title}"!`
+        );
+      } else {
+        showToast(
+          data.skippedReason ||
+            `All eligible "${wf.trigger_stage}" leads are already enrolled in "${wf.title}".`
+        );
+      }
+    } finally {
+      setEnrollingId(null);
     }
   };
 
@@ -409,6 +461,13 @@ export default function WorkflowsClient({
     setEditSteps((prev) => prev.filter((_, i) => i !== idx));
   };
 
+  const matchingStageLeadCount = useMemo(() => {
+    if (!selectedWorkflow) return 0;
+    return leads.filter(
+      (l) => l.status === (editTriggerStage || selectedWorkflow.trigger_stage)
+    ).length;
+  }, [leads, selectedWorkflow, editTriggerStage]);
+
   return (
     <AppShell userEmail={userEmail} searchPlaceholder="Search workflows...">
       <div className="space-y-6 pb-12">
@@ -418,7 +477,8 @@ export default function WorkflowsClient({
               Automated Drip Campaigns &amp; Workflows
             </h1>
             <p className="text-sm text-gray-400">
-              See exact firing schedules at a glance, edit multi-step SMS &amp; Email sequences, and test on real leads
+              Auto-triggers whenever leads enter a stage (9 AM – 7 PM non-holiday
+              window), or enroll existing stage leads in 1 click
             </p>
           </div>
           <button
@@ -452,14 +512,23 @@ export default function WorkflowsClient({
         </div>
 
         {toast && (
-          <div className="bg-green-500/15 border border-green-500/30 text-green-400 text-xs px-4 py-3 rounded-xl flex items-center gap-2">
-            <CheckCircle2 size={15} />
-            <span>{toast}</span>
+          <div className="bg-green-500/15 border border-green-500/30 text-green-400 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 size={15} className="shrink-0" />
+              <span>{toast}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToast("")}
+              className="text-green-300 hover:text-white cursor-pointer shrink-0"
+            >
+              <X size={15} />
+            </button>
           </div>
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Campaign List with Clear Step-Timing Pills */}
+          {/* Left: Campaign List */}
           <div className="lg:col-span-4 space-y-3">
             {workflows.map((wf) => {
               const isSelected = selectedWorkflow?.id === wf.id;
@@ -522,7 +591,6 @@ export default function WorkflowsClient({
                     </div>
                   </div>
 
-                  {/* Step Schedule Summary Pills */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {wfSteps.map((step, i) => (
                       <div
@@ -555,7 +623,7 @@ export default function WorkflowsClient({
             })}
           </div>
 
-          {/* Right: Inline Workflow Editor, Cadence Timeline, Test Runner & Logs */}
+          {/* Right: Inline Workflow Editor, Enroll Existing Leads, Test Runner & Logs */}
           <div className="lg:col-span-8 space-y-6">
             {selectedWorkflow && (
               <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6 space-y-5">
@@ -563,17 +631,36 @@ export default function WorkflowsClient({
                   <div className="flex items-center gap-2">
                     <Zap size={16} className="text-green-400" />
                     <h2 className="text-base font-semibold text-white">
-                      Edit Sequence &amp; Test Runner
+                      Edit Sequence &amp; Runner
                     </h2>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        enrollingId === selectedWorkflow.id ||
+                        matchingStageLeadCount === 0
+                      }
+                      onClick={() =>
+                        handleEnrollExistingStageLeads(selectedWorkflow)
+                      }
+                      className="bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 text-xs font-semibold px-3 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                    >
+                      <Users size={13} />
+                      <span>
+                        {enrollingId === selectedWorkflow.id
+                          ? "Enrolling..."
+                          : `Enroll Existing "${editTriggerStage}" (${matchingStageLeadCount})`}
+                      </span>
+                    </button>
+
                     <div className="inline-flex items-center gap-1.5 bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-xs">
                       <User size={12} className="text-gray-400" />
                       <select
                         value={testLeadId}
                         onChange={(e) => setTestLeadId(e.target.value)}
-                        className="bg-transparent text-gray-200 outline-none cursor-pointer max-w-[150px]"
+                        className="bg-transparent text-gray-200 outline-none cursor-pointer max-w-[140px]"
                       >
                         <option value="">Simulated Prospect</option>
                         {leads.map((l) => (
@@ -592,11 +679,11 @@ export default function WorkflowsClient({
                       type="button"
                       disabled={testingId === selectedWorkflow.id}
                       onClick={() => handleTestCampaign(selectedWorkflow)}
-                      className="bg-[#111315] hover:bg-gray-800 border border-gray-700 text-green-400 text-xs font-semibold px-3.5 py-2 rounded-lg transition-colors cursor-pointer"
+                      className="bg-[#111315] hover:bg-gray-800 border border-gray-700 text-green-400 text-xs font-semibold px-3 py-2 rounded-lg transition-colors cursor-pointer"
                     >
                       {testingId === selectedWorkflow.id
                         ? "Running..."
-                        : "Test Sequence Now"}
+                        : "Test Now"}
                     </button>
 
                     <button
@@ -606,7 +693,7 @@ export default function WorkflowsClient({
                       className="bg-green-600 hover:bg-green-500 text-white text-xs font-semibold px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <Save size={13} />
-                      <span>{savingEdits ? "Saving..." : "Save Changes"}</span>
+                      <span>{savingEdits ? "Saving..." : "Save"}</span>
                     </button>
                   </div>
                 </div>
@@ -646,7 +733,9 @@ export default function WorkflowsClient({
                 <div className="bg-[#111315] border border-sky-500/25 rounded-xl p-3.5 space-y-2">
                   <div className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-400">
                     <Clock size={12} />
-                    <span>Live Firing Schedule Preview</span>
+                    <span>
+                      Live Firing Schedule Preview (9 AM – 7 PM Non-Holiday)
+                    </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold">
@@ -667,7 +756,9 @@ export default function WorkflowsClient({
                           <span className="font-semibold">
                             {getStepTimingLabel(step)}
                           </span>
-                          <span className="text-gray-400">({step.channel})</span>
+                          <span className="text-gray-400">
+                            ({step.channel})
+                          </span>
                         </span>
                       </div>
                     ))}
@@ -774,11 +865,12 @@ export default function WorkflowsClient({
               </h3>
               {logs.length === 0 ? (
                 <p className="text-xs text-gray-500">
-                  No automated messages dispatched yet. Pick a lead above and click &ldquo;Test Sequence Now&rdquo;.
+                  No automated messages dispatched yet. Click &ldquo;Enroll
+                  Existing&rdquo; or &ldquo;Test Now&rdquo; above.
                 </p>
               ) : (
                 <div className="divide-y divide-gray-800 bg-[#111315] border border-gray-800 rounded-xl overflow-hidden">
-                  {logs.slice(0, 10).map((log) => (
+                  {logs.slice(0, 15).map((log) => (
                     <div key={log.id} className="p-3.5 text-xs space-y-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-gray-200 inline-flex items-center gap-1.5">
