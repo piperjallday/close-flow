@@ -3,6 +3,57 @@ import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
 
+const GRAPH_VERSION = "v21.0";
+
+function isVideoUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return /\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(String(url).trim());
+}
+
+async function resolvePageToken(
+  userToken: string,
+  pageId: string,
+  storedPageToken?: string | null
+): Promise<string> {
+  if (storedPageToken) return storedPageToken;
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/me/accounts?fields=id,access_token&limit=50&access_token=${encodeURIComponent(
+        userToken
+      )}`,
+      { cache: "no-store" }
+    );
+    const data = await res.json().catch(() => ({}));
+    const matched = (data?.data || []).find((p: any) => p.id === pageId);
+    if (matched?.access_token) return String(matched.access_token);
+  } catch {}
+  return userToken;
+}
+
+async function resolveInstagramAccountId(
+  pageToken: string,
+  pageId: string,
+  storedIgId?: string | null
+): Promise<string | null> {
+  if (storedIgId) return String(storedIgId);
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+        pageId
+      )}?fields=instagram_business_account&access_token=${encodeURIComponent(
+        pageToken
+      )}`,
+      { cache: "no-store" }
+    );
+    const data = await res.json().catch(() => ({}));
+    return data?.instagram_business_account?.id
+      ? String(data.instagram_business_account.id)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function getFreshYouTubeToken(ytOauth: any): Promise<string | null> {
   if (!ytOauth) return null;
   if (
@@ -138,7 +189,7 @@ export async function POST(request: Request) {
       videoScript,
       captureUrl,
       mediaUrl,
-      videoUrl,
+      videoUrl: rawVideoUrl,
       youtubeAccessToken,
       contentAngle,
       scheduledFor,
@@ -152,6 +203,10 @@ export async function POST(request: Request) {
     }
 
     const normalizedPlatform = String(platform).toLowerCase().trim();
+    const resolvedVideoUrl =
+      rawVideoUrl || (isVideoUrl(mediaUrl) ? mediaUrl : null);
+    const resolvedImageUrl =
+      !isVideoUrl(mediaUrl) && mediaUrl ? String(mediaUrl) : null;
 
     const supabase = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -162,7 +217,7 @@ export async function POST(request: Request) {
     const { data: tenant } = await supabase
       .from("tenants")
       .select(
-        "name, brokerage, agent_name, brokerage_logo_url, social_webhook_url, meta_page_id, meta_access_token, linkedin_access_token, tiktok_access_token, mainline_config"
+        "name, brokerage, agent_name, brokerage_logo_url, social_webhook_url, meta_page_id, meta_instagram_id, meta_access_token, meta_page_access_token, linkedin_access_token, tiktok_access_token, mainline_config"
       )
       .eq("id", tenantId)
       .maybeSingle();
@@ -171,7 +226,6 @@ export async function POST(request: Request) {
       tenant?.brokerage?.trim() || tenant?.name?.trim() || "";
     const agentName = tenant?.agent_name?.trim() || "";
 
-    // Enforce Florida FREC brokerage name disclosure on every outbound marketing caption
     let compliantCaption = String(caption).trim();
     if (
       brokerageName &&
@@ -184,10 +238,10 @@ export async function POST(request: Request) {
     }
 
     let deliveryMode = "logged_ready";
-    let apiDetail =
-      "Saved to OperReach Social Queue & copied to clipboard for instant posting.";
+    let apiDetail = "Could not publish directly — verify account connection.";
+    let externalPostId: string | null = null;
 
-    // 1. DIRECT YOUTUBE SHORTS AUTO-POST (Official YouTube Data API v3 Resumable Upload)
+    // 1. DIRECT YOUTUBE SHORTS AUTO-POST
     if (
       (normalizedPlatform === "youtube_shorts" ||
         normalizedPlatform === "youtube") &&
@@ -197,14 +251,18 @@ export async function POST(request: Request) {
       const ytToken =
         youtubeAccessToken || (await getFreshYouTubeToken(ytOauth));
 
-      if (ytToken && videoUrl && !String(videoUrl).startsWith("blob:")) {
+      if (
+        ytToken &&
+        resolvedVideoUrl &&
+        !String(resolvedVideoUrl).startsWith("blob:")
+      ) {
         const firstLineTitle =
           compliantCaption.split("\n")[0]?.trim() ||
           `Featured Property • ${brokerageName || "Real Estate"}`;
 
         const ytResult = await uploadVideoToYouTubeShorts({
           accessToken: ytToken,
-          videoUrl: String(videoUrl),
+          videoUrl: String(resolvedVideoUrl),
           title: firstLineTitle,
           description: captureUrl
             ? `${compliantCaption}\n\nFull Gallery & Private Tour Times: ${captureUrl}`
@@ -213,32 +271,31 @@ export async function POST(request: Request) {
 
         if (ytResult.ok) {
           deliveryMode = "published_youtube_short";
+          externalPostId = ytResult.videoId || null;
           apiDetail = ytResult.videoId
-            ? `AI Vertical Video published directly to YouTube Shorts (https://youtube.com/shorts/${ytResult.videoId})!`
-            : "AI Vertical Video published directly to YouTube Shorts!";
+            ? `Published to YouTube Shorts (https://youtube.com/shorts/${ytResult.videoId})!`
+            : "Published directly to YouTube Shorts!";
         } else {
-          apiDetail = `YouTube Shorts notice: ${
-            ytResult.errorDetail || "Verify YouTube channel connection in Settings."
+          apiDetail = `YouTube Shorts error: ${
+            ytResult.errorDetail || "Verify YouTube connection in Settings."
           }`;
         }
       } else {
         const reasons: string[] = [];
         if (!ytToken) reasons.push("YouTube channel not connected in Settings");
-        if (!videoUrl || String(videoUrl).startsWith("blob:")) {
-          reasons.push("generate or attach an MP4 video first to publish a Short");
+        if (!resolvedVideoUrl || String(resolvedVideoUrl).startsWith("blob:")) {
+          reasons.push("attach an MP4 video to publish a YouTube Short");
         }
-        apiDetail = `Saved to Social Queue (YouTube Shorts skipped: ${reasons.join(
-          ", "
-        )}).`;
+        apiDetail = `YouTube Shorts skipped: ${reasons.join(", ")}.`;
       }
     }
 
-    // 2. DIRECT TIKTOK AUTO-POST (Official TikTok Content Posting API v2)
+    // 2. DIRECT TIKTOK AUTO-POST (Video Required)
     if (
       normalizedPlatform === "tiktok" &&
       tenant?.tiktok_access_token &&
-      videoUrl &&
-      !String(videoUrl).startsWith("blob:") &&
+      resolvedVideoUrl &&
+      !String(resolvedVideoUrl).startsWith("blob:") &&
       !scheduledFor
     ) {
       const token = String(tenant.tiktok_access_token).trim();
@@ -247,10 +304,10 @@ export async function POST(request: Request) {
       const publicOrigin = reqOrigin.includes("localhost")
         ? "https://operreach.com"
         : reqOrigin;
-      const verifiedTiktokVideoUrl = videoUrl.startsWith(publicOrigin)
-        ? videoUrl
+      const verifiedTiktokVideoUrl = resolvedVideoUrl.startsWith(publicOrigin)
+        ? resolvedVideoUrl
         : `${publicOrigin}/api/social/tiktok/media?src=${encodeURIComponent(
-            videoUrl
+            resolvedVideoUrl
           )}`;
 
       const creatorRes = await fetch(
@@ -269,8 +326,8 @@ export async function POST(request: Request) {
         : {};
       const privacyOptions: string[] =
         creatorData?.data?.privacy_level_options || [];
-      const privacyLevel = privacyOptions.includes("SELF_ONLY")
-        ? "SELF_ONLY"
+      const privacyLevel = privacyOptions.includes("PUBLIC_TO_EVERYONE")
+        ? "PUBLIC_TO_EVERYONE"
         : privacyOptions[0] || "SELF_ONLY";
 
       const directTiktokRes = await fetch(
@@ -304,10 +361,11 @@ export async function POST(request: Request) {
 
       if (directOk) {
         deliveryMode = "published_tiktok_direct";
+        externalPostId = directData?.data?.publish_id || null;
         apiDetail =
           privacyLevel === "SELF_ONLY"
-            ? "AI Video auto-posted directly to your TikTok profile (Sandbox Private mode)!"
-            : "AI Video auto-posted directly to your TikTok profile!";
+            ? "Video posted to TikTok (Private/Sandbox mode)."
+            : "Video posted directly to your TikTok profile!";
       } else {
         const inboxRes = await fetch(
           "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
@@ -333,126 +391,190 @@ export async function POST(request: Request) {
 
         if (inboxOk) {
           deliveryMode = "published_tiktok_inbox";
-          const directReason = directData?.error?.code
-            ? ` (Direct Post skipped: ${directData.error.code}${
-                directData.error.message ? ` — ${directData.error.message}` : ""
-              })`
-            : "";
-          apiDetail = `AI Video pushed to your TikTok App Inbox!${directReason}`;
+          externalPostId = inboxData?.data?.publish_id || null;
+          apiDetail = "Video sent to your TikTok App Inbox to finish posting!";
         } else {
           const errCode =
             inboxData?.error?.code || directData?.error?.code || "tiktok_error";
           const errMsg =
             inboxData?.error?.message ||
             directData?.error?.message ||
-            "Verify TikTok token & URL property verification in TikTok Developer Portal.";
-          apiDetail = `TikTok API notice (${errCode}): ${errMsg}`;
+            "Verify TikTok token in Settings.";
+          apiDetail = `TikTok API error (${errCode}): ${errMsg}`;
         }
       }
-    } else if (normalizedPlatform === "tiktok") {
+    } else if (normalizedPlatform === "tiktok" && !scheduledFor) {
       const reasons: string[] = [];
-      if (!tenant?.tiktok_access_token) reasons.push("missing TikTok token");
-      if (!videoUrl || String(videoUrl).startsWith("blob:")) {
-        reasons.push("missing public videoUrl (still local blob or empty)");
+      if (!tenant?.tiktok_access_token) reasons.push("TikTok not connected");
+      if (!resolvedVideoUrl || String(resolvedVideoUrl).startsWith("blob:")) {
+        reasons.push("TikTok requires an MP4 video (photos are not supported)");
       }
-      if (scheduledFor) reasons.push("scheduledFor is set");
-      apiDetail = `Saved to Social Queue (TikTok API skipped: ${reasons.join(
-        ", "
-      )}).`;
+      apiDetail = `TikTok skipped: ${reasons.join(", ")}.`;
     }
 
-    // 3. DIRECT FACEBOOK PAGE PUBLISH (Video Reel or Feed Post)
+    // 3. DIRECT FACEBOOK PAGE PUBLISH (Uses Page Access Token!)
     if (
       normalizedPlatform === "facebook" &&
       tenant?.meta_page_id &&
       tenant?.meta_access_token &&
       !scheduledFor
     ) {
-      if (videoUrl) {
+      const pageToken = await resolvePageToken(
+        tenant.meta_access_token,
+        tenant.meta_page_id,
+        tenant.meta_page_access_token
+      );
+
+      if (resolvedVideoUrl) {
         const fbVidRes = await fetch(
-          `https://graph.facebook.com/v20.0/${tenant.meta_page_id}/videos`,
+          `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/videos`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              file_url: videoUrl,
+              file_url: resolvedVideoUrl,
               description: compliantCaption,
-              access_token: tenant.meta_access_token,
+              access_token: pageToken,
             }),
           }
         );
-        if (fbVidRes.ok) {
+        const fbVidJson = await fbVidRes.json().catch(() => ({}));
+        if (fbVidRes.ok && fbVidJson?.id) {
           deliveryMode = "published_direct";
-          apiDetail =
-            "AI Video published directly to your connected Facebook Page!";
+          externalPostId = String(fbVidJson.id);
+          apiDetail = "Video published directly to your Facebook Page!";
+        } else {
+          apiDetail = `Facebook video error: ${
+            fbVidJson?.error?.message || `HTTP ${fbVidRes.status}`
+          }`;
+        }
+      } else if (resolvedImageUrl) {
+        const fbPhotoRes = await fetch(
+          `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/photos`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              url: resolvedImageUrl,
+              caption: compliantCaption,
+              published: true,
+              access_token: pageToken,
+            }),
+          }
+        );
+        const fbPhotoJson = await fbPhotoRes.json().catch(() => ({}));
+        if (fbPhotoRes.ok && fbPhotoJson?.id) {
+          deliveryMode = "published_direct";
+          externalPostId = String(fbPhotoJson.post_id || fbPhotoJson.id);
+          apiDetail = "Photo published directly to your Facebook Page!";
+        } else {
+          apiDetail = `Facebook photo error: ${
+            fbPhotoJson?.error?.message || `HTTP ${fbPhotoRes.status}`
+          }`;
         }
       } else {
         const fbRes = await fetch(
-          `https://graph.facebook.com/v20.0/${tenant.meta_page_id}/feed`,
+          `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/feed`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               message: compliantCaption,
               link: captureUrl,
-              access_token: tenant.meta_access_token,
+              access_token: pageToken,
             }),
           }
         );
-        if (fbRes.ok) {
+        const fbJson = await fbRes.json().catch(() => ({}));
+        if (fbRes.ok && fbJson?.id) {
           deliveryMode = "published_direct";
-          apiDetail = "Published directly to your connected Facebook Page!";
+          externalPostId = String(fbJson.id);
+          apiDetail = "Published directly to your Facebook Page!";
+        } else {
+          apiDetail = `Facebook feed error: ${
+            fbJson?.error?.message || `HTTP ${fbRes.status}`
+          }`;
         }
       }
     }
 
-    // 4. DIRECT INSTAGRAM REELS OR IMAGE PUBLISH
+    // 4. DIRECT INSTAGRAM REELS OR IMAGE PUBLISH (Uses meta_instagram_id!)
     if (
       normalizedPlatform === "instagram" &&
       tenant?.meta_page_id &&
       tenant?.meta_access_token &&
-      (videoUrl || mediaUrl) &&
       !scheduledFor
     ) {
-      const containerPayload = videoUrl
-        ? {
-            media_type: "REELS",
-            video_url: videoUrl,
-            caption: compliantCaption,
-            access_token: tenant.meta_access_token,
-          }
-        : {
-            image_url: mediaUrl,
-            caption: compliantCaption,
-            access_token: tenant.meta_access_token,
-          };
-
-      const containerRes = await fetch(
-        `https://graph.facebook.com/v20.0/${tenant.meta_page_id}/media`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(containerPayload),
-        }
-      );
-      const containerData = await containerRes.json().catch(() => ({}));
-      if (containerData?.id) {
-        const pubRes = await fetch(
-          `https://graph.facebook.com/v20.0/${tenant.meta_page_id}/media_publish`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              creation_id: containerData.id,
-              access_token: tenant.meta_access_token,
-            }),
-          }
+      if (!resolvedVideoUrl && !resolvedImageUrl) {
+        apiDetail = "Instagram requires a photo or MP4 video to publish.";
+      } else {
+        const pageToken = await resolvePageToken(
+          tenant.meta_access_token,
+          tenant.meta_page_id,
+          tenant.meta_page_access_token
         );
-        if (pubRes.ok) {
-          deliveryMode = "published_direct";
-          apiDetail = videoUrl
-            ? "AI Reel published directly to your connected Instagram account!"
-            : "Published directly to your connected Instagram Business account!";
+        const igId = await resolveInstagramAccountId(
+          pageToken,
+          tenant.meta_page_id,
+          tenant.meta_instagram_id
+        );
+
+        if (!igId) {
+          apiDetail =
+            "No Instagram Business Account linked to your Facebook Page.";
+        } else {
+          const containerPayload = resolvedVideoUrl
+            ? {
+                media_type: "REELS",
+                video_url: resolvedVideoUrl,
+                caption: compliantCaption,
+                access_token: pageToken,
+              }
+            : {
+                image_url: resolvedImageUrl,
+                caption: compliantCaption,
+                access_token: pageToken,
+              };
+
+          const containerRes = await fetch(
+            `https://graph.facebook.com/${GRAPH_VERSION}/${igId}/media`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(containerPayload),
+            }
+          );
+          const containerData = await containerRes.json().catch(() => ({}));
+
+          if (containerRes.ok && containerData?.id) {
+            const pubRes = await fetch(
+              `https://graph.facebook.com/${GRAPH_VERSION}/${igId}/media_publish`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  creation_id: containerData.id,
+                  access_token: pageToken,
+                }),
+              }
+            );
+            const pubJson = await pubRes.json().catch(() => ({}));
+            if (pubRes.ok && pubJson?.id) {
+              deliveryMode = "published_direct";
+              externalPostId = String(pubJson.id);
+              apiDetail = resolvedVideoUrl
+                ? "Reel published directly to Instagram!"
+                : "Photo published directly to Instagram!";
+            } else {
+              apiDetail = `Instagram publish error: ${
+                pubJson?.error?.message || `HTTP ${pubRes.status}`
+              }`;
+            }
+          } else {
+            apiDetail = `Instagram media container error: ${
+              containerData?.error?.message || `HTTP ${containerRes.status}`
+            }`;
+          }
         }
       }
     }
@@ -499,6 +621,11 @@ export async function POST(request: Request) {
         if (liRes.ok) {
           deliveryMode = "published_direct";
           apiDetail = "Published directly to your connected LinkedIn profile!";
+        } else {
+          const liErr = await liRes.json().catch(() => ({}));
+          apiDetail = `LinkedIn error: ${
+            liErr?.message || `HTTP ${liRes.status}`
+          }`;
         }
       }
     }
@@ -515,8 +642,8 @@ export async function POST(request: Request) {
           platform: normalizedPlatform,
           caption: compliantCaption,
           video_script: videoScript || null,
-          video_url: videoUrl || null,
-          media_url: mediaUrl || null,
+          video_url: resolvedVideoUrl,
+          media_url: resolvedImageUrl || resolvedVideoUrl,
           brokerage_name: brokerageName,
           brokerage_logo_url: tenant?.brokerage_logo_url || null,
           agent_name: agentName,
@@ -532,7 +659,7 @@ export async function POST(request: Request) {
           ? `Scheduled for ${new Date(
               scheduledFor
             ).toLocaleString()} via your Social Autoposter webhook!`
-          : `Dispatched AI post & video to ${normalizedPlatform.toUpperCase()} via your Social Autoposter webhook!`;
+          : `Dispatched post to ${normalizedPlatform.toUpperCase()} via webhook!`;
       }
     }
 
@@ -546,8 +673,8 @@ export async function POST(request: Request) {
           caption: compliantCaption,
           video_script: videoScript || null,
           capture_url: captureUrl || null,
-          media_url: videoUrl || mediaUrl || null,
-          video_url: videoUrl || null,
+          media_url: resolvedVideoUrl || resolvedImageUrl || null,
+          video_url: resolvedVideoUrl || null,
           content_angle: contentAngle || null,
           status: deliveryMode,
           scheduled_for: scheduledFor || null,
@@ -556,9 +683,22 @@ export async function POST(request: Request) {
       .select()
       .maybeSingle();
 
+    if (!scheduledFor && !deliveryMode.startsWith("published_")) {
+      return NextResponse.json(
+        {
+          success: false,
+          mode: deliveryMode,
+          error: apiDetail,
+          post: savedPost,
+        },
+        { status: 400 }
+      );
+    }
+
     return NextResponse.json({
       success: true,
       mode: deliveryMode,
+      postId: externalPostId,
       message: apiDetail,
       post: savedPost,
     });
