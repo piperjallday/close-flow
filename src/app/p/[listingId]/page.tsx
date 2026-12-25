@@ -50,5 +50,28 @@ export default async function SinglePropertyPage({
     tenant = data;
   }
 
-  return <PropertySiteClient listing={listing} tenant={tenant || {}} />;
+  let otherListings: any[] = [];
+  if (listing.tenant_id) {
+    const { data: siblingRows } = await supabase
+      .from("listings")
+      .select(
+        "id, slug, address, price, beds, baths, sqft, status, tag, image_url, image_urls, video_walkthrough_url, is_borrowed, courtesy_of"
+      )
+      .eq("tenant_id", listing.tenant_id)
+      .neq("id", listing.id)
+      .order("created_at", { ascending: false })
+      .limit(12);
+
+    otherListings = (siblingRows || []).filter(
+      (row) => !/sold/i.test(String(row.status || ""))
+    );
+  }
+
+  return (
+    <PropertySiteClient
+      listing={listing}
+      tenant={tenant || {}}
+      otherListings={otherListings}
+    />
+  );
 }

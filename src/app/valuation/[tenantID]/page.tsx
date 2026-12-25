@@ -16,6 +16,9 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { createClient } from "../../../lib/supabase/client";
+import MoreAvailableListingsGrid, {
+  type PublicShowcaseListing,
+} from "@/components/MoreAvailableListingsGrid";
 
 interface ValuationBreakdown {
   lowEstimate: number;
@@ -128,6 +131,9 @@ export default function PropertyValuationLandingPage() {
   const [error, setError] = useState("");
 
   const [report, setReport] = useState<ValuationBreakdown | null>(null);
+  const [otherListings, setOtherListings] = useState<PublicShowcaseListing[]>(
+    []
+  );
   const [createdLeadId, setCreatedLeadId] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<
     Array<{ role: "user" | "assistant"; content: string }>
@@ -153,11 +159,18 @@ export default function PropertyValuationLandingPage() {
   useEffect(() => {
     async function loadTenant() {
       if (!tenantId) return;
-      const { data } = await supabase
-        .from("tenants")
-        .select("*")
-        .eq("id", tenantId)
-        .maybeSingle();
+
+      const [{ data }, { data: activeRows }] = await Promise.all([
+        supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
+        supabase
+          .from("listings")
+          .select(
+            "id, slug, address, price, beds, baths, sqft, status, tag, image_url, image_urls, video_walkthrough_url, is_borrowed, courtesy_of"
+          )
+          .eq("tenant_id", tenantId)
+          .order("created_at", { ascending: false })
+          .limit(12),
+      ]);
 
       if (data) {
         const lp = data.mainline_config?.landing_page || {};
@@ -196,6 +209,12 @@ export default function PropertyValuationLandingPage() {
         if (lp.valuation_subheadline?.trim()) {
           setValuationSubheadline(lp.valuation_subheadline.trim());
         }
+      }
+
+      if (activeRows) {
+        setOtherListings(
+          activeRows.filter((r) => !/sold/i.test(String(r.status || "")))
+        );
       }
     }
     loadTenant();
@@ -405,8 +424,11 @@ export default function PropertyValuationLandingPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#111315] text-white flex flex-col justify-center px-5 py-10">
-      <div className="max-w-2xl w-full mx-auto space-y-7">
+    <div
+      data-theme="dark"
+      className="min-h-screen bg-[#111315] text-white flex flex-col justify-between pt-10"
+    >
+      <div className="max-w-2xl w-full mx-auto px-5 pb-12 space-y-7">
         <div className="text-center space-y-3">
           <div className="inline-flex items-center gap-2 bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold px-3.5 py-1.5 rounded-full">
             <TrendingUp size={14} />
@@ -856,6 +878,16 @@ export default function PropertyValuationLandingPage() {
           )}
         </div>
       </div>
+
+      {/* Bottom Portfolio Showcase Grid */}
+      <MoreAvailableListingsGrid
+        listings={otherListings}
+        brandColor={brandColor}
+        agentName={agentName}
+        brokerageName={brokerageName}
+        heading="Explore Available Homes"
+        subheading="Browse active listings from this portfolio while you plan your next move."
+      />
     </div>
   );
 }

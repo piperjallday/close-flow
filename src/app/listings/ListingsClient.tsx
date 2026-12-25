@@ -333,6 +333,7 @@ export default function ListingsClient({
   const [buyerBlastEnabled, setBuyerBlastEnabled] = useState<boolean>(true);
   const [defaultRepostCount, setDefaultRepostCount] = useState<string>("3");
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
+  const [viewCounts, setViewCounts] = useState<Record<string, number>>({});
   const [leadCounts, setLeadCounts] = useState<Record<string, number>>({});
   const [showAddDropdown, setShowAddDropdown] = useState(false);
 
@@ -824,6 +825,27 @@ export default function ListingsClient({
         }
         setLeadCounts(counts);
       }
+
+      fetch("/api/listings/track-view", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((syncData) => {
+          if (!syncData?.stats) return;
+          const nextViews: Record<string, number> = {};
+          const nextLeads: Record<string, number> = {};
+          for (const [id, metric] of Object.entries<any>(syncData.stats)) {
+            nextViews[id] = Number(metric?.views || 0);
+            nextLeads[id] = Number(metric?.leads || 0);
+          }
+          setViewCounts((prev) => ({ ...prev, ...nextViews }));
+          setLeadCounts((prev) => {
+            const merged = { ...prev };
+            for (const [id, val] of Object.entries(nextLeads)) {
+              merged[id] = Math.max(Number(merged[id] || 0), val);
+            }
+            return merged;
+          });
+        })
+        .catch(() => {});
     }
   }, [supabase, tenantId]);
 
@@ -2541,7 +2563,7 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* Map Territory Bar (single clean post button; cadence selector stays in top bar) */}
+      {/* Map Territory Bar */}
       {selectedListing && (
         <div className="mb-3 bg-[#24282B] border border-gray-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-white">
           <div className="flex items-center gap-2 min-w-0">
@@ -2640,7 +2662,10 @@ export default function ListingsClient({
                 </tr>
               ) : (
                 filtered.map((item) => {
-                  const viewsVal = Number(item.views_count || 0);
+                  const viewsVal = Math.max(
+                    Number(viewCounts[item.id] ?? 0),
+                    Number(item.views_count || 0)
+                  );
                   const leadsVal = Number(
                     leadCounts[item.id] ?? item.leads_count ?? 0
                   );
@@ -2909,7 +2934,10 @@ export default function ListingsClient({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filtered.map((item) => {
-            const viewsVal = Number(item.views_count || 0);
+            const viewsVal = Math.max(
+              Number(viewCounts[item.id] ?? 0),
+              Number(item.views_count || 0)
+            );
             const leadsVal = Number(
               leadCounts[item.id] ?? item.leads_count ?? 0
             );

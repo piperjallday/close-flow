@@ -32,6 +32,9 @@ import {
 } from "lucide-react";
 import { matchBrokeragePreset } from "@/lib/brokeragePresets";
 import { createClient } from "@/lib/supabase/client";
+import MoreAvailableListingsGrid, {
+  type PublicShowcaseListing,
+} from "@/components/MoreAvailableListingsGrid";
 
 type LandingStyleId = "classic_clean" | "luxury_editorial" | "split_showcase";
 
@@ -40,7 +43,6 @@ function upgradeImageToHd(rawUrl?: string | null): string {
   if (!clean) return "";
   try {
     const u = new URL(clean);
-    // Remove low-res thumbnail resize params if present on Supabase/CDN URLs
     if (u.searchParams.has("width") && Number(u.searchParams.get("width")) < 600) {
       u.searchParams.delete("width");
       u.searchParams.delete("height");
@@ -63,7 +65,6 @@ function parseWalkthroughEmbed(rawUrl?: string | null): {
     return { kind: "video", src: url };
   }
 
-  // YouTube watch, short, embed, or youtu.be
   const ytMatch = url.match(
     /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/i
   );
@@ -74,7 +75,6 @@ function parseWalkthroughEmbed(rawUrl?: string | null): {
     };
   }
 
-  // Vimeo
   const vimeoMatch = url.match(/vimeo\.com\/(?:video\/)?(\d+)/i);
   if (vimeoMatch?.[1]) {
     return {
@@ -83,7 +83,6 @@ function parseWalkthroughEmbed(rawUrl?: string | null): {
     };
   }
 
-  // Matterport / Loom / Zillow 3D / Generic https tour embed
   if (/^https?:\/\//i.test(url)) {
     return { kind: "iframe", src: url };
   }
@@ -162,9 +161,11 @@ type CaptureModalMode =
 export default function PropertySiteClient({
   listing,
   tenant,
+  otherListings = [],
 }: {
   listing: any;
   tenant: any;
+  otherListings?: PublicShowcaseListing[];
 }) {
   const supabase = useMemo(() => createClient(), []);
   const preset = matchBrokeragePreset(tenant?.brokerage || tenant?.name);
@@ -226,7 +227,6 @@ export default function PropertySiteClient({
   );
   const [fbWelcomeBanner, setFbWelcomeBanner] = useState("");
 
-  // Active printable / downloadable Free Report viewer
   const [unlockedReportKey, setUnlockedReportKey] = useState<
     null | "buyers_guide" | "marketing_plan" | "market_comps"
   >(null);
@@ -265,7 +265,22 @@ export default function PropertySiteClient({
     preferredTime: "10:00 AM",
   });
 
-  // Check URL `?style=` override + pre-check whether Supabase Facebook OAuth is enabled so we NEVER hit the raw JSON error screen
+  // Track landing page view once per session for live Listings sync
+  useEffect(() => {
+    if (!listing?.id) return;
+    try {
+      const key = `operreach_viewed_${listing.id}`;
+      if (sessionStorage.getItem(key) === "1") return;
+      sessionStorage.setItem(key, "1");
+    } catch {}
+
+    fetch("/api/listings/track-view", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ listingId: listing.id }),
+    }).catch(() => {});
+  }, [listing?.id]);
+
   useEffect(() => {
     if (typeof window !== "undefined") {
       const sp = new URLSearchParams(window.location.search);
@@ -445,7 +460,6 @@ export default function PropertySiteClient({
     } catch {}
   };
 
-  // Safe Facebook OAuth Handler — checks provider readiness first so visitors never land on a raw JSON error page
   const handleContinueWithFacebook = async () => {
     setModalError("");
 
@@ -725,7 +739,6 @@ export default function PropertySiteClient({
   const contactCtaLabel =
     lpConfig.cta_label || `Contact ${agentName.split(" ")[0]}`;
 
-  // Pass listing price & sqft context into the valuation link so comps anchor accurately to real local PPSF
   const listPriceNum = Number(listing.price || 0);
   const listSqftNum = Number(listing.sqft || 0);
   const localPpsf =
@@ -965,7 +978,6 @@ export default function PropertySiteClient({
 
       {/* INTERACTIVE WEB EXPERIENCE */}
       <div className="print:hidden">
-        {/* Floating Share & Style Switcher Dock */}
         <div className="hidden md:flex fixed left-3 top-1/2 -translate-y-1/2 z-40 flex-col gap-2 bg-black/75 backdrop-blur-md p-2 rounded-2xl border border-white/15 text-white shadow-xl">
           <button
             type="button"
@@ -1034,7 +1046,6 @@ export default function PropertySiteClient({
           </div>
         )}
 
-        {/* Sticky Top Header with Crisp HD Agent Avatar */}
         <header
           className={`border-b backdrop-blur sticky top-0 z-30 ${
             isLight
@@ -1128,7 +1139,6 @@ export default function PropertySiteClient({
           </div>
         </header>
 
-        {/* HERO SECTION — Adapts to Active Landing Page Style (Split Showcase vs Full-Bleed Classic / Luxury) */}
         {activeStyle === "split_showcase" ? (
           <section className="max-w-6xl mx-auto px-5 pt-6">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 rounded-3xl overflow-hidden border border-slate-200 dark:border-white/10 shadow-xl bg-slate-900">
@@ -1319,9 +1329,7 @@ export default function PropertySiteClient({
           </section>
         )}
 
-        {/* Two-Column Conversion Layout */}
         <main className="max-w-6xl mx-auto px-5 py-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* LEFT COLUMN (4 cols) */}
           <aside
             id="schedule-tour"
             className="lg:col-span-4 space-y-5 order-2 lg:order-1"
@@ -1363,7 +1371,6 @@ export default function PropertySiteClient({
               </div>
             </div>
 
-            {/* Schedule a Tour */}
             <div
               className={`border rounded-2xl p-5 space-y-4 shadow-md ${cardBg}`}
             >
@@ -1602,7 +1609,6 @@ export default function PropertySiteClient({
               )}
             </div>
 
-            {/* Crisp HD Agent Profile Card */}
             <div className={`border rounded-2xl p-5 space-y-4 ${cardBg}`}>
               <div className="flex items-center gap-4">
                 {agentHeadshot ? (
@@ -1675,9 +1681,7 @@ export default function PropertySiteClient({
             </div>
           </aside>
 
-          {/* RIGHT COLUMN (8 cols) */}
           <div className="lg:col-span-8 space-y-8 order-1 lg:order-2">
-            {/* VIDEO WALKTHROUGH SECTION (Renders automatically when video_walkthrough_url is added in Listings!) */}
             {walkthrough.kind && (
               <div
                 id="video-walkthrough"
@@ -1716,7 +1720,6 @@ export default function PropertySiteClient({
               </div>
             )}
 
-            {/* INTERIOR PHOTO GALLERY */}
             {hasMultiplePhotos && (
               <div
                 id="photo-gallery"
@@ -1881,7 +1884,6 @@ export default function PropertySiteClient({
               </div>
             )}
 
-            {/* Property Overview & Details Table */}
             <div
               className={`border rounded-2xl p-6 sm:p-7 space-y-6 ${cardBg}`}
             >
@@ -1929,7 +1931,6 @@ export default function PropertySiteClient({
               </div>
             </div>
 
-            {/* 4-Point Mechanics */}
             {mechanics.length > 0 && (
               <div className={`border rounded-2xl p-6 space-y-4 ${cardBg}`}>
                 <div className="flex items-center gap-2">
@@ -1958,7 +1959,6 @@ export default function PropertySiteClient({
               </div>
             )}
 
-            {/* Seller Lead Magnet */}
             <div className="relative rounded-2xl overflow-hidden border border-slate-800 bg-gradient-to-r from-slate-950 via-slate-900 to-cyan-950 text-white p-6 sm:p-8 shadow-xl">
               <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
                 <div className="md:col-span-6 space-y-2">
@@ -1992,7 +1992,6 @@ export default function PropertySiteClient({
               </div>
             </div>
 
-            {/* Real Estate Resource Center — Opens Instant Printable / Downloadable Branded Reports! */}
             <div className={`border rounded-2xl p-6 space-y-4 ${cardBg}`}>
               <div>
                 <h2 className="text-lg font-bold">
@@ -2056,7 +2055,6 @@ export default function PropertySiteClient({
               </div>
             </div>
 
-            {/* Interactive Map + Nearby Schools & Amenities */}
             <div className={`border rounded-2xl p-6 space-y-5 ${cardBg}`}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-lg font-bold flex items-center gap-2">
@@ -2232,9 +2230,17 @@ export default function PropertySiteClient({
           </div>
         </main>
 
-        {/* Compliance Footer with Crisp HD Headshot */}
+        {/* Bottom Portfolio Showcase Grid */}
+        <MoreAvailableListingsGrid
+          listings={otherListings}
+          currentListingId={listing.id}
+          brandColor={brandColor}
+          agentName={agentName}
+          brokerageName={brokerageName}
+        />
+
         <footer
-          className={`border-t mt-12 py-10 px-5 text-xs ${
+          className={`border-t py-10 px-5 text-xs ${
             isLight
               ? "bg-slate-100 border-slate-200 text-slate-700"
               : "bg-[#111317] border-white/10 text-gray-300"
@@ -2353,7 +2359,6 @@ export default function PropertySiteClient({
           </div>
         </footer>
 
-        {/* INSTANT FREE REPORT VIEWER & PDF DOWNLOAD MODAL */}
         {unlockedReportKey && (
           <div
             onClick={() => setUnlockedReportKey(null)}
@@ -2529,7 +2534,6 @@ export default function PropertySiteClient({
           </div>
         )}
 
-        {/* Lead Capture Modal */}
         {captureModal && (
           <div
             onClick={() => setCaptureModal(null)}
@@ -2687,7 +2691,6 @@ export default function PropertySiteClient({
           </div>
         )}
 
-        {/* Full-Screen Photo Lightbox */}
         {lightboxIdx !== null && rawPhotos[lightboxIdx] && (
           <div
             onClick={() => setLightboxIdx(null)}
