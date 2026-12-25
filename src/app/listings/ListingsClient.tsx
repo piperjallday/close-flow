@@ -345,20 +345,17 @@ export default function ListingsClient({
   const [copiedListingId, setCopiedListingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
 
-  // Own Listing Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadingWalkthrough, setUploadingWalkthrough] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
 
-  // Courtesy Farm Finder (BETA) — Criteria, Results Table & Single Review/Import Tabs
   const [isCourtesyModalOpen, setIsCourtesyModalOpen] = useState(false);
   const [courtesyTab, setCourtesyTab] = useState<
     "criteria" | "results" | "import" | "saved"
   >("criteria");
 
-  // Search Criteria State (Starts empty with NO default hardcoded zip codes!)
   const [savedSearchName, setSavedSearchName] = useState("");
   const [locationTags, setLocationTags] = useState<string[]>([]);
   const [locationInput, setLocationInput] = useState("");
@@ -378,7 +375,6 @@ export default function ListingsClient({
   const [farmMaxPrice, setFarmMaxPrice] = useState("");
   const [prioritizeOwnOffice, setPrioritizeOwnOffice] = useState(false);
 
-  // Saved Searches & Results Multi-Select State
   const [savedSearches, setSavedSearches] = useState<SavedFarmSearch[]>([]);
   const [activeSavedSearchId, setActiveSavedSearchId] = useState<string>("");
   const [savedSearchBannerDismissed, setSavedSearchBannerDismissed] =
@@ -432,7 +428,6 @@ export default function ListingsClient({
   const [adKitModal, setAdKitModal] = useState<any | null>(null);
   const [prospectingId, setProspectingId] = useState<string | null>(null);
 
-  // Edit Listing Modal
   const [editingListing, setEditingListing] = useState<any | null>(null);
   const [editSlugManuallyChanged, setEditSlugManuallyChanged] = useState(false);
   const [editErrorMsg, setEditErrorMsg] = useState("");
@@ -477,8 +472,7 @@ export default function ListingsClient({
       ? window.location.origin
       : "https://operreach.com";
 
-  const getListingUrl = (item: any) =>
-    `${siteOrigin}/p/${item.slug || item.id}`;
+  const getListingUrl = (item: any) => `${siteOrigin}/p/${item.slug || item.id}`;
 
   const getListingShortPath = (item: any) =>
     `/p/${item.slug || String(item.id || "").slice(0, 8)}`;
@@ -517,7 +511,6 @@ export default function ListingsClient({
     Math.ceil(visibleAiSuggestions.length / RESULTS_PER_PAGE)
   );
 
-  // Clamp resultsPage if rejecting/importing shrinks total pages
   useEffect(() => {
     if (resultsPage > totalResultPages) {
       setResultsPage(totalResultPages);
@@ -529,7 +522,6 @@ export default function ListingsClient({
     return visibleAiSuggestions.slice(start, start + RESULTS_PER_PAGE);
   }, [visibleAiSuggestions, resultsPage]);
 
-  // Live toggle handler for "Pin [Brokerage] listings first"
   const handleTogglePrioritizeOffice = (checked: boolean) => {
     setPrioritizeOwnOffice(checked);
     if (aiSuggestions.length === 0) return;
@@ -555,7 +547,6 @@ export default function ListingsClient({
     setResultsPage(1);
   };
 
-  // Background brokerage enricher when browsing Page 2, 3, 4...
   const enrichedAttemptedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (courtesyTab !== "results" || paginatedSuggestions.length === 0) return;
@@ -641,7 +632,6 @@ export default function ListingsClient({
     });
   }, [listings]);
 
-  // Close floating dropdown menus on outside click
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
       if (
@@ -1133,7 +1123,6 @@ export default function ListingsClient({
     setCheckedResultIds(new Set());
   };
 
-  // Multi-select Batch Import from Results Table (Strictly saves Courtesy Listings)
   const handleBatchImportChecked = async () => {
     const picked = visibleAiSuggestions.filter((s) =>
       checkedResultIds.has(s.id)
@@ -1278,7 +1267,6 @@ export default function ListingsClient({
     }
   };
 
-  // Single-row Eye / Inspect button -> pulls full photo gallery, Agent + Brokerage, and Remarks into Review screen
   const handlePickAiSuggestion = async (sug: any) => {
     setSelectingSuggestionId(sug.id);
     setExtractingZillow(true);
@@ -1735,7 +1723,9 @@ export default function ListingsClient({
     if (!file) return;
 
     if (file.size > 150 * 1024 * 1024) {
-      alert("Walkthrough video must be under 150 MB (or paste a YouTube / Vimeo / Matterport link).");
+      alert(
+        "Walkthrough video must be under 150 MB (or paste a YouTube / Vimeo / Matterport link)."
+      );
       e.target.value = "";
       return;
     }
@@ -1748,7 +1738,6 @@ export default function ListingsClient({
         .toString(36)
         .slice(2, 7)}.${ext}`;
 
-      // Try branding bucket first, fallback to property-photos bucket
       let publicUrl = "";
       const { error: brandErr } = await supabase.storage
         .from("branding")
@@ -1793,7 +1782,9 @@ export default function ListingsClient({
             video_walkthrough_url: publicUrl,
           }));
         }
-        setToast("Video walkthrough uploaded! Click Save to publish it on your Property Site.");
+        setToast(
+          "Video walkthrough uploaded! Click Save to publish it on your Property Site."
+        );
         setTimeout(() => setToast(""), 4500);
       }
     } catch (err: any) {
@@ -2265,7 +2256,8 @@ export default function ListingsClient({
             Property Listings &amp; Auto-Prospecting
           </h1>
           <p className="text-sm text-gray-400">
-            Zip-code farm finder, video walkthroughs, custom property links, expiration reminders, courtesy compliance, and 1-click Meta ads
+            Zip-code farm finder, video walkthroughs, custom property links,
+            expiration reminders, courtesy compliance, and 1-click Meta ads
           </p>
         </div>
 
@@ -2297,7 +2289,6 @@ export default function ListingsClient({
             </button>
           </div>
 
-          {/* Combined Auto-Post Toggle + Editable Repost Frequency Selector */}
           <div
             className={`inline-flex items-center rounded-lg border text-xs font-semibold overflow-hidden transition ${
               autoPostEnabled
@@ -2357,7 +2348,6 @@ export default function ListingsClient({
               : `${listings.length} Listings (Unlimited)`}
           </span>
 
-          {/* Quick Courtesy Farm Button */}
           <button
             type="button"
             onClick={() => handleOpenFarmModal("criteria")}
@@ -2370,7 +2360,6 @@ export default function ListingsClient({
             </span>
           </button>
 
-          {/* "Add Listing ▾" Dropdown */}
           <div ref={addDropdownRef} className="relative">
             <button
               type="button"
@@ -2430,7 +2419,6 @@ export default function ListingsClient({
         </div>
       </div>
 
-      {/* Saved Courtesy Search Notification Banner */}
       {savedSearches.length > 0 && !savedSearchBannerDismissed && (
         <div className="mb-4 bg-emerald-500/12 border border-emerald-500/35 text-emerald-200 text-xs px-4 py-3 rounded-xl flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -2474,7 +2462,6 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* Dismissible Listing Expiration Reminder Banner */}
       {expiringAlerts.length > 0 && !expirationBannerDismissed && (
         <div className="mb-4 bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-4 py-3 rounded-xl flex items-start justify-between gap-3">
           <div className="space-y-1.5">
@@ -2554,7 +2541,7 @@ export default function ListingsClient({
         </div>
       )}
 
-      {/* Map Territory Bar */}
+      {/* Map Territory Bar (single clean post button; cadence selector stays in top bar) */}
       {selectedListing && (
         <div className="mb-3 bg-[#24282B] border border-gray-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-white">
           <div className="flex items-center gap-2 min-w-0">
@@ -2576,41 +2563,26 @@ export default function ListingsClient({
             </a>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center rounded-lg bg-purple-600/20 border border-purple-500/40 text-purple-300 overflow-hidden">
-              <button
-                type="button"
-                disabled={prospectingId === selectedListing.id}
-                onClick={() =>
-                  runListingProspecting(
-                    selectedListing,
-                    "organic_only",
-                    Number(defaultRepostCount) || 3
-                  )
-                }
-                className="px-3 py-1.5 hover:bg-purple-600/30 font-medium cursor-pointer disabled:opacity-50"
-              >
-                {prospectingId === selectedListing.id
-                  ? "Posting..."
-                  : `Auto-Post (${defaultRepostCount}x)`}
-              </button>
-              <select
-                value={defaultRepostCount}
-                onChange={(e) => handleRepostFrequencyChange(e.target.value)}
-                title="Change Auto-Post frequency"
-                aria-label="Selected property Auto-Post frequency"
-                className="bg-black/25 border-l border-purple-500/30 px-2 py-1.5 text-white font-semibold outline-none cursor-pointer"
-              >
-                {AUTOPOST_FREQUENCY_OPTIONS.map((opt) => (
-                  <option
-                    key={opt.value}
-                    value={opt.value}
-                    className="bg-[#1A1D1F] text-white"
-                  >
-                    {opt.shortLabel}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <button
+              type="button"
+              disabled={prospectingId === selectedListing.id}
+              onClick={() =>
+                runListingProspecting(
+                  selectedListing,
+                  "organic_only",
+                  Number(defaultRepostCount) || 3
+                )
+              }
+              className="px-3 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-300 font-medium cursor-pointer disabled:opacity-50"
+            >
+              {prospectingId === selectedListing.id
+                ? "Posting..."
+                : `Post This Listing Now (${
+                    AUTOPOST_FREQUENCY_OPTIONS.find(
+                      (o) => o.value === defaultRepostCount
+                    )?.fullLabel || `${defaultRepostCount}x`
+                  })`}
+            </button>
             <button
               type="button"
               disabled={prospectingId === selectedListing.id}
@@ -2688,9 +2660,7 @@ export default function ListingsClient({
                       key={item.id}
                       onClick={() => setSelectedListingId(item.id)}
                       className={`transition-colors cursor-pointer ${
-                        isSelected
-                          ? "bg-green-500/5"
-                          : "hover:bg-[#2A2E32]/60"
+                        isSelected ? "bg-green-500/5" : "hover:bg-[#2A2E32]/60"
                       }`}
                     >
                       <td className="py-4 px-6">
@@ -2937,7 +2907,6 @@ export default function ListingsClient({
           </table>
         </div>
       ) : (
-        /* Cards View */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filtered.map((item) => {
             const viewsVal = Number(item.views_count || 0);
@@ -3108,7 +3077,7 @@ export default function ListingsClient({
         adKit={adKitModal?.adKit || null}
       />
 
-      {/* ZIP-CODE & CITY COURTESY FARM FINDER MODAL (BETA) — Dedicated Strictly to Courtesy Listings */}
+      {/* ZIP-CODE & CITY COURTESY FARM FINDER MODAL (BETA) */}
       {isCourtesyModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
           <div className="bg-[#1A1D1F] border border-amber-500/40 rounded-2xl p-6 w-full max-w-4xl shadow-2xl overflow-y-auto max-h-[92vh] text-white space-y-4">
@@ -3144,7 +3113,6 @@ export default function ListingsClient({
               </button>
             </div>
 
-            {/* 4-Step Mode Tabs */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-[#111315] p-1 rounded-xl text-xs font-semibold">
               <button
                 type="button"
@@ -3192,7 +3160,6 @@ export default function ListingsClient({
               </button>
             </div>
 
-            {/* TAB 1: SEARCH CRITERIA */}
             {courtesyTab === "criteria" && (
               <div className="bg-[#111315] border border-gray-800 rounded-xl p-5 space-y-4 text-xs">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
@@ -3242,11 +3209,11 @@ export default function ListingsClient({
                   </div>
                 </div>
 
-                {/* Active Zip Code & City Pills */}
                 <div>
                   <div className="flex items-center justify-between text-[11px] text-gray-400 mb-1.5">
                     <span>
-                      Active Zip Codes &amp; Cities (Enter one or multiple — results paginate across all matching properties):
+                      Active Zip Codes &amp; Cities (Enter one or multiple —
+                      results paginate across all matching properties):
                     </span>
                     {locationTags.length > 0 && (
                       <button
@@ -3261,7 +3228,8 @@ export default function ListingsClient({
                   <div className="flex flex-wrap items-center gap-2">
                     {locationTags.length === 0 ? (
                       <span className="text-gray-500 italic">
-                        No zip codes added yet — type any 5-digit Zip Code or City, State above and click + Add (or Search).
+                        No zip codes added yet — type any 5-digit Zip Code or
+                        City, State above and click + Add (or Search).
                       </span>
                     ) : (
                       locationTags.map((loc) => (
@@ -3288,7 +3256,6 @@ export default function ListingsClient({
                   </div>
                 </div>
 
-                {/* Property Type & Status Multi-Select Checkboxes */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div ref={propTypeDropdownRef} className="relative">
                     <label className="block text-gray-300 font-semibold mb-1">
@@ -3421,7 +3388,6 @@ export default function ListingsClient({
                   </div>
                 </div>
 
-                {/* Bedrooms, Bathrooms, Min Price, Max Price */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-gray-300 font-semibold mb-1">
@@ -3482,7 +3448,6 @@ export default function ListingsClient({
                   </div>
                 </div>
 
-                {/* Dynamic Settings Brokerage Checkbox + Search Buttons */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-800">
                   <div>
                     {officeBrokerageName ? (
@@ -3538,7 +3503,6 @@ export default function ListingsClient({
               </div>
             )}
 
-            {/* TAB 2: UNCAPPED MULTI-PAGE RESULTS TABLE */}
             {courtesyTab === "results" && (
               <div className="space-y-4 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-3 bg-[#111315] border border-gray-800 rounded-xl p-3">
@@ -3807,7 +3771,6 @@ export default function ListingsClient({
                       </table>
                     </div>
 
-                    {/* Multi-Page Pagination Controls (Uncapped across all pages!) */}
                     {totalResultPages > 1 && (
                       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#181B1E] border-t border-gray-800 text-xs">
                         <span className="text-gray-400">
@@ -3885,7 +3848,6 @@ export default function ListingsClient({
                   </div>
                 )}
 
-                {/* Bottom Action Bar: Import / Reject / Close */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-gray-800">
                   <div className="flex items-center gap-2">
                     <button
@@ -3931,7 +3893,6 @@ export default function ListingsClient({
               </div>
             )}
 
-            {/* TAB 3: GRAB BY URL OR INSPECT SINGLE AUTO-PULLED LISTING */}
             {courtesyTab === "import" && (
               <form
                 onSubmit={handleSaveCourtesyListing}
@@ -3945,10 +3906,12 @@ export default function ListingsClient({
                     />
                     <div>
                       <div className="font-semibold text-amber-300">
-                        Importing All Real MLS Photos (Up to 68), Full Description &amp; Brokerage Attribution...
+                        Importing All Real MLS Photos (Up to 68), Full
+                        Description &amp; Brokerage Attribution...
                       </div>
                       <div className="text-[11px] opacity-90">
-                        Uploading high-res photos to your workspace — this typically takes 3–5 seconds.
+                        Uploading high-res photos to your workspace — this
+                        typically takes 3–5 seconds.
                       </div>
                     </div>
                   </div>
@@ -3971,7 +3934,8 @@ export default function ListingsClient({
 
                 <div className="bg-[#111315] border border-gray-800 rounded-xl p-3 space-y-2">
                   <label className="block text-gray-300 font-semibold">
-                    Grab Courtesy Listing by URL (Zillow, Realtor.com, Realty.com, or Redfin)
+                    Grab Courtesy Listing by URL (Zillow, Realtor.com,
+                    Realty.com, or Redfin)
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -4152,12 +4116,14 @@ export default function ListingsClient({
                   </div>
                 </div>
 
-                {/* Video Walkthrough for Courtesy Listing */}
                 <div className="bg-[#111315] border border-sky-500/30 rounded-xl p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <label className="text-sky-300 font-semibold inline-flex items-center gap-1.5">
                       <Film size={13} />
-                      <span>Video Walkthrough (Optional — YouTube, Vimeo, Matterport, or MP4)</span>
+                      <span>
+                        Video Walkthrough (Optional — YouTube, Vimeo, Matterport,
+                        or MP4)
+                      </span>
                     </label>
                     <label
                       className={`text-[11px] inline-flex items-center gap-1.5 bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 px-2.5 py-1 rounded-lg cursor-pointer font-semibold ${
@@ -4165,11 +4131,15 @@ export default function ListingsClient({
                       }`}
                     >
                       <UploadCloud size={12} />
-                      <span>{uploadingWalkthrough ? "Uploading..." : "Upload MP4"}</span>
+                      <span>
+                        {uploadingWalkthrough ? "Uploading..." : "Upload MP4"}
+                      </span>
                       <input
                         type="file"
                         accept="video/mp4,video/webm,video/quicktime"
-                        onChange={(e) => handleWalkthroughVideoUpload(e, "courtesy")}
+                        onChange={(e) =>
+                          handleWalkthroughVideoUpload(e, "courtesy")
+                        }
                         className="hidden"
                         disabled={uploadingWalkthrough}
                       />
@@ -4362,7 +4332,6 @@ export default function ListingsClient({
               </form>
             )}
 
-            {/* TAB 4: SAVED SEARCHES */}
             {courtesyTab === "saved" && (
               <div className="space-y-3 text-xs">
                 {savedSearches.length === 0 ? (
@@ -4436,7 +4405,8 @@ export default function ListingsClient({
                   Edit Listing, Video Walkthrough &amp; Custom Property Link
                 </h2>
                 <p className="text-xs text-gray-400">
-                  Updating the address &amp; zip code automatically re-pins the exact house on your map
+                  Updating the address &amp; zip code automatically re-pins the
+                  exact house on your map
                 </p>
               </div>
               <button
@@ -4556,7 +4526,8 @@ export default function ListingsClient({
               {editingListing.is_borrowed && (
                 <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl">
                   <label className="block text-amber-300 font-semibold mb-1">
-                    Listing Courtesy Of (Auto-Stamped on Landing Page &amp; Ads) *
+                    Listing Courtesy Of (Auto-Stamped on Landing Page &amp; Ads)
+                    *
                   </label>
                   <input
                     type="text"
@@ -4861,7 +4832,6 @@ export default function ListingsClient({
                 />
               </div>
 
-              {/* VIDEO WALKTHROUGH UPLOAD OR LINK (EDIT LISTING) */}
               <div className="bg-[#111315] border border-sky-500/30 rounded-xl p-3.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-sky-300 font-semibold inline-flex items-center gap-1.5">
@@ -4952,7 +4922,9 @@ export default function ListingsClient({
           <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
             <h2 className="text-xl font-semibold mb-1">Add My Own Listing</h2>
             <p className="text-xs text-gray-400 mb-5">
-              Builds your single-property landing page with video walkthrough support, pins the exact address on your map, and tracks expiration reminders.
+              Builds your single-property landing page with video walkthrough
+              support, pins the exact address on your map, and tracks expiration
+              reminders.
             </p>
             <form onSubmit={handleAddListing} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs">
@@ -5281,7 +5253,10 @@ export default function ListingsClient({
               <div className="p-3.5 bg-[#111315] border border-emerald-500/30 rounded-lg space-y-3 text-xs">
                 <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
                   <Wrench size={13} />
-                  <span>4-Point Mechanics &amp; Showing Details (Powers AI Receptionist)</span>
+                  <span>
+                    4-Point Mechanics &amp; Showing Details (Powers AI
+                    Receptionist)
+                  </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
@@ -5365,7 +5340,6 @@ export default function ListingsClient({
                 />
               </div>
 
-              {/* VIDEO WALKTHROUGH UPLOAD OR LINK (ADD MY OWN LISTING) */}
               <div className="p-3.5 bg-[#111315] border border-sky-500/30 rounded-lg space-y-2 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-sky-300 font-semibold inline-flex items-center gap-1.5">

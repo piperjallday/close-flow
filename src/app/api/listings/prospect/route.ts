@@ -56,7 +56,6 @@ async function publishYouTubeShort(params: {
     const shortTitle = `${params.title.slice(0, 88)} #Shorts`;
     const shortDesc = `${params.description}\n\n#Shorts #RealEstate #HomesForSale`;
 
-    // 1. Initiate YouTube Data API v3 resumable upload
     const initRes = await fetch(
       "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
       {
@@ -84,7 +83,6 @@ async function publishYouTubeShort(params: {
     const uploadUrl = initRes.headers.get("location");
     if (!initRes.ok || !uploadUrl) return false;
 
-    // 2. Upload MP4 bytes to resumable session URL
     const putRes = await fetch(uploadUrl, {
       method: "PUT",
       headers: {
@@ -163,17 +161,15 @@ export async function POST(request: Request) {
 
     const adKit = {
       headline: `${listing.status || "Just Listed"}: ${listing.address} (${priceStr})`,
-      primaryText: `🔑 ${
-        listing.status || listing.tag || "New Listing"
-      } Alert! ${listing.address} — ${priceStr}${
-        specs ? ` (${specs})` : ""
-      }. ${
+      primaryText: `${listing.status || listing.tag || "New Listing"} Alert! ${
+        listing.address
+      } — ${priceStr}${specs ? ` (${specs})` : ""}. ${
         listing.description ||
         "Tap below to unlock all property photos, floorplan details, and private tour times in under 60 seconds."
       }${courtesySuffix}`,
       callToAction: "Learn More",
       destinationUrl: captureUrl,
-      sellerNeighborHook: `🏡 Live near ${listing.address}? We just launched a new listing in your neighborhood at ${priceStr}. Check what this means for your home's current value here: ${valuationUrl}`,
+      sellerNeighborHook: `Live near ${listing.address}? We just launched a new listing in your neighborhood at ${priceStr}. Check what this means for your home's current value here: ${valuationUrl}`,
       suggestedRadius:
         "15-mile Special Ad Category (Housing) radius around property",
       repostScheduleCount: Number(repostCount) || 3,
@@ -200,11 +196,7 @@ export async function POST(request: Request) {
       socialConfig.auto_post_new_listings !== false &&
       tenant?.automation_enabled !== false;
 
-    if (
-      shouldRunSocial &&
-      !shouldRunBuyerBlast &&
-      !masterAutoPostEnabled
-    ) {
+    if (shouldRunSocial && !shouldRunBuyerBlast && !masterAutoPostEnabled) {
       return NextResponse.json({
         success: true,
         skippedReason:
@@ -216,7 +208,7 @@ export async function POST(request: Request) {
     let socialPublished = 0;
     const origin = new URL(request.url).origin;
 
-    // 1. Auto-generate & publish social posts (including YouTube Shorts!) when social mode is requested
+    // 1. Auto-generate & publish social posts (including YouTube Shorts)
     if (shouldRunSocial && masterAutoPostEnabled) {
       const enabledPlatforms = (
         [
@@ -262,8 +254,7 @@ export async function POST(request: Request) {
           generatedPosts.facebook ||
           adKit.primaryText;
         const caption =
-          courtesySuffix &&
-          !baseCaption.toLowerCase().includes("courtesy of")
+          courtesySuffix && !baseCaption.toLowerCase().includes("courtesy of")
             ? `${baseCaption}${courtesySuffix}`
             : baseCaption;
 
@@ -283,9 +274,9 @@ export async function POST(request: Request) {
         if (pubRes?.ok) socialPublished++;
       }
 
-      // Direct YouTube Shorts Auto-Post (if connected & toggled ON)
       const ytOauth = tenant?.mainline_config?.youtube_oauth;
       const listingVideoUrl =
+        listing.video_walkthrough_url ||
         listing.video_url ||
         listing.short_video_url ||
         listing.reel_url ||
@@ -302,7 +293,6 @@ export async function POST(request: Request) {
           });
           if (ytOk) socialPublished++;
         } else if (ytToken && !listingVideoUrl) {
-          // Delegate to /api/social/publish if your video slideshow renderer lives there
           const ytPubRes = await fetch(`${origin}/api/social/publish`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -320,9 +310,41 @@ export async function POST(request: Request) {
           if (ytPubRes?.ok) socialPublished++;
         }
       }
+
+      // System alert email to the agent/admin whenever auto-posts publish
+      if (socialPublished > 0 && process.env.RESEND_API_KEY) {
+        const alertTo =
+          tenant?.alert_email ||
+          tenant?.owner_email ||
+          process.env.ALERT_EMAIL ||
+          "";
+        if (alertTo) {
+          try {
+            await fetch("https://api.resend.com/emails", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from:
+                  process.env.RESEND_FROM_EMAIL ||
+                  "OperReach Alerts <alerts@operreach.com>",
+                to: [alertTo],
+                subject: `Auto-Posted to Social: ${listing.address}`,
+                html: `<div style="font-family:Arial,sans-serif;line-height:1.5;color:#111827;">
+                  <p>OperReach automatically published <strong>${listing.address}</strong> (${priceStr}) to <strong>${socialPublished}</strong> social channel(s) (${Number(repostCount) || 3}x schedule).</p>
+                  <p>Property page: <a href="${captureUrl}">${captureUrl}</a></p>
+                  <p style="font-size:12px;color:#6b7280;">To pause or adjust auto-posting, open Settings &rarr; Social Media or Social Media Studio in OperReach.</p>
+                </div>`,
+              }),
+            });
+          } catch {}
+        }
+      }
     }
 
-    // 2. Auto-text active matched buyers ONLY when buyer blast mode is requested (excludes paused leads & agents)
+    // 2. Auto-text active matched buyers (excludes paused leads & agents)
     let buyersNotified = 0;
     const fromPhone =
       formatE164(
@@ -350,7 +372,6 @@ export async function POST(request: Request) {
         if (
           lead.sms_opted_out ||
           !lead.phone ||
-          lead.outreach_track === "paused" ||
           lead.qualification_data?.ai_paused ||
           lead.qualification_data?.is_cobroke_agent ||
           roleLower.includes("agent")
