@@ -111,61 +111,6 @@ async function resolveWorkspace() {
   };
 }
 
-async function sendAdStatusEmail(params: {
-  toEmail: string;
-  tenant: any;
-  campaignName: string;
-  statusLabel: string;
-  budgetDollars: number;
-  durationDays: number;
-  origin: string;
-}) {
-  if (!process.env.RESEND_API_KEY || !params.toEmail) return;
-  const workspaceName =
-    params.tenant?.brokerage || params.tenant?.name || "OperReach Ad Studio";
-  const isLive = /live|active/i.test(params.statusLabel);
-
-  try {
-    await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from:
-          process.env.RESEND_FROM_EMAIL ||
-          `${workspaceName} <concierge@operreach.com>`,
-        to: [params.toEmail],
-        subject: isLive
-          ? `Your Ad Is Now LIVE on Facebook & Instagram: ${params.campaignName}`
-          : `Ad Submitted to Meta: ${params.campaignName}`,
-        html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#111827;line-height:1.6;">
-          <h2 style="margin:0 0 12px 0;color:${isLive ? "#059669" : "#2563eb"};">
-            ${isLive ? "Your Ad Is Now LIVE!" : "Ad Campaign Submitted to Meta"}
-          </h2>
-          <p style="margin:0 0 14px 0;">
-            <strong>${params.campaignName}</strong> is currently <strong>${params.statusLabel}</strong>.
-          </p>
-          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 18px;margin-bottom:16px;font-size:14px;">
-            <div><strong>Budget:</strong> $${params.budgetDollars.toFixed(2)} USD</div>
-            <div><strong>Duration:</strong> ${params.durationDays} days</div>
-            <div><strong>Status:</strong> ${params.statusLabel}</div>
-          </div>
-          <p style="font-size:13px;color:#4b5563;">
-            You can track live views, leads, cost per lead, or edit/pause this campaign anytime inside OperReach Ad Studio:
-          </p>
-          <a href="${params.origin}/ads" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;padding:10px 18px;border-radius:8px;font-size:14px;">
-            Open Ad Studio
-          </a>
-        </div>`,
-      }),
-    });
-  } catch {
-    // Non-blocking notification
-  }
-}
-
 function resolveCampaignAccessToken(campaign: any, tenant: any): string | null {
   if (campaign?.billing_mode === "ad_bank") {
     return (
@@ -711,7 +656,6 @@ async function publishToMetaMarketingApi(params: {
 
   let creativeAttempt = await submitCreative(Boolean(cleanInstagramId));
 
-  // If Meta rejects instagram_actor_id (#100 unlinked/invalid IG ID), retry cleanly without it
   if (
     (!creativeAttempt.ok || !creativeAttempt.data?.id) &&
     cleanInstagramId &&
@@ -774,10 +718,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: ctx.error }, { status: ctx.status });
   }
 
-  const { tenantId, tenant, db, userEmail } = ctx;
+  const { tenantId, tenant, db } = ctx;
   const targetCampaignId = req.nextUrl.searchParams.get("campaignId");
-  const origin =
-    process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") || req.nextUrl.origin;
 
   let query = db
     .from("ad_campaigns")
@@ -854,18 +796,6 @@ export async function GET(req: NextRequest) {
             .update({ status: nextStatus })
             .eq("id", camp.id)
             .eq("tenant_id", tenantId);
-
-          if (camp.status === "IN_REVIEW" && nextStatus === "ACTIVE") {
-            await sendAdStatusEmail({
-              toEmail: tenant?.agent_alert_email || userEmail,
-              tenant,
-              campaignName: camp.name,
-              statusLabel: "ACTIVE / LIVE",
-              budgetDollars: Number(camp.total_charged_cents || 0) / 100,
-              durationDays: Number(camp.duration_days || 7),
-              origin,
-            });
-          }
         }
 
         return {
@@ -1275,11 +1205,11 @@ export async function POST(req: NextRequest) {
   const agentPageAccessToken: string | null =
     tenant?.meta_page_access_token || null;
   const agentAdAccountId: string | null =
-    body.metaAdAccountId || tenant?.meta_ad_account_id || null;
+    tenant?.meta_ad_account_id || body.metaAdAccountId || null;
   const agentPageId: string | null =
-    body.metaPageId || tenant?.meta_page_id || null;
+    tenant?.meta_page_id || body.metaPageId || null;
   const agentInstagramId: string | null =
-    body.metaInstagramId || tenant?.meta_instagram_id || null;
+    tenant?.meta_instagram_id || body.metaInstagramId || null;
 
   const useDirectAgentMeta = Boolean(
     agentToken && agentAdAccountId && agentPageId
@@ -1384,19 +1314,6 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (insertErr) throw new Error(insertErr.message);
-
-      await sendAdStatusEmail({
-        toEmail: tenant?.agent_alert_email || userEmail,
-        tenant,
-        campaignName: name,
-        statusLabel:
-          published.status === "ACTIVE"
-            ? "ACTIVE / LIVE"
-            : "IN REVIEW (Meta will activate shortly)",
-        budgetDollars,
-        durationDays,
-        origin,
-      });
 
       return NextResponse.json({
         success: true,
@@ -1535,21 +1452,6 @@ export async function POST(req: NextRequest) {
       ])
       .select()
       .single();
-
-    await sendAdStatusEmail({
-      toEmail: tenant?.agent_alert_email || userEmail,
-      tenant,
-      campaignName: name,
-      statusLabel:
-        metaResult.status === "ACTIVE"
-          ? "ACTIVE / LIVE"
-          : metaResult.status === "IN_REVIEW"
-          ? "IN REVIEW (Meta will activate shortly)"
-          : "QUEUED FOR LAUNCH",
-      budgetDollars,
-      durationDays,
-      origin,
-    });
 
     return NextResponse.json({
       success: true,

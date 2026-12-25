@@ -16,6 +16,7 @@ import {
   PauseCircle,
   PlayCircle,
   Briefcase,
+  HelpCircle,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -31,11 +32,12 @@ const STAGES = [
 ];
 
 const LEAD_ROLES = [
+  "Unclassified",
   "Buyer",
   "Seller",
   "Buyer & Seller",
   "Investor",
-  "Buyer's Agent",
+  "Co-Broke / Agent",
 ] as const;
 
 const ROLE_FILTERS = [
@@ -44,30 +46,47 @@ const ROLE_FILTERS = [
   "Seller",
   "Buyer & Seller",
   "Investor",
-  "Buyer's Agent",
+  "Co-Broke / Agent",
+  "Unclassified",
 ] as const;
 
 type LeadRole = (typeof LEAD_ROLES)[number];
+
+const KNOWN_BROKERAGE_TAG_REGEX =
+  /\b(berkshire\s+hathaway|bhhs|re\s*\/?\s*max|keller\s+williams|coldwell\s+banker|century\s*21|compass|exp\s+realty|sotheby|watson\s+realty|florida\s+homes|exit\s+realty|fathom|lpt\s+realty|dalton\s+wade|co-?broke|buyer'?s?\s+agent)\b/i;
 
 function isBuyersAgentRecord(contact: any): boolean {
   if (!contact) return false;
   if (contact.status === "Co-Broke / Agent") return true;
   if (contact.qualification_data?.is_cobroke_agent) return true;
-  return String(contact.lead_role || "").toLowerCase().includes("agent");
+  const roleStr = String(contact.lead_role || "").toLowerCase();
+  if (
+    roleStr.includes("agent") ||
+    roleStr.includes("co-broke") ||
+    roleStr.includes("cobroke") ||
+    roleStr.includes("broker")
+  ) {
+    return true;
+  }
+  if (KNOWN_BROKERAGE_TAG_REGEX.test(String(contact.tag || ""))) {
+    return true;
+  }
+  return false;
 }
 
 function isAiPaused(contact: any): boolean {
   return Boolean(
     contact?.qualification_data?.ai_paused ||
+      contact?.qualification_data?.outreach_track === "paused" ||
       contact?.outreach_track === "paused"
   );
 }
 
 function resolveLeadRole(contact: any): LeadRole {
-  if (isBuyersAgentRecord(contact)) return "Buyer's Agent";
+  if (isBuyersAgentRecord(contact)) return "Co-Broke / Agent";
 
   const explicit = String(contact?.lead_role || "").trim().toLowerCase();
-  if (explicit) {
+  if (explicit && explicit !== "unclassified" && explicit !== "unknown") {
     if (
       explicit.includes("buyer & seller") ||
       explicit.includes("buyer and seller") ||
@@ -83,9 +102,14 @@ function resolveLeadRole(contact: any): LeadRole {
     if (explicit.includes("buyer")) return "Buyer";
   }
 
-  const raw = String(
-    contact?.qualification_data?.asset_type || contact?.tag || ""
+  const assetType = String(
+    contact?.qualification_data?.asset_type || ""
   ).toLowerCase();
+  const confirmedInQual = Boolean(
+    contact?.qualification_data?.lead_role_confirmed
+  );
+  const tagStr = String(contact?.tag || "").toLowerCase();
+  const raw = confirmedInQual ? `${assetType} ${tagStr}` : tagStr;
 
   if (
     raw.includes("buyer & seller") ||
@@ -95,9 +119,12 @@ function resolveLeadRole(contact: any): LeadRole {
   ) {
     return "Buyer & Seller";
   }
-  if (raw.includes("seller") || raw.includes("listing")) return "Seller";
-  if (raw.includes("invest")) return "Investor";
-  return "Buyer";
+  if (/\bseller\b/.test(raw)) return "Seller";
+  if (/\binvest(or|ment)?\b/.test(raw)) return "Investor";
+  if (/\bbuyer\b/.test(raw)) return "Buyer";
+
+  // Keep unconfirmed / imported contacts as Unclassified instead of guessing Buyer
+  return "Unclassified";
 }
 
 function normalizeEmail(email?: string | null): string {
@@ -134,17 +161,24 @@ export default function ContactsClient({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [duplicateError, setDuplicateError] = useState("");
-  const [newContact, setNewContact] = useState({
+  const [newContact, setNewContact] = useState<{
+    full_name: string;
+    email: string;
+    phone: string;
+    lead_role: LeadRole;
+    tag: string;
+    status: string;
+    estimated_value: string;
+  }>({
     full_name: "",
     email: "",
     phone: "",
-    lead_role: "Buyer",
+    lead_role: "Unclassified",
     tag: "Client",
     status: "New Leads",
     estimated_value: "",
   });
 
-  // Edit Contact Modal state
   const [editingContact, setEditingContact] = useState<any | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState("");
@@ -166,7 +200,6 @@ export default function ContactsClient({
     }
   }, [supabase, tenantId]);
 
-  // Live sync with Leads Directory, Dashboard & Inbound Calls (on mount, focus & realtime)
   useEffect(() => {
     refreshContacts();
 
@@ -208,23 +241,27 @@ export default function ContactsClient({
     };
   }, [supabase, refreshContacts]);
 
-  // Deduplicate contacts by email or phone (keeps the most recently updated/created record)
   const { dedupedContacts, duplicatesHidden } = useMemo(() => {
     const seenEmails = new Set<string>();
     const seenPhones = new Set<string>();
     const sortedByNewest = [...contacts].sort(
       (a, b) =>
-        new Date(b.updated_at || b.created_at || 0).getTime() -
-        new Date(a.updated_at || a.created_at || 0).getTime()
+        new Date(
+          b.last_activity_at || b.updated_at || b.created_at || 0
+        ).getTime() -
+        new Date(
+          a.last_activity_at || a.updated_at || a.created_at || 0
+        ).getTime()
     );
 
     const unique: any[] = [];
     for (const c of sortedByNewest) {
       const emailKey = normalizeEmail(c.email);
-      const phoneKey = normalizePhone(c.phone);
+      const phoneKey = normalizePhone(c.phone).slice(-10);
 
       if (emailKey && seenEmails.has(emailKey)) continue;
-      if (phoneKey && phoneKey.length >= 7 && seenPhones.has(phoneKey)) continue;
+      if (phoneKey && phoneKey.length >= 7 && seenPhones.has(phoneKey))
+        continue;
 
       if (emailKey) seenEmails.add(emailKey);
       if (phoneKey && phoneKey.length >= 7) seenPhones.add(phoneKey);
@@ -248,7 +285,8 @@ export default function ContactsClient({
       Seller: 0,
       "Buyer & Seller": 0,
       Investor: 0,
-      "Buyer's Agent": 0,
+      "Co-Broke / Agent": 0,
+      Unclassified: 0,
     };
     for (const c of dedupedContacts) {
       const r = resolveLeadRole(c);
@@ -262,16 +300,13 @@ export default function ContactsClient({
     const nextQual = {
       ...(contact.qualification_data || {}),
       ai_paused: nextPaused,
+      outreach_track: nextPaused ? "paused" : "active",
     };
-    const nextTrack = nextPaused ? "paused" : "active";
 
     setPausingId(contact.id);
-    // Optimistic UI update so button flips immediately
     setContacts((prev) =>
       prev.map((c) =>
-        c.id === contact.id
-          ? { ...c, qualification_data: nextQual, outreach_track: nextTrack }
-          : c
+        c.id === contact.id ? { ...c, qualification_data: nextQual } : c
       )
     );
 
@@ -292,22 +327,15 @@ export default function ContactsClient({
           prev.map((c) => (c.id === contact.id ? { ...c, ...data.lead } : c))
         );
       } else {
-        // Direct Supabase fallback if API route rejected partial payload
         await supabase
           .from("leads")
-          .update({
-            qualification_data: nextQual,
-            outreach_track: nextTrack,
-          })
+          .update({ qualification_data: nextQual })
           .eq("id", contact.id);
       }
     } catch {
       await supabase
         .from("leads")
-        .update({
-          qualification_data: nextQual,
-          outreach_track: nextTrack,
-        })
+        .update({ qualification_data: nextQual })
         .eq("id", contact.id);
     } finally {
       setPausingId(null);
@@ -316,22 +344,38 @@ export default function ContactsClient({
 
   const handleStageChange = async (contact: any, nextStatus: string) => {
     const nowIso = new Date().toISOString();
+    const movingToAgent = nextStatus === "Co-Broke / Agent";
+    const nextQual = movingToAgent
+      ? {
+          ...(contact.qualification_data || {}),
+          is_cobroke_agent: true,
+          ai_paused: true,
+          outreach_track: "paused",
+        }
+      : contact.qualification_data;
+
     setContacts((prev) =>
       prev.map((c) =>
         c.id === contact.id
           ? {
               ...c,
               status: nextStatus,
+              ...(movingToAgent ? { lead_role: "Co-Broke Agent" } : {}),
+              qualification_data: nextQual,
               last_activity_label: `Moved to ${nextStatus}`,
               last_activity_at: nowIso,
             }
           : c
       )
     );
+
     await supabase
       .from("leads")
       .update({
         status: nextStatus,
+        ...(movingToAgent
+          ? { lead_role: "Co-Broke Agent", qualification_data: nextQual }
+          : {}),
         ...(nextStatus === "Closed Deals" ? { closed_at: nowIso } : {}),
         last_activity_label: `Moved to ${nextStatus}`,
         last_activity_at: nowIso,
@@ -385,12 +429,14 @@ export default function ContactsClient({
     setDuplicateError("");
 
     const emailKey = normalizeEmail(newContact.email);
-    const phoneKey = normalizePhone(newContact.phone);
+    const phoneKey = normalizePhone(newContact.phone).slice(-10);
 
     const existing = dedupedContacts.find(
       (c) =>
         (emailKey && normalizeEmail(c.email) === emailKey) ||
-        (phoneKey && phoneKey.length >= 7 && normalizePhone(c.phone) === phoneKey)
+        (phoneKey &&
+          phoneKey.length >= 7 &&
+          normalizePhone(c.phone).slice(-10) === phoneKey)
     );
 
     if (existing) {
@@ -405,22 +451,29 @@ export default function ContactsClient({
     }
 
     setIsSaving(true);
-    const isAgent = newContact.lead_role === "Buyer's Agent";
+    const isAgent = newContact.lead_role === "Co-Broke / Agent";
+    const dbRole = isAgent
+      ? "Co-Broke Agent"
+      : newContact.lead_role || "Unclassified";
 
     const payload: Record<string, any> = {
       full_name: newContact.full_name.trim(),
       email: newContact.email.trim() || null,
       phone: newContact.phone.trim() || null,
-      lead_role: newContact.lead_role || "Buyer",
-      tag: newContact.tag.trim() || (isAgent ? "Buyer's Agent" : "Client"),
+      lead_role: dbRole,
+      tag:
+        newContact.tag.trim() || (isAgent ? "Co-Broke / Agent" : "Client"),
       status: isAgent ? "Co-Broke / Agent" : newContact.status,
       estimated_value: Number(newContact.estimated_value) || 0,
-      ...(isAgent
+      qualification_data: isAgent
         ? {
+            is_cobroke_agent: true,
+            ai_paused: true,
             outreach_track: "paused",
-            qualification_data: { is_cobroke_agent: true, ai_paused: true },
           }
-        : {}),
+        : dbRole !== "Unclassified"
+        ? { lead_role_confirmed: true, asset_type: dbRole }
+        : {},
     };
     if (tenantId) payload.tenant_id = tenantId;
 
@@ -433,13 +486,13 @@ export default function ContactsClient({
     setIsSaving(false);
     if (!error && data) {
       setContacts((prev) =>
-        prev.some((c) => c.id === data.id) ? prev : [...prev, data]
+        prev.some((c) => c.id === data.id) ? prev : [data, ...prev]
       );
       setNewContact({
         full_name: "",
         email: "",
         phone: "",
-        lead_role: "Buyer",
+        lead_role: "Unclassified",
         tag: "Client",
         status: "New Leads",
         estimated_value: "",
@@ -465,6 +518,7 @@ export default function ContactsClient({
           : contact.status || "New Leads",
       notes: contact.notes || "",
       assigned_agent_email: contact.assigned_agent_email || "",
+      qualification_data: contact.qualification_data || {},
     });
   };
 
@@ -474,26 +528,53 @@ export default function ContactsClient({
     setSavingEdit(true);
     setEditError("");
 
+    const isAgent =
+      editingContact.lead_role === "Co-Broke / Agent" ||
+      editingContact.status === "Co-Broke / Agent";
+    const dbRole = isAgent
+      ? "Co-Broke Agent"
+      : editingContact.lead_role || "Unclassified";
+    const nextStatus = isAgent ? "Co-Broke / Agent" : editingContact.status;
+    const nextQual = {
+      ...(editingContact.qualification_data || {}),
+      ...(isAgent
+        ? {
+            is_cobroke_agent: true,
+            ai_paused: true,
+            outreach_track: "paused",
+          }
+        : {
+            is_cobroke_agent: false,
+            ...(dbRole !== "Unclassified"
+              ? { lead_role_confirmed: true, asset_type: dbRole }
+              : {}),
+          }),
+    };
+
     try {
-      const res = await fetch("/api/leads/update", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          leadId: editingContact.id,
-          ...editingContact,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        setEditError(data.error || "Could not update contact.");
+      const { data: updatedRow, error: directErr } = await supabase
+        .from("leads")
+        .update({
+          full_name: editingContact.full_name.trim(),
+          email: editingContact.email.trim() || null,
+          phone: editingContact.phone.trim() || null,
+          lead_role: dbRole,
+          tag: editingContact.tag.trim() || null,
+          status: nextStatus,
+          qualification_data: nextQual,
+        })
+        .eq("id", editingContact.id)
+        .select()
+        .single();
+
+      if (directErr) {
+        setEditError(directErr.message || "Could not update contact.");
         return;
       }
 
       setContacts((prev) =>
         prev.map((c) =>
-          c.id === editingContact.id
-            ? { ...c, ...data.lead, lead_role: editingContact.lead_role }
-            : c
+          c.id === editingContact.id ? { ...c, ...updatedRow } : c
         )
       );
       setEditingContact(null);
@@ -511,11 +592,11 @@ export default function ContactsClient({
 
   const renderRoleBadge = (contact: any) => {
     const role = resolveLeadRole(contact);
-    if (role === "Buyer's Agent") {
+    if (role === "Co-Broke / Agent") {
       return (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">
           <Briefcase size={10} />
-          Buyer&apos;s Agent
+          Co-Broke / Agent
         </span>
       );
     }
@@ -540,9 +621,17 @@ export default function ContactsClient({
         </span>
       );
     }
+    if (role === "Buyer") {
+      return (
+        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+          Buyer
+        </span>
+      );
+    }
     return (
-      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
-        Buyer
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-gray-700/50 text-gray-300 border border-gray-600">
+        <HelpCircle size={10} />
+        Unclassified
       </span>
     );
   };
@@ -569,13 +658,13 @@ export default function ContactsClient({
       userEmail={userEmail}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
-      searchPlaceholder="Search contacts by name, role, property, email, phone, or tag..."
+      searchPlaceholder="Search contacts by name, role, brokerage, property, email, phone, or tag..."
     >
       <div className="flex flex-wrap justify-between items-center gap-4 mb-5">
         <div>
           <h1 className="text-2xl font-semibold">Contacts Directory</h1>
           <p className="text-sm text-gray-400">
-            {dedupedContacts.length} unique clients, buyers, sellers, and co-broke buyer&apos;s agents
+            {dedupedContacts.length} unique contacts synced live with Leads, Ads &amp; Voice Triage
             {duplicatesHidden > 0
               ? ` (${duplicatesHidden} duplicate${
                   duplicatesHidden === 1 ? "" : "s"
@@ -648,7 +737,7 @@ export default function ContactsClient({
             onClick={() => setRoleFilter(role)}
             className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
               roleFilter === role
-                ? role === "Buyer's Agent"
+                ? role === "Co-Broke / Agent"
                   ? "bg-cyan-600 text-white"
                   : "bg-indigo-600 text-white"
                 : "bg-[#24282B] text-gray-300 hover:text-white border border-gray-800"
@@ -723,9 +812,9 @@ export default function ContactsClient({
                             {contact.location}
                           </div>
                         )}
-                        {contact.assigned_agent_email && !isAgent && (
+                        {contact.last_activity_label && (
                           <div className="text-[10px] text-gray-500">
-                            Owner: {contact.assigned_agent_email.split("@")[0]}
+                            {contact.last_activity_label}
                           </div>
                         )}
                       </div>
@@ -768,12 +857,14 @@ export default function ContactsClient({
                     <td className="py-4 px-6">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {renderRoleBadge(contact)}
-                        {contact.tag && contact.tag !== "Buyer's Agent" && (
-                          <span className="inline-flex items-center gap-1 bg-green-500/15 text-green-400 text-xs px-2 py-0.5 rounded">
-                            <Tag size={10} />
-                            {contact.tag}
-                          </span>
-                        )}
+                        {contact.tag &&
+                          contact.tag !== "Buyer's Agent" &&
+                          contact.tag !== "Co-Broke / Agent" && (
+                            <span className="inline-flex items-center gap-1 bg-green-500/15 text-green-400 text-xs px-2 py-0.5 rounded">
+                              <Tag size={10} />
+                              {contact.tag}
+                            </span>
+                          )}
                       </div>
                     </td>
                     <td className="py-4 px-6 text-xs text-gray-400">
@@ -790,13 +881,11 @@ export default function ContactsClient({
                           }
                           className="bg-[#111315] text-gray-200 text-xs border border-gray-700 rounded-lg px-2.5 py-1.5 outline-none focus:border-green-500 cursor-pointer"
                         >
-                          {STAGES.filter((s) => s !== "Co-Broke / Agent").map(
-                            (st) => (
-                              <option key={st} value={st}>
-                                {st}
-                              </option>
-                            )
-                          )}
+                          {STAGES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
                         </select>
                       )}
                     </td>
@@ -887,11 +976,14 @@ export default function ContactsClient({
                   className="col-span-2 bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-green-500"
                 />
                 <select
-                  value={editingContact.lead_role || "Buyer"}
+                  value={editingContact.lead_role || "Unclassified"}
                   onChange={(e) =>
                     setEditingContact({
                       ...editingContact,
                       lead_role: e.target.value,
+                      ...(e.target.value === "Co-Broke / Agent"
+                        ? { status: "Co-Broke / Agent" }
+                        : {}),
                     })
                   }
                   className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-sm text-white outline-none focus:border-green-500 cursor-pointer"
@@ -1020,7 +1112,10 @@ export default function ContactsClient({
                 <select
                   value={newContact.lead_role}
                   onChange={(e) =>
-                    setNewContact({ ...newContact, lead_role: e.target.value })
+                    setNewContact({
+                      ...newContact,
+                      lead_role: e.target.value as LeadRole,
+                    })
                   }
                   className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-sm text-white outline-none focus:border-green-500"
                 >
