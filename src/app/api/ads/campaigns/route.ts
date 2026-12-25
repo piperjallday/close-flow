@@ -462,8 +462,7 @@ async function publishToMetaMarketingApi(params: {
 }) {
   const cleanActId = params.adAccountId.replace(/^act_/, "");
   const actPath = `act_${cleanActId}`;
-  const initialStatus =
-    process.env.META_LAUNCH_PAUSED === "true" ? "PAUSED" : "ACTIVE";
+  const initialStatus = "ACTIVE";
   const safeCta = ALLOWED_CTAS.has(params.ctaType)
     ? params.ctaType
     : "LEARN_MORE";
@@ -602,7 +601,9 @@ async function publishToMetaMarketingApi(params: {
           index === 0
             ? params.headline
             : `Photo ${index + 1} — ${params.headline}`,
-        description: params.linkDescription,
+        ...(params.linkDescription
+          ? { description: params.linkDescription }
+          : {}),
         picture: picUrl,
         call_to_action: {
           type: safeCta,
@@ -615,7 +616,9 @@ async function publishToMetaMarketingApi(params: {
       message: params.primaryText,
       link: creativeLink,
       name: params.headline,
-      description: params.linkDescription,
+      ...(params.linkDescription
+        ? { description: params.linkDescription }
+        : {}),
       call_to_action: {
         type: safeCta,
         value: ctaValue,
@@ -707,7 +710,7 @@ async function publishToMetaMarketingApi(params: {
     metaAdId: adData.id as string,
     metaFormId,
     instantFormNote,
-    status: initialStatus === "PAUSED" ? "PAUSED" : "IN_REVIEW",
+    status: "IN_REVIEW",
   };
 }
 
@@ -1161,7 +1164,7 @@ export async function POST(req: NextRequest) {
     body.bannerTitle || `${listingStatusBadge.toUpperCase()}!`
   ).trim();
   const bannerSubtitle: string = String(
-    body.bannerSubtitle || "TAP BELOW FOR PHOTOS, PRICING & DETAILS!"
+    body.bannerSubtitle || "TAP BELOW FOR ALL PHOTOS, DETAILS & MORE!"
   ).trim();
   const bannerColor: string = String(
     body.bannerColor || tenant?.brand_color || "#dc2626"
@@ -1175,16 +1178,14 @@ export async function POST(req: NextRequest) {
   const privacyPolicyUrl: string =
     String(body.privacyPolicyUrl || "").trim() || `${origin}/data-deletion`;
   const ctaType: string = String(body.ctaType || "LEARN_MORE");
-  const linkDescription: string = String(
-    body.linkDescription || "Tap to View Now!"
-  ).trim();
+  const linkDescription: string = String(body.linkDescription ?? "").trim();
   const budgetType: string = body.budgetType === "daily" ? "daily" : "lifetime";
 
   const budgetDollars = Math.max(15, Number(body.budgetDollars) || 35);
   const durationDays = Math.max(1, Number(body.durationDays) || 7);
   const radiusMiles = Math.max(15, Number(body.radiusMiles) || 15);
   const locationLabel = String(body.locationLabel || "Jacksonville, FL").trim();
-  const headline = String(body.headline || "Tap to View Property Details").trim();
+  const headline = String(body.headline || "Tap to View Now 👉").trim();
   const primaryText = String(
     body.primaryText || "Tap below to view photos, pricing, and tour times."
   ).trim();

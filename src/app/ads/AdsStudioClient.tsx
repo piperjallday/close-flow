@@ -186,6 +186,14 @@ function appendCourtesyIfBorrowed(text: string, listing?: any | null): string {
   return text;
 }
 
+function buildRunoffSnippet(text: string, maxChars = 135): string {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  if (clean.length <= maxChars) return `${clean}.... ❤️`;
+  const cut = clean.slice(0, maxChars).replace(/\s+\S*$/, "").trim();
+  return `${cut}.... ❤️`;
+}
+
 function buildTransitionCopy(params: {
   transition: ListingTransition;
   leadTarget: "Buyer" | "Seller";
@@ -196,13 +204,17 @@ function buildTransitionCopy(params: {
   const street =
     listing?.address?.split(",")[0]?.trim() ||
     fallbackLocation.split(",")[0]?.trim() ||
-    "This Neighborhood";
+    "this neighborhood";
   const city = extractCityName(listing, fallbackLocation);
   const beds = listing?.beds || 3;
   const baths = listing?.baths || 2;
-  const priceStr = listing?.price
-    ? `$${Number(listing.price).toLocaleString()}`
-    : "Great Price";
+  const rawDesc = String(
+    listing?.description || listing?.remarks || listing?.summary || ""
+  ).trim();
+
+  const buyerRunoff = rawDesc
+    ? buildRunoffSnippet(rawDesc, 135)
+    : `Welcome to ${street} — this ${beds} bed, ${baths} bath home in ${city} offers the layout, finishes, and location buyers wait for.... ❤️`;
 
   let result: {
     bannerTitle: string;
@@ -213,101 +225,35 @@ function buildTransitionCopy(params: {
   };
 
   if (leadTarget === "Seller") {
-    switch (transition) {
-      case "Under Contract":
-        result = {
-          bannerTitle: `UNDER CONTRACT IN ${city.toUpperCase()}!`,
-          bannerSubtitle: "CLICK TO GET YOUR FREE HOME PRICE ESTIMATE NOW!",
-          headline: "Tap to View Now",
-          description: "Get Your FREE Home Price Estimate Now!",
-          primaryText: `Another home in ${city}, FL is now Under Contract and is expected to close soon.\n\nWhen this home is sold, it will affect YOUR home's value.\n\nClick below to get your new updated home value estimate for FREE.`,
-        };
-        break;
-      case "Just Sold":
-        result = {
-          bannerTitle: `JUST SOLD IN ${city.toUpperCase()}!`,
-          bannerSubtitle: "SEE WHAT THIS SALE MEANS FOR YOUR HOME'S VALUE!",
-          headline: "Tap to Check Your Home Value",
-          description: "Get Your FREE Updated Home Price Estimate!",
-          primaryText: `We just closed ${street} in ${city}!\n\nRecent neighborhood sales directly impact what buyers will pay for YOUR home right now.\n\nTap below to get your instant, updated home valuation for FREE.`,
-        };
-        break;
-      case "Price Reduced":
-        result = {
-          bannerTitle: `MARKET SHIFT IN ${city.toUpperCase()}!`,
-          bannerSubtitle: "FIND OUT WHAT YOUR HOME COULD SELL FOR TODAY!",
-          headline: "Get Your Free Valuation",
-          description: "Instant Neighborhood Home Value Report",
-          primaryText: `The ${city} market is moving fast!\n\nCurious how today's buyer demand affects your home's equity? Tap below for your FREE instant home price estimate.`,
-        };
-        break;
-      default:
-        result = {
-          bannerTitle: `${transition.toUpperCase()} IN ${city.toUpperCase()}!`,
-          bannerSubtitle: "CLICK TO GET YOUR FREE HOME PRICE ESTIMATE NOW!",
-          headline: "Tap to View Now",
-          description: "Get Your FREE Home Price Estimate Now!",
-          primaryText: `Buyer demand is active around ${street} in ${city}!\n\nThinking about selling in the next 3–12 months? Click below to see what your home could sell for in today's market.`,
-        };
-        break;
-    }
+    const sellerHook =
+      transition === "Under Contract"
+        ? `Another home in ${city} just went Under Contract and is expected to close soon — when it closes, it directly impacts what your home could sell for.... ❤️`
+        : transition === "Just Sold"
+        ? `We just closed ${street} in ${city}! Recent neighborhood sales directly affect what buyers will pay for your home right now.... ❤️`
+        : `Buyer demand is moving fast in ${city}! See what recent neighborhood sales mean for your home's updated equity and value.... ❤️`;
+
+    result = {
+      bannerTitle: `${transition.toUpperCase()} IN ${city.toUpperCase()}!`,
+      bannerSubtitle: "TAP BELOW FOR YOUR FREE HOME PRICE ESTIMATE!",
+      headline: "Tap to View Now 👉",
+      description: "",
+      primaryText: `${transition} in ${city}. 🏡\n\nClick below for instant access to your FREE updated home value estimate and more. 🎯\n\n${sellerHook}`,
+    };
   } else {
-    switch (transition) {
-      case "Price Reduced":
-        result = {
-          bannerTitle: `PRICE REDUCED IN ${city.toUpperCase()}!`,
-          bannerSubtitle: "TAP TO SEE THE NEW PRICE, PHOTOS & PAYMENT INFO!",
-          headline: `New Price on ${street}`,
-          description: `${beds} Bed • ${baths} Bath — Tap for Photos & New Price!`,
-          primaryText: `PRICE IMPROVED in ${city}! Don't miss this ${beds} bed / ${baths} bath home at ${street}.\n\nTap below to unlock all interior photos, the new price (${priceStr}), and private tour times!`,
-        };
-        break;
-      case "Open House":
-        result = {
-          bannerTitle: `OPEN HOUSE IN ${city.toUpperCase()}!`,
-          bannerSubtitle: "TAP FOR TIMES, DIRECTIONS & FULL PHOTO GALLERY!",
-          headline: "Get Open House Details & Photos",
-          description: "Tap to RSVP or Book a Private Showing",
-          primaryText: `OPEN HOUSE ALERT in ${city}! Come tour ${street} (${beds} bd • ${baths} ba).\n\nTap below for exact Open House hours, full interior photos, and pricing details!`,
-        };
-        break;
-      case "Coming Soon":
-        result = {
-          bannerTitle: `COMING SOON TO ${city.toUpperCase()}!`,
-          bannerSubtitle: "GET VIP EARLY ACCESS BEFORE IT HITS THE MARKET!",
-          headline: "Unlock Early Access & Photos",
-          description: "VIP Buyer Preview — Tap to View Now!",
-          primaryText: `Sneak Peek in ${city}! This ${beds} bed / ${baths} bath home near ${street} is Coming Soon.\n\nTap below to get early photos, price details, and priority showing access!`,
-        };
-        break;
-      case "Under Contract":
-        result = {
-          bannerTitle: `UNDER CONTRACT IN ${city.toUpperCase()}!`,
-          bannerSubtitle: "TAP TO SEE SIMILAR HOMES AVAILABLE RIGHT NOW!",
-          headline: `See Available ${city} Homes`,
-          description: "Get Our Updated List of Off-Market & Active Homes!",
-          primaryText: `${street} just went Under Contract — congrats to our clients!\n\nStill looking for a home in ${city}? Tap below to see similar homes available right now before they're gone!`,
-        };
-        break;
-      case "Just Sold":
-        result = {
-          bannerTitle: `JUST SOLD IN ${city.toUpperCase()}!`,
-          bannerSubtitle: "LOOKING TO BUY NEARBY? SEE AVAILABLE HOMES NOW!",
-          headline: `Browse Active ${city} Listings`,
-          description: "Tap for Photos, Prices & Private Tours!",
-          primaryText: `Just Sold at ${street} in ${city}!\n\nWant access to the best active & coming-soon homes in the area? Tap below to view photos and current pricing!`,
-        };
-        break;
-      default:
-        result = {
-          bannerTitle: `JUST LISTED IN ${city.toUpperCase()}!`,
-          bannerSubtitle: "TAP TO SEE ALL PHOTOS, PRICE & TOUR TIMES!",
-          headline: "Tap to View Photos & Price",
-          description: `${beds} Bed • ${baths} Bath in ${city} — See Inside!`,
-          primaryText: `JUST LISTED in ${city}! Check out this ${beds} bed / ${baths} bath home at ${street}.\n\nTap below for all interior photos, price details, and private showing availability!`,
-        };
-        break;
-    }
+    const statusEmoji =
+      transition === "Open House"
+        ? "🗓️"
+        : transition === "Coming Soon"
+        ? "✨"
+        : "🏡";
+
+    result = {
+      bannerTitle: `${transition.toUpperCase()} IN ${city.toUpperCase()}!`,
+      bannerSubtitle: "TAP BELOW FOR ALL PHOTOS, DETAILS & MORE!",
+      headline: "Tap to View Now 👉",
+      description: "",
+      primaryText: `${transition} in ${city}. ${statusEmoji}\n\nClick below for instant access to all photos, details and more. 🎯\n\n${buyerRunoff}`,
+    };
   }
 
   return {
@@ -904,9 +850,14 @@ export default function AdsStudioClient({
   }, []);
 
   useEffect(() => {
-    if ((initialCampaigns || []).length > 0) {
-      syncLiveCampaigns({ silent: true });
-    }
+    // Always sync live Meta campaigns on mount even if initialCampaigns started empty
+    syncLiveCampaigns({ silent: true });
+
+    const intervalId = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        syncLiveCampaigns({ silent: true });
+      }
+    }, 45000);
 
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
@@ -915,6 +866,7 @@ export default function AdsStudioClient({
     };
     window.addEventListener("visibilitychange", handleVisibility);
     return () => {
+      clearInterval(intervalId);
       window.removeEventListener("visibilitychange", handleVisibility);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1600,11 +1552,14 @@ export default function AdsStudioClient({
                 />
               </div>
               <div>
-                <label className="block text-gray-400 mb-1">Description</label>
+                <label className="block text-gray-400 mb-1">
+                  Description (Optional)
+                </label>
                 <input
                   type="text"
                   value={linkDescription}
                   onChange={(e) => setLinkDescription(e.target.value)}
+                  placeholder="Leave blank for clean Tap to View Now footer"
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                 />
               </div>
@@ -2128,22 +2083,19 @@ export default function AdsStudioClient({
               </div>
             )}
 
-            {/* Link Preview Footer */}
-            <div className="p-3 bg-slate-100 flex items-center justify-between gap-2 border-t border-slate-200">
+            {/* Link Preview Footer (Clean — No Domain/Link Text) */}
+            <div className="px-3.5 py-3 bg-white flex items-center justify-between gap-2 border-t border-slate-200">
               <div className="min-w-0">
-                <div className="text-[10px] text-slate-500 uppercase">
-                  {leadCaptureMode === "instant_form"
-                    ? "FB.ME • INSTANT LEAD FORM"
-                    : "OPERREACH.COM"}
+                <div className="text-sm font-bold text-slate-900 truncate">
+                  {headline || "Tap to View Now 👉"}
                 </div>
-                <div className="text-xs font-bold text-slate-900 truncate">
-                  {headline}
-                </div>
-                <div className="text-[11px] text-slate-500 truncate">
-                  {linkDescription}
-                </div>
+                {linkDescription && (
+                  <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                    {linkDescription}
+                  </div>
+                )}
               </div>
-              <span className="shrink-0 px-3 py-1.5 rounded bg-slate-200 text-slate-800 text-[11px] font-semibold border border-slate-300">
+              <span className="shrink-0 px-3.5 py-1.5 rounded-md bg-slate-200 text-slate-800 text-xs font-semibold">
                 {ctaDisplayLabel}
               </span>
             </div>
