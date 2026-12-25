@@ -679,25 +679,53 @@ async function publishToMetaMarketingApi(params: {
     }
   }
 
-  const objectStorySpec: Record<string, any> = {
-    page_id: params.pageId,
-    link_data: linkData,
+  const cleanInstagramId = /^\d{5,}$/.test(
+    String(params.instagramId || "").trim()
+  )
+    ? String(params.instagramId).trim()
+    : null;
+
+  const submitCreative = async (includeInstagram: boolean) => {
+    const spec: Record<string, any> = {
+      page_id: params.pageId,
+      link_data: linkData,
+    };
+    if (includeInstagram && cleanInstagramId) {
+      spec.instagram_actor_id = cleanInstagramId;
+    }
+
+    const creativeBody = new URLSearchParams();
+    creativeBody.set("name", `${params.campaignName} — Creative`);
+    creativeBody.set("object_story_spec", JSON.stringify(spec));
+    creativeBody.set("access_token", params.accessToken);
+
+    const res = await fetchWithTimeout(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/adcreatives`,
+      { method: "POST", body: creativeBody }
+    );
+    const data = await res.json();
+    return { ok: res.ok, data };
   };
-  if (params.instagramId) {
-    objectStorySpec.instagram_actor_id = params.instagramId;
+
+  let creativeAttempt = await submitCreative(Boolean(cleanInstagramId));
+
+  // If Meta rejects instagram_actor_id (#100 unlinked/invalid IG ID), retry cleanly without it
+  if (
+    (!creativeAttempt.ok || !creativeAttempt.data?.id) &&
+    cleanInstagramId &&
+    /instagram_actor_id|instagram_user_id|instagram account/i.test(
+      String(
+        creativeAttempt.data?.error?.message ||
+          creativeAttempt.data?.error?.error_user_msg ||
+          ""
+      )
+    )
+  ) {
+    creativeAttempt = await submitCreative(false);
   }
 
-  const creativeBody = new URLSearchParams();
-  creativeBody.set("name", `${params.campaignName} — Creative`);
-  creativeBody.set("object_story_spec", JSON.stringify(objectStorySpec));
-  creativeBody.set("access_token", params.accessToken);
-
-  const creativeRes = await fetchWithTimeout(
-    `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/adcreatives`,
-    { method: "POST", body: creativeBody }
-  );
-  const creativeData = await creativeRes.json();
-  if (!creativeRes.ok || !creativeData.id) {
+  const creativeData = creativeAttempt.data;
+  if (!creativeAttempt.ok || !creativeData?.id) {
     throw new Error(
       creativeData?.error?.error_user_msg ||
         creativeData?.error?.message ||
