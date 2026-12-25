@@ -239,6 +239,13 @@ function isVideoUrl(url?: string | null): boolean {
   return /\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(String(url).trim());
 }
 
+function appendCourtesyIfBorrowed(text: string, listing?: any | null): string {
+  const courtesy = String(listing?.courtesy_of || "").trim();
+  if (!listing?.is_borrowed || !courtesy) return text;
+  if (/listing courtesy of/i.test(text)) return text;
+  return `${text}\n\nListing courtesy of ${courtesy}.`;
+}
+
 function buildSocialCaption(params: {
   theme: SocialPostTheme;
   listing: any | null;
@@ -267,44 +274,54 @@ function buildSocialCaption(params: {
     : `${origin}/valuation/${tenantId}`;
   const valuationLink = `${origin}/valuation/${tenantId}`;
 
+  let caption = "";
   switch (theme) {
     case "Just Sold":
-      return `JUST SOLD! ${address}${
+      caption = `JUST SOLD! ${address}${
         priceStr ? ` (${priceStr})` : ""
       }\n\nThinking about selling in the next 3–12 months? Buyers are actively looking in this neighborhood right now!\n\nCheck what your home could sell for in today's market: ${valuationLink}\n\n${agentName} • ${brokerage}${
         phone ? ` • ${phone}` : ""
       }\n#JustSold #RealEstate #HomeValue #Realtor`;
+      break;
     case "Under Contract":
-      return `UNDER CONTRACT! ${address}\n\nWhen nearby homes go under contract, it directly impacts neighborhood home values. Curious where your home stands today?\n\nGet your instant preliminary home value report: ${valuationLink}\n\n${agentName} • ${brokerage}${
+      caption = `UNDER CONTRACT! ${address}\n\nWhen nearby homes go under contract, it directly impacts neighborhood home values. Curious where your home stands today?\n\nGet your instant preliminary home value report: ${valuationLink}\n\n${agentName} • ${brokerage}${
         phone ? ` • ${phone}` : ""
       }\n#UnderContract #PendingSale #RealEstateMarket`;
+      break;
     case "Price Reduced":
-      return `NEW PRICE ALERT! ${address}${
+      caption = `NEW PRICE ALERT! ${address}${
         priceStr ? ` — Now ${priceStr}` : ""
       }${specs ? `\n${specs}` : ""}\n\nSee all interior photos and request a private showing here: ${propertyLink}\n\n${agentName} • ${brokerage}${
         phone ? ` • ${phone}` : ""
       }\n#PriceImproved #HomesForSale #HouseHunting`;
+      break;
     case "Open House":
-      return `OPEN HOUSE THIS WEEKEND! ${address}${
+      caption = `OPEN HOUSE THIS WEEKEND! ${address}${
         specs ? `\n${specs}` : ""
       }\n\nTap below for hours, directions, and full photo gallery — or message us to book a private tour: ${propertyLink}\n\n${agentName} • ${brokerage}${
         phone ? ` • ${phone}` : ""
       }\n#OpenHouse #HomeTour #DreamHome`;
+      break;
     case "Home Valuation":
-      return `What is your home worth in today's market?\n\nRecent sales are shifting neighborhood values fast. Tap below for an instant home value range and net-proceeds breakdown — free and no obligation:\n${valuationLink}\n\n${agentName} • ${brokerage}${
+      caption = `What is your home worth in today's market?\n\nRecent sales are shifting neighborhood values fast. Tap below for an instant home value range and net-proceeds breakdown — free and no obligation:\n${valuationLink}\n\n${agentName} • ${brokerage}${
         phone ? ` • ${phone}` : ""
       }\n#HomeEquity #HomeValuation #SellingYourHome`;
+      break;
     case "Custom Update":
-      return `Market update from ${agentName} at ${brokerage}!\n\nWhether you're planning to buy, sell, or just keeping an eye on local home values, reach out anytime${
+      caption = `Market update from ${agentName} at ${brokerage}!\n\nWhether you're planning to buy, sell, or just keeping an eye on local home values, reach out anytime${
         phone ? ` at ${phone}` : ""
       } or check your home's updated estimate here: ${valuationLink}`;
+      break;
     default:
-      return `JUST LISTED! ${address}${priceStr ? ` — ${priceStr}` : ""}${
+      caption = `JUST LISTED! ${address}${priceStr ? ` — ${priceStr}` : ""}${
         specs ? `\n${specs}` : ""
       }\n\nExplore the full photo gallery and schedule your private tour here: ${propertyLink}\n\n${agentName} • ${brokerage}${
         phone ? ` • ${phone}` : ""
       }\n#JustListed #NewListing #HomesForSale`;
+      break;
   }
+
+  return appendCourtesyIfBorrowed(caption, listing);
 }
 
 export default function SocialMediaClient({
@@ -664,6 +681,11 @@ export default function SocialMediaClient({
       return;
     }
 
+    const finalCaption = appendCourtesyIfBorrowed(
+      caption.trim(),
+      selectedListing
+    );
+
     setPublishing(true);
     try {
       const res = await fetch("/api/social/post", {
@@ -672,7 +694,7 @@ export default function SocialMediaClient({
         body: JSON.stringify({
           tenantId,
           listingId: selectedListing?.id || null,
-          caption: caption.trim(),
+          caption: finalCaption,
           imageUrl: mediaUrl || null,
           videoUrl: isVideoUrl(mediaUrl) ? mediaUrl : null,
           mediaType: isVideoUrl(mediaUrl) ? "video" : "image",
@@ -694,7 +716,7 @@ export default function SocialMediaClient({
       const newEntry = {
         id: String(Date.now()),
         theme: postTheme,
-        caption: caption.trim(),
+        caption: finalCaption,
         mediaUrl,
         platforms: chosenPlatforms,
         createdAt: new Date().toISOString(),
