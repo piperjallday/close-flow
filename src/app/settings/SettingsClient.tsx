@@ -245,7 +245,7 @@ export default function SettingsClient({
   const [brandColor, setBrandColor] = useState(initialBrandColor || "#22c55e");
   const [openingScript, setOpeningScript] = useState(initialOpeningScript);
 
-  // Public Social URLs (Auto-filled from OAuth connections above unless manually overridden)
+  // Public Social URLs (Auto-filled from OAuth connections unless manually overridden)
   const [facebookUrl, setFacebookUrl] = useState(initialFacebookUrl);
   const [xUrl, setXUrl] = useState(initialXUrl);
   const [instagramUrl, setInstagramUrl] = useState(initialInstagramUrl);
@@ -255,25 +255,18 @@ export default function SettingsClient({
   const [showPublicProfileOverrides, setShowPublicProfileOverrides] =
     useState(false);
 
-  // Auto-Post API Integrations & Channel Toggles
+  // Connected Social Account Status (Read-only from OAuth — no manual token inputs)
   const [metaPageId, setMetaPageId] = useState(initialMetaPageId);
   const [metaPageName, setMetaPageName] = useState("");
   const [metaInstagramUsername, setMetaInstagramUsername] = useState("");
   const [metaUserName, setMetaUserName] = useState("");
-  const [metaAccessToken, setMetaAccessToken] = useState(initialMetaAccessToken);
+  const hasMetaConnected = Boolean(initialMetaAccessToken);
   const [youtubeConnected, setYoutubeConnected] = useState(false);
   const [youtubeChannelTitle, setYoutubeChannelTitle] = useState("");
-  const [linkedinAccessToken, setLinkedinAccessToken] = useState(
-    initialLinkedinAccessToken
-  );
-  const [tiktokAccessToken, setTiktokAccessToken] = useState(
-    initialTiktokAccessToken
-  );
-  const [socialWebhookUrl, setSocialWebhookUrl] = useState(
-    initialSocialWebhookUrl
-  );
-  const [showAdvancedSocialTokens, setShowAdvancedSocialTokens] =
-    useState(false);
+  const hasLinkedinConnected = Boolean(initialLinkedinAccessToken);
+  const hasTiktokConnected = Boolean(initialTiktokAccessToken);
+  const hasWebhookConnected = Boolean(initialSocialWebhookUrl);
+
   const [socialAutoPost, setSocialAutoPost] = useState<SocialAutoPostConfig>(
     DEFAULT_SOCIAL_AUTOPOST
   );
@@ -345,7 +338,6 @@ export default function SettingsClient({
       setSocialSetupNotice(params.get("youtube_error") || "");
     }
 
-    // Check which server-side OAuth env keys exist so Connect buttons never hit raw errors
     fetch("/api/social/test-post", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -453,9 +445,8 @@ export default function SettingsClient({
       if (oauthConfigured.google) {
         window.location.href = "/api/social/youtube/connect?returnTo=/settings";
       } else {
-        setShowAdvancedSocialTokens(true);
         setSocialSetupNotice(
-          "YouTube Shorts OAuth needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET added in Vercel Environment Variables (Redirect URI: https://operreach.com/api/social/youtube/callback). Until then, you can still link your YouTube URL below."
+          "1-click YouTube Shorts sign-in requires GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Vercel Environment Variables."
         );
       }
       return;
@@ -465,34 +456,34 @@ export default function SettingsClient({
       if (oauthConfigured.tiktok) {
         window.location.href = "/api/social/tiktok/connect";
       } else {
-        setShowAdvancedSocialTokens(true);
         setSocialSetupNotice(
-          "TikTok 1-click OAuth needs TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET in Vercel — or paste a TikTok Content Posting Access Token directly in the panel below and click Save Workspace Settings."
+          "1-click TikTok sign-in requires TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET in Vercel Environment Variables."
         );
       }
       return;
     }
 
     if (platform === "linkedin") {
-      setShowAdvancedSocialTokens(true);
-      setSocialSetupNotice(
-        "To auto-post to LinkedIn, paste your LinkedIn Access Token (or a Make.com / Zapier Universal Social Webhook URL) in the panel below, then click Save Workspace Settings."
-      );
+      if (oauthConfigured.linkedin) {
+        window.location.href = "/api/social/linkedin/connect?returnTo=/settings";
+      } else {
+        setSocialSetupNotice(
+          "1-click LinkedIn sign-in requires LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET in Vercel Environment Variables."
+        );
+      }
       return;
     }
 
     if (platform === "x") {
-      setShowAdvancedSocialTokens(true);
       setSocialSetupNotice(
-        "To auto-post to X (Twitter), paste a Make.com or Zapier Universal Social Webhook URL in the panel below and toggle X ON."
+        "1-click X (Twitter) sign-in is coming soon — toggle ON once connected."
       );
       return;
     }
 
     if (platform === "google_business") {
-      setShowAdvancedSocialTokens(true);
       setSocialSetupNotice(
-        "Enter your Google Business Location name in this row and paste your Make.com / Zapier Universal Social Webhook URL below to auto-publish Google Business updates."
+        "Enter your Google Business Location name in this row to sync your business listing."
       );
     }
   };
@@ -503,14 +494,14 @@ export default function SettingsClient({
     const displayAgent = agentName.trim() || fallbackEmailName;
     const displayBrokerage = workspaceName.trim() || "RE/MAX Specialists";
     setTestPostCaption(
-      `🏡 Market Check-In from ${displayAgent} at ${displayBrokerage}!\n\nThinking about buying or selling this season? Reach out anytime for off-market listings or an updated neighborhood home value report! ✨`
+      `Market Check-In from ${displayAgent} at ${displayBrokerage}!\n\nThinking about buying or selling this season? Reach out anytime for off-market listings or an updated neighborhood home value report!`
     );
     const defaultCh: string[] = [];
-    if (metaAccessToken || metaPageId) {
+    if (hasMetaConnected || metaPageId) {
       defaultCh.push("facebook", "instagram");
     }
-    if (linkedinAccessToken) defaultCh.push("linkedin");
-    if (socialWebhookUrl) defaultCh.push("webhook");
+    if (hasLinkedinConnected) defaultCh.push("linkedin");
+    if (hasWebhookConnected) defaultCh.push("webhook");
     setTestPostChannels(
       defaultCh.length > 0 ? defaultCh : ["facebook", "instagram"]
     );
@@ -761,11 +752,6 @@ export default function SettingsClient({
             social_youtube_url: youtubeUrl.trim() || null,
             social_linkedin_url: linkedinUrl.trim() || null,
             social_tiktok_url: tiktokUrl.trim() || null,
-            meta_page_id: metaPageId.trim() || null,
-            meta_access_token: metaAccessToken.trim() || null,
-            linkedin_access_token: linkedinAccessToken.trim() || null,
-            tiktok_access_token: tiktokAccessToken.trim() || null,
-            social_webhook_url: socialWebhookUrl.trim() || null,
           },
         }),
       });
@@ -1038,7 +1024,7 @@ export default function SettingsClient({
           returnTo="/settings"
           themeMode={themeMode}
           initialTenant={{
-            meta_access_token: metaAccessToken,
+            meta_access_token: initialMetaAccessToken,
             meta_page_id: metaPageId,
           }}
           onSelectionChange={(sel) => {
@@ -1684,7 +1670,7 @@ export default function SettingsClient({
                     href="/api/social/meta/connect?returnTo=/settings"
                     className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#1877F2] hover:bg-[#166FE5] text-white transition-colors"
                   >
-                    {metaAccessToken
+                    {hasMetaConnected
                       ? `f  Connected${
                           metaUserName ? ` (${metaUserName.split(" ")[0]})` : ""
                         }`
@@ -1714,7 +1700,7 @@ export default function SettingsClient({
                     href="/api/social/meta/connect?returnTo=/settings"
                     className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-gradient-to-r from-pink-600 to-rose-500 hover:opacity-90 text-white transition-opacity"
                   >
-                    {metaInstagramUsername || metaAccessToken
+                    {metaInstagramUsername || hasMetaConnected
                       ? "IG  Connected via Meta"
                       : "IG  Connect Instagram"}
                   </a>
@@ -1758,9 +1744,8 @@ export default function SettingsClient({
                     </span>
                   ) : (
                     <span className="text-xs text-gray-400">
-                      {oauthConfigured.google
-                        ? "Connect your YouTube channel to auto-publish vertical listing #Shorts"
-                        : "Requires GOOGLE_CLIENT_ID in Vercel (click button for setup steps)"}
+                      Connect your YouTube channel to auto-publish vertical
+                      listing #Shorts
                     </span>
                   )}
                 </div>
@@ -1777,18 +1762,18 @@ export default function SettingsClient({
                     onClick={() => handleSocialConnectClick("tiktok")}
                     className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-black hover:bg-gray-900 border border-gray-700 text-white transition-colors cursor-pointer"
                   >
-                    {tiktokAccessToken
+                    {hasTiktokConnected
                       ? "♪  TikTok Connected"
                       : "♪  Connect TikTok"}
                   </button>
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   <span className="text-xs text-gray-300">
-                    {tiktokAccessToken
+                    {hasTiktokConnected
                       ? "Direct TikTok Posting Active"
                       : tiktokUrl
                       ? extractHandle(tiktokUrl, tiktokUrl)
-                      : "Click Connect TikTok to link via OAuth or paste a TikTok token"}
+                      : "Connect TikTok to auto-post vertical property videos"}
                   </span>
                 </div>
                 {renderToggleSwitch(socialAutoPost.tiktok, () =>
@@ -1805,18 +1790,18 @@ export default function SettingsClient({
                     className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#0A66C2] hover:bg-[#0958A8] text-white transition-colors cursor-pointer"
                   >
                     in{"  "}
-                    {linkedinAccessToken
+                    {hasLinkedinConnected
                       ? "LinkedIn Connected"
                       : "Connect LinkedIn"}
                   </button>
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   <span className="text-xs text-gray-300">
-                    {linkedinAccessToken
-                      ? "LinkedIn API Token Active"
+                    {hasLinkedinConnected
+                      ? "LinkedIn Auto-Posting Active"
                       : linkedinUrl
                       ? extractHandle(linkedinUrl, "LinkedIn Profile Linked")
-                      : "Click Connect LinkedIn to add your token or webhook"}
+                      : "Connect LinkedIn to share listing updates automatically"}
                   </span>
                 </div>
                 {renderToggleSwitch(socialAutoPost.linkedin, () =>
@@ -1839,7 +1824,7 @@ export default function SettingsClient({
                   <span className="text-xs text-gray-300 font-medium">
                     {xUrl
                       ? extractHandle(xUrl, xUrl)
-                      : "Click Connect X to add your Make/Zapier Webhook"}
+                      : "Link your X profile URL below or connect once enabled"}
                   </span>
                 </div>
                 {renderToggleSwitch(socialAutoPost.x, () =>
@@ -1884,42 +1869,23 @@ export default function SettingsClient({
 
             {/* Collapsible Optional Footer / Signature URL Overrides */}
             <div className="pt-3 border-t border-gray-500/20 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setShowPublicProfileOverrides((prev) => !prev)
-                  }
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-300 hover:text-white cursor-pointer"
-                >
-                  <LinkIcon size={13} style={{ color: brandColor }} />
-                  {showPublicProfileOverrides ? (
-                    <ChevronUp size={14} />
-                  ) : (
-                    <ChevronDown size={14} />
-                  )}
-                  <span>
-                    {showPublicProfileOverrides
-                      ? "Hide Custom Footer & Signature Profile URLs"
-                      : "Optional: Custom Footer & Signature Profile URLs (Auto-Synced from Connected Accounts)"}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setShowAdvancedSocialTokens((prev) => !prev)
-                  }
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-400 hover:text-white cursor-pointer"
-                >
-                  {showAdvancedSocialTokens ? (
-                    <ChevronUp size={14} />
-                  ) : (
-                    <ChevronDown size={14} />
-                  )}
-                  <span>Manual API Tokens &amp; Webhook</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setShowPublicProfileOverrides((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-300 hover:text-white cursor-pointer"
+              >
+                <LinkIcon size={13} style={{ color: brandColor }} />
+                {showPublicProfileOverrides ? (
+                  <ChevronUp size={14} />
+                ) : (
+                  <ChevronDown size={14} />
+                )}
+                <span>
+                  {showPublicProfileOverrides
+                    ? "Hide Custom Footer & Signature Profile URLs"
+                    : "Optional: Custom Footer & Signature Profile URLs (Auto-Synced from Connected Accounts)"}
+                </span>
+              </button>
 
               {showPublicProfileOverrides && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-3 pt-2">
@@ -1975,77 +1941,6 @@ export default function SettingsClient({
                       />
                     </div>
                   ))}
-                </div>
-              )}
-
-              {showAdvancedSocialTokens && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4 pt-2 border-t border-gray-500/20">
-                  <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">
-                      TikTok Content Posting Access Token
-                    </label>
-                    <input
-                      type="password"
-                      disabled={!isAdmin}
-                      value={tiktokAccessToken}
-                      onChange={(e) => setTiktokAccessToken(e.target.value)}
-                      placeholder="act.tiktok..."
-                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">
-                      Facebook / Instagram Page ID
-                    </label>
-                    <input
-                      type="text"
-                      disabled={!isAdmin}
-                      value={metaPageId}
-                      onChange={(e) => setMetaPageId(e.target.value)}
-                      placeholder="e.g. 109482736451920"
-                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">
-                      Meta Graph Access Token
-                    </label>
-                    <input
-                      type="password"
-                      disabled={!isAdmin}
-                      value={metaAccessToken}
-                      onChange={(e) => setMetaAccessToken(e.target.value)}
-                      placeholder="EAABsbCS1iHgBO..."
-                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">
-                      LinkedIn Access Token (Optional)
-                    </label>
-                    <input
-                      type="password"
-                      disabled={!isAdmin}
-                      value={linkedinAccessToken}
-                      onChange={(e) => setLinkedinAccessToken(e.target.value)}
-                      placeholder="AQV..."
-                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                    />
-                  </div>
-                  <div className="md:col-span-2">
-                    <label className="block text-[11px] text-gray-400 mb-1">
-                      Universal Social Webhook URL (Optional — Make / Zapier for
-                      X &amp; Google Business)
-                    </label>
-                    <input
-                      type="url"
-                      disabled={!isAdmin}
-                      value={socialWebhookUrl}
-                      onChange={(e) => setSocialWebhookUrl(e.target.value)}
-                      placeholder="https://hook.us1.make.com/..."
-                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-                    />
-                  </div>
                 </div>
               )}
             </div>

@@ -1029,6 +1029,10 @@ export default function AdsStudioClient({
     setLaunching(true);
     setErrorMsg("");
     setBanner("");
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 55000);
+
     try {
       const primaryLocation = locations[0] || "Jacksonville, FL";
       const campaignTitle = `${
@@ -1039,6 +1043,7 @@ export default function AdsStudioClient({
       const res = await fetch("/api/ads/campaigns", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           listingId: selectedListing?.id || null,
           name: campaignTitle,
@@ -1061,6 +1066,7 @@ export default function AdsStudioClient({
           headline,
           primaryText,
           destinationUrl: effectiveDestinationUrl,
+          startActive: true,
           mediaType: isVideoOnlyAd
             ? "video"
             : previewSlides.length > 1
@@ -1074,7 +1080,7 @@ export default function AdsStudioClient({
           metaInstagramId: metaState.instagramId || null,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not launch campaign.");
 
       if (data.campaign) setCampaigns((prev) => [data.campaign, ...prev]);
@@ -1086,13 +1092,21 @@ export default function AdsStudioClient({
         : "";
 
       setBanner(
-        `Campaign "${data.campaign.name}" launched (${
+        `Campaign "${data.campaign.name}" launched ACTIVE (${
           data.campaign.status || "IN_REVIEW"
-        })${formInfo}! A confirmation email has been sent.`
+        })${formInfo}! Meta will notify you once approved.`
       );
     } catch (err: any) {
-      setErrorMsg(err.message || "Launch failed.");
+      if (err?.name === "AbortError") {
+        setBanner(
+          "Your ad was submitted to Meta and is finishing in the background — refreshing your campaigns list now."
+        );
+        syncLiveCampaigns({ silent: true });
+      } else {
+        setErrorMsg(err.message || "Launch failed.");
+      }
     } finally {
+      clearTimeout(timeoutId);
       setLaunching(false);
     }
   };
@@ -1290,7 +1304,7 @@ export default function AdsStudioClient({
         ))}
       </div>
 
-      {/* Dismissible Error & Success Banners (with X close buttons!) */}
+      {/* Dismissible Error & Success Banners */}
       {errorMsg && (
         <div className="mb-5 bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
@@ -1797,7 +1811,7 @@ export default function AdsStudioClient({
             </div>
           </div>
 
-          {/* Section 5: Budget & Schedule (Clean & Direct) */}
+          {/* Section 5: Budget & Schedule */}
           <div className="space-y-3">
             <h3 className="text-sm font-semibold">Budget &amp; Schedule</h3>
 
@@ -2008,7 +2022,7 @@ export default function AdsStudioClient({
               {primaryText}
             </div>
 
-            {/* Interactive Carousel Media Frame (Supports Banner + Photos + MP4 Video Slides!) */}
+            {/* Interactive Carousel Media Frame */}
             <div className="w-full aspect-[1200/628] bg-slate-900 relative overflow-hidden">
               {currentSlideIsVideo ? (
                 <video
@@ -2077,7 +2091,7 @@ export default function AdsStudioClient({
               )}
             </div>
 
-            {/* Clickable Carousel Thumbnail Strip so you can see all cards at a glance */}
+            {/* Clickable Carousel Thumbnail Strip */}
             {previewSlides.length > 1 && (
               <div className="px-3 py-2 bg-slate-50 border-t border-slate-200 flex items-center gap-1.5 overflow-x-auto">
                 {previewSlides.map((url, idx) => {

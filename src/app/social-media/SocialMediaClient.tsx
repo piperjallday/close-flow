@@ -19,6 +19,7 @@ import {
   Calendar,
   BookOpen,
   Check,
+  RefreshCw,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import { createClient } from "@/lib/supabase/client";
@@ -56,6 +57,10 @@ const HOLIDAY_LIBRARY = [
     id: "new_years",
     dateLabel: "Jan 1",
     name: "Happy New Year",
+    subtitle: "WISHING YOU A PROSPEROUS YEAR AHEAD",
+    color: "#1d4ed8",
+    bgImage:
+      "https://images.unsplash.com/photo-1467810563316-b5476525c0f9?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Happy New Year! Wishing you, your family, and your home a joyful, healthy, and prosperous year ahead. If buying, selling, or checking your home's equity is on your goals list this year, I'm always here to help!",
   },
@@ -63,6 +68,10 @@ const HOLIDAY_LIBRARY = [
     id: "memorial_day",
     dateLabel: "May",
     name: "Memorial Day",
+    subtitle: "REMEMBERING & HONORING THOSE WHO SERVED",
+    color: "#1e3a8a",
+    bgImage:
+      "https://images.unsplash.com/photo-1508433957232-3107f5fd5995?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Remembering and honoring the brave men and women who gave everything in service to our country. Wishing our neighbors and community a peaceful Memorial Day.",
   },
@@ -70,6 +79,10 @@ const HOLIDAY_LIBRARY = [
     id: "independence_day",
     dateLabel: "Jul 4",
     name: "Happy 4th of July",
+    subtitle: "WISHING OUR COMMUNITY A SAFE & FUN HOLIDAY",
+    color: "#b91c1c",
+    bgImage:
+      "https://images.unsplash.com/photo-1530103862676-de8c9debad1d?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Happy Independence Day! Wishing everyone a safe, fun 4th of July celebrating with family, friends, and neighbors.",
   },
@@ -77,6 +90,10 @@ const HOLIDAY_LIBRARY = [
     id: "labor_day",
     dateLabel: "Sep",
     name: "Happy Labor Day",
+    subtitle: "ENJOY A RELAXING LONG WEEKEND",
+    color: "#0f766e",
+    bgImage:
+      "https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Happy Labor Day! Wishing our community a relaxing long weekend. Thinking about making a move this fall? Reach out anytime for an updated local market breakdown.",
   },
@@ -84,6 +101,10 @@ const HOLIDAY_LIBRARY = [
     id: "thanksgiving",
     dateLabel: "Nov",
     name: "Happy Thanksgiving",
+    subtitle: "GRATEFUL FOR OUR CLIENTS & NEIGHBORS",
+    color: "#b45309",
+    bgImage:
+      "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Happy Thanksgiving! Grateful for every homeowner, buyer, family, and neighbor who trusted us this year. Wishing your home warmth, gratitude, and great food today!",
   },
@@ -91,6 +112,10 @@ const HOLIDAY_LIBRARY = [
     id: "christmas",
     dateLabel: "Dec 25",
     name: "Merry Christmas & Happy Holidays",
+    subtitle: "WARMEST WISHES FROM OUR HOME TO YOURS",
+    color: "#15803d",
+    bgImage:
+      "https://images.unsplash.com/photo-1512389142860-9c449e58a543?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Merry Christmas & Happy Holidays! Wishing you and your loved ones peace, joy, and wonderful memories at home this holiday season.",
   },
@@ -101,6 +126,10 @@ const TIPS_LIBRARY = [
     id: "tip_value_upgrades",
     audience: "Sellers",
     title: "3 Low-Cost Upgrades That Add Real Appraisal Value",
+    subtitle: "HIGH-ROI SELLER PREP TIPS",
+    color: "#059669",
+    bgImage:
+      "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Thinking about selling in the next 6–12 months? Skip the $50k kitchen gut job first—these 3 high-ROI updates routinely deliver the strongest return:\n1. Fresh exterior curb appeal & front door refresh\n2. Warm modern lighting + neutral interior paint\n3. Servicing HVAC & documenting roof/water heater age\n\nWant to see what your home could sell for in today's market? Tap the link below for your free home value estimate!",
   },
@@ -108,6 +137,10 @@ const TIPS_LIBRARY = [
     id: "tip_4point_insurance",
     audience: "Buyers & Sellers",
     title: "The 4-Point Inspection Checklist Every Homeowner Should Know",
+    subtitle: "ROOF • HVAC • ELECTRICAL • PLUMBING",
+    color: "#2563eb",
+    bgImage:
+      "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Before you buy or list a home, insurers look closely at 4 major systems: Roof, HVAC, Electrical Panel, and Plumbing. Knowing the age and condition of all 4 upfront prevents closing surprises and can save hundreds per year on insurance.\n\nMessage me anytime if you'd like our free Home Prep & Inspection Checklist!",
   },
@@ -115,6 +148,10 @@ const TIPS_LIBRARY = [
     id: "tip_rates_vs_price",
     audience: "Buyers",
     title: "Waiting for Rates vs. Negotiating Seller Credits Now",
+    subtitle: "SMART BUYER STRATEGY",
+    color: "#4f46e5",
+    bgImage:
+      "https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Many buyers wait on the sidelines for lower mortgage rates—forgetting that when rates drop, bidding wars return and prices climb. Right now, savvy buyers are negotiating seller-paid rate buydowns and closing cost credits.\n\nCurious what your monthly payment could look like with a seller credit? Send a quick message and I'll break it down for you!",
   },
@@ -122,6 +159,10 @@ const TIPS_LIBRARY = [
     id: "tip_equity_check",
     audience: "Homeowners",
     title: "Annual Home Equity Check-Up: Do You Know Your True Net?",
+    subtitle: "FREE NEIGHBORHOOD EQUITY REPORT",
+    color: "#0d9488",
+    bgImage:
+      "https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Online automated estimates can miss recent upgrades, lot size, and street-level comps by tens of thousands of dollars. Every homeowner should review their true neighborhood equity once a year—even if you aren't planning to move soon.\n\nTap below for an updated neighborhood home value & net-proceeds breakdown!",
   },
@@ -129,8 +170,67 @@ const TIPS_LIBRARY = [
     id: "tip_first_time_buyer",
     audience: "Buyers",
     title: "5 Steps from Pre-Approval to Keys in Hand",
+    subtitle: "FIRST-TIME HOME BUYER ROADMAP",
+    color: "#7c3aed",
+    bgImage:
+      "https://images.unsplash.com/photo-1582407947304-fd86f028f716?auto=format&fit=crop&w=1200&q=80",
     caption:
       "Buying your first home doesn't have to feel overwhelming:\n1. Get a same-day pre-approval (and explore down-payment assistance)\n2. Tour active + off-market homes in your target zip codes\n3. Write a strong offer backed by real sold comps\n4. Complete inspections & insurance review\n5. Final walkthrough & closing day!\n\nDM or call anytime to get our free Complete Home Buyer's Guide.",
+  },
+  {
+    id: "tip_pricing_right",
+    audience: "Sellers",
+    title: "Why the First 14 Days on Market Matter Most",
+    subtitle: "PRICING STRATEGY FOR MAXIMUM NET",
+    color: "#dc2626",
+    bgImage:
+      "https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&fit=crop&w=1200&q=80",
+    caption:
+      "The highest buyer traffic happens in the first two weeks a home hits the market. Overpricing 'just to test the waters' often leads to price drops and lower final offers than pricing accurately from Day 1.\n\nWant a data-backed pricing strategy for your neighborhood? Tap below!",
+  },
+  {
+    id: "tip_homestead_exemption",
+    audience: "Homeowners",
+    title: "Don't Forget to File Your Homestead Exemption",
+    subtitle: "PROTECT YOUR PROPERTY TAX SAVINGS",
+    color: "#0284c7",
+    bgImage:
+      "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1200&q=80",
+    caption:
+      "Bought a primary residence last year? Filing your Homestead Exemption can save you hundreds on property taxes every single year and cap annual assessment increases.\n\nNeed the link or checklist for your county? Drop a comment or message me and I'll send it right over!",
+  },
+  {
+    id: "tip_staging_photos",
+    audience: "Sellers",
+    title: "First Impressions Happen Online in 3 Seconds",
+    subtitle: "STAGING & PHOTOGRAPHY TIPS",
+    color: "#d97706",
+    bgImage:
+      "https://images.unsplash.com/photo-1600566753376-12c8ab7fb75b?auto=format&fit=crop&w=1200&q=80",
+    caption:
+      "Over 95% of buyers decide whether to tour a home based on the first 5 listing photos. Clearing countertops, opening blinds, and matching warm light bulbs make rooms feel larger and brighter instantly.\n\nThinking of listing soon? Ask me about our complimentary pre-listing walkthrough!",
+  },
+  {
+    id: "tip_closing_costs",
+    audience: "Buyers",
+    title: "How Much Cash Do You Actually Need to Close?",
+    subtitle: "DOWN PAYMENT + CLOSING COST BREAKDOWN",
+    color: "#0891b2",
+    bgImage:
+      "https://images.unsplash.com/photo-1554995207-c18c203602cb?auto=format&fit=crop&w=1200&q=80",
+    caption:
+      "You don't need 20% down to buy a home—many buyers qualify for 3%–3.5% down programs, VA 0% down, or local down-payment assistance, and seller credits can often cover a big chunk of closing costs.\n\nMessage me for a custom cash-to-close estimate with zero obligation!",
+  },
+  {
+    id: "tip_sell_and_buy",
+    audience: "Buyers & Sellers",
+    title: "How to Sell Your Current Home & Buy Your Next One Stress-Free",
+    subtitle: "MOVE-UP HOMEOWNER GAME PLAN",
+    color: "#9333ea",
+    bgImage:
+      "https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=1200&q=80",
+    caption:
+      "Worried about selling before you find your next home—or getting stuck with two mortgages? With contingent offers, post-closing occupancy, and bridge options, you can line up both closings smoothly.\n\nTap below to see your current home's equity and map out your move!",
   },
 ] as const;
 
@@ -237,6 +337,7 @@ export default function SocialMediaClient({
     initialTenant?.twilio_phone_number ||
     "";
   const agentHeadshot = initialTenant?.agent_headshot_url || "";
+  const brokerageLogo = initialTenant?.brokerage_logo_url || "";
   const valuationLink = `${origin}/valuation/${tenantId}`;
 
   const firstListing = initialListings?.[0] || null;
@@ -259,7 +360,7 @@ export default function SocialMediaClient({
     })
   );
 
-  // Connected Platform Flags (Includes TikTok!)
+  // Connected Platform Flags (Includes TikTok)
   const hasFacebook = Boolean(
     initialTenant?.meta_page_id && initialTenant?.meta_access_token
   );
@@ -315,6 +416,14 @@ export default function SocialMediaClient({
       ? savedAutoConfig.enabled_tips
       : TIPS_LIBRARY.map((t) => t.id)
   );
+  const [postedTipIds, setPostedTipIds] = useState<string[]>(
+    Array.isArray(savedAutoConfig.posted_tip_ids)
+      ? savedAutoConfig.posted_tip_ids
+      : []
+  );
+  const [tipPageOffset, setTipPageOffset] = useState<number>(0);
+  const [activeTipId, setActiveTipId] = useState<string | null>(null);
+
   const [libraryTab, setLibraryTab] = useState<"holidays" | "tips">("holidays");
   const [savingAutoRules, setSavingAutoRules] = useState(false);
 
@@ -338,8 +447,41 @@ export default function SocialMediaClient({
     [initialListings, selectedListingId]
   );
 
+  // Auto-rotating visible batch of 5 unposted Buyer & Seller Tips
+  const visibleTips = useMemo(() => {
+    const unposted = TIPS_LIBRARY.filter((t) => !postedTipIds.includes(t.id));
+    const pool = unposted.length >= 5 ? unposted : [...TIPS_LIBRARY];
+    const start = tipPageOffset % pool.length;
+    const rotated = [...pool.slice(start), ...pool.slice(0, start)];
+    return rotated.slice(0, 5);
+  }, [postedTipIds, tipPageOffset]);
+
+  const buildBrandedGraphicUrl = (params: {
+    title: string;
+    subtitle: string;
+    color: string;
+    bgImage: string;
+    badge: string;
+  }) => {
+    const url = new URL(`${origin}/api/ads/render-banner`);
+    url.searchParams.set("template", "classic_ribbon");
+    url.searchParams.set("transition", params.badge);
+    url.searchParams.set("imageUrl", params.bgImage);
+    url.searchParams.set("title", params.title.toUpperCase());
+    url.searchParams.set("subtitle", params.subtitle.toUpperCase());
+    url.searchParams.set("color", params.color);
+    url.searchParams.set("agentName", agentName);
+    url.searchParams.set("brokerage", brokerage);
+    if (phone) url.searchParams.set("phone", phone);
+    if (userEmail) url.searchParams.set("email", userEmail);
+    if (agentHeadshot) url.searchParams.set("headshotUrl", agentHeadshot);
+    if (brokerageLogo) url.searchParams.set("logoUrl", brokerageLogo);
+    return url.toString();
+  };
+
   const handleListingSelect = (id: string) => {
     setSelectedListingId(id);
+    setActiveTipId(null);
     const found = initialListings.find((l) => l.id === id) || null;
     if (found) {
       setMediaUrl(found.video_walkthrough_url || found.image_url || "");
@@ -359,6 +501,7 @@ export default function SocialMediaClient({
 
   const handleThemeSelect = (nextTheme: SocialPostTheme) => {
     setPostTheme(nextTheme);
+    setActiveTipId(null);
     setCaption(
       buildSocialCaption({
         theme: nextTheme,
@@ -372,14 +515,34 @@ export default function SocialMediaClient({
     );
   };
 
-  const handleLoadLibraryPost = (title: string, body: string) => {
+  const handleLoadLibraryPost = (item: {
+    id: string;
+    title: string;
+    subtitle: string;
+    body: string;
+    color: string;
+    bgImage: string;
+    badge: string;
+    isTip?: boolean;
+  }) => {
     setPostTheme("Custom Update");
+    setActiveTipId(item.isTip ? item.id : null);
     setCaption(
-      `${body}\n\n${valuationLink}\n\n${agentName} • ${brokerage}${
+      `${item.body}\n\n${valuationLink}\n\n${agentName} • ${brokerage}${
         phone ? ` • ${phone}` : ""
       }`
     );
-    setStatusBanner(`Loaded "${title}" into your post editor!`);
+    const graphicUrl = buildBrandedGraphicUrl({
+      title: item.title,
+      subtitle: item.subtitle,
+      color: item.color,
+      bgImage: item.bgImage,
+      badge: item.badge,
+    });
+    setMediaUrl(graphicUrl);
+    setStatusBanner(
+      `Loaded "${item.title}" with a matching branded graphic into your post editor!`
+    );
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -437,9 +600,12 @@ export default function SocialMediaClient({
     repost_frequency?: string;
     enabled_holidays?: string[];
     enabled_tips?: string[];
+    posted_tip_ids?: string[];
+    recent_posts?: typeof recentPosts;
+    silent?: boolean;
   }) => {
     if (!tenantId) return;
-    setSavingAutoRules(true);
+    if (!overrides?.silent) setSavingAutoRules(true);
     setErrorBanner("");
     try {
       const nextMainline = {
@@ -453,7 +619,8 @@ export default function SocialMediaClient({
           auto_post_just_sold: autoPostJustSold,
           enabled_holidays: overrides?.enabled_holidays ?? enabledHolidays,
           enabled_tips: overrides?.enabled_tips ?? enabledTips,
-          recent_posts: recentPosts,
+          posted_tip_ids: overrides?.posted_tip_ids ?? postedTipIds,
+          recent_posts: overrides?.recent_posts ?? recentPosts,
           updated_at: new Date().toISOString(),
         },
       };
@@ -464,11 +631,17 @@ export default function SocialMediaClient({
         .eq("id", tenantId);
 
       if (error) throw new Error(error.message);
-      setStatusBanner("Automatic Social Posting & Content Library rules saved!");
+      if (!overrides?.silent) {
+        setStatusBanner(
+          "Automatic Social Posting & Content Library rules saved!"
+        );
+      }
     } catch (err: any) {
-      setErrorBanner(err?.message || "Could not save auto-post settings.");
+      if (!overrides?.silent) {
+        setErrorBanner(err?.message || "Could not save auto-post settings.");
+      }
     } finally {
-      setSavingAutoRules(false);
+      if (!overrides?.silent) setSavingAutoRules(false);
     }
   };
 
@@ -529,6 +702,22 @@ export default function SocialMediaClient({
       const updatedRecent = [newEntry, ...recentPosts].slice(0, 12);
       setRecentPosts(updatedRecent);
 
+      // Rotate out posted tip automatically so a fresh tip replaces it
+      let updatedPostedTips = postedTipIds;
+      if (activeTipId) {
+        const nextSet = Array.from(new Set([...postedTipIds, activeTipId]));
+        updatedPostedTips =
+          nextSet.length >= TIPS_LIBRARY.length ? [] : nextSet;
+        setPostedTipIds(updatedPostedTips);
+        setActiveTipId(null);
+      }
+
+      handleSaveAutoPostRules({
+        recent_posts: updatedRecent,
+        posted_tip_ids: updatedPostedTips,
+        silent: true,
+      });
+
       setStatusBanner(
         `Published your ${postTheme} post to ${chosenPlatforms
           .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
@@ -552,12 +741,13 @@ export default function SocialMediaClient({
             <span>Social Media Studio &amp; Auto-Poster</span>
           </h1>
           <p className="text-sm text-gray-400 mt-0.5">
-            Publish photos &amp; MP4 videos, automate listing updates, and schedule Holiday &amp; Real Estate Tip posts across Facebook, Instagram, TikTok, LinkedIn &amp; YouTube
+            Publish photos &amp; MP4 videos, automate listing updates, and
+            schedule Holiday &amp; Real Estate Tip posts across Facebook,
+            Instagram, TikTok, LinkedIn &amp; YouTube
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Auto-Post ON/OFF + Repost Frequency Control (Matches Listings) */}
           <div
             className={`inline-flex items-center rounded-lg border text-xs font-semibold overflow-hidden transition ${
               autoPostMasterOn
@@ -607,7 +797,6 @@ export default function SocialMediaClient({
         </div>
       </div>
 
-      {/* Dismissible Error & Status Banners */}
       {errorBanner && (
         <div className="mb-5 bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-2">
           <span>{errorBanner}</span>
@@ -747,7 +936,6 @@ export default function SocialMediaClient({
             </div>
           </div>
 
-          {/* Photo or MP4 Upload (Clean wording, no duration cap) */}
           <div className="bg-[#111315] border border-gray-800 rounded-xl p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -755,7 +943,8 @@ export default function SocialMediaClient({
                   Post Media (Photo or MP4 Video)
                 </div>
                 <div className="text-[11px] text-gray-400">
-                  Drop a listing photo or MP4 video
+                  Drop a listing photo, MP4 video, or click any Holiday/Tip card
+                  below to auto-generate a branded graphic
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -819,7 +1008,6 @@ export default function SocialMediaClient({
             />
           </div>
 
-          {/* 5 Destinations Including TikTok + Auto Native Aspect Ratio Specs */}
           <div>
             <label className="block text-gray-400 mb-1.5">
               Destinations to Publish (Auto-Formatted to Each Platform&apos;s
@@ -992,21 +1180,23 @@ export default function SocialMediaClient({
         </div>
       </div>
 
-      {/* DONE-FOR-YOU CONTENT LIBRARY: AUTOMATIC HOLIDAYS & BUYER/SELLER TIPS */}
+      {/* DONE-FOR-YOU CONTENT LIBRARY: AUTOMATIC HOLIDAYS & AUTO-REFRESHING TIPS */}
       <div className="mb-8 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 pb-3">
           <div>
             <h2 className="text-base font-semibold flex items-center gap-2">
               <BookOpen size={17} className="text-emerald-400" />
-              <span>Done-For-You Social Library (Holidays &amp; Real Estate Tips)</span>
+              <span>
+                Done-For-You Social Library (Holidays &amp; Real Estate Tips)
+              </span>
             </h2>
             <p className="text-xs text-gray-400 mt-0.5">
-              Turn on automatic holiday greetings and high-value buyer/seller
-              tips so your social channels stay active even between listings
+              Clicking any card loads both the caption and a matching branded
+              graphic. Posted tips rotate out automatically for fresh ones.
             </p>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <button
               type="button"
               onClick={() => setLibraryTab("holidays")}
@@ -1031,6 +1221,16 @@ export default function SocialMediaClient({
               <Sparkles size={13} />
               <span>Buyer &amp; Seller Tips ({enabledTips.length})</span>
             </button>
+            {libraryTab === "tips" && (
+              <button
+                type="button"
+                onClick={() => setTipPageOffset((prev) => prev + 5)}
+                className="px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 bg-[#111315] hover:bg-gray-800 text-sky-300 border border-gray-700 cursor-pointer"
+              >
+                <RefreshCw size={12} />
+                <span>Refresh Tips</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1080,7 +1280,17 @@ export default function SocialMediaClient({
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleLoadLibraryPost(h.name, h.caption)}
+                      onClick={() =>
+                        handleLoadLibraryPost({
+                          id: h.id,
+                          title: h.name,
+                          subtitle: h.subtitle,
+                          body: h.caption,
+                          color: h.color,
+                          bgImage: h.bgImage,
+                          badge: h.dateLabel,
+                        })
+                      }
                       className="text-sky-400 hover:underline font-semibold cursor-pointer"
                     >
                       Use Now →
@@ -1092,7 +1302,7 @@ export default function SocialMediaClient({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-            {TIPS_LIBRARY.map((tip) => {
+            {visibleTips.map((tip) => {
               const active = enabledTips.includes(tip.id);
               return (
                 <div
@@ -1141,7 +1351,16 @@ export default function SocialMediaClient({
                     <button
                       type="button"
                       onClick={() =>
-                        handleLoadLibraryPost(tip.title, tip.caption)
+                        handleLoadLibraryPost({
+                          id: tip.id,
+                          title: tip.title,
+                          subtitle: tip.subtitle,
+                          body: tip.caption,
+                          color: tip.color,
+                          bgImage: tip.bgImage,
+                          badge: tip.audience,
+                          isTip: true,
+                        })
                       }
                       className="text-sky-400 hover:underline font-semibold cursor-pointer"
                     >
