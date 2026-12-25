@@ -1,8 +1,10 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
+import Link from "next/link";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
+import { upgradeToHdUrl, formatDisplayPhone } from "@/lib/hdMedia";
 import {
   Globe,
   Check,
@@ -16,6 +18,7 @@ import {
   Home,
   Palette,
   X,
+  AlertTriangle,
 } from "lucide-react";
 
 type LandingStyleId = "classic_clean" | "luxury_editorial" | "split_showcase";
@@ -84,6 +87,7 @@ export default function LandingPagesPage() {
   const [errorMsg, setErrorMsg] = useState("");
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [logoLoadFailed, setLogoLoadFailed] = useState(false);
+  const [headshotLowResDims, setHeadshotLowResDims] = useState<string>("");
 
   const [userEmail, setUserEmail] = useState("");
   const [tenantId, setTenantId] = useState("");
@@ -140,8 +144,8 @@ export default function LandingPagesPage() {
 
         if (tenant) {
           setBrandColor(tenant.brand_color || "#dc2626");
-          setHeadshotUrl(tenant.agent_headshot_url || "");
-          setBrokerageLogoUrl(tenant.brokerage_logo_url || "");
+          setHeadshotUrl(upgradeToHdUrl(tenant.agent_headshot_url));
+          setBrokerageLogoUrl(upgradeToHdUrl(tenant.brokerage_logo_url));
           setLogoLoadFailed(false);
 
           const savedLp = tenant.mainline_config?.landing_page || {};
@@ -149,12 +153,13 @@ export default function LandingPagesPage() {
             tenant.agent_name || user.email?.split("@")[0] || "Agent";
           const fallbackFirst = fallbackAgent.trim().split(" ")[0] || "Agent";
 
-          const defaultVoicePhone =
+          const defaultVoicePhone = formatDisplayPhone(
             tenant.mainline_phone_number ||
-            tenant.business_phone ||
-            tenant.retell_phone_number ||
-            tenant.twilio_phone_number ||
-            "";
+              tenant.business_phone ||
+              tenant.retell_phone_number ||
+              tenant.twilio_phone_number ||
+              ""
+          );
 
           const validStyle: LandingStyleId =
             savedLp.style === "luxury_editorial" ||
@@ -171,8 +176,12 @@ export default function LandingPagesPage() {
               tenant.brokerage ??
               tenant.name ??
               "Real Estate",
-            direct_phone: savedLp.direct_phone ?? defaultVoicePhone,
-            office_phone: savedLp.office_phone ?? tenant.business_phone ?? "",
+            direct_phone: formatDisplayPhone(
+              savedLp.direct_phone ?? defaultVoicePhone
+            ),
+            office_phone: formatDisplayPhone(
+              savedLp.office_phone ?? tenant.business_phone ?? ""
+            ),
             license_number: savedLp.license_number ?? "",
             cta_label: savedLp.cta_label ?? `Contact ${fallbackFirst}`,
             show_office_phone: savedLp.show_office_phone ?? true,
@@ -206,9 +215,16 @@ export default function LandingPagesPage() {
         .eq("id", tenantId)
         .maybeSingle();
 
+      const cleanedConfig = {
+        ...config,
+        direct_phone: formatDisplayPhone(config.direct_phone),
+        office_phone: formatDisplayPhone(config.office_phone),
+      };
+      setConfig(cleanedConfig);
+
       const mergedConfig = {
         ...(currentTenant?.mainline_config || {}),
-        landing_page: config,
+        landing_page: cleanedConfig,
       };
 
       const { error } = await supabase
@@ -232,6 +248,7 @@ export default function LandingPagesPage() {
       : "https://operreach.com";
   const valuationUrl = tenantId ? `${origin}/valuation/${tenantId}` : "";
   const sampleListing = recentListings[0] || null;
+  const sampleHeroPhoto = upgradeToHdUrl(sampleListing?.image_url);
   const sampleLivePreviewUrl = sampleListing
     ? `${origin}/p/${sampleListing.slug || sampleListing.id}?style=${config.style}`
     : "";
@@ -293,6 +310,26 @@ export default function LandingPagesPage() {
           )}
         </div>
 
+        {headshotLowResDims && (
+          <div className="bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-4 py-3 rounded-xl flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertTriangle size={15} className="text-amber-400 shrink-0" />
+              <span>
+                Your current saved headshot file is{" "}
+                <strong>{headshotLowResDims}px</strong> (low-resolution
+                thumbnail). Upload a full-size <strong>500×500px+</strong>{" "}
+                portrait in Settings for razor-sharp HD cards.
+              </span>
+            </div>
+            <Link
+              href="/settings"
+              className="px-3 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold"
+            >
+              Upload HD Headshot →
+            </Link>
+          </div>
+        )}
+
         {loading ? (
           <div className="bg-[#24282B] border border-gray-800 rounded-xl p-12 text-center text-gray-400 text-sm">
             <Loader2 size={22} className="animate-spin mx-auto mb-2" />
@@ -305,7 +342,6 @@ export default function LandingPagesPage() {
               onSubmit={handleSave}
               className="lg:col-span-7 bg-[#24282B] border border-gray-800 rounded-xl p-6 space-y-5 text-xs text-white"
             >
-              {/* Layout Style Selector */}
               <div className="space-y-2.5 border-b border-gray-800 pb-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-semibold">
@@ -592,9 +628,8 @@ export default function LandingPagesPage() {
               </div>
             </form>
 
-            {/* RIGHT: Live Visual Style Mockup + Contact Card Preview (5 cols) */}
+            {/* RIGHT: Crisp HD Live Style Mockup */}
             <div className="lg:col-span-5 space-y-5">
-              {/* Interactive Miniature Property Page Preview (Updates Instantly When Style Changes!) */}
               <div className="bg-[#181B1E] border border-gray-800 rounded-2xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
@@ -623,7 +658,6 @@ export default function LandingPagesPage() {
                       : "bg-slate-50 border-slate-300 text-slate-900"
                   }`}
                 >
-                  {/* Top Bar */}
                   <div
                     style={{
                       backgroundColor: previewIsDark ? "#111827" : brandColor,
@@ -635,19 +669,22 @@ export default function LandingPagesPage() {
                       "209 Greenway Ln"}
                   </div>
 
-                  {/* Hero Area */}
                   {previewIsSplit ? (
-                    <div className="grid grid-cols-12 bg-slate-950 text-white h-32">
+                    <div className="grid grid-cols-12 bg-slate-950 text-white h-40">
                       <div className="col-span-7 relative bg-slate-800 overflow-hidden">
-                        {sampleListing?.image_url && (
+                        {sampleHeroPhoto && (
                           <img
-                            src={sampleListing.image_url}
-                            alt="Preview"
+                            src={sampleHeroPhoto}
+                            alt="HD Property Preview"
+                            style={{
+                              transform: "translateZ(0)",
+                              backfaceVisibility: "hidden",
+                            }}
                             className="w-full h-full object-cover"
                           />
                         )}
                       </div>
-                      <div className="col-span-5 p-2.5 flex flex-col justify-between">
+                      <div className="col-span-5 p-3 flex flex-col justify-between">
                         <div>
                           <div className="text-[8px] uppercase text-slate-400">
                             Offered At
@@ -665,23 +702,27 @@ export default function LandingPagesPage() {
                         </div>
                         <span
                           style={{ backgroundColor: brandColor }}
-                          className="text-[9px] text-center py-1 rounded font-bold text-white"
+                          className="text-[9px] text-center py-1.5 rounded font-bold text-white"
                         >
                           Follow This Home
                         </span>
                       </div>
                     </div>
                   ) : (
-                    <div className="relative h-32 bg-slate-900 overflow-hidden">
-                      {sampleListing?.image_url && (
+                    <div className="relative h-44 bg-slate-900 overflow-hidden">
+                      {sampleHeroPhoto && (
                         <img
-                          src={sampleListing.image_url}
-                          alt="Preview"
-                          className="w-full h-full object-cover opacity-80"
+                          src={sampleHeroPhoto}
+                          alt="HD Property Preview"
+                          style={{
+                            transform: "translateZ(0)",
+                            backfaceVisibility: "hidden",
+                          }}
+                          className="w-full h-full object-cover"
                         />
                       )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent" />
-                      <div className="absolute bottom-2.5 left-3 right-3 flex items-end justify-between text-white">
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
+                      <div className="absolute bottom-3 left-3 right-3 flex items-end justify-between text-white gap-2">
                         <div className="min-w-0">
                           <span
                             style={{ backgroundColor: brandColor }}
@@ -689,14 +730,14 @@ export default function LandingPagesPage() {
                           >
                             FOR SALE
                           </span>
-                          <div className="text-xs font-extrabold truncate mt-0.5">
+                          <div className="text-xs font-extrabold truncate mt-1">
                             {sampleListing?.address ||
                               "209 Greenway Ln, St Augustine, FL"}
                           </div>
                         </div>
                         <span
                           style={{ backgroundColor: brandColor }}
-                          className="px-2 py-1 rounded text-[10px] font-extrabold shrink-0"
+                          className="px-2.5 py-1 rounded text-[10px] font-extrabold shrink-0"
                         >
                           $
                           {Number(
@@ -707,26 +748,41 @@ export default function LandingPagesPage() {
                     </div>
                   )}
 
-                  {/* Miniature Body + Agent Card Preview */}
-                  <div className="p-3.5 space-y-3">
-                    <div className="flex items-center gap-3">
+                  <div className="p-4 space-y-3">
+                    <div className="flex items-center gap-3.5">
                       <div
                         style={{ borderColor: brandColor }}
-                        className="w-12 h-12 rounded-xl border-2 overflow-hidden bg-slate-800 flex items-center justify-center shrink-0"
+                        className="w-16 h-16 rounded-2xl border-2 overflow-hidden bg-slate-800 flex items-center justify-center shrink-0 shadow-xs"
                       >
                         {headshotUrl ? (
                           <img
                             src={headshotUrl}
                             alt={config.agent_name}
-                            decoding="async"
+                            onLoad={(e) => {
+                              const el = e.currentTarget;
+                              if (
+                                el.naturalWidth > 0 &&
+                                el.naturalWidth < 240
+                              ) {
+                                setHeadshotLowResDims(
+                                  `${el.naturalWidth}×${el.naturalHeight}`
+                                );
+                              } else {
+                                setHeadshotLowResDims("");
+                              }
+                            }}
+                            style={{
+                              transform: "translateZ(0)",
+                              backfaceVisibility: "hidden",
+                            }}
                             className="w-full h-full object-cover object-top"
                           />
                         ) : (
-                          <UserCircle2 size={24} className="text-gray-500" />
+                          <UserCircle2 size={28} className="text-gray-500" />
                         )}
                       </div>
-                      <div className="min-w-0 text-xs">
-                        <div className="font-bold truncate">
+                      <div className="min-w-0 text-xs space-y-0.5">
+                        <div className="font-extrabold text-sm truncate">
                           {config.agent_name || "Your Name"}
                         </div>
                         <div className="text-[11px] opacity-75 truncate">
@@ -741,17 +797,21 @@ export default function LandingPagesPage() {
                       </div>
                     </div>
 
-                    <div className="space-y-1 text-[11px] opacity-80">
+                    <div className="space-y-1 text-[11px] opacity-85">
                       {config.direct_phone && (
                         <div className="flex items-center gap-1.5">
                           <Phone size={11} />
-                          <span>Phone: {config.direct_phone}</span>
+                          <span>
+                            Phone: {formatDisplayPhone(config.direct_phone)}
+                          </span>
                         </div>
                       )}
                       {config.show_office_phone && config.office_phone && (
                         <div className="flex items-center gap-1.5">
                           <Building2 size={11} />
-                          <span>Office: {config.office_phone}</span>
+                          <span>
+                            Office: {formatDisplayPhone(config.office_phone)}
+                          </span>
                         </div>
                       )}
                       {config.show_license_number && config.license_number && (
@@ -761,7 +821,7 @@ export default function LandingPagesPage() {
 
                     <div
                       style={{ backgroundColor: brandColor }}
-                      className="w-full py-2 rounded-lg text-center text-white font-bold text-xs"
+                      className="w-full py-2.5 rounded-lg text-center text-white font-bold text-xs"
                     >
                       {config.cta_label || `Contact ${firstName}`}
                     </div>
@@ -779,9 +839,12 @@ export default function LandingPagesPage() {
                           <img
                             src={brokerageLogoUrl}
                             alt={config.brokerage_name}
-                            decoding="async"
                             onError={() => setLogoLoadFailed(true)}
-                            className="h-9 w-auto max-w-[140px] object-contain"
+                            style={{
+                              transform: "translateZ(0)",
+                              backfaceVisibility: "hidden",
+                            }}
+                            className="h-11 w-auto max-w-[160px] object-contain"
                           />
                         </div>
                       )}
@@ -789,7 +852,6 @@ export default function LandingPagesPage() {
                 </div>
               </div>
 
-              {/* Active Property Landing Pages */}
               <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 space-y-3 text-xs">
                 <div className="font-semibold text-sm flex items-center gap-2">
                   <Home size={15} style={{ color: brandColor }} />

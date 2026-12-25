@@ -5,12 +5,18 @@ import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
 
 export const dynamic = "force-dynamic";
 
+const BROKERAGE_OR_AGENT_REGEX =
+  /\b(berkshire\s+hathaway|bhhs|homeservices|re\s*\/?\s*max|keller\s+williams|coldwell\s+banker|century\s*21|compass|exp\s+realty|sotheby'?s|douglas\s+elliman|weichert|watson\s+realty|florida\s+homes\s+realty|exit\s+realty|fathom\s+realty|real\s+broker|lpt\s+realty|dalton\s+wade|charles\s+rutenberg|united\s+real\s+estate|realty|real\s+estate|properties|brokerage|realtors)\b/i;
+
+const TRANSACTION_TOPIC_REGEX =
+  /\b(repair\s+request|repair\s+addendum|inspection\s+response|binsr|earnest\s+money|escrow|binder|closing\s+disclosure|clear\s+to\s+close|lockbox|cbs\s+code|supra|showingtime|co-?op\s+commission|counter\s*offer)\b/i;
+
 function parseAgentNameAndBrokerage(rawName: string): {
   cleanCallerName: string;
   brokerageLabel: string;
 } {
   const cleaned = rawName.trim();
-  const withMatch = cleaned.match(/^(.+?)\s+(?:with|from|at)\s+(.+)$/i);
+  const withMatch = cleaned.match(/^(.+?)\s+(?:with|from|at|over\s+at)\s+(.+)$/i);
   if (withMatch) {
     return {
       cleanCallerName: withMatch[1].trim(),
@@ -58,14 +64,20 @@ export async function POST(request: Request) {
     const propertyAddress = String(args.property_address || "").trim();
 
     const isCobrokeAgent =
-      /\bagent\b|\bbroker\b|\brealtor\b|\bco-broke\b/i.test(callerCategory) ||
-      /\swith\s+.*(realty|real estate|properties|group|brokerage|keller|remax|re\/max|exp|compass|coldwell|century)/i.test(
-        rawCallerName
-      );
+      /\bagent\b|\bbroker\b|\brealtor\b|\bco-?broke\b|\btc\b|\bcoordinator\b/i.test(
+        callerCategory
+      ) ||
+      BROKERAGE_OR_AGENT_REGEX.test(rawCallerName) ||
+      BROKERAGE_OR_AGENT_REGEX.test(String(args.brokerage || "")) ||
+      TRANSACTION_TOPIC_REGEX.test(reasonSummary);
 
-    const { cleanCallerName, brokerageLabel } = isCobrokeAgent
-      ? parseAgentNameAndBrokerage(rawCallerName)
-      : { cleanCallerName: rawCallerName, brokerageLabel: "" };
+    const parsed = parseAgentNameAndBrokerage(rawCallerName);
+    const cleanCallerName = isCobrokeAgent
+      ? parsed.cleanCallerName
+      : rawCallerName;
+    const brokerageLabel =
+      String(args.brokerage || "").trim() ||
+      (isCobrokeAgent ? parsed.brokerageLabel : "");
 
     const displayCallerWithBrokerage =
       isCobrokeAgent && brokerageLabel
@@ -127,7 +139,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ logged: false, error: "Workspace not found" });
     }
 
-    // Match active roster member; prefer Client Concierge (Cheyzelle) for front-line routing when no specific name was requested
     const cfg = tenant.mainline_config || {};
     const activeRoster = (
       Array.isArray(cfg.team_roster) ? cfg.team_roster : []
@@ -155,7 +166,10 @@ export async function POST(request: Request) {
     const assigneeName = matchedMember.name;
     const assigneeRole = matchedMember.role || "Client Concierge";
     const assigneeEmail =
-      matchedMember.email || tenant.agent_alert_email || null;
+      matchedMember.email ||
+      tenant.agent_alert_email ||
+      tenant.alert_email ||
+      null;
     const assigneePhone = formatE164(
       matchedMember.phone ||
         tenant.agent_alert_phone ||
@@ -171,9 +185,7 @@ export async function POST(request: Request) {
       minute: "2-digit",
     });
 
-    // 1. Upsert Contact / Lead record:
-    // - Buyer's Agents are saved as lead_role="Buyer's Agent", status="Co-Broke / Agent", outreach_track="paused"
-    //   so they appear in Contacts Directory + Follow-Up Tasks, NOT in Leads & Assignment or buyer drips!
+    // 1. Upsert Contact / Lead record (NO outreach_track column — paused state stored safely in qualification_data)
     let leadId: string | null = null;
     const digits10 = callerPhone.replace(/\D/g, "").slice(-10);
 
@@ -186,15 +198,20 @@ export async function POST(request: Request) {
         .limit(1)
         .maybeSingle();
 
-      const categoryLabel = isCobrokeAgent ? "Buyer's Agent" : callerCategory;
+      const categoryLabel = isCobrokeAgent ? "Co-Broke Agent" : callerCategory;
       const noteLine = `[${stamp} • Mainline Triage → ${assigneeName}] (${categoryLabel} • ${urgency}) ${reasonSummary}`;
 
       if (isCobrokeAgent) {
+        const cleanedPrevQual = { ...(existing?.qualification_data || {}) };
+        delete cleanedPrevQual.next_step;
+
         const agentQual = {
-          ...(existing?.qualification_data || {}),
+          ...cleanedPrevQual,
           is_cobroke_agent: true,
           ai_paused: true,
-          brokerage: brokerageLabel || existing?.qualification_data?.brokerage || null,
+          outreach_track: "paused",
+          brokerage:
+            brokerageLabel || existing?.qualification_data?.brokerage || null,
           ...(propertyAddress ? { property_inquired: propertyAddress } : {}),
         };
 
@@ -204,16 +221,15 @@ export async function POST(request: Request) {
             .from("leads")
             .update({
               full_name: displayCallerWithBrokerage,
-              lead_role: "Buyer's Agent",
+              lead_role: "Co-Broke Agent",
               status: "Co-Broke / Agent",
-              tag: brokerageLabel || "Buyer's Agent",
+              tag: brokerageLabel || "Co-Broke / Agent",
               ...(propertyAddress ? { location: propertyAddress } : {}),
-              outreach_track: "paused",
               qualification_data: agentQual,
               last_contacted_at: nowIso,
               last_activity_label: propertyAddress
                 ? `Agent Inquiry: ${propertyAddress}`
-                : "Buyer's Agent Inquiry",
+                : "Co-Broke Agent Call",
               last_activity_at: nowIso,
               notes: [noteLine, existing.notes || ""].filter(Boolean).join("\n"),
             })
@@ -228,17 +244,16 @@ export async function POST(request: Request) {
                 phone: callerPhone,
                 location: propertyAddress || null,
                 status: "Co-Broke / Agent",
-                lead_role: "Buyer's Agent",
-                tag: brokerageLabel || "Buyer's Agent",
+                lead_role: "Co-Broke Agent",
+                tag: brokerageLabel || "Co-Broke / Agent",
                 source: "Mainline AI Receptionist",
                 added_via: propertyAddress
                   ? `${propertyAddress} • Agent Inquiry`
                   : "Mainline Agent Inquiry",
-                outreach_track: "paused",
                 qualification_data: agentQual,
                 last_activity_label: propertyAddress
                   ? `Agent Inquiry: ${propertyAddress}`
-                  : "Buyer's Agent Inquiry",
+                  : "Co-Broke Agent Call",
                 last_activity_at: nowIso,
                 last_contacted_at: nowIso,
                 assigned_agent_email: assigneeEmail,
@@ -302,19 +317,20 @@ export async function POST(request: Request) {
       }
     }
 
-    // 2. Create Task for Assigned Team Member (Plus Showing Feedback Check-In Task for Buyer's Agents)
-    const categoryBadge = isCobrokeAgent ? "Buyer's Agent" : callerCategory;
-    const taskTitle = isCobrokeAgent && !isLiveTransfer && !callbackRequested
-      ? `[Showing Check-In • ${assigneeName}] Follow up with ${displayCallerWithBrokerage} (${callerPhone})${
-          propertyAddress ? ` re: ${propertyAddress}` : ""
-        } — ask if their buyer had any other questions`
-      : `[${assigneeName} • ${urgency}] ${displayCallerWithBrokerage} (${categoryBadge} • ${callerPhone})${
-          propertyAddress ? ` re: ${propertyAddress}` : ""
-        } — ${reasonSummary.slice(0, 100)}`;
+    // 2. Create Task for Assigned Team Member
+    const categoryBadge = isCobrokeAgent ? "Co-Broke Agent" : callerCategory;
+    const taskTitle =
+      isCobrokeAgent && !isLiveTransfer && !callbackRequested
+        ? `[Showing Check-In • ${assigneeName}] Follow up with ${displayCallerWithBrokerage} (${callerPhone})${
+            propertyAddress ? ` re: ${propertyAddress}` : ""
+          } — ask if their buyer had any other questions`
+        : `[${assigneeName} • ${urgency}] ${displayCallerWithBrokerage} (${categoryBadge} • ${callerPhone})${
+            propertyAddress ? ` re: ${propertyAddress}` : ""
+          } — ${reasonSummary.slice(0, 100)}`;
 
     const taskDueMs =
       isCobrokeAgent && !isLiveTransfer && !callbackRequested
-        ? Date.now() + 24 * 60 * 60 * 1000 // Next-day courtesy showing check-in
+        ? Date.now() + 24 * 60 * 60 * 1000
         : Date.now() + 60 * 60 * 1000;
 
     await supabase.from("tasks").insert([
@@ -333,27 +349,53 @@ export async function POST(request: Request) {
       },
     ]);
 
-    // 3. Instant SMS Alert to Assigned Team Member (Cheyzelle)
+    // 3. Instant SMS + Backup System Email Alert to Assigned Team Member
     const fromPhone = formatE164(
       tenant.twilio_phone_number ||
         process.env.TWILIO_PHONE_NUMBER ||
         process.env.TWILIO_FROM_PHONE
     );
 
-    if (assigneePhone && fromPhone) {
-      const smsHeader = isLiveTransfer
-        ? `[INCOMING TRANSFER → ${assigneeName.toUpperCase()}]`
-        : callbackRequested
-        ? `[CALLBACK REQUESTED → ${assigneeName.toUpperCase()}]`
-        : `[FYI AGENT INQUIRY → ${assigneeName.toUpperCase()}]`;
+    const smsHeader = isLiveTransfer
+      ? `[INCOMING TRANSFER → ${assigneeName.toUpperCase()}]`
+      : callbackRequested
+      ? `[CALLBACK REQUESTED → ${assigneeName.toUpperCase()}]`
+      : `[FYI AGENT INQUIRY → ${assigneeName.toUpperCase()}]`;
 
+    const alertSummaryLine = `${smsHeader} ${displayCallerWithBrokerage} (${callerPhone} • ${categoryBadge})${
+      propertyAddress ? ` re: ${propertyAddress}` : ""
+    }: ${reasonSummary.slice(0, 140)}`;
+
+    if (assigneePhone && fromPhone) {
       await sendTwilioSms({
         to: assigneePhone,
         from: fromPhone,
-        body: `${smsHeader} ${displayCallerWithBrokerage} (${callerPhone} • ${categoryBadge})${
-          propertyAddress ? ` re: ${propertyAddress}` : ""
-        }: ${reasonSummary.slice(0, 140)}`,
+        body: alertSummaryLine,
       });
+    }
+
+    if (
+      (isLiveTransfer || callbackRequested) &&
+      assigneeEmail &&
+      process.env.RESEND_API_KEY
+    ) {
+      await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from:
+            process.env.RESEND_FROM_EMAIL ||
+            "OperReach Mainline <alerts@operreach.com>",
+          to: [assigneeEmail],
+          subject: `${smsHeader} ${displayCallerWithBrokerage}`,
+          html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;">
+            <p>${alertSummaryLine}</p>
+          </div>`,
+        }),
+      }).catch(() => null);
     }
 
     return NextResponse.json({
@@ -366,8 +408,8 @@ export async function POST(request: Request) {
       message: isLiveTransfer
         ? `SMS briefing sent to ${assigneeName} (${assigneeRole}). Proceed with transfer_call to ${assigneePhone}.`
         : callbackRequested
-        ? `Callback logged and texted to ${assigneeName} (${assigneeRole}).`
-        : `Buyer's Agent saved to Contacts Directory and next-day showing check-in queued for ${assigneeName}.`,
+        ? `Callback logged and sent to ${assigneeName} (${assigneeRole}).`
+        : `Co-Broke Agent saved and next-day showing check-in queued for ${assigneeName}.`,
     });
   } catch (err: any) {
     return NextResponse.json(

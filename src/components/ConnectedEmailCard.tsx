@@ -7,38 +7,11 @@ import {
   AlertTriangle,
   Loader2,
   Trash2,
-  ShieldCheck,
+  ChevronDown,
+  ChevronUp,
+  X,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-
-type EmailProviderPreset = "gmail" | "outlook" | "custom";
-
-const PROVIDER_PRESETS: Record<
-  EmailProviderPreset,
-  { label: string; host: string; port: number; helper: string }
-> = {
-  gmail: {
-    label: "Gmail / Google Workspace",
-    host: "smtp.gmail.com",
-    port: 465,
-    helper:
-      "Use your Gmail address and a 16-character Google App Password (myaccount.google.com -> Security -> App Passwords).",
-  },
-  outlook: {
-    label: "Outlook / Microsoft 365",
-    host: "smtp.office365.com",
-    port: 587,
-    helper:
-      "Use your Microsoft 365 / Outlook email and password (or App Password if 2FA is enabled).",
-  },
-  custom: {
-    label: "Brokerage / Custom SMTP",
-    host: "",
-    port: 587,
-    helper:
-      "Enter your brokerage or domain SMTP host (e.g. mail.yourbrokerage.com), port (465 or 587), and mailbox password.",
-  },
-};
 
 export default function ConnectedEmailCard({
   tenantId,
@@ -60,17 +33,39 @@ export default function ConnectedEmailCard({
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [provider, setProvider] = useState<EmailProviderPreset>("gmail");
+  const [showCustomSmtp, setShowCustomSmtp] = useState(false);
+
   const [fromName, setFromName] = useState(defaultFromName);
   const [email, setEmail] = useState(defaultEmail);
   const [appPassword, setAppPassword] = useState("");
-  const [smtpHost, setSmtpHost] = useState("smtp.gmail.com");
-  const [smtpPort, setSmtpPort] = useState(465);
+  const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState(587);
+
   const [connectedEmail, setConnectedEmail] = useState<string>("");
+  const [connectedProvider, setConnectedProvider] = useState<string>("");
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const connected = sp.get("email_connected");
+      const setupHint = sp.get("email_setup");
+      if (connected) {
+        setStatusMsg(
+          `Connected ${connected}! Your lead drips & follow-ups will send directly from your inbox.`
+        );
+      } else if (setupHint === "outlook") {
+        setErrorMsg(
+          "To enable 1-click Microsoft Outlook sign-in, add MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET in Vercel Environment Variables (Redirect URI: https://operreach.com/api/email/outlook/callback) — or use Brokerage / Custom Email below."
+        );
+      } else if (setupHint === "google") {
+        setErrorMsg(
+          "To enable 1-click Google Gmail sign-in, add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Vercel Environment Variables (Redirect URI: https://operreach.com/api/email/google/callback) — or use Brokerage / Custom Email below."
+        );
+      }
+    }
+
     if (!tenantId) {
       setLoading(false);
       return;
@@ -84,11 +79,11 @@ export default function ConnectedEmailCard({
         const saved = data?.mainline_config?.connected_email;
         if (saved && saved.email) {
           setConnectedEmail(saved.email);
+          setConnectedProvider(saved.provider || "custom");
           setEmail(saved.email);
           setFromName(saved.from_name || defaultFromName);
-          setProvider(saved.provider || "gmail");
-          setSmtpHost(saved.smtp_host || "smtp.gmail.com");
-          setSmtpPort(Number(saved.smtp_port || 465));
+          setSmtpHost(saved.smtp_host || "");
+          setSmtpPort(Number(saved.smtp_port || 587));
           if (saved.has_password) {
             setAppPassword("••••••••••••••••");
           }
@@ -97,14 +92,7 @@ export default function ConnectedEmailCard({
       });
   }, [supabase, tenantId, defaultFromName]);
 
-  const handleProviderChange = (next: EmailProviderPreset) => {
-    setProvider(next);
-    const preset = PROVIDER_PRESETS[next];
-    if (preset.host) setSmtpHost(preset.host);
-    setSmtpPort(preset.port);
-  };
-
-  const handleSaveMailbox = async (e: React.FormEvent) => {
+  const handleSaveCustomSmtp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!tenantId || !isAdmin) return;
     setErrorMsg("");
@@ -113,15 +101,15 @@ export default function ConnectedEmailCard({
     const cleanEmail = email.trim().toLowerCase();
     const cleanHost = smtpHost.trim();
     if (!cleanEmail || !cleanEmail.includes("@")) {
-      setErrorMsg("Please enter a valid outreach email address.");
+      setErrorMsg("Please enter a valid brokerage email address.");
       return;
     }
     if (!cleanHost) {
-      setErrorMsg("SMTP host is required (e.g. smtp.gmail.com).");
+      setErrorMsg("SMTP host is required (e.g. mail.yourbrokerage.com).");
       return;
     }
     if (!appPassword.trim()) {
-      setErrorMsg("Please enter your mailbox password or App Password.");
+      setErrorMsg("Please enter your mailbox password.");
       return;
     }
 
@@ -140,7 +128,7 @@ export default function ConnectedEmailCard({
           : appPassword.trim();
 
       const nextConnected = {
-        provider,
+        provider: "custom",
         email: cleanEmail,
         from_name: fromName.trim() || defaultFromName || cleanEmail,
         smtp_host: cleanHost,
@@ -150,26 +138,25 @@ export default function ConnectedEmailCard({
         connected_at: new Date().toISOString(),
       };
 
-      const nextMainline = {
-        ...(current?.mainline_config || {}),
-        connected_email: nextConnected,
-      };
-
       const { error } = await supabase
         .from("tenants")
-        .update({ mainline_config: nextMainline })
+        .update({
+          mainline_config: {
+            ...(current?.mainline_config || {}),
+            connected_email: nextConnected,
+          },
+        })
         .eq("id", tenantId);
 
       if (error) throw error;
 
       setConnectedEmail(cleanEmail);
+      setConnectedProvider("custom");
       setAppPassword("••••••••••••••••");
-      setStatusMsg(
-        `Connected ${cleanEmail}! All lead drips & CSV revival emails will send from your own mailbox.`
-      );
-      setTimeout(() => setStatusMsg(""), 5000);
+      setShowCustomSmtp(false);
+      setStatusMsg(`Connected ${cleanEmail}!`);
     } catch (err: any) {
-      setErrorMsg(err?.message || "Could not save connected mailbox.");
+      setErrorMsg(err?.message || "Could not save brokerage mailbox.");
     } finally {
       setSaving(false);
     }
@@ -185,17 +172,18 @@ export default function ConnectedEmailCard({
         .eq("id", tenantId)
         .maybeSingle();
 
-      const nextMainline = {
-        ...(current?.mainline_config || {}),
-        connected_email: null,
-      };
-
       await supabase
         .from("tenants")
-        .update({ mainline_config: nextMainline })
+        .update({
+          mainline_config: {
+            ...(current?.mainline_config || {}),
+            connected_email: null,
+          },
+        })
         .eq("id", tenantId);
 
       setConnectedEmail("");
+      setConnectedProvider("");
       setAppPassword("");
       setStatusMsg("Outreach mailbox disconnected.");
     } finally {
@@ -221,7 +209,7 @@ export default function ConnectedEmailCard({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold">
-                Connect Your Outreach Email (Gmail, Outlook, or Brokerage SMTP)
+                Connect Your Outreach Email
               </h2>
               {connectedEmail ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
@@ -231,14 +219,13 @@ export default function ConnectedEmailCard({
               ) : (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/30">
                   <AlertTriangle size={11} />
-                  Required for Lead Drips &amp; CSV Email Revival
+                  Connect to Enable Lead Email Drips
                 </span>
               )}
             </div>
             <p className="text-xs text-gray-400 mt-0.5">
-              Connect your own mailbox so buyers and sellers receive emails
-              directly from you (and replies go straight to your inbox).
-              OperReach system alerts remain separate.
+              Click once to sign in with Outlook or Gmail so buyers and sellers
+              receive emails directly from your inbox.
             </p>
           </div>
         </div>
@@ -256,137 +243,190 @@ export default function ConnectedEmailCard({
         )}
       </div>
 
+      {errorMsg && (
+        <div className="bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs px-3.5 py-2.5 rounded-lg flex items-start justify-between gap-2">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMsg("")}
+            className="text-amber-200 hover:text-white cursor-pointer shrink-0"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {statusMsg && (
+        <div className="bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs px-3.5 py-2.5 rounded-lg flex items-center justify-between gap-2 font-medium">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={14} className="shrink-0" />
+            <span>{statusMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusMsg("")}
+            className="text-emerald-200 hover:text-white cursor-pointer shrink-0"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {!loading && (
-        <form onSubmit={handleSaveMailbox} className="space-y-4 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            {(["gmail", "outlook", "custom"] as EmailProviderPreset[]).map(
-              (key) => {
-                const active = provider === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    disabled={!isAdmin}
-                    onClick={() => handleProviderChange(key)}
-                    className={`p-2.5 rounded-lg border text-left font-semibold cursor-pointer transition ${
-                      active
-                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-400"
-                        : `${subSurface} opacity-80 hover:opacity-100`
-                    }`}
-                  >
-                    {PROVIDER_PRESETS[key].label}
-                  </button>
-                );
-              }
-            )}
-          </div>
-
-          <p className="text-[11px] text-gray-400 flex items-center gap-1.5">
-            <ShieldCheck size={13} className="text-emerald-400 shrink-0" />
-            <span>{PROVIDER_PRESETS[provider].helper}</span>
-          </p>
-
+        <div className="space-y-3 text-xs">
+          {/* 1-Click OAuth Login Buttons */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-gray-400 mb-1">
-                Sender Display Name
-              </label>
-              <input
-                type="text"
-                disabled={!isAdmin}
-                value={fromName}
-                onChange={(e) => setFromName(e.target.value)}
-                placeholder="e.g. Frankie Guerrido • RE/MAX Specialists"
-                className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-              />
-            </div>
-            <div>
-              <label className="block text-gray-400 mb-1">
-                Your Email Address *
-              </label>
-              <input
-                type="email"
-                required
-                disabled={!isAdmin}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@gmail.com or you@brokerage.com"
-                className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-            <div className="sm:col-span-2">
-              <label className="block text-gray-400 mb-1">
-                App Password / SMTP Password *
-              </label>
-              <input
-                type="password"
-                required
-                disabled={!isAdmin}
-                value={appPassword}
-                onChange={(e) => setAppPassword(e.target.value)}
-                placeholder="16-char Google App Password or mailbox password"
-                className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-              />
-            </div>
-            <div>
-              <label className="block text-gray-400 mb-1">SMTP Host *</label>
-              <input
-                type="text"
-                required
-                disabled={!isAdmin}
-                value={smtpHost}
-                onChange={(e) => setSmtpHost(e.target.value)}
-                placeholder="smtp.gmail.com"
-                className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-              />
-            </div>
-            <div>
-              <label className="block text-gray-400 mb-1">Port *</label>
-              <input
-                type="number"
-                required
-                disabled={!isAdmin}
-                value={smtpPort}
-                onChange={(e) => setSmtpPort(Number(e.target.value) || 587)}
-                placeholder="465"
-                className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
-              />
-            </div>
-          </div>
-
-          {errorMsg && (
-            <div className="bg-red-500/15 border border-red-500/40 text-red-400 px-3 py-2 rounded-lg">
-              {errorMsg}
-            </div>
-          )}
-          {statusMsg && (
-            <div className="bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 px-3 py-2 rounded-lg flex items-center gap-2 font-medium">
-              <CheckCircle2 size={14} />
-              <span>{statusMsg}</span>
-            </div>
-          )}
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={!isAdmin || saving}
-              style={{ backgroundColor: brandColor }}
-              className="px-5 py-2 rounded-lg text-white font-semibold text-xs inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer disabled:opacity-50"
+            <a
+              href={`/api/email/outlook/connect?tenantId=${encodeURIComponent(
+                tenantId
+              )}`}
+              className={`py-3 px-4 rounded-xl border font-semibold flex items-center justify-center gap-2.5 transition ${
+                connectedProvider === "outlook"
+                  ? "bg-blue-600/20 border-blue-500 text-blue-300"
+                  : "bg-[#0078D4] hover:bg-[#006CBE] border-transparent text-white shadow-xs"
+              }`}
             >
-              {saving && <Loader2 size={13} className="animate-spin" />}
+              <Mail size={15} />
               <span>
-                {saving
-                  ? "Saving Mailbox..."
-                  : connectedEmail
-                  ? "Update Connected Mailbox"
-                  : "Connect Outreach Email"}
+                {connectedProvider === "outlook"
+                  ? `Outlook Connected (${connectedEmail})`
+                  : "Sign in with Microsoft Outlook / 365"}
+              </span>
+            </a>
+
+            <a
+              href={`/api/email/google/connect?tenantId=${encodeURIComponent(
+                tenantId
+              )}`}
+              className={`py-3 px-4 rounded-xl border font-semibold flex items-center justify-center gap-2.5 transition ${
+                connectedProvider === "google"
+                  ? "bg-emerald-600/20 border-emerald-500 text-emerald-300"
+                  : `${subSurface} hover:border-gray-500`
+              }`}
+            >
+              <Mail size={15} className="text-red-400" />
+              <span>
+                {connectedProvider === "google"
+                  ? `Gmail Connected (${connectedEmail})`
+                  : "Sign in with Google / Gmail"}
+              </span>
+            </a>
+          </div>
+
+          {/* Expandable Brokerage / Custom Domain Email Option */}
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setShowCustomSmtp((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs text-gray-400 hover:text-white cursor-pointer font-medium"
+            >
+              {showCustomSmtp ? (
+                <ChevronUp size={14} />
+              ) : (
+                <ChevronDown size={14} />
+              )}
+              <span>
+                {connectedProvider === "custom"
+                  ? `Brokerage / Custom SMTP Connected (${connectedEmail}) — Edit`
+                  : "Or connect a Brokerage / Custom Domain Email (SMTP)"}
               </span>
             </button>
+
+            {showCustomSmtp && (
+              <form
+                onSubmit={handleSaveCustomSmtp}
+                className={`mt-3 p-4 rounded-xl border space-y-3 ${subSurface}`}
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-gray-400 mb-1">
+                      Sender Display Name
+                    </label>
+                    <input
+                      type="text"
+                      disabled={!isAdmin}
+                      value={fromName}
+                      onChange={(e) => setFromName(e.target.value)}
+                      placeholder="e.g. Frankie Guerrido • RE/MAX Specialists"
+                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">
+                      Brokerage Email Address *
+                    </label>
+                    <input
+                      type="email"
+                      required
+                      disabled={!isAdmin}
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@yourbrokerage.com"
+                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="block text-gray-400 mb-1">
+                      Mailbox Password *
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      disabled={!isAdmin}
+                      value={appPassword}
+                      onChange={(e) => setAppPassword(e.target.value)}
+                      placeholder="Email password"
+                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">
+                      SMTP Host *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      disabled={!isAdmin}
+                      value={smtpHost}
+                      onChange={(e) => setSmtpHost(e.target.value)}
+                      placeholder="mail.yourbrokerage.com"
+                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-gray-400 mb-1">Port *</label>
+                    <input
+                      type="number"
+                      required
+                      disabled={!isAdmin}
+                      value={smtpPort}
+                      onChange={(e) =>
+                        setSmtpPort(Number(e.target.value) || 587)
+                      }
+                      placeholder="587"
+                      className={`w-full border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={!isAdmin || saving}
+                    style={{ backgroundColor: brandColor }}
+                    className="px-4 py-2 rounded-lg text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {saving && <Loader2 size={13} className="animate-spin" />}
+                    <span>Save Brokerage Email</span>
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
-        </form>
+        </div>
       )}
     </div>
   );

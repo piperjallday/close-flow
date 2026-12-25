@@ -23,6 +23,53 @@ const BAD_NUMBER_OR_FAX_REGEX =
 const VOICE_DNC_REGEX =
   /\b(do\s+not\s+call|don'?t\s+call\s+me|take\s+me\s+off|remove\s+(?:me|my\s+number)|stop\s+calling|put\s+me\s+on\s+(?:the\s+)?dnc|never\s+call\s+again|not\s+interested\s+stop|quit\s+calling|leave\s+me\s+alone)\b/i;
 
+const KNOWN_BROKERAGE_REGEX =
+  /\b(berkshire\s+hathaway|bhhs|homeservices|re\s*\/?\s*max|keller\s+williams|coldwell\s+banker|century\s*21|compass|exp\s+realty|sotheby'?s|douglas\s+elliman|weichert|watson\s+realty|florida\s+homes\s+realty|exit\s+realty|fathom\s+realty|real\s+broker|lpt\s+realty|dalton\s+wade|charles\s+rutenberg|united\s+real\s+estate|better\s+homes\s+and\s+gardens|engel\s*(?:&|and)\s*v[oö]lkers|christie'?s\s+international|premier\s+sotheby|[a-z0-9&'-]+\s+(?:realty|real\s+estate|brokerage|properties|realtors))\b/i;
+
+const AGENT_SELF_ID_REGEX =
+  /\b(i'?m\s+a\s+(?:realtor|real\s+estate\s+agent|broker|listing\s+agent|buyer'?s?\s+agent|selling\s+agent|transaction\s+coordinator)|i\s+am\s+a\s+(?:realtor|real\s+estate\s+agent|broker|transaction\s+coordinator)|buyer'?s?\s+agent|co-?broke(?:\s+agent)?|co-?op\s+agent|transaction\s+coordinator|calling\s+(?:for|on\s+behalf\s+of)\s+(?:a|my)\s+(?:client|buyer|seller)|my\s+(?:buyer|client|seller)\s+(?:is|wants|would|submitted|signed))\b/i;
+
+const AGENT_TRANSACTION_TOPIC_REGEX =
+  /\b(repair\s+request|repair\s+addendum|inspection\s+response|binsr|earnest\s+money|escrow\s+deposit|binder\s+deposit|closing\s+disclosure|clear\s+to\s+close|lockbox\s+code|cbs\s+code|supra\s+(?:box|key|lockbox)|showingtime|showing\s+instructions|co-?op\s+commission|commission\s+split|submitted\s+an?\s+offer|sent\s+over\s+an?\s+offer|counter\s*offer)\b/i;
+
+function detectCobrokeAgentFromCall(params: {
+  custom: any;
+  transcript: string;
+  summary: string;
+  extractedBrokerage: string;
+}): boolean {
+  const { custom, transcript, summary, extractedBrokerage } = params;
+  const roleField = String(custom?.caller_role || custom?.lead_role || "");
+  const userSpeech = transcript
+    .split("\n")
+    .filter((l) => /^User:/i.test(l.trim()))
+    .map((l) => l.replace(/^User:\s*/i, "").trim())
+    .join(" ");
+  const combined = `${roleField}\n${userSpeech}\n${summary}`;
+
+  if (
+    /\b(not\s+an?\s+(?:agent|realtor)|don'?t\s+have\s+an?\s+(?:agent|realtor)|not\s+working\s+with\s+an?\s+(?:agent|realtor))\b/i.test(
+      userSpeech
+    ) &&
+    !extractedBrokerage
+  ) {
+    return false;
+  }
+
+  if (extractedBrokerage) return true;
+  if (/\b(agent|realtor|broker|co-?broke|tc)\b/i.test(roleField)) return true;
+  if (AGENT_SELF_ID_REGEX.test(combined)) return true;
+  if (AGENT_TRANSACTION_TOPIC_REGEX.test(combined)) return true;
+  if (
+    /\b(?:with|from|at)\s+/i.test(userSpeech) &&
+    KNOWN_BROKERAGE_REGEX.test(userSpeech)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 function inferConfirmedRoleFromCall(
   custom: any,
   transcript: string,
@@ -60,7 +107,6 @@ function inferConfirmedRoleFromCall(
   if (mentionsBuying) return "Buyer";
   if (explicit === "buyer" && userSpeech.length > 15) return "Buyer";
 
-  // Do NOT guess Buyer if we never reached them or they didn't state intent!
   return null;
 }
 
@@ -98,7 +144,6 @@ export async function POST(request: Request) {
       isInbound ? call.to_number : call.from_number
     );
 
-    // Resolve tenant safely in JS via select("*")
     let tenant: any = null;
     if (tenantId) {
       const { data } = await supabase
@@ -157,7 +202,6 @@ export async function POST(request: Request) {
 
     const tz = tenant?.timezone || "America/New_York";
 
-    // Check if a call_logs row already exists by retell_call_id
     let existingLog: any = null;
     if (callLogId) {
       const { data } = await supabase
@@ -285,14 +329,12 @@ export async function POST(request: Request) {
 
       const combinedSummaryTranscript = `${summary}\n${transcript}`;
 
-      // Detect Fax Machine, Disconnected Number, or Hard Carrier Dial Failure
       const isBadNumberOrFax =
         isHardDialFailureOrFax ||
         BAD_NUMBER_OR_FAX_REGEX.test(combinedSummaryTranscript) ||
         (!isInbound &&
           WRONG_NUMBER_NON_LEAD_REGEX.test(combinedSummaryTranscript));
 
-      // Detect automated robocalls, student-loan/warranty spam, or wrong-number bots
       const isRobocallOrSpam =
         !isBadNumberOrFax &&
         (Boolean(custom.is_spam || custom.is_robocall) ||
@@ -302,7 +344,7 @@ export async function POST(request: Request) {
           ROBOCALL_OR_SPAM_REGEX.test(combinedSummaryTranscript) ||
           (isInbound &&
             WRONG_NUMBER_NON_LEAD_REGEX.test(combinedSummaryTranscript) &&
-            !/\b(house|home|property|listing|buying|selling|realtor|real estate)\b/i.test(
+            !/\b(house|home|property|listing|buying|selling|realtor|real estate|repair)\b/i.test(
               combinedSummaryTranscript
             )));
 
@@ -310,6 +352,28 @@ export async function POST(request: Request) {
         !isRobocallOrSpam &&
         !isBadNumberOrFax &&
         VOICE_DNC_REGEX.test(combinedSummaryTranscript);
+
+      const parsedIdentity = isRobocallOrSpam
+        ? { callerName: "", brokerage: "" }
+        : extractCallerAndBrokerage(
+            cleanName(custom.caller_name || custom.full_name || custom.name),
+            String(custom.brokerage || ""),
+            transcript,
+            summary
+          );
+
+      const extractedCallerName = parsedIdentity.callerName;
+      const extractedBrokerage = parsedIdentity.brokerage;
+
+      const callerIsAgent =
+        !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
+        detectCobrokeAgentFromCall({
+          custom,
+          transcript,
+          summary,
+          extractedBrokerage,
+        });
 
       const wasTransferredToTeam =
         !isRobocallOrSpam &&
@@ -320,6 +384,7 @@ export async function POST(request: Request) {
       const wasTransferredToLender =
         !isRobocallOrSpam &&
         !isBadNumberOrFax &&
+        !callerIsAgent &&
         (custom.call_outcome === "Lender Transfer" ||
           custom.outcome === "Lender Transfer" ||
           (/transfer/i.test(disconnectReason) &&
@@ -353,6 +418,7 @@ export async function POST(request: Request) {
       const explicitlyWantsOffer =
         !isRobocallOrSpam &&
         !isBadNumberOrFax &&
+        !callerIsAgent &&
         /\b(submit|write|make|place|draft|put in)\s+(an?\s+)?(purchase\s+)?offer\b|\bready to (make|submit|write)\s+(an?\s+)?offer\b/i.test(
           combinedSummaryTranscript
         );
@@ -360,22 +426,10 @@ export async function POST(request: Request) {
       const requestedOrBookedTour =
         !isRobocallOrSpam &&
         !isBadNumberOrFax &&
+        !callerIsAgent &&
         /\b(booked|scheduled|confirmed|set up|agreed to|wants to schedule)\s+(a\s+)?(private\s+)?(tour|showing|appointment)\b|\b(private tour|showing)\?\s*\n*User:\s*(sure|yes|yeah|yep|okay|please|definitely)\b/i.test(
           combinedSummaryTranscript
         );
-
-      const callerIsAgent =
-        !isRobocallOrSpam &&
-        !isBadNumberOrFax &&
-        ((/\b(i'?m a real estate agent|i am a real estate agent|buyer'?s agent|calling for a client|my client|my buyer)\b/i.test(
-          `${custom.caller_role || ""} ${custom.lead_role || ""} ${transcript}`
-        ) ||
-          /\bagent\b/i.test(
-            String(custom.caller_role || custom.lead_role || "")
-          )) &&
-          !/not an agent|looking for myself|calling for myself/i.test(
-            transcript
-          ));
 
       const callerDeclinedCallback =
         /\b(no,?\s*i'?m fine|i'?m fine,?\s*thank you|that covers it|no thank you|no callback)\b/i.test(
@@ -385,6 +439,7 @@ export async function POST(request: Request) {
       const isPropertyInquiry =
         !isRobocallOrSpam &&
         !isBadNumberOrFax &&
+        !callerIsAgent &&
         isInbound &&
         !isDeadAir &&
         /\b(property|listing|house|home|street|ave|avenue|road|drive|lane|way|court|blvd|details|info)\b/i.test(
@@ -398,6 +453,8 @@ export async function POST(request: Request) {
         ? "Bad Number / Fax"
         : isRobocallOrSpam
         ? "Spam / Robocall"
+        : callerIsAgent
+        ? "Co-Broke / Agent Call"
         : wasTransferredToLender
         ? "Lender Transfer"
         : wasTransferredToTeam
@@ -412,15 +469,12 @@ export async function POST(request: Request) {
         ? "Missed / Silent Call"
         : explicitlyWantsOffer
         ? "Offer Ready"
-        : callerIsAgent
-        ? "Agent Listing Inquiry"
         : requestedOrBookedTour
         ? "Tour Requested"
         : isPropertyInquiry
         ? "Property Inquiry"
         : "Nurture Drip";
 
-      // Ensure ALL scheduled follow-up times land inside 9 AM – 7 PM on a non-holiday!
       const nowMs = Date.now();
       const safeScheduleIn = (offsetMs: number) =>
         getNextAllowedOutreachIso(new Date(nowMs + offsetMs), tz);
@@ -447,6 +501,20 @@ export async function POST(request: Request) {
               scheduled_at: null,
               status: "stopped",
             }
+          : outcome === "Co-Broke / Agent Call"
+          ? callerDeclinedCallback
+            ? {
+                label: "Co-Broke Agent — Answered on Call (AI Outreach Paused)",
+                channel: "None",
+                scheduled_at: null,
+                status: "completed",
+              }
+            : {
+                label: "Co-Broke Agent — Team Callback Task Created (AI Drips Off)",
+                channel: "Agent",
+                scheduled_at: null,
+                status: "completed",
+              }
           : outcome === "Warm Transfer"
           ? {
               label: "Transferred Live to Client Concierge",
@@ -454,20 +522,6 @@ export async function POST(request: Request) {
               scheduled_at: null,
               status: "completed",
             }
-          : outcome === "Agent Listing Inquiry"
-          ? callerDeclinedCallback
-            ? {
-                label: "Answered on Call (No Callback Needed)",
-                channel: "None",
-                scheduled_at: null,
-                status: "completed",
-              }
-            : {
-                label: "Concierge Follow-Up with Agent",
-                channel: "Call",
-                scheduled_at: safeScheduleIn(30 * 60 * 1000),
-                status: "scheduled",
-              }
           : outcome === "Tour Requested" || outcome === "Hot Appointment"
           ? {
               label: "Confirm Showing Slot with Lead",
@@ -527,11 +581,6 @@ export async function POST(request: Request) {
         ? "transferred"
         : "completed";
 
-      const extractedCallerName = isRobocallOrSpam
-        ? ""
-        : cleanName(custom.caller_name || custom.full_name || custom.name) ||
-          extractCallerNameFromTranscript(transcript, summary);
-
       const extractedAddress = isRobocallOrSpam
         ? ""
         : cleanLocation(
@@ -540,13 +589,11 @@ export async function POST(request: Request) {
               extractAddressFromTranscript(transcript, summary)
           );
 
-      const confirmedRole = inferConfirmedRoleFromCall(
-        custom,
-        transcript,
-        summary
-      );
+      const confirmedRole = callerIsAgent
+        ? null
+        : inferConfirmedRoleFromCall(custom, transcript, summary);
 
-      // Handle Robocall / Spam cleanly
+      // Handle Robocall / Spam cleanly (without outreach_track column)
       if (isRobocallOrSpam) {
         if (tenantId && leadPhoneOnCall) {
           const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
@@ -576,12 +623,8 @@ export async function POST(request: Request) {
               .update({
                 status: "Archived / DNC",
                 tag: "Spam / Robocall",
-                outreach_track: "paused",
                 opted_out: true,
                 sms_opted_out: true,
-                opted_out_at: nowIso,
-                opt_out_channel: "AI Spam Filter",
-                opt_out_reason: "Automated robocall / spam detected",
                 qualification_score: 0,
                 intent_score: 0,
                 last_call_status: "Spam / Robocall",
@@ -594,6 +637,7 @@ export async function POST(request: Request) {
                   dnc_reason: "Automated robocall / spam detected",
                   is_spam_robocall: true,
                   ai_paused: true,
+                  outreach_track: "paused",
                   routing_lane: "ARCHIVED_DNC",
                   next_step: nextStep,
                   summary,
@@ -607,8 +651,9 @@ export async function POST(request: Request) {
         }
       }
 
-      // Resolve existing lead (including for Bad Number / Fax or Opt-Out so we archive it out of Nurture!)
       let lead: any = null;
+      let agentContactLeadId: string | null = null;
+
       if (!callerIsAgent && !isRobocallOrSpam) {
         if (leadId) {
           const { data } = await supabase
@@ -665,7 +710,6 @@ export async function POST(request: Request) {
             ? "Property Tours"
             : "Contacted";
 
-          // Default unconfirmed inbound callers to "Unclassified" instead of dumping everyone into "Buyer"
           const resolvedRole = confirmedRole || "Unclassified";
 
           const baseLeadPayload: Record<string, any> = {
@@ -717,20 +761,39 @@ export async function POST(request: Request) {
         callerIsAgent &&
         !isRobocallOrSpam &&
         tenantId &&
-        isInbound &&
-        leadPhoneOnCall
+        (leadPhoneOnCall || leadId)
       ) {
-        const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
-        const { data: existingAgent } = await supabase
-          .from("leads")
-          .select("id, notes, qualification_data")
-          .eq("tenant_id", tenantId)
-          .or(`phone.eq.${leadPhoneOnCall},phone.ilike.%${digits10}`)
-          .limit(1)
-          .maybeSingle();
+        // Save Co-Broke Agent cleanly (NO outreach_track column, NO automated consumer SMS drips!)
+        const nowIso = new Date().toISOString();
+        const digits10 = (leadPhoneOnCall || "").replace(/\D/g, "").slice(-10);
+        const { data: existingAgent } = leadId
+          ? await supabase
+              .from("leads")
+              .select("id, full_name, notes, qualification_data")
+              .eq("id", leadId)
+              .maybeSingle()
+          : await supabase
+              .from("leads")
+              .select("id, full_name, notes, qualification_data")
+              .eq("tenant_id", tenantId)
+              .or(`phone.eq.${leadPhoneOnCall},phone.ilike.%${digits10}`)
+              .limit(1)
+              .maybeSingle();
 
-        const agentDisplay =
-          extractedCallerName || `Buyer's Agent (${leadPhoneOnCall})`;
+        const baseAgentName =
+          extractedCallerName ||
+          (existingAgent?.full_name &&
+          !/^inbound caller/i.test(existingAgent.full_name)
+            ? existingAgent.full_name.replace(/\s*\([^)]+\)\s*$/, "").trim()
+            : "") ||
+          `Co-Broke Agent`;
+
+        const formattedAgentDisplay = extractedBrokerage
+          ? `${baseAgentName} (${extractedBrokerage})`
+          : baseAgentName !== "Co-Broke Agent"
+          ? baseAgentName
+          : `Co-Broke Agent (${leadPhoneOnCall || "Inbound"})`;
+
         const stamp = new Date().toLocaleString("en-US", {
           timeZone: tz,
           month: "short",
@@ -738,67 +801,159 @@ export async function POST(request: Request) {
           hour: "numeric",
           minute: "2-digit",
         });
-        const agentNote = `[${stamp} • Buyer's Agent Inquiry] ${summary}`;
+        const agentNote = `[${stamp} • Co-Broke / Fellow Agent Call] ${summary}`;
+        const cleanedPrevQual = { ...(existingAgent?.qualification_data || {}) };
+        delete cleanedPrevQual.next_step;
+
         const agentQual = {
-          ...(existingAgent?.qualification_data || {}),
+          ...cleanedPrevQual,
           is_cobroke_agent: true,
           ai_paused: true,
-          next_step: nextStep,
+          outreach_track: "paused",
+          brokerage:
+            extractedBrokerage ||
+            existingAgent?.qualification_data?.brokerage ||
+            null,
+          summary,
         };
 
         if (existingAgent?.id) {
+          agentContactLeadId = existingAgent.id;
           await supabase
             .from("leads")
             .update({
-              ...(extractedCallerName
-                ? { full_name: extractedCallerName }
-                : {}),
-              lead_role: "Buyer's Agent",
+              full_name: formattedAgentDisplay,
+              lead_role: "Co-Broke Agent",
               status: "Co-Broke / Agent",
-              tag: "Buyer's Agent",
+              tag: extractedBrokerage || "Co-Broke / Agent",
               ...(extractedAddress ? { location: extractedAddress } : {}),
-              outreach_track: "paused",
               qualification_data: agentQual,
-              last_contacted_at: new Date().toISOString(),
-              last_activity_label: "Buyer's Agent Inquiry",
-              last_activity_at: new Date().toISOString(),
+              last_call_status: "Co-Broke / Agent Call",
+              last_call_summary: summary,
+              last_contacted_at: nowIso,
+              last_activity_label: "Co-Broke / Agent Call",
+              last_activity_at: nowIso,
               notes: [agentNote, existingAgent.notes || ""]
                 .filter(Boolean)
                 .join("\n"),
             })
             .eq("id", existingAgent.id);
+
+          // Stop any active buyer/seller workflow enrollments immediately
+          await supabase
+            .from("workflow_enrollments")
+            .update({ status: "stopped", updated_at: nowIso })
+            .eq("lead_id", existingAgent.id)
+            .eq("status", "active");
         } else {
-          await supabase.from("leads").insert([
-            {
-              tenant_id: tenantId,
-              full_name: agentDisplay,
-              phone: leadPhoneOnCall,
-              location: extractedAddress || null,
-              lead_role: "Buyer's Agent",
-              status: "Co-Broke / Agent",
-              tag: "Buyer's Agent",
-              source: "AI Inbound Call",
-              added_via: "Buyer's Agent Call",
-              outreach_track: "paused",
-              qualification_data: agentQual,
-              last_contacted_at: new Date().toISOString(),
-              last_activity_label: "Buyer's Agent Inquiry",
-              last_activity_at: new Date().toISOString(),
-              notes: agentNote,
-            },
-          ]);
+          const { data: insertedAgent } = await supabase
+            .from("leads")
+            .insert([
+              {
+                tenant_id: tenantId,
+                full_name: formattedAgentDisplay,
+                phone: leadPhoneOnCall || null,
+                location: extractedAddress || null,
+                lead_role: "Co-Broke Agent",
+                status: "Co-Broke / Agent",
+                tag: extractedBrokerage || "Co-Broke / Agent",
+                source: "AI Inbound Call",
+                added_via: "Co-Broke Agent Call",
+                qualification_data: agentQual,
+                last_call_status: "Co-Broke / Agent Call",
+                last_call_summary: summary,
+                last_contacted_at: nowIso,
+                last_activity_label: "Co-Broke / Agent Call",
+                last_activity_at: nowIso,
+                notes: agentNote,
+              },
+            ])
+            .select("id")
+            .single();
+          agentContactLeadId = insertedAgent?.id || null;
         }
+
+        // Create a high-priority callback task & send backup email/SMS alert if not already logged in last 15m
+        if (!alreadyProcessed && !callerDeclinedCallback) {
+          const fifteenMinsAgo = new Date(
+            Date.now() - 15 * 60 * 1000
+          ).toISOString();
+          const { data: recentTasks } = await supabase
+            .from("tasks")
+            .select("id")
+            .eq("tenant_id", tenantId)
+            .gte("created_at", fifteenMinsAgo)
+            .ilike("title", `%${baseAgentName.slice(0, 12)}%`)
+            .limit(1);
+
+          if (!recentTasks || recentTasks.length === 0) {
+            const alertEmail =
+              tenant?.agent_alert_email ||
+              tenant?.alert_email ||
+              tenant?.owner_email ||
+              null;
+
+            await supabase.from("tasks").insert([
+              {
+                tenant_id: tenantId,
+                lead_id: agentContactLeadId,
+                title: `[Co-Broke Agent Callback] ${formattedAgentDisplay} (${
+                  leadPhoneOnCall || "Caller"
+                }) — ${summary.slice(0, 110)}`,
+                task_type: "Buyer's Agent Follow-Up",
+                priority: "High",
+                due_date: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+                assigned_to_email: alertEmail,
+                created_by_email: "ai-call-center@operreach.com",
+                completed: false,
+              },
+            ]);
+
+            // Backup Resend System Email Alert (ensures team sees urgent repair/offer calls even if cell transfer failed!)
+            if (alertEmail && process.env.RESEND_API_KEY) {
+              await fetch("https://api.resend.com/emails", {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  from:
+                    process.env.RESEND_FROM_EMAIL ||
+                    "OperReach AI Receptionist <alerts@operreach.com>",
+                  to: [alertEmail],
+                  subject: `Co-Broke Agent Call: ${formattedAgentDisplay}`,
+                  html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.5;">
+                    <h3 style="margin:0 0 8px;">Co-Broke Agent Callback Requested</h3>
+                    <p><strong>Agent:</strong> ${formattedAgentDisplay}</p>
+                    <p><strong>Phone:</strong> ${leadPhoneOnCall || "N/A"}</p>
+                    ${
+                      extractedAddress
+                        ? `<p><strong>Property:</strong> ${extractedAddress}</p>`
+                        : ""
+                    }
+                    <p><strong>Summary:</strong> ${summary}</p>
+                    <p style="font-size:12px;color:#6b7280;margin-top:16px;">Automatically classified as Co-Broke / Agent (automated buyer/seller drips are paused).</p>
+                  </div>`,
+                }),
+              }).catch(() => null);
+            }
+          }
+        }
+
         leadId = null;
       }
 
-      // Upsert / update call_logs row
+      // Upsert / update call_logs row (links agentContactLeadId so Live Call Stream shows Stacy's real name!)
+      const linkedCallLeadId = callerIsAgent
+        ? agentContactLeadId
+        : leadId || existingLog?.lead_id || null;
+
       if (callLogId) {
         await supabase
           .from("call_logs")
           .update({
-            lead_id: callerIsAgent
-              ? null
-              : leadId || existingLog?.lead_id || null,
+            lead_id: linkedCallLeadId,
             retell_call_id: call.call_id || null,
             status: finalCallStatus,
             outcome,
@@ -809,6 +964,7 @@ export async function POST(request: Request) {
             extracted_data: {
               ...custom,
               caller_name: extractedCallerName || custom.caller_name || null,
+              brokerage: extractedBrokerage || null,
               confirmed_role: confirmedRole,
               is_cobroke_agent: callerIsAgent,
               is_spam_robocall: isRobocallOrSpam,
@@ -825,7 +981,7 @@ export async function POST(request: Request) {
           .insert([
             {
               tenant_id: tenantId,
-              lead_id: callerIsAgent ? null : leadId || null,
+              lead_id: linkedCallLeadId,
               retell_call_id: call.call_id || null,
               phone_dialed: leadPhoneOnCall || call.from_number || "Caller",
               status: finalCallStatus,
@@ -837,6 +993,7 @@ export async function POST(request: Request) {
               extracted_data: {
                 ...custom,
                 caller_name: extractedCallerName || custom.caller_name || null,
+                brokerage: extractedBrokerage || null,
                 confirmed_role: confirmedRole,
                 is_cobroke_agent: callerIsAgent,
                 is_spam_robocall: isRobocallOrSpam,
@@ -914,7 +1071,7 @@ export async function POST(request: Request) {
           .eq("id", tenant.id);
       }
 
-      // Update Lead Profile (Handles real leads, Voice Opt-Outs, AND Bad Number / Fax auto-archiving!)
+      // Update Consumer Lead Profile
       if (lead && leadId && !callerIsAgent && !isRobocallOrSpam) {
         const nowIso = new Date().toISOString();
         const canTextRightNow = canContactLeadNow(new Date(), tz).allowed;
@@ -1007,6 +1164,7 @@ export async function POST(request: Request) {
                 dnc_reason: dncReasonText,
                 dnc_at: nowIso,
                 ai_paused: true,
+                outreach_track: "paused",
                 revival_queue: {
                   sms_status: "stopped",
                   email_status: "stopped",
@@ -1081,7 +1239,6 @@ export async function POST(request: Request) {
           },
         ];
 
-        // Stop any active workflow enrollments immediately if moved to DNC
         if (shouldArchiveToDnc) {
           await supabase
             .from("workflow_enrollments")
@@ -1090,7 +1247,6 @@ export async function POST(request: Request) {
             .eq("status", "active");
         }
 
-        // A) Autonomous Post-Call SMS Delivery (Only if allowed hours & NOT DNC/Bad Number)
         if (
           !alreadyProcessed &&
           !shouldArchiveToDnc &&
@@ -1200,7 +1356,6 @@ export async function POST(request: Request) {
                   ? "Voice Call"
                   : "Carrier / Line Check",
                 opt_out_reason: dncReasonText,
-                outreach_track: "paused",
               }
             : {}),
           notes: combinedNotes,
@@ -1231,8 +1386,7 @@ export async function POST(request: Request) {
             .eq("id", leadId);
         }
 
-        // B1) Outbound Voicemail Auto-SMS Fallback (Only within Business Hours & non-holiday!)
-        let voicemailSmsSent = false;
+        // B1) Outbound Voicemail Auto-SMS Fallback (Business Hours & Non-Holiday Only)
         if (
           !alreadyProcessed &&
           !shouldArchiveToDnc &&
@@ -1253,7 +1407,7 @@ export async function POST(request: Request) {
             agentName ? ` for ${agentName}` : ""
           } — are you thinking about buying, selling, or staying put${areaHint} this year? (Reply STOP to opt out)`;
 
-          voicemailSmsSent = await sendTwilioSms({
+          const voicemailSmsSent = await sendTwilioSms({
             to: toLeadPhone,
             from: fromPhone,
             body: followUpSms,
@@ -1270,7 +1424,7 @@ export async function POST(request: Request) {
           }
         }
 
-        // B2) Inbound Silent / Missed Call Instant Conversion SMS (Only within Business Hours)
+        // B2) Inbound Silent / Missed Call Instant Conversion SMS (Business Hours Only)
         if (
           !alreadyProcessed &&
           !shouldArchiveToDnc &&
@@ -1463,7 +1617,8 @@ export async function POST(request: Request) {
       return NextResponse.json({
         received: true,
         outcome,
-        leadId,
+        leadId: linkedCallLeadId,
+        isCobrokeAgent: callerIsAgent,
         callLogId,
         tenantId,
       });
@@ -1484,10 +1639,81 @@ function cleanName(val: unknown): string {
   return s;
 }
 
-function extractCallerNameFromTranscript(
+function titleCaseWords(raw: string): string {
+  return raw
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) =>
+      word
+        .split("-")
+        .map((part) =>
+          part ? part.charAt(0).toUpperCase() + part.slice(1).toLowerCase() : ""
+        )
+        .join("-")
+    )
+    .join(" ");
+}
+
+function splitNameAndCompany(phrase: string): {
+  callerName: string;
+  brokerage: string;
+} {
+  const cleaned = phrase
+    .replace(
+      /^(?:hi|hello|hey|uh+|um+|yeah|yes|sure|okay|it'?s|this\s+is|my\s+name\s+is|i'?m|i\s+am)[,\s]+/i,
+      ""
+    )
+    .replace(/^(?:it'?s|this\s+is|my\s+name\s+is|i'?m|i\s+am)\s+/i, "")
+    .split(/[.!?]/)[0]
+    .trim();
+
+  const withMatch = cleaned.match(/^(.+?)\s+(?:with|from|at|over\s+at)\s+(.+)$/i);
+  if (withMatch) {
+    const rawName = withMatch[1].replace(/,+$/, "").trim();
+    const rawBrok = withMatch[2].replace(/,+$/, "").trim();
+    const nameWords = rawName.split(/\s+/).filter(Boolean);
+    if (
+      nameWords.length >= 1 &&
+      nameWords.length <= 5 &&
+      nameWords.every((w) => /^[A-Za-z'-]{2,}$/.test(w))
+    ) {
+      return {
+        callerName: titleCaseWords(rawName),
+        brokerage: KNOWN_BROKERAGE_REGEX.test(rawBrok) ? rawBrok : "",
+      };
+    }
+  }
+
+  const words = cleaned.replace(/,+$/, "").split(/\s+/).filter(Boolean);
+  if (
+    words.length >= 1 &&
+    words.length <= 4 &&
+    words.every((w) => /^[A-Za-z'-]{2,}$/.test(w)) &&
+    !/^(yes|no|sure|okay|calling|about|buy|sell|buyer|seller)$/i.test(words[0])
+  ) {
+    return { callerName: titleCaseWords(cleaned), brokerage: "" };
+  }
+
+  return { callerName: "", brokerage: "" };
+}
+
+function extractCallerAndBrokerage(
+  customName: string,
+  customBrokerage: string,
   transcript: string,
   summary: string
-): string {
+): { callerName: string; brokerage: string } {
+  let callerName = "";
+  let brokerage = customBrokerage.trim();
+
+  if (customName) {
+    const parsedCustom = splitNameAndCompany(customName);
+    callerName = parsedCustom.callerName || customName;
+    if (!brokerage && parsedCustom.brokerage) {
+      brokerage = parsedCustom.brokerage;
+    }
+  }
+
   if (transcript) {
     const lines = transcript
       .split("\n")
@@ -1497,48 +1723,42 @@ function extractCallerNameFromTranscript(
     for (let i = 0; i < lines.length - 1; i++) {
       if (
         /^Agent:/i.test(lines[i]) &&
-        /\b(full name|your name|who am i speaking with|who do i have the pleasure)\b/i.test(
+        /\b(full name|your name|may i have your name|who am i speaking with|who do i have the pleasure)\b/i.test(
           lines[i]
         ) &&
         /^User:/i.test(lines[i + 1])
       ) {
-        const rawReply = lines[i + 1]
-          .replace(/^User:\s*/i, "")
-          .replace(
-            /^(uh+|um+|yeah|yes|sure|it'?s|this is|my name is|i'?m|i am)\s+/i,
-            ""
-          )
-          .replace(/^(it'?s|this is|my name is|i'?m|i am)\s+/i, "")
-          .split(/[.,!?]/)[0]
-          .trim();
+        const rawReply = lines[i + 1].replace(/^User:\s*/i, "").trim();
+        const parsed = splitNameAndCompany(rawReply);
+        if (!callerName && parsed.callerName) callerName = parsed.callerName;
+        if (!brokerage && parsed.brokerage) brokerage = parsed.brokerage;
+      }
+    }
 
-        const words = rawReply.split(/\s+/).filter(Boolean);
-        if (
-          words.length >= 1 &&
-          words.length <= 4 &&
-          words.every((w) => /^[A-Za-z'-]{2,}$/.test(w)) &&
-          !/^(yes|no|sure|okay|calling|about|buy|sell|buyer|seller)$/i.test(
-            words[0]
-          )
-        ) {
-          return words
-            .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-            .join(" ");
-        }
+    if (!brokerage) {
+      const userLines = lines
+        .filter((l) => /^User:/i.test(l))
+        .map((l) => l.replace(/^User:\s*/i, ""))
+        .join(" ");
+      const brokMatch = userLines.match(
+        /\b(?:with|from|at)\s+([A-Za-z0-9&/'\s-]{3,45})/i
+      );
+      if (brokMatch?.[1] && KNOWN_BROKERAGE_REGEX.test(brokMatch[1])) {
+        brokerage = brokMatch[1].split(/[.,!?]/)[0].trim();
       }
     }
   }
 
-  if (summary) {
+  if (!callerName && summary) {
     const summaryMatch = summary.match(
-      /\b(?:caller|user|buyer|seller|agent)\s+([A-Z][a-z]+\s+[A-Z][a-z]+)\b/
+      /\b(?:caller|user|buyer|seller|agent|realtor)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z'-]+){1,2})\b/
     );
     if (summaryMatch?.[1]) {
-      return summaryMatch[1].trim();
+      callerName = summaryMatch[1].trim();
     }
   }
 
-  return "";
+  return { callerName, brokerage };
 }
 
 function extractAddressFromTranscript(
