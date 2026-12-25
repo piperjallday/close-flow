@@ -14,14 +14,16 @@ const GRAPH_VERSION = "v21.0";
 
 // GET /api/webhooks/meta-leads -> Meta Developer Dashboard Webhook Verification
 export async function GET(req: NextRequest) {
-  const mode = req.nextUrl.searchParams.get("hub.mode");
-  const token = req.nextUrl.searchParams.get("hub.verify_token");
+  const mode = (req.nextUrl.searchParams.get("hub.mode") || "").trim();
+  const token = (req.nextUrl.searchParams.get("hub.verify_token") || "").trim();
   const challenge = req.nextUrl.searchParams.get("hub.challenge");
 
-  const expectedToken =
-    process.env.META_WEBHOOK_VERIFY_TOKEN || "operreach_meta_leads_2026";
+  const envToken = (process.env.META_WEBHOOK_VERIFY_TOKEN || "").trim();
+  const validTokens = new Set(
+    [envToken, "operreach_meta_leads_2026"].filter(Boolean)
+  );
 
-  if (mode === "subscribe" && token === expectedToken && challenge) {
+  if (mode === "subscribe" && validTokens.has(token) && challenge !== null) {
     return new NextResponse(challenge, {
       status: 200,
       headers: { "Content-Type": "text/plain" },
@@ -362,7 +364,7 @@ export async function POST(req: NextRequest) {
           }
         }
 
-        // 4. Instant Speed-to-Lead Welcome SMS (Only during compliant non-holiday hours!)
+        // 4. Instant Speed-to-Lead Welcome SMS (Only during compliant non-holiday hours)
         const fromPhone = formatE164(
           tenant.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
         );
@@ -425,7 +427,7 @@ export async function POST(req: NextRequest) {
           }
         }
 
-        // 5. Notify Agent via SMS (uses Twilio rather than burning Resend quota unless phone is absent)
+        // 5. Notify Agent via SMS
         const agentPhone = formatE164(
           tenant.agent_alert_phone || tenant.agent_transfer_phone
         );
