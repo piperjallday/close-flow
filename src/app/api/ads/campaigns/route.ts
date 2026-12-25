@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 
+export const maxDuration = 60;
+
 const GRAPH_VERSION = "v21.0";
 
 const ALLOWED_CTAS = new Set([
