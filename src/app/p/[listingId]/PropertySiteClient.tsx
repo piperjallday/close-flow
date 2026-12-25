@@ -265,7 +265,6 @@ export default function PropertySiteClient({
     preferredTime: "10:00 AM",
   });
 
-  // Track landing page view once per session for live Listings sync
   useEffect(() => {
     if (!listing?.id) return;
     try {
@@ -1186,11 +1185,6 @@ export default function PropertySiteClient({
                       </>
                     )}
                   </div>
-                  {showCourtesyCredit && (
-                    <p className="text-xs text-amber-300 pt-1">
-                      Listing courtesy of {courtesyText}
-                    </p>
-                  )}
                 </div>
 
                 <div className="space-y-2.5">
@@ -1306,12 +1300,6 @@ export default function PropertySiteClient({
                     </button>
                   )}
                 </div>
-
-                {showCourtesyCredit && (
-                  <div className="text-xs font-medium text-amber-200 drop-shadow">
-                    Listing courtesy of {courtesyText}
-                  </div>
-                )}
               </div>
             </div>
 
@@ -1897,16 +1885,6 @@ export default function PropertySiteClient({
                   {listing.description ||
                     `Welcome to ${listing.address}. Contact ${agentName} with ${brokerageName} today to schedule your private tour or request full property disclosures.`}
                 </p>
-
-                {showCourtesyCredit && (
-                  <p
-                    className={`text-xs mt-4 pt-3 border-t font-medium ${mutedText} ${
-                      isLight ? "border-slate-200" : "border-white/10"
-                    }`}
-                  >
-                    Listing courtesy of {courtesyText}.
-                  </p>
-                )}
               </div>
 
               <div>

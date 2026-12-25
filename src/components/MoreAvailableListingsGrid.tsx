@@ -123,7 +123,6 @@ export default function MoreAvailableListingsGrid({
                 className="group bg-white dark:bg-[#1A1D1F] border border-slate-200/90 dark:border-gray-800 rounded-2xl overflow-hidden shadow-sm hover:shadow-xl hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between"
               >
                 <div>
-                  {/* Hero Photo + Price & Status Pills */}
                   <div className="relative aspect-[16/10] bg-slate-900 overflow-hidden">
                     {heroImg ? (
                       // eslint-disable-next-line @next/next/no-img-element
@@ -142,12 +141,10 @@ export default function MoreAvailableListingsGrid({
 
                     <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/10 to-transparent pointer-events-none" />
 
-                    {/* Top-Left Price Pill */}
                     <span className="absolute top-3 left-3 px-3 py-1 rounded-lg bg-slate-950/85 backdrop-blur-md text-white text-sm font-extrabold tracking-tight border border-white/15 shadow">
                       {priceLabel}
                     </span>
 
-                    {/* Top-Right Status Pill */}
                     <span
                       className={`absolute top-3 right-3 px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wide border shadow ${getStatusBadgeStyle(
                         statusLabel
@@ -168,7 +165,6 @@ export default function MoreAvailableListingsGrid({
                     </span>
                   </div>
 
-                  {/* Address & Courtesy Credit */}
                   <div className="p-4 pb-3 space-y-1.5">
                     <h3 className="font-bold text-base text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-sky-400 transition-colors truncate">
                       {street}
@@ -179,15 +175,9 @@ export default function MoreAvailableListingsGrid({
                         <span className="truncate">{cityState}</span>
                       </div>
                     )}
-                    {item.is_borrowed && item.courtesy_of && (
-                      <p className="text-[11px] text-amber-700 dark:text-amber-300/90 truncate pt-0.5">
-                        Listing courtesy of {item.courtesy_of}
-                      </p>
-                    )}
                   </div>
                 </div>
 
-                {/* Specs Footer */}
                 <div className="px-4 py-3 border-t border-slate-100 dark:border-gray-800/90 bg-slate-50/70 dark:bg-[#15181A] flex items-center justify-between text-xs text-slate-600 dark:text-gray-300 font-medium">
                   <div className="flex items-center gap-3.5">
                     {Number(item.beds) > 0 && (
