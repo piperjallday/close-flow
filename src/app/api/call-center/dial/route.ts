@@ -188,7 +188,6 @@ export async function POST(request: Request) {
         .from("call_sessions")
         .update({
           status: "running",
-          lead_ids: remainingLeadIds,
         })
         .eq("id", existingSessionId)
         .select()
