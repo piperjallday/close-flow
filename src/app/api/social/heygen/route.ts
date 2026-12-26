@@ -669,3 +669,114 @@ export async function GET(req: NextRequest) {
     );
   }
 }
+export async function DELETE(req: NextRequest) {
+  try {
+    const jobId = (req.nextUrl.searchParams.get("jobId") || "").trim();
+    const tenantId = (req.nextUrl.searchParams.get("tenantId") || "").trim();
+    if (!jobId || !tenantId) {
+      return NextResponse.json(
+        { error: "jobId and tenantId are required." },
+        { status: 400 }
+      );
+    }
+
+    const supabase = getAdminSupabase();
+    const { error } = await supabase
+      .from("social_video_jobs")
+      .delete()
+      .eq("id", jobId)
+      .eq("tenant_id", tenantId);
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    // Also remove from tenants.mainline_config.auto_post_video_ids
+    const { data: tenant } = await supabase
+      .from("tenants")
+      .select("mainline_config")
+      .eq("id", tenantId)
+      .maybeSingle();
+    const cfg = (tenant?.mainline_config || {}) as Record<string, any>;
+    const currentIds = Array.isArray(cfg.auto_post_video_ids)
+      ? cfg.auto_post_video_ids.map(String)
+      : [];
+    const nextIds = currentIds.filter((id: string) => id !== jobId);
+    if (nextIds.length !== currentIds.length) {
+      await supabase
+        .from("tenants")
+        .update({
+          mainline_config: {
+            ...cfg,
+            auto_post_video_ids: nextIds,
+          },
+        })
+        .eq("id", tenantId);
+    }
+
+    return NextResponse.json({ ok: true, deletedJobId: jobId });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "Failed to delete video job." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const jobId = String(body?.jobId || "").trim();
+    const tenantId = String(body?.tenantId || "").trim();
+    const enabled = Boolean(body?.autoPost);
+
+    if (!jobId || !tenantId) {
+      return NextResponse.json(
+        { error: "jobId and tenantId are required." },
+        { status: 400 }
+      );
+    }
+
+    const supabase = getAdminSupabase();
+    const { data: tenant } = await supabase
+      .from("tenants")
+      .select("mainline_config")
+      .eq("id", tenantId)
+      .maybeSingle();
+
+    const cfg = (tenant?.mainline_config || {}) as Record<string, any>;
+    const currentIds = new Set<string>(
+      Array.isArray(cfg.auto_post_video_ids)
+        ? cfg.auto_post_video_ids.map(String)
+        : []
+    );
+
+    if (enabled) {
+      currentIds.add(jobId);
+    } else {
+      currentIds.delete(jobId);
+    }
+
+    const nextIds = Array.from(currentIds);
+    const { error } = await supabase
+      .from("tenants")
+      .update({
+        mainline_config: {
+          ...cfg,
+          auto_post_video_ids: nextIds,
+        },
+      })
+      .eq("id", tenantId);
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ ok: true, autoPostVideoIds: nextIds });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "Failed to update auto-post selection." },
+      { status: 500 }
+    );
+  }
+}

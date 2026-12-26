@@ -159,8 +159,15 @@ export async function GET(request: NextRequest) {
             .limit(25),
         ]);
 
-      const videos = (completedVideos || []).filter((v: any) =>
-        /^https?:\/\//i.test(String(v.video_url || ""))
+      const approvedVideoIds = new Set<string>(
+        Array.isArray(cfg.auto_post_video_ids)
+          ? cfg.auto_post_video_ids.map(String)
+          : []
+      );
+      const videos = (completedVideos || []).filter(
+        (v: any) =>
+          approvedVideoIds.has(String(v.id)) &&
+          /^https?:\/\//i.test(String(v.video_url || ""))
       );
       const listings = (activeListings || []).filter(
         (l: any) => !/sold|closed|archived/i.test(String(l.status || ""))

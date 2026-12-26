@@ -513,6 +513,61 @@ export default function SocialMediaClient({
   const [monthlyVideosUsed, setMonthlyVideosUsed] = useState<number | null>(null);
   const [videoJobs, setVideoJobs] = useState<any[]>([]);
   const [loadingVideoJobs, setLoadingVideoJobs] = useState(false);
+  const [autoPostVideoIds, setAutoPostVideoIds] = useState<string[]>(
+    Array.isArray(initialTenant?.mainline_config?.auto_post_video_ids)
+      ? initialTenant.mainline_config.auto_post_video_ids.map(String)
+      : []
+  );
+  const [deletingJobId, setDeletingJobId] = useState<string | null>(null);
+  const [togglingJobId, setTogglingJobId] = useState<string | null>(null);
+
+  const handleToggleAutoPostVideo = async (jobId: string, nextVal: boolean) => {
+    if (!tenantId || togglingJobId) return;
+    setTogglingJobId(jobId);
+    try {
+      const res = await fetch("/api/social/heygen", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId, jobId, autoPost: nextVal }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.autoPostVideoIds)) {
+        setAutoPostVideoIds(data.autoPostVideoIds);
+        setStatusBanner(
+          nextVal
+            ? "Video added to Auto-Post rotation pool!"
+            : "Video removed from Auto-Post rotation pool."
+        );
+      } else {
+        setErrorBanner(data?.error || "Could not update Auto-Post toggle.");
+      }
+    } finally {
+      setTogglingJobId(null);
+    }
+  };
+
+  const handleDeleteVideoJob = async (job: any) => {
+    if (!tenantId || deletingJobId) return;
+    const ok = window.confirm(`Delete "${job.title}" from Recent AI Renders?`);
+    if (!ok) return;
+    setDeletingJobId(job.id);
+    try {
+      const res = await fetch(
+        `/api/social/heygen?jobId=${encodeURIComponent(job.id)}&tenantId=${encodeURIComponent(tenantId)}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setVideoJobs((prev) => prev.filter((j) => j.id !== job.id));
+        setAutoPostVideoIds((prev) => prev.filter((id) => id !== job.id));
+        setStatusBanner(`Deleted "${job.title}".`);
+      } else {
+        setErrorBanner(data?.error || "Could not delete video render.");
+      }
+    } finally {
+      setDeletingJobId(null);
+    }
+  };
   const [showDigitalTwinModal, setShowDigitalTwinModal] = useState(false);
   const [dtStatus, setDtStatus] = useState<string>(
     initialTenant?.mainline_config?.heygen_avatar_status ||
@@ -1789,16 +1844,37 @@ export default function SocialMediaClient({
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           {job.status === "completed" && job.video_url ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setMediaUrl(job.video_url);
-                                setStatusBanner(`Loaded "${job.title}" into your post preview!`);
-                              }}
-                              className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
-                            >
-                              Use in Post
-                            </button>
+                            <>
+                              <label
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border cursor-pointer select-none ${
+                                  autoPostVideoIds.includes(String(job.id))
+                                    ? "bg-purple-500/20 border-purple-500/40 text-purple-200"
+                                    : "bg-[#1A1D21] border-gray-700 text-gray-400 hover:text-gray-200"
+                                }`}
+                                title="Only checked videos are rotated by the daily Auto-Poster"
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={togglingJobId === job.id}
+                                  checked={autoPostVideoIds.includes(String(job.id))}
+                                  onChange={(e) =>
+                                    handleToggleAutoPostVideo(String(job.id), e.target.checked)
+                                  }
+                                  className="accent-purple-500 cursor-pointer"
+                                />
+                                <span className="text-[10px] font-semibold">Auto-Post</span>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMediaUrl(job.video_url);
+                                  setStatusBanner(`Loaded "${job.title}" into your post preview!`);
+                                }}
+                                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                              >
+                                Use in Post
+                              </button>
+                            </>
                           ) : (
                             <span
                               className={`px-2 py-0.5 rounded font-semibold ${
@@ -1810,6 +1886,15 @@ export default function SocialMediaClient({
                               {job.status}
                             </span>
                           )}
+                          <button
+                            type="button"
+                            disabled={deletingJobId === job.id}
+                            onClick={() => handleDeleteVideoJob(job)}
+                            className="px-2 py-0.5 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-[10px] font-semibold cursor-pointer"
+                            title="Delete this render so it is removed from the list and never auto-posted"
+                          >
+                            {deletingJobId === job.id ? "..." : "Delete"}
+                          </button>
                         </div>
                       </div>
                     ))}
