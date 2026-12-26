@@ -679,27 +679,112 @@ export async function POST(request: Request) {
       const meData = meRes ? await meRes.json().catch(() => ({})) : {};
 
       if (meData?.sub) {
+        const authorUrn = `urn:li:person:${meData.sub}`;
+        const liToken = String(tenant.linkedin_access_token).trim();
+        let uploadedVideoUrn: string | null = null;
+        let videoUploadErr: string | null = null;
+
+        if (resolvedVideoUrl && !String(resolvedVideoUrl).startsWith("blob:")) {
+          try {
+            const vidRes = await fetch(String(resolvedVideoUrl));
+            if (!vidRes.ok) {
+              throw new Error(`Failed to fetch video (${vidRes.status})`);
+            }
+            const videoBuffer = await vidRes.arrayBuffer();
+
+            const regRes = await fetch(
+              "https://api.linkedin.com/v2/assets?action=registerUpload",
+              {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${liToken}`,
+                  "Content-Type": "application/json",
+                  "X-Restli-Protocol-Version": "2.0.0",
+                },
+                body: JSON.stringify({
+                  registerUploadRequest: {
+                    recipes: ["urn:li:digitalmediaRecipe:feedshare-video"],
+                    owner: authorUrn,
+                    serviceRelationships: [
+                      {
+                        relationshipType: "OWNER",
+                        identifier: "urn:li:userGeneratedContent",
+                      },
+                    ],
+                  },
+                }),
+              }
+            );
+            const regData = await regRes.json().catch(() => ({}));
+            const uploadUrl =
+              regData?.value?.uploadMechanism?.[
+                "com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest"
+              ]?.uploadUrl;
+            const assetUrn = regData?.value?.asset;
+
+            if (!regRes.ok || !uploadUrl || !assetUrn) {
+              throw new Error(
+                regData?.message || `LinkedIn registerUpload HTTP ${regRes.status}`
+              );
+            }
+
+            const putRes = await fetch(uploadUrl, {
+              method: "PUT",
+              headers: {
+                Authorization: `Bearer ${liToken}`,
+                "Content-Type": "application/octet-stream",
+              },
+              body: videoBuffer,
+            });
+            if (!putRes.ok) {
+              throw new Error(`LinkedIn video binary upload HTTP ${putRes.status}`);
+            }
+
+            uploadedVideoUrn = assetUrn;
+          } catch (err: any) {
+            videoUploadErr = err?.message || "Video upload failed";
+          }
+        }
+
+        const shareContent = uploadedVideoUrn
+          ? {
+              shareCommentary: { text: compliantCaption },
+              shareMediaCategory: "VIDEO",
+              media: [
+                {
+                  status: "READY",
+                  media: uploadedVideoUrn,
+                  title: {
+                    text:
+                      compliantCaption.split("\n")[0]?.slice(0, 120) ||
+                      "Property Video",
+                  },
+                },
+              ],
+            }
+          : {
+              shareCommentary: { text: compliantCaption },
+              shareMediaCategory: "ARTICLE",
+              media: [
+                {
+                  status: "READY",
+                  originalUrl: captureUrl,
+                },
+              ],
+            };
+
         const liRes = await fetch("https://api.linkedin.com/v2/ugcPosts", {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${tenant.linkedin_access_token}`,
+            Authorization: `Bearer ${liToken}`,
             "Content-Type": "application/json",
             "X-Restli-Protocol-Version": "2.0.0",
           },
           body: JSON.stringify({
-            author: `urn:li:person:${meData.sub}`,
+            author: authorUrn,
             lifecycleState: "PUBLISHED",
             specificContent: {
-              "com.linkedin.ugc.ShareContent": {
-                shareCommentary: { text: compliantCaption },
-                shareMediaCategory: "ARTICLE",
-                media: [
-                  {
-                    status: "READY",
-                    originalUrl: captureUrl,
-                  },
-                ],
-              },
+              "com.linkedin.ugc.ShareContent": shareContent,
             },
             visibility: {
               "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC",
@@ -708,7 +793,11 @@ export async function POST(request: Request) {
         });
         if (liRes.ok) {
           deliveryMode = "published_direct";
-          apiDetail = "Published directly to your connected LinkedIn profile!";
+          apiDetail = uploadedVideoUrn
+            ? "Published native video directly to your connected LinkedIn profile!"
+            : videoUploadErr
+              ? `Published as link post to LinkedIn (video upload fallback: ${videoUploadErr}).`
+              : "Published directly to your connected LinkedIn profile!";
         } else {
           const liErr = await liRes.json().catch(() => ({}));
           apiDetail = `LinkedIn error: ${
