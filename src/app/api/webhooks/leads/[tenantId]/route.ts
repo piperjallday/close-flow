@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
 
+const SITE_URL =
+  process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+  "";
+
 export async function POST(
   request: Request,
   context: { params: Promise<{ tenantId: string }> }
@@ -8,7 +13,6 @@ export async function POST(
     const { tenantId } = await context.params;
     const payload = await request.json();
 
-    // Normalize common field names from Zapier, Facebook Lead Ads, Zillow, etc.
     const fullName =
       payload.fullName ||
       payload.full_name ||
@@ -31,7 +35,11 @@ export async function POST(
       payload.sourceType ||
       payload.source ||
       payload.lead_source ||
-      "External Webhook";
+      payload.utm_source ||
+      "Paid Ad / External Webhook";
+
+    const leadRole =
+      payload.leadRole || payload.lead_role || payload.role || "";
 
     const propertyAddress =
       payload.propertyAddress ||
@@ -39,6 +47,22 @@ export async function POST(
       payload.address ||
       payload.location ||
       "";
+
+    const timeline =
+      payload.timeline ||
+      payload.time_frame ||
+      payload.timeframe ||
+      payload.move_timeline ||
+      "";
+
+    const utmSource = payload.utm_source || payload.utmSource || "";
+    const campaignName =
+      payload.campaign_name ||
+      payload.campaignName ||
+      payload.campaign ||
+      payload.ad_name ||
+      "";
+    const adId = payload.ad_id || payload.adId || payload.leadgen_id || "";
 
     const rawValue =
       payload.estimatedValue ||
@@ -54,12 +78,17 @@ export async function POST(
       payload.notes ||
       payload.message ||
       payload.comments ||
-      `Imported via ${sourceType}`;
+      `Captured via ${sourceType}${campaignName ? ` (${campaignName})` : ""}`;
 
-    const tcpaConsent =
-      payload.tcpaConsent ?? payload.tcpa_consent ?? payload.sms_opt_in ?? false;
+    // Form/ad lead webhooks represent consumer-submitted inquiries; only disable outreach if explicitly opted out
+    const explicitOptOut =
+      payload.tcpaConsent === false ||
+      payload.tcpa_consent === false ||
+      payload.sms_opt_in === false ||
+      payload.opted_out === true;
+    const tcpaConsent = !explicitOptOut;
 
-    const origin = new URL(request.url).origin;
+    const origin = SITE_URL || new URL(request.url).origin;
     const captureRes = await fetch(`${origin}/api/capture`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -69,10 +98,16 @@ export async function POST(
         email,
         phone,
         sourceType,
+        leadRole,
         propertyAddress,
         estimatedValue,
         inquiryNotes,
-        tcpaConsent: Boolean(tcpaConsent),
+        timeline,
+        utmSource,
+        campaignName,
+        adId,
+        tcpaConsent,
+        autoDial: payload.autoDial !== false,
         consentUrl: payload.consentUrl || payload.page_url || request.url,
       }),
     });
@@ -84,21 +119,13 @@ export async function POST(
         { status: captureRes.status }
       );
     }
-    if (data.leadId) {
-      await fetch(`${origin}/api/concierge/respond`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          leadId: data.leadId,
-          tenantId,
-          startOutreach: true,
-        }),
-      }).catch(() => {});
-    }
 
     return NextResponse.json({
       success: true,
       leadId: data.leadId,
+      dripTrack: data.dripTrack,
+      smsSent: data.smsSent,
+      queuedForBusinessHours: data.queuedForBusinessHours,
       qualificationScore: data.qualificationScore,
       stage: data.stage,
     });

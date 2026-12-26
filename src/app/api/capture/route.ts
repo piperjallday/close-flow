@@ -11,6 +11,11 @@ import {
   canContactLeadNow,
   getNextAllowedOutreachIso,
 } from "@/lib/complianceSchedule";
+import {
+  resolveLeadDripTrack,
+  buildNextTrackStep,
+  DRIP_TRACK_LABELS,
+} from "@/lib/dripTracks";
 
 export async function POST(request: Request) {
   try {
@@ -33,6 +38,10 @@ export async function POST(request: Request) {
       tcpaConsent = false,
       consentUrl = "",
       autoDial = true,
+      timeline = "",
+      utmSource = "",
+      campaignName = "",
+      adId = "",
     } = body;
 
     if (!fullName?.trim()) {
@@ -252,12 +261,54 @@ export async function POST(request: Request) {
       existingLead = data?.[0] || null;
     }
 
+    const extractedTimeline =
+      String(timeline || "").trim() ||
+      (timelineMatch ? timelineMatch[0] : "") ||
+      String(concierge.qualificationData?.timeline || "");
+
+    const syntheticCaptureLead = {
+      source: sourceType,
+      added_via: campaignName || utmSource || sourceType,
+      tag: isValuation ? "Seller / Valuation" : "Property Inquiry",
+      qualification_score: isValuation
+        ? Math.max(78, concierge.score)
+        : concierge.score,
+      qualification_data: {
+        ...concierge.qualificationData,
+        ...(extractedTimeline ? { timeline: extractedTimeline } : {}),
+        ...(utmSource ? { utm_source: utmSource } : {}),
+        ...(campaignName ? { campaign_name: campaignName } : {}),
+        ...(adId ? { ad_id: adId } : {}),
+      },
+    };
+
+    const resolvedTrack = resolveLeadDripTrack(syntheticCaptureLead, {
+      timeline: extractedTimeline,
+      score: syntheticCaptureLead.qualification_score,
+    });
+
+    const daytimeTrackStep = buildNextTrackStep({
+      lead: syntheticCaptureLead,
+      track: resolvedTrack,
+      stepIndex: 0,
+      nowMs: nowDate.getTime(),
+      timeZone: tenant?.timezone || "America/New_York",
+      callAttempts: 0,
+    });
+
     const mergedQualData = {
       ...(existingLead?.qualification_data || {}),
       ...concierge.qualificationData,
+      ...(extractedTimeline ? { timeline: extractedTimeline } : {}),
+      ...(utmSource ? { utm_source: utmSource } : {}),
+      ...(campaignName ? { campaign_name: campaignName } : {}),
+      ...(adId ? { ad_id: adId } : {}),
       dnc: false,
       ai_paused: false,
       lead_role_confirmed: resolvedLeadRole !== "Unclassified",
+      drip_track: resolvedTrack,
+      drip_track_label: DRIP_TRACK_LABELS[resolvedTrack],
+      drip_step_index: 0,
       ...(isValuation
         ? {
             asset_type: "Seller",
@@ -268,22 +319,28 @@ export async function POST(request: Request) {
             valuation_report_url: resolvedReportUrl,
           }
         : {}),
-      ...(!isAllowedRightNow
+      ...(isAllowedRightNow
         ? {
+            next_step: daytimeTrackStep,
+          }
+        : {
             revival_queue: {
               sms_status: Boolean(tcpaConsent) && formattedPhone ? "queued" : "none",
+              call_status: Boolean(tcpaConsent) && formattedPhone ? "queued" : "none",
+              scheduled_at: nextBusinessWindowIso,
               queued_at: now,
             },
             next_step: {
-              label: `Queued Overnight Lead Follow-Up (${
+              label: `Queued Overnight Speed-to-Lead (${
                 contactWindow.reason || "Next Business Morning"
               })`,
-              channel: formattedPhone ? "SMS & Call" : "Email",
+              channel: formattedPhone ? "Call" : "Email",
               scheduled_at: nextBusinessWindowIso,
               status: "scheduled",
+              track: resolvedTrack,
+              step_index: 0,
             },
-          }
-        : {}),
+          }),
       ...(fulfillment.criteria && Object.keys(fulfillment.criteria).length > 0
         ? { saved_search: { ...fulfillment.criteria, updated_at: now } }
         : {}),
@@ -563,8 +620,7 @@ export async function POST(request: Request) {
       targetTenantId &&
       createdLead?.id
     ) {
-      const reqOrigin = new URL(request.url).origin;
-      await fetch(`${reqOrigin}/api/call-center/dial`, {
+      await fetch(`${origin}/api/call-center/dial`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -639,6 +695,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       leadId: createdLead?.id,
+      dripTrack: resolvedTrack,
       smsSent,
       queuedForBusinessHours: !isAllowedRightNow,
       nextOutreachWindow: !isAllowedRightNow ? nextBusinessWindowIso : null,

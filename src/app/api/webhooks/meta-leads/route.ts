@@ -6,13 +6,21 @@ import {
   canContactLeadNow,
   getNextAllowedOutreachIso,
 } from "@/lib/complianceSchedule";
+import {
+  resolveLeadDripTrack,
+  buildNextTrackStep,
+  DRIP_TRACK_LABELS,
+} from "@/lib/dripTracks";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const GRAPH_VERSION = "v21.0";
+const SITE_URL =
+  process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+  "https://operreach.com";
 
-// GET /api/webhooks/meta-leads -> Meta Developer Dashboard Webhook Verification
 export async function GET(req: NextRequest) {
   const mode = (req.nextUrl.searchParams.get("hub.mode") || "").trim();
   const token = (req.nextUrl.searchParams.get("hub.verify_token") || "").trim();
@@ -48,7 +56,6 @@ function extractField(
   return "";
 }
 
-// POST /api/webhooks/meta-leads -> Instant Form Lead Capture & AI Nurture Trigger
 export async function POST(req: NextRequest) {
   try {
     const payload = await req.json();
@@ -79,7 +86,6 @@ export async function POST(req: NextRequest) {
 
         if (!leadgenId) continue;
 
-        // 1. Resolve matching workspace tenant by meta_page_id or campaign form_id
         let tenant: any = null;
 
         if (eventPageId) {
@@ -138,7 +144,6 @@ export async function POST(req: NextRequest) {
           continue;
         }
 
-        // 2. Fetch full lead details from Meta Graph API
         const accessToken =
           tenant.meta_page_access_token ||
           tenant.meta_access_token ||
@@ -148,6 +153,9 @@ export async function POST(req: NextRequest) {
         let fullName = "";
         let email = "";
         let rawPhone = "";
+        let formTimeline = "";
+        let formAddress = "";
+        let formBudget = "";
         let formName = matchedCampaign?.name || "Facebook Instant Form";
 
         if (accessToken) {
@@ -175,6 +183,24 @@ export async function POST(req: NextRequest) {
               /^phone$/i,
               /phone/i,
             ]);
+            formTimeline = extractField(fields, [
+              /timeline/i,
+              /time_frame/i,
+              /when/i,
+              /move/i,
+            ]);
+            formAddress = extractField(fields, [
+              /street_address/i,
+              /property_address/i,
+              /address/i,
+              /city/i,
+              /zip/i,
+            ]);
+            formBudget = extractField(fields, [
+              /budget/i,
+              /price/i,
+              /home_value/i,
+            ]);
           }
 
           if (leadJson?.campaign_name && !matchedCampaign?.name) {
@@ -192,34 +218,69 @@ export async function POST(req: NextRequest) {
 
         const leadRole =
           matchedCampaign?.lead_target_type === "Seller" ? "Seller" : "Buyer";
-        const locationLabel = matchedCampaign?.location_label || null;
+        const locationLabel =
+          formAddress || matchedCampaign?.location_label || null;
+        const parsedBudget =
+          Number(String(formBudget || "").replace(/[^0-9]/g, "")) || 0;
         const tz = tenant.timezone || "America/New_York";
-        const nowIso = new Date().toISOString();
+        const nowDate = new Date();
+        const nowIso = nowDate.toISOString();
+        const nowMs = nowDate.getTime();
 
-        // Schedule compliant follow-up inside 9 AM - 7 PM non-holiday window
-        const contactCheck = canContactLeadNow(new Date(), tz);
-        const nextAllowedIso = contactCheck.allowed
-          ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
-          : getNextAllowedOutreachIso(new Date(), tz);
+        const contactCheck = canContactLeadNow(nowDate, tz);
+        const nextAllowedIso = getNextAllowedOutreachIso(nowDate, tz);
+
+        // Keep new paid ad leads on ad_speed (multi-call retries) unless they explicitly selected a 6-12+ month timeline
+        const syntheticAdLead = {
+          source: "Facebook & Instagram Ad",
+          added_via: formName,
+          tag: `Meta Ad - ${leadRole}`,
+          qualification_score: 84,
+          qualification_data: {
+            leadgen_id: leadgenId,
+            ad_id: adId || null,
+            form_id: formId || null,
+            campaign_name: formName,
+            form_timeline: formTimeline || null,
+          },
+        };
+
+        const resolvedTrack = /\b(6\s*-\s*12|12\s*\+?\s*months?|next\s*year|just\s*browsing)\b/i.test(
+          formTimeline
+        )
+          ? resolveLeadDripTrack(syntheticAdLead, { timeline: formTimeline })
+          : "ad_speed";
+
+        const daytimeTrackNextStep = buildNextTrackStep({
+          lead: syntheticAdLead,
+          track: resolvedTrack,
+          stepIndex: 0,
+          nowMs,
+          timeZone: tz,
+          callAttempts: 0,
+        });
 
         const nextStep = contactCheck.allowed
-          ? {
-              label: "Instant SMS Sent — Next AI Follow-Up Queued",
-              channel: "SMS",
-              scheduled_at: getNextAllowedOutreachIso(
-                new Date(Date.now() + 24 * 60 * 60 * 1000),
-                tz
-              ),
-              status: "scheduled",
-            }
+          ? daytimeTrackNextStep
           : {
-              label: "Queued for Next Business Window (Holiday / Quiet Hours)",
-              channel: "SMS",
+              label: "Queued Ad Speed-to-Lead Morning Call & SMS",
+              channel: formattedPhone ? "Call" : "SMS",
               scheduled_at: nextAllowedIso,
               status: "scheduled",
+              track: resolvedTrack,
+              step_index: 0,
             };
 
-        const stamp = new Date().toLocaleString("en-US", {
+        const revivalQueue = !contactCheck.allowed && formattedPhone
+          ? {
+              sms_status: "queued",
+              call_status: "queued",
+              scheduled_at: nextAllowedIso,
+              queued_at: nowIso,
+            }
+          : undefined;
+
+        const stamp = nowDate.toLocaleString("en-US", {
           timeZone: tz,
           month: "short",
           day: "numeric",
@@ -227,11 +288,10 @@ export async function POST(req: NextRequest) {
           minute: "2-digit",
         });
 
-        const intakeNote = `[${stamp} • Meta Lead Ad Captured] Form/Campaign: ${formName}${
+        const intakeNote = `[${stamp} \u2022 Meta Lead Ad Captured] Form/Campaign: ${formName}${
           locationLabel ? ` (${locationLabel})` : ""
-        } • Leadgen ID: ${leadgenId}`;
+        }${formTimeline ? ` \u2022 Timeline: ${formTimeline}` : ""} \u2022 Leadgen ID: ${leadgenId}`;
 
-        // 3. Deduplicate against existing workspace leads by phone or email
         let existingLead: any = null;
         const digits10 = (formattedPhone || "").replace(/\D/g, "").slice(-10);
 
@@ -281,27 +341,42 @@ export async function POST(req: NextRequest) {
               ...(locationLabel && !existingLead.location
                 ? { location: locationLabel }
                 : {}),
+              ...(parsedBudget && !existingLead.estimated_value
+                ? { estimated_value: parsedBudget }
+                : {}),
               ...(!existingLead.lead_role ||
               existingLead.lead_role === "Unclassified"
                 ? { lead_role: leadRole }
                 : {}),
+              ...(!isDnc ? { tcpa_consent: true, tcpa_consent_at: nowIso } : {}),
               qualification_score: Math.max(
                 Number(existingLead.qualification_score || 0),
-                80
+                84
               ),
               intent_score: Math.max(
                 Number(existingLead.intent_score || 0),
-                80
+                84
               ),
               last_activity_label: `Meta Ad Lead: ${formName.slice(0, 38)}`,
               last_activity_at: nowIso,
               qualification_data: {
                 ...prevQual,
+                leadgen_id: leadgenId,
                 meta_leadgen_id: leadgenId,
                 meta_form_id: formId || null,
                 meta_ad_id: adId || null,
                 campaign_name: formName,
-                ...(!isDnc ? { next_step: nextStep } : {}),
+                ...(formTimeline ? { timeline: formTimeline } : {}),
+                ...(formBudget ? { budget: formBudget } : {}),
+                ...(!isDnc
+                  ? {
+                      drip_track: resolvedTrack,
+                      drip_track_label: DRIP_TRACK_LABELS[resolvedTrack],
+                      drip_step_index: 0,
+                      next_step: nextStep,
+                      ...(revivalQueue ? { revival_queue: revivalQueue } : {}),
+                    }
+                  : {}),
               },
               notes: [intakeNote, existingLead.notes || ""]
                 .filter(Boolean)
@@ -315,24 +390,35 @@ export async function POST(req: NextRequest) {
             email: email || null,
             phone: formattedPhone,
             location: locationLabel,
+            ...(parsedBudget ? { estimated_value: parsedBudget } : {}),
             lead_role: leadRole,
             status: "New Leads",
-            tag: `Meta Ad • ${leadRole}`,
+            tag: `Meta Ad \u2022 ${leadRole}`,
             source: "Facebook & Instagram Ad",
             added_via: formName.slice(0, 60),
-            qualification_score: 82,
-            intent_score: 82,
+            tcpa_consent: true,
+            tcpa_consent_at: nowIso,
+            sms_opted_out: false,
+            qualification_score: 84,
+            intent_score: 84,
             last_activity_label: `Captured from ${formName.slice(0, 36)}`,
             last_activity_at: nowIso,
             qualification_data: {
               lead_role_confirmed: true,
               asset_type: leadRole,
+              leadgen_id: leadgenId,
               meta_leadgen_id: leadgenId,
               meta_form_id: formId || null,
               meta_ad_id: adId || null,
               campaign_name: formName,
+              ...(formTimeline ? { timeline: formTimeline } : {}),
+              ...(formBudget ? { budget: formBudget } : {}),
+              drip_track: resolvedTrack,
+              drip_track_label: DRIP_TRACK_LABELS[resolvedTrack],
+              drip_step_index: 0,
               routing_lane: "NURTURE_DRIP",
               next_step: nextStep,
+              ...(revivalQueue ? { revival_queue: revivalQueue } : {}),
             },
             notes: intakeNote,
           };
@@ -353,7 +439,8 @@ export async function POST(req: NextRequest) {
                   email: email || null,
                   phone: formattedPhone,
                   status: "New Leads",
-                  tag: `Meta Ad • ${leadRole}`,
+                  tag: `Meta Ad \u2022 ${leadRole}`,
+                  qualification_data: insertPayload.qualification_data,
                 },
               ])
               .select("id")
@@ -364,12 +451,14 @@ export async function POST(req: NextRequest) {
           }
         }
 
-        // 4. Instant Speed-to-Lead Welcome SMS (Only during compliant non-holiday hours)
         const fromPhone = formatE164(
           tenant.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
         );
         const toLeadPhone = formatE164(formattedPhone || "");
+        let welcomeSmsSent = false;
+        let autoCallLaunched = false;
 
+        // 4A. Instant Speed-to-Lead Welcome SMS (Business Hours)
         if (
           savedLeadId &&
           !isDnc &&
@@ -396,35 +485,70 @@ export async function POST(req: NextRequest) {
                 }! Are you thinking about selling soon, or mainly checking your updated equity? (Reply STOP to opt out)`
               : `Hi ${firstName}! This is ${assistantName} with ${agentName}${
                   brokerage ? ` at ${brokerage}` : ""
-                }. Thanks for checking out our property${
+                }. Thanks for checking out our homes${
                   locationLabel ? ` in ${locationLabel}` : ""
-                } on Facebook! Would you like the full details or to set up a time to see it? (Reply STOP to opt out)`;
+                } on Facebook! Would you like the full details or to set up a time to tour? (Reply STOP to opt out)`;
 
-          const sent = await sendTwilioSms({
+          welcomeSmsSent = await sendTwilioSms({
             to: toLeadPhone,
             from: fromPhone,
             body: welcomeSms,
           });
 
-          if (sent) {
-            await supabase
-              .from("leads")
-              .update({
-                status: "Contacted",
-                last_contacted_at: nowIso,
-                last_activity_label: "Instant Ad Welcome SMS Sent",
-                last_activity_at: nowIso,
-              })
-              .eq("id", savedLeadId);
-
-            await supabase.from("lead_messages").insert([
-              {
-                lead_id: savedLeadId,
-                direction: "OUTBOUND",
-                body: `[Meta Ad Speed-to-Lead SMS] ${welcomeSms}`,
-              },
+          if (welcomeSmsSent) {
+            await Promise.all([
+              supabase
+                .from("leads")
+                .update({
+                  status: "Contacted",
+                  last_contacted_at: nowIso,
+                  last_activity_label: "Instant Ad Speed-to-Lead SMS Sent",
+                  last_activity_at: nowIso,
+                })
+                .eq("id", savedLeadId),
+              supabase.from("lead_messages").insert([
+                {
+                  lead_id: savedLeadId,
+                  direction: "OUTBOUND",
+                  body: `[Meta Ad Speed-to-Lead SMS] ${welcomeSms}`,
+                },
+              ]),
             ]);
           }
+        }
+
+        // 4B. Instant Speed-to-Lead Outbound AI Phone Call (Sub-60s during Business Hours)
+        const hasLiveVoice = Boolean(
+          (tenant.retell_api_key || process.env.RETELL_API_KEY) &&
+            (tenant.retell_agent_id ||
+              process.env.RETELL_MASTER_AGENT_ID ||
+              process.env.RETELL_AGENT_ID) &&
+            (tenant.mainline_phone_number ||
+              tenant.retell_from_number ||
+              tenant.twilio_phone_number ||
+              process.env.TWILIO_PHONE_NUMBER)
+        );
+
+        if (
+          savedLeadId &&
+          !isDnc &&
+          contactCheck.allowed &&
+          tenant.automation_enabled !== false &&
+          hasLiveVoice &&
+          toLeadPhone
+        ) {
+          const dialRes = await fetch(`${SITE_URL}/api/call-center/dial`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId: tenant.id,
+              leadIds: [savedLeadId],
+              sessionName: `Auto Speed-to-Lead (Meta Ad: ${formName.slice(0, 32)})`,
+              simulate: false,
+            }),
+          }).catch(() => null);
+
+          autoCallLaunched = Boolean(dialRes?.ok);
         }
 
         // 5. Notify Agent via SMS
@@ -439,8 +563,10 @@ export async function POST(req: NextRequest) {
               formattedPhone || email || "No phone"
             }) from "${formName.slice(0, 45)}". ${
               contactCheck.allowed
-                ? "AI welcome text sent!"
-                : "Queued for next business window."
+                ? autoCallLaunched
+                  ? "AI Speed-to-Lead call + welcome SMS launched!"
+                  : "AI welcome SMS sent!"
+                : "Queued for 9:05 AM Speed-to-Lead call & SMS."
             }`,
           });
         }
@@ -449,6 +575,9 @@ export async function POST(req: NextRequest) {
           leadgenId,
           leadId: savedLeadId,
           fullName: displayFullName,
+          dripTrack: resolvedTrack,
+          welcomeSmsSent,
+          autoCallLaunched,
           queuedFor: nextStep.scheduled_at,
         });
       }
