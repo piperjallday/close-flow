@@ -1,12 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import {
+  buildTemplateScript,
+  canGenerateVerifiedClientVideo,
+  type VideoAspectRatio,
+  type VideoLanguage,
+  type VideoTemplateId,
+  type VideoTemplateVariables,
+} from "@/lib/heygenTemplates";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const HEYGEN_BASE = "https://api.heygen.com/v3";
-// Documented HeyGen public English voice fallback ("Nadine")
-const FALLBACK_PUBLIC_VOICE_ID = "83548de556df48ba8c09c42a57c51d85";
+const FALLBACK_PUBLIC_VOICE_EN = "83548de556df48ba8c09c42a57c51d85";
 
 function getAdminSupabase() {
   return createClient(
@@ -28,13 +35,9 @@ function cleanScriptForSpeech(raw: string): string {
   if (withoutUrlsAndTags.length < 8) {
     return "Hi there! Reach out anytime if you are thinking about buying, selling, or checking your home's updated value in today's market.";
   }
+  if (withoutUrlsAndTags.length <= 520) return withoutUrlsAndTags;
 
-  // Cap around ~35 seconds of natural speech (~480 chars) on a clean sentence break
-  if (withoutUrlsAndTags.length <= 480) {
-    return withoutUrlsAndTags;
-  }
-
-  const sliced = withoutUrlsAndTags.slice(0, 480);
+  const sliced = withoutUrlsAndTags.slice(0, 520);
   const lastSentenceEnd = Math.max(
     sliced.lastIndexOf(". "),
     sliced.lastIndexOf("! "),
@@ -47,6 +50,7 @@ function cleanScriptForSpeech(raw: string): string {
 
 async function resolveHeyGenVoice(
   apiKey: string,
+  language: VideoLanguage,
   preferredVoiceId?: string
 ): Promise<{ voiceId: string; mode: string }> {
   if (preferredVoiceId) {
@@ -55,7 +59,7 @@ async function resolveHeyGenVoice(
 
   const headers = { "x-api-key": apiKey };
 
-  // 1. Prefer the agent's own active cloned/designed voice if they created one in HeyGen
+  // 1. Prefer the agent's own active cloned voice (HeyGen multilingual voices handle EN & ES automatically)
   try {
     const privRes = await fetch(
       `${HEYGEN_BASE}/models/audio/voices?type=private&limit=10`,
@@ -82,10 +86,10 @@ async function resolveHeyGenVoice(
     }
   } catch {}
 
-  // 2. Otherwise pick the top active English public voice
+  // 2. Fallback to active public voice matching requested language (es or en)
   try {
     const pubRes = await fetch(
-      `${HEYGEN_BASE}/models/audio/voices?type=public&language=en&limit=20`,
+      `${HEYGEN_BASE}/models/audio/voices?type=public&language=${language}&limit=20`,
       { headers, cache: "no-store" }
     );
     if (pubRes.ok) {
@@ -106,7 +110,7 @@ async function resolveHeyGenVoice(
     }
   } catch {}
 
-  return { voiceId: FALLBACK_PUBLIC_VOICE_ID, mode: "public" };
+  return { voiceId: FALLBACK_PUBLIC_VOICE_EN, mode: "public" };
 }
 
 export async function POST(req: NextRequest) {
@@ -116,7 +120,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error:
-            "HEYGEN_API_KEY is not configured in Vercel. Add it in Vercel -> Settings -> Environment Variables and redeploy.",
+            "HeyGen is not connected yet. Add HEYGEN_API_KEY in Vercel -> Settings -> Environment Variables and redeploy.",
         },
         { status: 400 }
       );
@@ -125,15 +129,37 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const {
       tenantId,
+      leadId = null,
+      templateId = null,
+      language = "en",
+      aspectRatio = "9:16",
+      variables = {},
       script = "",
       headshotUrl = "",
-      title = "OperReach AI Talking Headshot",
+      title = "OperReach Social Video",
       voiceId: overrideVoiceId = "",
-    } = body;
+      captions = true,
+      batchId = null,
+    } = body as {
+      tenantId?: string;
+      leadId?: string | null;
+      templateId?: VideoTemplateId | null;
+      language?: VideoLanguage;
+      aspectRatio?: VideoAspectRatio;
+      variables?: VideoTemplateVariables;
+      script?: string;
+      headshotUrl?: string;
+      title?: string;
+      voiceId?: string;
+      captions?: boolean;
+      batchId?: string | null;
+    };
 
+    const lang: VideoLanguage = language === "es" ? "es" : "en";
+    const ratio: VideoAspectRatio = aspectRatio === "16:9" ? "16:9" : "9:16";
     const supabase = getAdminSupabase();
-    let tenant: any = null;
 
+    let tenant: any = null;
     if (tenantId) {
       const { data } = await supabase
         .from("tenants")
@@ -143,14 +169,51 @@ export async function POST(req: NextRequest) {
       tenant = data;
     }
 
-    if (tenant) {
-      const isUnlimited = Boolean(tenant.is_unlimited);
-      const credits = Number(tenant.ai_video_credits || 0);
-      if (!isUnlimited && credits <= 0) {
+    // Cost guardrail 1: Verified-client gate for any personalized 1:1 video
+    const isClientVideo = templateId === "signed_client_welcome" || Boolean(leadId);
+    if (isClientVideo) {
+      if (!leadId) {
         return NextResponse.json(
           {
             error:
-              "AI Talking-Headshot Video requires an unlimited founder workspace or AI Video Credits.",
+              "Personalized welcome videos require a verified, signed client record.",
+          },
+          { status: 400 }
+        );
+      }
+      const { data: lead } = await supabase
+        .from("leads")
+        .select("*")
+        .eq("id", leadId)
+        .maybeSingle();
+
+      const gate = canGenerateVerifiedClientVideo(lead);
+      if (!gate.allowed) {
+        return NextResponse.json({ error: gate.reason }, { status: 403 });
+      }
+    }
+
+    // Cost guardrail 2: Monthly video cap per workspace (bypassed on unlimited founder account)
+    let monthlyUsed = 0;
+    const monthlyLimit = Number(tenant?.monthly_video_limit ?? 12);
+    if (tenant && !tenant.is_unlimited) {
+      const monthStart = new Date();
+      monthStart.setUTCDate(1);
+      monthStart.setUTCHours(0, 0, 0, 0);
+
+      const { count } = await supabase
+        .from("social_video_jobs")
+        .select("id", { count: "exact", head: true })
+        .eq("tenant_id", tenant.id)
+        .gte("created_at", monthStart.toISOString())
+        .neq("status", "failed");
+
+      monthlyUsed = count || 0;
+      if (monthlyUsed >= monthlyLimit) {
+        return NextResponse.json(
+          {
+            error: `Monthly video limit reached (${monthlyUsed}/${monthlyLimit}). Upgrade your plan or wait for next month's reset to keep costs controlled.`,
+            code: "MONTHLY_VIDEO_LIMIT_REACHED",
           },
           { status: 402 }
         );
@@ -165,13 +228,29 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           error:
-            "Upload a clear, front-facing Agent Headshot (JPG or PNG) in Settings first so HeyGen has a portrait photo to animate.",
+            "No Agent Headshot connected. Upload a clear, front-facing portrait photo in Settings before generating videos.",
         },
         { status: 400 }
       );
     }
 
-    const spokenScript = cleanScriptForSpeech(String(script || ""));
+    // Build script from template if templateId provided and no custom override script
+    let resolvedTitle = title;
+    let resolvedCta = "";
+    let rawScript = String(script || "").trim();
+
+    if (templateId) {
+      const built = buildTemplateScript(templateId, lang, {
+        agentName: tenant?.agent_name || "",
+        brokerageName: tenant?.brokerage || tenant?.name || "",
+        ...variables,
+      });
+      if (!rawScript) rawScript = built.script;
+      if (!title || title === "OperReach Social Video") resolvedTitle = built.title;
+      resolvedCta = built.ctaText;
+    }
+
+    const spokenScript = cleanScriptForSpeech(rawScript);
     const preferredVoice = String(
       overrideVoiceId ||
         tenant?.heygen_voice_id ||
@@ -180,14 +259,11 @@ export async function POST(req: NextRequest) {
         ""
     ).trim();
 
-    const chosenVoice = await resolveHeyGenVoice(apiKey, preferredVoice);
+    const chosenVoice = await resolveHeyGenVoice(apiKey, lang, preferredVoice);
 
     const primaryPayload: Record<string, any> = {
       type: "image",
-      image: {
-        type: "url",
-        url: resolvedHeadshot,
-      },
+      image: { type: "url", url: resolvedHeadshot },
       script: spokenScript,
       voice_id: chosenVoice.voiceId,
       voice_settings: {
@@ -201,9 +277,10 @@ export async function POST(req: NextRequest) {
                 expressiveness: 0.5,
               },
       },
-      title: String(title || "OperReach Social Video").slice(0, 120),
+      title: String(resolvedTitle || "OperReach Social Video").slice(0, 120),
       resolution: "1080p",
-      aspect_ratio: "9:16",
+      aspect_ratio: ratio,
+      caption: Boolean(captions),
       expressiveness: "medium",
     };
 
@@ -223,7 +300,6 @@ export async function POST(req: NextRequest) {
       genJson?.message ||
       "";
 
-    // Fallback to default voice/resolution settings if v3 rejects optional engine/tier params (not face/image errors)
     if (
       !genRes.ok &&
       (genRes.status === 400 || genRes.status === 422) &&
@@ -231,17 +307,13 @@ export async function POST(req: NextRequest) {
     ) {
       const minimalPayload = {
         type: "image",
-        image: {
-          type: "url",
-          url: resolvedHeadshot,
-        },
+        image: { type: "url", url: resolvedHeadshot },
         script: spokenScript,
         voice_id: chosenVoice.voiceId,
-        title: String(title || "OperReach Social Video").slice(0, 120),
+        title: String(resolvedTitle || "OperReach Social Video").slice(0, 120),
         resolution: "720p",
-        aspect_ratio: "9:16",
+        aspect_ratio: ratio,
       };
-
       genRes = await fetch(`${HEYGEN_BASE}/videos`, {
         method: "POST",
         headers: {
@@ -275,24 +347,40 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (
-      tenant &&
-      !tenant.is_unlimited &&
-      Number(tenant.ai_video_credits || 0) > 0
-    ) {
+    // Record job in social_video_jobs (non-blocking if table not migrated yet)
+    if (tenant?.id) {
       await supabase
-        .from("tenants")
-        .update({
-          ai_video_credits: Math.max(0, Number(tenant.ai_video_credits) - 1),
-        })
-        .eq("id", tenant.id);
+        .from("social_video_jobs")
+        .insert([
+          {
+            tenant_id: tenant.id,
+            lead_id: leadId || null,
+            template_id: templateId || "custom_talking_headshot",
+            category: isClientVideo ? "verified_client" : "social",
+            language: lang,
+            aspect_ratio: ratio,
+            title: resolvedTitle,
+            script: spokenScript,
+            cta_text: resolvedCta || null,
+            heygen_video_id: videoId,
+            status: "processing",
+            batch_id: batchId || null,
+          },
+        ])
+        .then(() => {}, () => {});
     }
 
     return NextResponse.json({
       success: true,
       videoId,
       voiceId: chosenVoice.voiceId,
+      language: lang,
+      aspectRatio: ratio,
+      title: resolvedTitle,
+      ctaText: resolvedCta,
       spokenScript,
+      monthlyUsed: monthlyUsed + 1,
+      monthlyLimit,
     });
   } catch (err: any) {
     return NextResponse.json(
@@ -340,17 +428,16 @@ export async function GET(req: NextRequest) {
     const detail = pollJson?.data || pollJson || {};
     const rawStatus = String(detail.status || "processing").toLowerCase();
     const rawVideoUrl = String(detail.video_url || "").trim();
+    const supabase = getAdminSupabase();
 
     if (rawStatus === "completed" && rawVideoUrl) {
       let finalUrl = rawVideoUrl;
 
-      // Mirror completed MP4 into Supabase Storage so the link stays permanent for multi-day social reposts
       try {
         const mp4Res = await fetch(rawVideoUrl);
         if (mp4Res.ok) {
           const buf = Buffer.from(await mp4Res.arrayBuffer());
           if (buf.byteLength > 0 && buf.byteLength < 45 * 1024 * 1024) {
-            const supabase = getAdminSupabase();
             const safeId = videoId.replace(/[^A-Za-z0-9_-]/g, "");
             const storagePath = `heygen/${safeId}.mp4`;
             const { error: upErr } = await supabase.storage
@@ -370,6 +457,17 @@ export async function GET(req: NextRequest) {
         }
       } catch {}
 
+      await supabase
+        .from("social_video_jobs")
+        .update({
+          status: "completed",
+          video_url: finalUrl,
+          thumbnail_url: detail.thumbnail_url || null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("heygen_video_id", videoId)
+        .then(() => {}, () => {});
+
       return NextResponse.json({
         status: "completed",
         videoUrl: finalUrl,
@@ -384,6 +482,17 @@ export async function GET(req: NextRequest) {
         (typeof detail?.error === "string" ? detail.error : "") ||
         detail?.failure_reason ||
         "HeyGen video rendering failed.";
+
+      await supabase
+        .from("social_video_jobs")
+        .update({
+          status: "failed",
+          error_message: String(failReason),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("heygen_video_id", videoId)
+        .then(() => {}, () => {});
+
       return NextResponse.json({
         status: "failed",
         error: String(failReason),
