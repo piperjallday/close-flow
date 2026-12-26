@@ -230,3 +230,58 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+// PATCH /api/social/heygen/digital-twin -> Save a workspace-specific HeyGen Avatar ID (no hardcoded env var)
+export async function PATCH(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const tenantId = String(body?.tenantId || "").trim();
+    const avatarId = String(body?.avatarId || "").trim();
+
+    if (!tenantId || !avatarId) {
+      return NextResponse.json(
+        { error: "tenantId and avatarId are required." },
+        { status: 400 }
+      );
+    }
+
+    const supabase = getAdminSupabase();
+    const { data: tenant } = await supabase
+      .from("tenants")
+      .select("id, mainline_config")
+      .eq("id", tenantId)
+      .maybeSingle();
+
+    if (!tenant) {
+      return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
+    }
+
+    const cfg = (tenant.mainline_config || {}) as Record<string, any>;
+    const { error: updateErr } = await supabase
+      .from("tenants")
+      .update({
+        mainline_config: {
+          ...cfg,
+          heygen_avatar_id: avatarId,
+          heygen_avatar_status: "completed",
+          heygen_avatar_error: null,
+        },
+      })
+      .eq("id", tenantId);
+
+    if (updateErr) {
+      return NextResponse.json({ error: updateErr.message }, { status: 500 });
+    }
+
+    return NextResponse.json({
+      success: true,
+      avatarId,
+      status: "completed",
+    });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "Failed to save Avatar ID." },
+      { status: 500 }
+    );
+  }
+}

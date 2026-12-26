@@ -524,6 +524,36 @@ export default function SocialMediaClient({
   const [dtConsentUrl, setDtConsentUrl] = useState("");
   const [dtUploading, setDtUploading] = useState<"training" | "consent" | null>(null);
   const [dtSubmitting, setDtSubmitting] = useState(false);
+  const [dtManualId, setDtManualId] = useState<string>(
+    initialTenant?.mainline_config?.heygen_avatar_id || ""
+  );
+  const [dtSavingId, setDtSavingId] = useState(false);
+
+  const handleSaveAvatarId = async () => {
+    const cleanId = dtManualId.trim();
+    if (!cleanId) {
+      setErrorBanner("Paste a HeyGen Avatar ID first.");
+      return;
+    }
+    setDtSavingId(true);
+    setErrorBanner("");
+    try {
+      const res = await fetch("/api/social/heygen/digital-twin", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId, avatarId: cleanId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to save Avatar ID.");
+      setDtAvatarId(data.avatarId);
+      setDtStatus("completed");
+      setStatusBanner("Saved your workspace HeyGen Avatar ID! All future renders will use it.");
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Failed to save Avatar ID.");
+    } finally {
+      setDtSavingId(false);
+    }
+  };
 
   const checkDigitalTwinStatus = async () => {
     if (!tenantId) return;
@@ -1524,6 +1554,23 @@ export default function SocialMediaClient({
                         className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
                       >
                         {dtSubmitting ? "Submitting..." : "Submit Digital Twin"}
+                      </button>
+                    </div>
+                    <div className="pt-2 border-t border-gray-800 flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={dtManualId}
+                        onChange={(e) => setDtManualId(e.target.value)}
+                        placeholder="Or paste an existing HeyGen Avatar ID for this agent..."
+                        className="flex-1 bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-1.5 text-[11px] text-gray-200 focus:outline-none focus:border-sky-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={dtSavingId || !dtManualId.trim()}
+                        onClick={handleSaveAvatarId}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold cursor-pointer shrink-0"
+                      >
+                        {dtSavingId ? "Saving..." : "Save Avatar ID"}
                       </button>
                     </div>
                   </div>
