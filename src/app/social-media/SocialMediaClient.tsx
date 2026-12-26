@@ -1346,7 +1346,7 @@ export default function SocialMediaClient({
 
           <div>
             <label className="block text-gray-400 mb-1.5">
-              Post Template (Auto-writes caption &amp; lead capture link)
+              Post Template (Auto-writes caption &amp; full details & tour link)
             </label>
             <div className="flex flex-wrap gap-2">
               {POST_THEMES.map((t) => (
@@ -1866,7 +1866,7 @@ export default function SocialMediaClient({
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:underline"
               >
-                <span>View Capture Link</span>
+                <span>View details link</span>
                 <ExternalLink size={11} />
               </a>
             )}

@@ -201,7 +201,7 @@ export function buildTemplateScript(
       return {
         title: `Just Listed - ${address}`,
         hookText: `${vars.beds ? `${vars.beds} beds` : "Just Listed"} at ${price} in ${area}`,
-        ctaText: `Comment "${kw}" or tap the capture link`,
+        ctaText: `Comment "${kw}" or tap the details link`,
         script: `Stop scrolling if you are looking in ${area}. Just listed at ${address}, this home gives you ${specs} for ${price}. Walk through the bright main living area, updated kitchen, and private spaces designed for everyday living. Comment "${kw}" or tap the link in my bio and I will send you the full photo tour and private showing times.`,
       };
     case "listing_open_house":
@@ -209,7 +209,7 @@ export function buildTemplateScript(
         title: `Open House - ${address}`,
         hookText: `Open House ${openDate} in ${area}`,
         ctaText: `Comment "${kw}" for hours & directions`,
-        script: `Want to tour a standout home in ${area} this weekend? Join me at our open house ${openDate} at ${address}. It features ${specs} listed at ${price}. Come see the layout and finishes in person with zero pressure. Comment "${kw}" or tap the capture link and I will text you the exact hours.`,
+        script: `Want to tour a standout home in ${area} this weekend? Join me at our open house ${openDate} at ${address}. It features ${specs} listed at ${price}. Come see the layout and finishes in person with zero pressure. Comment "${kw}" or tap the details link and I will text you the exact hours.`,
       };
     case "listing_price_drop":
       return {
