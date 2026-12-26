@@ -742,16 +742,29 @@ export default function SocialMediaClient({
       );
       return;
     }
-    if (!agentHeadshot) {
-      setErrorBanner(
-        "No Agent Headshot connected. Upload a clear portrait photo in Settings first."
-      );
-      return;
+    const listingPhotos: string[] = [];
+    if (selectedListing) {
+      const rawImgs = [
+        (selectedListing as any).image_url,
+        (selectedListing as any).cover_photo_url,
+        ...((Array.isArray((selectedListing as any).photos)
+          ? (selectedListing as any).photos
+          : []) as string[]),
+        ...((Array.isArray((selectedListing as any).gallery_urls)
+          ? (selectedListing as any).gallery_urls
+          : []) as string[]),
+      ];
+      for (const u of rawImgs) {
+        if (typeof u === "string" && /^https?:\/\//i.test(u) && !listingPhotos.includes(u)) {
+          listingPhotos.push(u);
+        }
+      }
     }
+
     setGeneratingHeyGen(true);
     setErrorBanner("");
     setStatusBanner(
-      `Rendering ${videoAspectRatio} (${videoLanguage.toUpperCase()}) AI Video with HeyGen...`
+      `Directing multi-scene ${videoAspectRatio} (${videoLanguage.toUpperCase()}) video with HeyGen Video Agent...`
     );
     try {
       const startRes = await fetch("/api/social/heygen", {
@@ -759,39 +772,48 @@ export default function SocialMediaClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tenantId,
-          templateId: useTemplate ? videoTemplateId : null,
+          templateId: useTemplate ? videoTemplateId : "listing_just_listed",
           language: videoLanguage,
           aspectRatio: videoAspectRatio,
-          captions: videoCaptions,
-          variables: getVideoTemplateVars(),
+          variables: {
+            ...getVideoTemplateVars(),
+            sqft: (selectedListing as any)?.sqft ? String((selectedListing as any).sqft) : "",
+            captureUrl: selectedListing
+              ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
+              : `${origin}/valuation/${tenantId}`,
+          },
           script: caption,
-          headshotUrl: agentHeadshot,
+          listingPhotos,
           title: `${agentName} - ${postTheme}`,
         }),
       });
       const startData = await startRes.json();
-      if (!startRes.ok) throw new Error(startData.error || "HeyGen failed.");
+      if (!startRes.ok) throw new Error(startData.error || "HeyGen Video Agent failed.");
       if (typeof startData.monthlyUsed === "number") {
         setMonthlyVideosUsed(startData.monthlyUsed);
       }
 
-      for (let i = 0; i < 42; i++) {
-        await new Promise((r) => setTimeout(r, 5000));
-        const pollRes = await fetch(
-          `/api/social/heygen?videoId=${encodeURIComponent(startData.videoId)}`
+      if (!startData.hasDigitalTwin) {
+        setStatusBanner(
+          "Building multi-scene video (tip: record a 2-min Digital Twin in HeyGen so your real footage hosts every scene)..."
         );
+      }
+
+      let currentVideoId = startData.videoId || "";
+      const sessionId = startData.sessionId || "";
+
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 5000));
+        const qs = currentVideoId
+          ? `videoId=${encodeURIComponent(currentVideoId)}&sessionId=${encodeURIComponent(sessionId)}`
+          : `sessionId=${encodeURIComponent(sessionId)}`;
+        const pollRes = await fetch(`/api/social/heygen?${qs}`);
         const pollData = await pollRes.json();
+        if (pollData.videoId) currentVideoId = pollData.videoId;
         if (pollData.status === "completed" && pollData.videoUrl) {
           setMediaUrl(pollData.videoUrl);
-          setPlatforms((prev) => ({
-            ...prev,
-            tiktok: videoAspectRatio === "9:16" ? true : prev.tiktok,
-            youtube: true,
-            instagram: true,
-            facebook: true,
-          }));
           setStatusBanner(
-            `AI Video (${videoAspectRatio} • ${videoLanguage.toUpperCase()}) is ready in your preview — post once everywhere!`
+            `Multi-scene AI Video (${videoAspectRatio} • ${videoLanguage.toUpperCase()}) is ready in your preview!`
           );
           return;
         }
@@ -799,7 +821,7 @@ export default function SocialMediaClient({
           throw new Error(pollData.error || "HeyGen rendering failed.");
         }
       }
-      throw new Error("Video is still rendering—check back in a minute.");
+      throw new Error("Multi-scene video is still rendering—check back in a minute.");
     } catch (err: any) {
       setErrorBanner(err?.message || "HeyGen generation failed.");
     } finally {
@@ -1419,7 +1441,7 @@ export default function SocialMediaClient({
                   </button>
                   <button
                     type="button"
-                    disabled={generatingHeyGen || !agentHeadshot}
+                    disabled={generatingHeyGen}
                     onClick={() => handleGenerateHeyGenVideo(true)}
                     className="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >

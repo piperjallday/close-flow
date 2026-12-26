@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
+  buildMultiSceneVideoAgentPrompt,
   buildTemplateScript,
   canGenerateVerifiedClientVideo,
   type VideoAspectRatio,
@@ -13,7 +14,6 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const HEYGEN_BASE = "https://api.heygen.com/v3";
-const FALLBACK_PUBLIC_VOICE_EN = "83548de556df48ba8c09c42a57c51d85";
 
 function getAdminSupabase() {
   return createClient(
@@ -32,85 +32,109 @@ function cleanScriptForSpeech(raw: string): string {
     .replace(/\s+/g, " ")
     .trim();
 
-  if (withoutUrlsAndTags.length < 8) {
-    return "Hi there! Reach out anytime if you are thinking about buying, selling, or checking your home's updated value in today's market.";
+  if (withoutUrlsAndTags.length < 12) {
+    return "Reach out anytime if you are thinking about buying, selling, or checking your home's updated value in today's market.";
   }
-  if (withoutUrlsAndTags.length <= 520) return withoutUrlsAndTags;
-
-  const sliced = withoutUrlsAndTags.slice(0, 520);
-  const lastSentenceEnd = Math.max(
-    sliced.lastIndexOf(". "),
-    sliced.lastIndexOf("! "),
-    sliced.lastIndexOf("? ")
-  );
-  return lastSentenceEnd > 180
-    ? sliced.slice(0, lastSentenceEnd + 1).trim()
-    : `${sliced.trim()}.`;
+  return withoutUrlsAndTags.slice(0, 650);
 }
 
-async function resolveHeyGenVoice(
+async function resolveDigitalTwinAndVoice(
   apiKey: string,
   language: VideoLanguage,
+  preferredAvatarId?: string,
   preferredVoiceId?: string
-): Promise<{ voiceId: string; mode: string }> {
-  if (preferredVoiceId) {
-    return { voiceId: preferredVoiceId, mode: "custom" };
+): Promise<{
+  avatarId: string | null;
+  voiceId: string | null;
+  hasDigitalTwin: boolean;
+}> {
+  const headers = { "x-api-key": apiKey };
+  let avatarId: string | null = preferredAvatarId || null;
+  let voiceId: string | null = preferredVoiceId || null;
+  let hasDigitalTwin = Boolean(preferredAvatarId);
+
+  // 1. Discover private Digital Twin look (never a static photo avatar)
+  if (!avatarId) {
+    try {
+      const lookRes = await fetch(
+        `${HEYGEN_BASE}/avatars/looks?avatar_type=digital_twin&ownership=private&limit=10`,
+        { headers, cache: "no-store" }
+      );
+      if (lookRes.ok) {
+        const lookJson = await lookRes.json().catch(() => ({}));
+        const looks = Array.isArray(lookJson?.data)
+          ? lookJson.data
+          : Array.isArray(lookJson?.data?.looks)
+          ? lookJson.data.looks
+          : [];
+        const readyLook = looks.find(
+          (l: any) =>
+            l?.id &&
+            (!l.status ||
+              String(l.status).toLowerCase() === "completed" ||
+              String(l.status).toLowerCase() === "active")
+        );
+        if (readyLook?.id) {
+          avatarId = String(readyLook.id);
+          hasDigitalTwin = true;
+        }
+      }
+    } catch {}
   }
 
-  const headers = { "x-api-key": apiKey };
-
-  // 1. Prefer the agent's own active cloned voice (HeyGen multilingual voices handle EN & ES automatically)
-  try {
-    const privRes = await fetch(
-      `${HEYGEN_BASE}/models/audio/voices?type=private&limit=10`,
-      { headers, cache: "no-store" }
-    );
-    if (privRes.ok) {
-      const privJson = await privRes.json().catch(() => ({}));
-      const privList = Array.isArray(privJson?.data)
-        ? privJson.data
-        : Array.isArray(privJson?.data?.voices)
-        ? privJson.data.voices
-        : [];
-      const activeClone = privList.find(
-        (v: any) =>
-          v?.voice_id &&
-          (!v.status || String(v.status).toUpperCase() === "ACTIVE")
+  // 2. Discover private cloned voice first
+  if (!voiceId) {
+    try {
+      const privRes = await fetch(
+        `${HEYGEN_BASE}/models/audio/voices?type=private&limit=10`,
+        { headers, cache: "no-store" }
       );
-      if (activeClone?.voice_id) {
-        return {
-          voiceId: String(activeClone.voice_id),
-          mode: String(activeClone.mode || "instant"),
-        };
+      if (privRes.ok) {
+        const privJson = await privRes.json().catch(() => ({}));
+        const privList = Array.isArray(privJson?.data)
+          ? privJson.data
+          : Array.isArray(privJson?.data?.voices)
+          ? privJson.data.voices
+          : [];
+        const activeClone = privList.find(
+          (v: any) =>
+            v?.voice_id &&
+            (!v.status || String(v.status).toUpperCase() === "ACTIVE")
+        );
+        if (activeClone?.voice_id) {
+          voiceId = String(activeClone.voice_id);
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
-  // 2. Fallback to active public voice matching requested language (es or en)
-  try {
-    const pubRes = await fetch(
-      `${HEYGEN_BASE}/models/audio/voices?type=public&language=${language}&limit=20`,
-      { headers, cache: "no-store" }
-    );
-    if (pubRes.ok) {
-      const pubJson = await pubRes.json().catch(() => ({}));
-      const pubList = Array.isArray(pubJson?.data)
-        ? pubJson.data
-        : Array.isArray(pubJson?.data?.voices)
-        ? pubJson.data.voices
-        : [];
-      const activePublic = pubList.find(
-        (v: any) =>
-          v?.voice_id &&
-          (!v.status || String(v.status).toUpperCase() === "ACTIVE")
+  // 3. Fallback to active public voice matching language
+  if (!voiceId) {
+    try {
+      const pubRes = await fetch(
+        `${HEYGEN_BASE}/models/audio/voices?type=public&language=${language}&limit=15`,
+        { headers, cache: "no-store" }
       );
-      if (activePublic?.voice_id) {
-        return { voiceId: String(activePublic.voice_id), mode: "public" };
+      if (pubRes.ok) {
+        const pubJson = await pubRes.json().catch(() => ({}));
+        const pubList = Array.isArray(pubJson?.data)
+          ? pubJson.data
+          : Array.isArray(pubJson?.data?.voices)
+          ? pubJson.data.voices
+          : [];
+        const activePublic = pubList.find(
+          (v: any) =>
+            v?.voice_id &&
+            (!v.status || String(v.status).toUpperCase() === "ACTIVE")
+        );
+        if (activePublic?.voice_id) {
+          voiceId = String(activePublic.voice_id);
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
-  return { voiceId: FALLBACK_PUBLIC_VOICE_EN, mode: "public" };
+  return { avatarId, voiceId, hasDigitalTwin };
 }
 
 export async function POST(req: NextRequest) {
@@ -130,33 +154,30 @@ export async function POST(req: NextRequest) {
     const {
       tenantId,
       leadId = null,
-      templateId = null,
+      templateId = "listing_just_listed",
       language = "en",
       aspectRatio = "9:16",
       variables = {},
       script = "",
-      headshotUrl = "",
-      title = "OperReach Social Video",
-      voiceId: overrideVoiceId = "",
-      captions = true,
+      listingPhotos = [],
+      title = "OperReach Multi-Scene Social Video",
       batchId = null,
     } = body as {
       tenantId?: string;
       leadId?: string | null;
-      templateId?: VideoTemplateId | null;
+      templateId?: VideoTemplateId;
       language?: VideoLanguage;
       aspectRatio?: VideoAspectRatio;
       variables?: VideoTemplateVariables;
       script?: string;
-      headshotUrl?: string;
+      listingPhotos?: string[];
       title?: string;
-      voiceId?: string;
-      captions?: boolean;
       batchId?: string | null;
     };
 
     const lang: VideoLanguage = language === "es" ? "es" : "en";
     const ratio: VideoAspectRatio = aspectRatio === "16:9" ? "16:9" : "9:16";
+    const resolvedTemplate: VideoTemplateId = templateId || "listing_just_listed";
     const supabase = getAdminSupabase();
 
     let tenant: any = null;
@@ -169,15 +190,13 @@ export async function POST(req: NextRequest) {
       tenant = data;
     }
 
-    // Cost guardrail 1: Verified-client gate for any personalized 1:1 video
-    const isClientVideo = templateId === "signed_client_welcome" || Boolean(leadId);
+    // Cost guardrail 1: Verified-client gate for personalized videos
+    const isClientVideo =
+      resolvedTemplate === "signed_client_welcome" || Boolean(leadId);
     if (isClientVideo) {
       if (!leadId) {
         return NextResponse.json(
-          {
-            error:
-              "Personalized welcome videos require a verified, signed client record.",
-          },
+          { error: "Personalized videos require a verified, signed client record." },
           { status: 400 }
         );
       }
@@ -193,7 +212,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Cost guardrail 2: Monthly video cap per workspace (bypassed on unlimited founder account)
+    // Cost guardrail 2: Monthly video cap per workspace
     let monthlyUsed = 0;
     const monthlyLimit = Number(tenant?.monthly_video_limit ?? 12);
     if (tenant && !tenant.is_unlimited) {
@@ -212,7 +231,7 @@ export async function POST(req: NextRequest) {
       if (monthlyUsed >= monthlyLimit) {
         return NextResponse.json(
           {
-            error: `Monthly video limit reached (${monthlyUsed}/${monthlyLimit}). Upgrade your plan or wait for next month's reset to keep costs controlled.`,
+            error: `Monthly video limit reached (${monthlyUsed}/${monthlyLimit}).`,
             code: "MONTHLY_VIDEO_LIMIT_REACHED",
           },
           { status: 402 }
@@ -220,134 +239,135 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const resolvedHeadshot = String(
-      headshotUrl || tenant?.agent_headshot_url || ""
-    ).trim();
+    // Enforce real listing photos for listing videos (Quality Rule: never invent fake rooms)
+    const validPhotos = (Array.isArray(listingPhotos) ? listingPhotos : [])
+      .map((u) => String(u || "").trim())
+      .filter((u) => /^https?:\/\//i.test(u))
+      .slice(0, 12);
 
-    if (!/^https?:\/\//i.test(resolvedHeadshot)) {
+    if (resolvedTemplate.startsWith("listing_") && validPhotos.length === 0) {
       return NextResponse.json(
         {
           error:
-            "No Agent Headshot connected. Upload a clear, front-facing portrait photo in Settings before generating videos.",
+            "Select a listing with uploaded property photos first. Listing videos require real listing photos as B-roll (no fake/invented rooms).",
         },
         { status: 400 }
       );
     }
 
-    // Build script from template if templateId provided and no custom override script
-    let resolvedTitle = title;
-    let resolvedCta = "";
-    let rawScript = String(script || "").trim();
+    const mergedVars: VideoTemplateVariables = {
+      agentName: tenant?.agent_name || "",
+      brokerageName: tenant?.brokerage || tenant?.name || "",
+      agentPhone: tenant?.mainline_phone_number || tenant?.twilio_phone_number || "",
+      ...variables,
+      photoCount: validPhotos.length,
+    };
 
-    if (templateId) {
-      const built = buildTemplateScript(templateId, lang, {
-        agentName: tenant?.agent_name || "",
-        brokerageName: tenant?.brokerage || tenant?.name || "",
-        ...variables,
-      });
-      if (!rawScript) rawScript = built.script;
-      if (!title || title === "OperReach Social Video") resolvedTitle = built.title;
-      resolvedCta = built.ctaText;
-    }
+    const built = buildTemplateScript(resolvedTemplate, lang, mergedVars);
+    const spokenScript = cleanScriptForSpeech(
+      String(script || "").trim() || built.script
+    );
+    const resolvedTitle =
+      title && title !== "OperReach Multi-Scene Social Video"
+        ? title
+        : built.title;
 
-    const spokenScript = cleanScriptForSpeech(rawScript);
-    const preferredVoice = String(
-      overrideVoiceId ||
-        tenant?.heygen_voice_id ||
+    const directorPrompt = buildMultiSceneVideoAgentPrompt({
+      templateId: resolvedTemplate,
+      language: lang,
+      aspectRatio: ratio,
+      spokenScript,
+      hookText: built.hookText,
+      ctaText: built.ctaText,
+      vars: mergedVars,
+    });
+
+    const preferredAvatarId = String(
+      tenant?.heygen_avatar_id ||
+        tenant?.mainline_config?.heygen_avatar_id ||
+        process.env.HEYGEN_AVATAR_ID ||
+        ""
+    ).trim();
+    const preferredVoiceId = String(
+      tenant?.heygen_voice_id ||
         tenant?.mainline_config?.heygen_voice_id ||
         process.env.HEYGEN_VOICE_ID ||
         ""
     ).trim();
+    const brandKitId = String(
+      tenant?.heygen_brand_kit_id ||
+        tenant?.mainline_config?.heygen_brand_kit_id ||
+        process.env.HEYGEN_BRAND_KIT_ID ||
+        ""
+    ).trim();
 
-    const chosenVoice = await resolveHeyGenVoice(apiKey, lang, preferredVoice);
+    const identity = await resolveDigitalTwinAndVoice(
+      apiKey,
+      lang,
+      preferredAvatarId || undefined,
+      preferredVoiceId || undefined
+    );
 
-    const primaryPayload: Record<string, any> = {
-      type: "image",
-      image: { type: "url", url: resolvedHeadshot },
-      script: spokenScript,
-      voice_id: chosenVoice.voiceId,
-      voice_settings: {
-        speed: 1.0,
-        engine_settings:
-          chosenVoice.mode === "professional"
-            ? { engine_type: "heygen_voice" }
-            : {
-                engine_type: "heygen_voice",
-                model: "heygen-voice-1",
-                expressiveness: 0.5,
-              },
-      },
-      title: String(resolvedTitle || "OperReach Social Video").slice(0, 120),
-      resolution: "1080p",
-      aspect_ratio: ratio,
-      caption: Boolean(captions),
-      expressiveness: "medium",
+    const agentPayload: Record<string, any> = {
+      prompt: directorPrompt,
+      mode: "generate",
+      orientation: ratio === "16:9" ? "landscape" : "portrait",
+      ...(identity.avatarId ? { avatar_id: identity.avatarId } : {}),
+      ...(identity.voiceId ? { voice_id: identity.voiceId } : {}),
+      ...(brandKitId ? { brand_kit_id: brandKitId } : {}),
+      ...(validPhotos.length > 0
+        ? {
+            files: validPhotos.map((url, idx) => ({
+              type: "url",
+              url,
+              name: `listing_photo_${idx + 1}.jpg`,
+            })),
+          }
+        : {}),
     };
 
-    let genRes = await fetch(`${HEYGEN_BASE}/videos`, {
+    let res = await fetch(`${HEYGEN_BASE}/video-agents`, {
       method: "POST",
       headers: {
         "x-api-key": apiKey,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(primaryPayload),
+      body: JSON.stringify(agentPayload),
     });
 
-    let genJson = await genRes.json().catch(() => ({}));
-    let errMsg =
-      genJson?.error?.message ||
-      (typeof genJson?.error === "string" ? genJson.error : "") ||
-      genJson?.message ||
-      "";
+    let json = await res.json().catch(() => ({}));
 
-    if (
-      !genRes.ok &&
-      (genRes.status === 400 || genRes.status === 422) &&
-      !/face|image|credit|balance|quota|unauthorized/i.test(String(errMsg))
-    ) {
-      const minimalPayload = {
-        type: "image",
-        image: { type: "url", url: resolvedHeadshot },
-        script: spokenScript,
-        voice_id: chosenVoice.voiceId,
-        title: String(resolvedTitle || "OperReach Social Video").slice(0, 120),
-        resolution: "720p",
-        aspect_ratio: ratio,
-      };
-      genRes = await fetch(`${HEYGEN_BASE}/videos`, {
+    // Retry with plain URL string array if Video Agent expects URL strings in files
+    if (!res.ok && validPhotos.length > 0 && (res.status === 400 || res.status === 422)) {
+      const retryPayload = { ...agentPayload, files: validPhotos };
+      res = await fetch(`${HEYGEN_BASE}/video-agents`, {
         method: "POST",
         headers: {
           "x-api-key": apiKey,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(minimalPayload),
+        body: JSON.stringify(retryPayload),
       });
-      genJson = await genRes.json().catch(() => ({}));
-      errMsg =
-        genJson?.error?.message ||
-        (typeof genJson?.error === "string" ? genJson.error : "") ||
-        genJson?.message ||
-        "";
+      json = await res.json().catch(() => ({}));
     }
 
-    const videoId =
-      genJson?.data?.video_id ||
-      genJson?.data?.id ||
-      genJson?.video_id ||
-      "";
+    const sessionId =
+      json?.data?.session_id || json?.session_id || json?.data?.id || "";
+    const immediateVideoId =
+      json?.data?.video_id || json?.video_id || "";
 
-    if (!genRes.ok || !videoId) {
+    if (!res.ok || (!sessionId && !immediateVideoId)) {
+      const errMsg =
+        json?.error?.message ||
+        (typeof json?.error === "string" ? json.error : "") ||
+        json?.message ||
+        `HeyGen Video Agent failed (HTTP ${res.status}).`;
       return NextResponse.json(
-        {
-          error:
-            errMsg ||
-            `HeyGen v3 video creation failed (HTTP ${genRes.status}). Check your headshot portrait and API wallet balance.`,
-        },
-        { status: genRes.status >= 400 ? genRes.status : 500 }
+        { error: errMsg },
+        { status: res.status >= 400 ? res.status : 500 }
       );
     }
 
-    // Record job in social_video_jobs (non-blocking if table not migrated yet)
     if (tenant?.id) {
       await supabase
         .from("social_video_jobs")
@@ -355,14 +375,14 @@ export async function POST(req: NextRequest) {
           {
             tenant_id: tenant.id,
             lead_id: leadId || null,
-            template_id: templateId || "custom_talking_headshot",
+            template_id: resolvedTemplate,
             category: isClientVideo ? "verified_client" : "social",
             language: lang,
             aspect_ratio: ratio,
             title: resolvedTitle,
             script: spokenScript,
-            cta_text: resolvedCta || null,
-            heygen_video_id: videoId,
+            cta_text: built.ctaText || null,
+            heygen_video_id: immediateVideoId || sessionId,
             status: "processing",
             batch_id: batchId || null,
           },
@@ -372,19 +392,19 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      videoId,
-      voiceId: chosenVoice.voiceId,
+      sessionId: sessionId || null,
+      videoId: immediateVideoId || null,
+      hasDigitalTwin: identity.hasDigitalTwin,
+      attachedPhotos: validPhotos.length,
       language: lang,
       aspectRatio: ratio,
       title: resolvedTitle,
-      ctaText: resolvedCta,
-      spokenScript,
       monthlyUsed: monthlyUsed + 1,
       monthlyLimit,
     });
   } catch (err: any) {
     return NextResponse.json(
-      { error: err?.message || "HeyGen video request failed." },
+      { error: err?.message || "HeyGen Video Agent request failed." },
       { status: 500 }
     );
   }
@@ -400,44 +420,84 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const videoId = (req.nextUrl.searchParams.get("videoId") || "").trim();
-    if (!videoId) {
+    const sessionId = (req.nextUrl.searchParams.get("sessionId") || "").trim();
+    let videoId = (req.nextUrl.searchParams.get("videoId") || "").trim();
+
+    if (!sessionId && !videoId) {
       return NextResponse.json(
-        { error: "videoId query parameter is required." },
+        { error: "sessionId or videoId query parameter is required." },
         { status: 400 }
       );
     }
 
+    // Stage 1: Poll Video Agent session until it assigns a video_id
+    if (sessionId && !videoId) {
+      const sessRes = await fetch(
+        `${HEYGEN_BASE}/video-agents/${encodeURIComponent(sessionId)}`,
+        { headers: { "x-api-key": apiKey }, cache: "no-store" }
+      );
+      const sessJson = await sessRes.json().catch(() => ({}));
+      if (!sessRes.ok) {
+        return NextResponse.json({
+          status: "failed",
+          error:
+            sessJson?.error?.message ||
+            sessJson?.message ||
+            `Video Agent session poll failed (HTTP ${sessRes.status})`,
+        });
+      }
+
+      const sess = sessJson?.data || sessJson || {};
+      const sessStatus = String(sess.status || "processing").toLowerCase();
+      videoId = String(sess.video_id || "").trim();
+
+      if (sessStatus === "failed" || sessStatus === "cancelled") {
+        return NextResponse.json({
+          status: "failed",
+          error: sess.error?.message || sess.error || "Video Agent session failed.",
+        });
+      }
+
+      if (!videoId) {
+        return NextResponse.json({
+          status: "processing",
+          stage: "directing_scenes",
+          progress: sess.progress ?? null,
+          heygenStatus: sessStatus,
+        });
+      }
+    }
+
+    // Stage 2: Poll GET /v3/videos/{video_id} for completed multi-scene MP4
     const pollRes = await fetch(
       `${HEYGEN_BASE}/videos/${encodeURIComponent(videoId)}`,
-      {
-        headers: { "x-api-key": apiKey },
-        cache: "no-store",
-      }
+      { headers: { "x-api-key": apiKey }, cache: "no-store" }
     );
-
     const pollJson = await pollRes.json().catch(() => ({}));
     if (!pollRes.ok) {
-      const msg =
-        pollJson?.error?.message ||
-        pollJson?.message ||
-        `HeyGen status check returned HTTP ${pollRes.status}`;
-      return NextResponse.json({ status: "failed", error: msg }, { status: 200 });
+      return NextResponse.json({
+        status: "failed",
+        error:
+          pollJson?.error?.message ||
+          pollJson?.message ||
+          `Video status check failed (HTTP ${pollRes.status})`,
+      });
     }
 
     const detail = pollJson?.data || pollJson || {};
     const rawStatus = String(detail.status || "processing").toLowerCase();
-    const rawVideoUrl = String(detail.video_url || "").trim();
+    const rawVideoUrl = String(
+      detail.captioned_video_url || detail.video_url || ""
+    ).trim();
     const supabase = getAdminSupabase();
 
     if (rawStatus === "completed" && rawVideoUrl) {
       let finalUrl = rawVideoUrl;
-
       try {
         const mp4Res = await fetch(rawVideoUrl);
         if (mp4Res.ok) {
           const buf = Buffer.from(await mp4Res.arrayBuffer());
-          if (buf.byteLength > 0 && buf.byteLength < 45 * 1024 * 1024) {
+          if (buf.byteLength > 0 && buf.byteLength < 50 * 1024 * 1024) {
             const safeId = videoId.replace(/[^A-Za-z0-9_-]/g, "");
             const storagePath = `heygen/${safeId}.mp4`;
             const { error: upErr } = await supabase.storage
@@ -461,15 +521,17 @@ export async function GET(req: NextRequest) {
         .from("social_video_jobs")
         .update({
           status: "completed",
+          heygen_video_id: videoId,
           video_url: finalUrl,
           thumbnail_url: detail.thumbnail_url || null,
           updated_at: new Date().toISOString(),
         })
-        .eq("heygen_video_id", videoId)
+        .or(`heygen_video_id.eq.${videoId}${sessionId ? `,heygen_video_id.eq.${sessionId}` : ""}`)
         .then(() => {}, () => {});
 
       return NextResponse.json({
         status: "completed",
+        videoId,
         videoUrl: finalUrl,
         thumbnailUrl: detail.thumbnail_url || null,
         duration: detail.duration || null,
@@ -478,34 +540,22 @@ export async function GET(req: NextRequest) {
 
     if (rawStatus === "failed" || rawStatus === "cancelled") {
       const failReason =
+        detail?.failure_message ||
         detail?.error?.message ||
         (typeof detail?.error === "string" ? detail.error : "") ||
-        detail?.failure_reason ||
-        "HeyGen video rendering failed.";
-
-      await supabase
-        .from("social_video_jobs")
-        .update({
-          status: "failed",
-          error_message: String(failReason),
-          updated_at: new Date().toISOString(),
-        })
-        .eq("heygen_video_id", videoId)
-        .then(() => {}, () => {});
-
-      return NextResponse.json({
-        status: "failed",
-        error: String(failReason),
-      });
+        "Video rendering failed.";
+      return NextResponse.json({ status: "failed", error: String(failReason) });
     }
 
     return NextResponse.json({
       status: "processing",
+      stage: "rendering_video",
+      videoId,
       heygenStatus: rawStatus,
     });
   } catch (err: any) {
     return NextResponse.json(
-      { status: "failed", error: err?.message || "Failed to poll HeyGen status." },
+      { status: "failed", error: err?.message || "Failed to poll HeyGen." },
       { status: 500 }
     );
   }
