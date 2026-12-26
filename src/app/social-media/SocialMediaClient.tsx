@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useState, useMemo, useRef } from "react";
 import Link from "next/link";
@@ -20,8 +20,12 @@ import {
   BookOpen,
   Check,
   RefreshCw,
+  Video,
+  MapPin,
+  Lock,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
+import ListingPanningVideoModal from "@/components/ListingPanningVideoModal";
 import { createClient } from "@/lib/supabase/client";
 
 type SocialPostTheme =
@@ -60,7 +64,7 @@ const HOLIDAY_LIBRARY = [
     subtitle: "WISHING YOU A PROSPEROUS YEAR AHEAD",
     color: "#1d4ed8",
     bgImage:
-      "https://images.unsplash.com/photo-1467810563316-b5476525c0f9?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1467810563316-b5476525c0f9?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
       "Happy New Year! Wishing you, your family, and your home a joyful, healthy, and prosperous year ahead. If buying, selling, or checking your home's equity is on your goals list this year, I'm always here to help!",
   },
@@ -71,7 +75,7 @@ const HOLIDAY_LIBRARY = [
     subtitle: "REMEMBERING & HONORING THOSE WHO SERVED",
     color: "#1e3a8a",
     bgImage:
-      "https://images.unsplash.com/photo-1508433957232-3107f5fd5995?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1508433957232-3107f5fd5995?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
       "Remembering and honoring the brave men and women who gave everything in service to our country. Wishing our neighbors and community a peaceful Memorial Day.",
   },
@@ -82,7 +86,7 @@ const HOLIDAY_LIBRARY = [
     subtitle: "WISHING OUR COMMUNITY A SAFE & FUN HOLIDAY",
     color: "#b91c1c",
     bgImage:
-      "https://images.unsplash.com/photo-1530103862676-de8c9debad1d?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1530103862676-de8c9debad1d?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
       "Happy Independence Day! Wishing everyone a safe, fun 4th of July celebrating with family, friends, and neighbors.",
   },
@@ -93,7 +97,7 @@ const HOLIDAY_LIBRARY = [
     subtitle: "ENJOY A RELAXING LONG WEEKEND",
     color: "#0f766e",
     bgImage:
-      "https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
       "Happy Labor Day! Wishing our community a relaxing long weekend. Thinking about making a move this fall? Reach out anytime for an updated local market breakdown.",
   },
@@ -104,7 +108,7 @@ const HOLIDAY_LIBRARY = [
     subtitle: "GRATEFUL FOR OUR CLIENTS & NEIGHBORS",
     color: "#b45309",
     bgImage:
-      "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
       "Happy Thanksgiving! Grateful for every homeowner, buyer, family, and neighbor who trusted us this year. Wishing your home warmth, gratitude, and great food today!",
   },
@@ -115,7 +119,7 @@ const HOLIDAY_LIBRARY = [
     subtitle: "WARMEST WISHES FROM OUR HOME TO YOURS",
     color: "#15803d",
     bgImage:
-      "https://images.unsplash.com/photo-1512389142860-9c449e58a543?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1512389142860-9c449e58a543?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
       "Merry Christmas & Happy Holidays! Wishing you and your loved ones peace, joy, and wonderful memories at home this holiday season.",
   },
@@ -129,9 +133,20 @@ const TIPS_LIBRARY = [
     subtitle: "HIGH-ROI SELLER PREP TIPS",
     color: "#059669",
     bgImage:
-      "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1616486338812-3dadae4b4ace?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Thinking about selling in the next 6–12 months? Skip the $50k kitchen gut job first—these 3 high-ROI updates routinely deliver the strongest return:\n1. Fresh exterior curb appeal & front door refresh\n2. Warm modern lighting + neutral interior paint\n3. Servicing HVAC & documenting roof/water heater age\n\nWant to see what your home could sell for in today's market? Tap the link below for your free home value estimate!",
+      "Thinking about selling in the next 6–12 months? Skip the $50k kitchen gut job first—these 3 high-ROI updates routinely deliver the strongest return:\n1. Fresh exterior curb appeal & front door refresh\n2. Warm modern lighting + neutral interior paint\n3. Servicing HVAC & documenting roof/water heater age\n\nMore home prep & renovation ideas: https://homeawakening.com",
+  },
+  {
+    id: "tip_local_market_guide",
+    audience: "Buyers & Sellers",
+    title: "Know Your Neighborhood Before You Make a Move",
+    subtitle: "LOCAL SCHOOLS • PARKS • MARKET TRENDS",
+    color: "#0284c7",
+    bgImage:
+      "https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=1080&h=1080&q=85",
+    caption:
+      "Smart buyers and sellers don't just look at list prices—they track neighborhood schools, local amenities, and street-level comps.\n\nExplore free local community & housing resources here: https://localinfoforyou.com\n\nMessage me anytime for a custom neighborhood report!",
   },
   {
     id: "tip_4point_insurance",
@@ -140,9 +155,9 @@ const TIPS_LIBRARY = [
     subtitle: "ROOF • HVAC • ELECTRICAL • PLUMBING",
     color: "#2563eb",
     bgImage:
-      "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Before you buy or list a home, insurers look closely at 4 major systems: Roof, HVAC, Electrical Panel, and Plumbing. Knowing the age and condition of all 4 upfront prevents closing surprises and can save hundreds per year on insurance.\n\nMessage me anytime if you'd like our free Home Prep & Inspection Checklist!",
+      "Before you buy or list a home, insurers look closely at 4 major systems: Roof, HVAC, Electrical Panel, and Plumbing. Knowing the age and condition of all 4 upfront prevents closing surprises and can save hundreds per year on insurance.\n\nFree homeowner checklists & tips: https://homeawakening.com",
   },
   {
     id: "tip_rates_vs_price",
@@ -151,9 +166,9 @@ const TIPS_LIBRARY = [
     subtitle: "SMART BUYER STRATEGY",
     color: "#4f46e5",
     bgImage:
-      "https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Many buyers wait on the sidelines for lower mortgage rates—forgetting that when rates drop, bidding wars return and prices climb. Right now, savvy buyers are negotiating seller-paid rate buydowns and closing cost credits.\n\nCurious what your monthly payment could look like with a seller credit? Send a quick message and I'll break it down for you!",
+      "Many buyers wait on the sidelines for lower mortgage rates—forgetting that when rates drop, bidding wars return and prices climb. Right now, savvy buyers are negotiating seller-paid rate buydowns and closing cost credits.\n\nCheck local buyer guides at https://localinfoforyou.com or DM me for a payment breakdown!",
   },
   {
     id: "tip_equity_check",
@@ -162,9 +177,9 @@ const TIPS_LIBRARY = [
     subtitle: "FREE NEIGHBORHOOD EQUITY REPORT",
     color: "#0d9488",
     bgImage:
-      "https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Online automated estimates can miss recent upgrades, lot size, and street-level comps by tens of thousands of dollars. Every homeowner should review their true neighborhood equity once a year—even if you aren't planning to move soon.\n\nTap below for an updated neighborhood home value & net-proceeds breakdown!",
+      "Online automated estimates can miss recent upgrades, lot size, and street-level comps by tens of thousands of dollars. Every homeowner should review their true neighborhood equity once a year—even if you aren't planning to move soon.\n\nExplore local market data: https://localinfoforyou.com",
   },
   {
     id: "tip_first_time_buyer",
@@ -173,9 +188,9 @@ const TIPS_LIBRARY = [
     subtitle: "FIRST-TIME HOME BUYER ROADMAP",
     color: "#7c3aed",
     bgImage:
-      "https://images.unsplash.com/photo-1582407947304-fd86f028f716?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Buying your first home doesn't have to feel overwhelming:\n1. Get a same-day pre-approval (and explore down-payment assistance)\n2. Tour active + off-market homes in your target zip codes\n3. Write a strong offer backed by real sold comps\n4. Complete inspections & insurance review\n5. Final walkthrough & closing day!\n\nDM or call anytime to get our free Complete Home Buyer's Guide.",
+      "Buying your first home doesn't have to feel overwhelming:\n1. Get a same-day pre-approval (and explore down-payment assistance)\n2. Tour active + off-market homes in your target zip codes\n3. Write a strong offer backed by real sold comps\n4. Complete inspections & insurance review\n5. Final walkthrough & closing day!\n\nMore first-time buyer tips: https://homeawakening.com",
   },
   {
     id: "tip_pricing_right",
@@ -184,20 +199,9 @@ const TIPS_LIBRARY = [
     subtitle: "PRICING STRATEGY FOR MAXIMUM NET",
     color: "#dc2626",
     bgImage:
-      "https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "The highest buyer traffic happens in the first two weeks a home hits the market. Overpricing 'just to test the waters' often leads to price drops and lower final offers than pricing accurately from Day 1.\n\nWant a data-backed pricing strategy for your neighborhood? Tap below!",
-  },
-  {
-    id: "tip_homestead_exemption",
-    audience: "Homeowners",
-    title: "Don't Forget to File Your Homestead Exemption",
-    subtitle: "PROTECT YOUR PROPERTY TAX SAVINGS",
-    color: "#0284c7",
-    bgImage:
-      "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1200&q=80",
-    caption:
-      "Bought a primary residence last year? Filing your Homestead Exemption can save you hundreds on property taxes every single year and cap annual assessment increases.\n\nNeed the link or checklist for your county? Drop a comment or message me and I'll send it right over!",
+      "The highest buyer traffic happens in the first two weeks a home hits the market. Overpricing 'just to test the waters' often leads to price drops and lower final offers than pricing accurately from Day 1.\n\nSee local seller resources at https://localinfoforyou.com or tap below for your free pricing strategy!",
   },
   {
     id: "tip_staging_photos",
@@ -206,9 +210,9 @@ const TIPS_LIBRARY = [
     subtitle: "STAGING & PHOTOGRAPHY TIPS",
     color: "#d97706",
     bgImage:
-      "https://images.unsplash.com/photo-1600566753376-12c8ab7fb75b?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1615529328331-f8917597711f?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Over 95% of buyers decide whether to tour a home based on the first 5 listing photos. Clearing countertops, opening blinds, and matching warm light bulbs make rooms feel larger and brighter instantly.\n\nThinking of listing soon? Ask me about our complimentary pre-listing walkthrough!",
+      "Over 95% of buyers decide whether to tour a home based on the first 5 listing photos. Clearing countertops, opening blinds, and matching warm light bulbs make rooms feel larger and brighter instantly.\n\nMore home staging & design inspiration: https://homeawakening.com",
   },
   {
     id: "tip_closing_costs",
@@ -217,9 +221,9 @@ const TIPS_LIBRARY = [
     subtitle: "DOWN PAYMENT + CLOSING COST BREAKDOWN",
     color: "#0891b2",
     bgImage:
-      "https://images.unsplash.com/photo-1554995207-c18c203602cb?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1554995207-c18c203602cb?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "You don't need 20% down to buy a home—many buyers qualify for 3%–3.5% down programs, VA 0% down, or local down-payment assistance, and seller credits can often cover a big chunk of closing costs.\n\nMessage me for a custom cash-to-close estimate with zero obligation!",
+      "You don't need 20% down to buy a home—many buyers qualify for 3%–3.5% down programs, VA 0% down, or local down-payment assistance, and seller credits can often cover a big chunk of closing costs.\n\nBrowse free local buyer programs: https://localinfoforyou.com",
   },
   {
     id: "tip_sell_and_buy",
@@ -228,9 +232,45 @@ const TIPS_LIBRARY = [
     subtitle: "MOVE-UP HOMEOWNER GAME PLAN",
     color: "#9333ea",
     bgImage:
-      "https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=1200&q=80",
+      "https://images.unsplash.com/photo-1600566753376-12c8ab7fb75b?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Worried about selling before you find your next home—or getting stuck with two mortgages? With contingent offers, post-closing occupancy, and bridge options, you can line up both closings smoothly.\n\nTap below to see your current home's equity and map out your move!",
+      "Worried about selling before you find your next home—or getting stuck with two mortgages? With contingent offers, post-closing occupancy, and bridge options, you can line up both closings smoothly.\n\nExplore move-up planning guides: https://homeawakening.com",
+  },
+] as const;
+
+const REELS_SHORTS_LIBRARY = [
+  {
+    id: "short_modern_interior_tour",
+    audience: "TikTok & YT Shorts",
+    title: "3 Staging Secrets That Make Any Living Room Look Bigger",
+    thumb:
+      "https://images.unsplash.com/photo-1616486338812-3dadae4b4ace?auto=format&fit=crop&w=800&h=1000&q=80",
+    videoUrl:
+      "https://videos.pexels.com/video-files/7578552/7578552-hd_1080_1920_30fps.mp4",
+    caption:
+      "Want your home to stand out in the first 3 seconds online? Open every blind, clear countertops, and pull furniture slightly off the walls to open up sightlines.\n\nMore free home staging tips: https://homeawakening.com\n#RealEstateTips #HomeStaging #TikTokRealEstate #Shorts",
+  },
+  {
+    id: "short_kitchen_roi",
+    audience: "TikTok & YT Shorts",
+    title: "Kitchen Updates That Actually Pay You Back at Closing",
+    thumb:
+      "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=800&h=1000&q=80",
+    videoUrl:
+      "https://videos.pexels.com/video-files/7578544/7578544-hd_1080_1920_30fps.mp4",
+    caption:
+      "Before spending $40k on a full remodel, focus on cabinet hardware, under-cabinet LEDs, and a fresh neutral backsplash—buyers notice these immediately!\n\nFree homeowner guides: https://homeawakening.com\n#SellingYourHome #HomeRenovation #RealEstate #Shorts",
+  },
+  {
+    id: "short_buyer_walkthrough",
+    audience: "TikTok & YT Shorts",
+    title: "First-Time Buyer Tip: What to Check on Every Home Tour",
+    thumb:
+      "https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=800&h=1000&q=80",
+    videoUrl:
+      "https://videos.pexels.com/video-files/7578546/7578546-hd_1080_1920_30fps.mp4",
+    caption:
+      "Touring homes this weekend? Look past the decor and check roof age, HVAC date, window seals, and neighborhood comps.\n\nLocal buyer resources: https://localinfoforyou.com\n#FirstTimeHomeBuyer #HouseHunting #RealEstateAgent #Shorts",
   },
 ] as const;
 
@@ -354,7 +394,6 @@ export default function SocialMediaClient({
     initialTenant?.twilio_phone_number ||
     "";
   const agentHeadshot = initialTenant?.agent_headshot_url || "";
-  const brokerageLogo = initialTenant?.brokerage_logo_url || "";
   const valuationLink = `${origin}/valuation/${tenantId}`;
 
   const firstListing = initialListings?.[0] || null;
@@ -377,7 +416,6 @@ export default function SocialMediaClient({
     })
   );
 
-  // Connected Platform Flags (Includes TikTok)
   const hasFacebook = Boolean(
     initialTenant?.meta_page_id && initialTenant?.meta_access_token
   );
@@ -405,7 +443,6 @@ export default function SocialMediaClient({
     youtube: hasYoutube,
   });
 
-  // Auto-Post Master Toggle, Repost Frequency & Content Library Rules
   const savedAutoConfig =
     initialTenant?.mainline_config?.social_autopost || {};
   const [autoPostMasterOn, setAutoPostMasterOn] = useState<boolean>(
@@ -441,9 +478,21 @@ export default function SocialMediaClient({
   const [tipPageOffset, setTipPageOffset] = useState<number>(0);
   const [activeTipId, setActiveTipId] = useState<string | null>(null);
 
-  const [libraryTab, setLibraryTab] = useState<"holidays" | "tips">("holidays");
-  const [savingAutoRules, setSavingAutoRules] = useState(false);
+  const [libraryTab, setLibraryTab] = useState<
+    "holidays" | "tips" | "videos" | "local"
+  >("holidays");
+  const [showPanningModal, setShowPanningModal] = useState(false);
+  const [localCity, setLocalCity] = useState("Jacksonville, FL");
+  const [localTopic, setLocalTopic] = useState("Top 25 Restaurants of the Year");
+  const [localCategory, setLocalCategory] = useState("restaurants");
+  const [researchingLocal, setResearchingLocal] = useState(false);
+  const [generatingHeyGen, setGeneratingHeyGen] = useState(false);
 
+  const isUnlimited = Boolean(initialTenant?.is_unlimited);
+  const aiVideoCredits = Number(initialTenant?.ai_video_credits || 0);
+  const canUseHeyGen = isUnlimited || aiVideoCredits > 0;
+
+  const [savingAutoRules, setSavingAutoRules] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [statusBanner, setStatusBanner] = useState("");
@@ -464,35 +513,33 @@ export default function SocialMediaClient({
     [initialListings, selectedListingId]
   );
 
-  // Auto-rotating visible batch of 5 unposted Buyer & Seller Tips
   const visibleTips = useMemo(() => {
     const unposted = TIPS_LIBRARY.filter((t) => !postedTipIds.includes(t.id));
-    const pool = unposted.length >= 5 ? unposted : [...TIPS_LIBRARY];
+    const pool = unposted.length >= 6 ? unposted : [...TIPS_LIBRARY];
     const start = tipPageOffset % pool.length;
     const rotated = [...pool.slice(start), ...pool.slice(0, start)];
-    return rotated.slice(0, 5);
+    return rotated.slice(0, 6);
   }, [postedTipIds, tipPageOffset]);
 
   const buildBrandedGraphicUrl = (params: {
+    id: string;
     title: string;
-    subtitle: string;
+    body: string;
     color: string;
     bgImage: string;
     badge: string;
   }) => {
-    const url = new URL(`${origin}/api/ads/render-banner`);
-    url.searchParams.set("template", "classic_ribbon");
-    url.searchParams.set("transition", params.badge);
-    url.searchParams.set("imageUrl", params.bgImage);
-    url.searchParams.set("title", params.title.toUpperCase());
-    url.searchParams.set("subtitle", params.subtitle.toUpperCase());
-    url.searchParams.set("color", params.color);
+    const url = new URL(`${origin}/api/social/render-card`);
+    url.searchParams.set("id", params.id);
+    url.searchParams.set("title", params.title);
+    url.searchParams.set("body", params.body);
+    url.searchParams.set("badge", params.badge);
+    url.searchParams.set("bgImage", params.bgImage);
+    url.searchParams.set("brandColor", params.color);
     url.searchParams.set("agentName", agentName);
     url.searchParams.set("brokerage", brokerage);
     if (phone) url.searchParams.set("phone", phone);
-    if (userEmail) url.searchParams.set("email", userEmail);
     if (agentHeadshot) url.searchParams.set("headshotUrl", agentHeadshot);
-    if (brokerageLogo) url.searchParams.set("logoUrl", brokerageLogo);
     return url.toString();
   };
 
@@ -550,17 +597,141 @@ export default function SocialMediaClient({
       }`
     );
     const graphicUrl = buildBrandedGraphicUrl({
+      id: item.id,
       title: item.title,
-      subtitle: item.subtitle,
+      body: item.subtitle,
       color: item.color,
       bgImage: item.bgImage,
       badge: item.badge,
     });
     setMediaUrl(graphicUrl);
     setStatusBanner(
-      `Loaded "${item.title}" with a matching branded graphic into your post editor!`
+      `Loaded "${item.title}" with an HD branded graphic into your post editor!`
     );
     window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleLoadVideoPost = (item: {
+    id: string;
+    title: string;
+    videoUrl: string;
+    caption: string;
+  }) => {
+    setPostTheme("Custom Update");
+    setActiveTipId(null);
+    setCaption(
+      `${item.caption}\n\n${valuationLink}\n\n${agentName} • ${brokerage}${
+        phone ? ` • ${phone}` : ""
+      }`
+    );
+    setMediaUrl(item.videoUrl);
+    setPlatforms((prev) => ({
+      ...prev,
+      tiktok: true,
+      youtube: true,
+      instagram: true,
+      facebook: true,
+    }));
+    setStatusBanner(
+      `Loaded "${item.title}" HD vertical MP4 — TikTok, YouTube Shorts, Reels & Facebook enabled!`
+    );
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const handleResearchLocalPost = async () => {
+    setResearchingLocal(true);
+    setErrorBanner("");
+    try {
+      const res = await fetch("/api/social/local-research", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          city: localCity,
+          topic: localTopic,
+          category: localCategory,
+          agentName,
+          brokerage,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Research failed.");
+      setPostTheme("Custom Update");
+      setCaption(
+        `${data.caption}\n\n${valuationLink}\n\n${agentName} • ${brokerage}${
+          phone ? ` • ${phone}` : ""
+        }`
+      );
+      setMediaUrl(data.videoUrl);
+      setPlatforms((prev) => ({
+        ...prev,
+        facebook: true,
+        instagram: true,
+        tiktok: true,
+        youtube: true,
+      }));
+      setStatusBanner(
+        `Generated "${data.headline}" with matching vertical B-roll video for ${localCity}!`
+      );
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Local research failed.");
+    } finally {
+      setResearchingLocal(false);
+    }
+  };
+
+  const handleGenerateHeyGenVideo = async () => {
+    if (!canUseHeyGen) {
+      setErrorBanner(
+        "AI Talking-Headshot Video is a paid add-on. Purchase AI Video Credits to unlock."
+      );
+      return;
+    }
+    setGeneratingHeyGen(true);
+    setErrorBanner("");
+    setStatusBanner("Sending your headshot & script to HeyGen AI...");
+    try {
+      const startRes = await fetch("/api/social/heygen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          script: caption,
+          headshotUrl: agentHeadshot,
+          title: `${agentName} - ${postTheme}`,
+        }),
+      });
+      const startData = await startRes.json();
+      if (!startRes.ok) throw new Error(startData.error || "HeyGen failed.");
+
+      for (let i = 0; i < 36; i++) {
+        await new Promise((r) => setTimeout(r, 5000));
+        const pollRes = await fetch(
+          `/api/social/heygen?videoId=${encodeURIComponent(startData.videoId)}`
+        );
+        const pollData = await pollRes.json();
+        if (pollData.status === "completed" && pollData.videoUrl) {
+          setMediaUrl(pollData.videoUrl);
+          setPlatforms((prev) => ({
+            ...prev,
+            tiktok: true,
+            youtube: true,
+            instagram: true,
+            facebook: true,
+          }));
+          setStatusBanner("AI Talking-Headshot Video is ready in your preview!");
+          return;
+        }
+        if (pollData.status === "failed") {
+          throw new Error(pollData.error || "HeyGen rendering failed.");
+        }
+      }
+      throw new Error("Video is still rendering—check back in a minute.");
+    } catch (err: any) {
+      setErrorBanner(err?.message || "HeyGen generation failed.");
+    } finally {
+      setGeneratingHeyGen(false);
+    }
   };
 
   const handleUploadMediaFile = async (
@@ -724,7 +895,6 @@ export default function SocialMediaClient({
       const updatedRecent = [newEntry, ...recentPosts].slice(0, 12);
       setRecentPosts(updatedRecent);
 
-      // Rotate out posted tip automatically so a fresh tip replaces it
       let updatedPostedTips = postedTipIds;
       if (activeTipId) {
         const nextSet = Array.from(new Set([...postedTipIds, activeTipId]));
@@ -763,9 +933,10 @@ export default function SocialMediaClient({
             <span>Social Media Studio &amp; Auto-Poster</span>
           </h1>
           <p className="text-sm text-gray-400 mt-0.5">
-            Publish photos &amp; MP4 videos, automate listing updates, and
-            schedule Holiday &amp; Real Estate Tip posts across Facebook,
-            Instagram, TikTok, LinkedIn &amp; YouTube
+            Publish HD photos &amp; vertical MP4 videos, automate listing
+            updates, and schedule Holiday, Local Area &amp; Real Estate Tip
+            posts across Facebook, Instagram, TikTok, LinkedIn &amp; YouTube
+            Shorts
           </p>
         </div>
 
@@ -847,7 +1018,6 @@ export default function SocialMediaClient({
         </div>
       )}
 
-      {/* Automatic Social Posting Triggers Bar */}
       <div className="mb-6 bg-[#24282B] border border-gray-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
         <div className="space-y-1">
           <div className="font-semibold text-white flex items-center gap-1.5 text-sm">
@@ -899,7 +1069,6 @@ export default function SocialMediaClient({
         </div>
       </div>
 
-      {/* Main 2-Column Creator + Live Feed Preview */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-8 items-start">
         <form
           onSubmit={handlePublishNow}
@@ -962,14 +1131,14 @@ export default function SocialMediaClient({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="font-semibold text-gray-200">
-                  Post Media (Photo or MP4 Video)
+                  Post Media (HD Photo or MP4 Video)
                 </div>
                 <div className="text-[11px] text-gray-400">
-                  Drop a listing photo, MP4 video, or click any Holiday/Tip card
-                  below to auto-generate a branded graphic
+                  Upload media, generate a free panning listing walkthrough, or
+                  create an AI Talking Headshot video
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={photoInputRef}
                   type="file"
@@ -1006,6 +1175,39 @@ export default function SocialMediaClient({
                   )}
                   <span>Upload MP4 Video</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPanningModal(true)}
+                  className="px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Film size={13} />
+                  <span>Panning Walkthrough (Free)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={generatingHeyGen}
+                  onClick={handleGenerateHeyGenVideo}
+                  className={`px-3 py-1.5 rounded-lg border font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                    canUseHeyGen
+                      ? "bg-purple-600/20 hover:bg-purple-600/30 border-purple-500/40 text-purple-200"
+                      : "bg-gray-800/80 border-gray-700 text-gray-400"
+                  }`}
+                >
+                  {generatingHeyGen ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : canUseHeyGen ? (
+                    <Sparkles size={13} />
+                  ) : (
+                    <Lock size={13} />
+                  )}
+                  <span>
+                    {generatingHeyGen
+                      ? "Generating AI Video..."
+                      : canUseHeyGen
+                      ? "AI Talking Headshot"
+                      : "AI Talking Headshot (Add-On)"}
+                  </span>
+                </button>
               </div>
             </div>
 
@@ -1037,40 +1239,13 @@ export default function SocialMediaClient({
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               {[
-                {
-                  key: "facebook",
-                  label: "Facebook",
-                  ratio: "16:9 / 1:1",
-                  ready: hasFacebook,
-                },
-                {
-                  key: "instagram",
-                  label: "Instagram",
-                  ratio: "4:5 / 9:16",
-                  ready: hasInstagram,
-                },
-                {
-                  key: "tiktok",
-                  label: "TikTok",
-                  ratio: "9:16 Vertical",
-                  ready: hasTikTok,
-                },
-                {
-                  key: "linkedin",
-                  label: "LinkedIn",
-                  ratio: "1.91:1 Feed",
-                  ready: hasLinkedin,
-                },
-                {
-                  key: "youtube",
-                  label: "YT Shorts",
-                  ratio: "9:16 Shorts",
-                  ready: hasYoutube,
-                },
+                { key: "facebook", label: "Facebook", ratio: "16:9 / 1:1", ready: hasFacebook },
+                { key: "instagram", label: "Instagram", ratio: "4:5 / 9:16", ready: hasInstagram },
+                { key: "tiktok", label: "TikTok", ratio: "9:16 Vertical", ready: hasTikTok },
+                { key: "linkedin", label: "LinkedIn", ratio: "1.91:1 Feed", ready: hasLinkedin },
+                { key: "youtube", label: "YT Shorts", ratio: "9:16 Shorts", ready: hasYoutube },
               ].map((p) => {
-                const checked = Boolean(
-                  platforms[p.key as keyof typeof platforms]
-                );
+                const checked = Boolean(platforms[p.key as keyof typeof platforms]);
                 return (
                   <button
                     key={p.key}
@@ -1088,9 +1263,7 @@ export default function SocialMediaClient({
                     }`}
                   >
                     <div className="font-semibold text-[11px]">{p.label}</div>
-                    <div className="text-[9px] text-gray-400 mt-0.5">
-                      {p.ratio}
-                    </div>
+                    <div className="text-[9px] text-gray-400 mt-0.5">{p.ratio}</div>
                     <div
                       className={`text-[9px] mt-0.5 font-medium ${
                         p.ready ? "text-emerald-400" : "text-amber-400"
@@ -1122,7 +1295,6 @@ export default function SocialMediaClient({
           </button>
         </form>
 
-        {/* Right: Live Social Feed Preview */}
         <div className="lg:col-span-5 lg:sticky lg:top-6 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
@@ -1159,12 +1331,9 @@ export default function SocialMediaClient({
               )}
               <div className="min-w-0">
                 <div className="text-xs font-bold text-slate-900 truncate">
-                  {initialTenant?.meta_page_name ||
-                    `${agentName} • ${brokerage}`}
+                  {initialTenant?.meta_page_name || `${agentName} • ${brokerage}`}
                 </div>
-                <div className="text-[11px] text-slate-500">
-                  Just now • Public
-                </div>
+                <div className="text-[11px] text-slate-500">Just now • Public</div>
               </div>
             </div>
 
@@ -1172,7 +1341,11 @@ export default function SocialMediaClient({
               {caption}
             </div>
 
-            <div className="w-full aspect-video bg-slate-900 relative overflow-hidden">
+            <div
+              className={`w-full ${
+                isVideo ? "aspect-[9/16] max-h-[420px]" : "aspect-square"
+              } bg-slate-900 relative overflow-hidden`}
+            >
               {isVideo ? (
                 <video
                   src={mediaUrl}
@@ -1192,9 +1365,7 @@ export default function SocialMediaClient({
               ) : (
                 <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 space-y-1">
                   <ImageIcon size={26} />
-                  <span className="text-xs">
-                    Upload a photo or MP4 video to preview
-                  </span>
+                  <span className="text-xs">Upload a photo or MP4 video to preview</span>
                 </div>
               )}
             </div>
@@ -1202,19 +1373,20 @@ export default function SocialMediaClient({
         </div>
       </div>
 
-      {/* DONE-FOR-YOU CONTENT LIBRARY: AUTOMATIC HOLIDAYS & AUTO-REFRESHING TIPS */}
+      {/* DONE-FOR-YOU CONTENT LIBRARY */}
       <div className="mb-8 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 pb-3">
           <div>
             <h2 className="text-base font-semibold flex items-center gap-2">
               <BookOpen size={17} className="text-emerald-400" />
               <span>
-                Done-For-You Social Library (Holidays &amp; Real Estate Tips)
+                Done-For-You Social Library (HD Holidays, Tips, Videos &amp;
+                Local Area Research)
               </span>
             </h2>
             <p className="text-xs text-gray-400 mt-0.5">
-              Clicking any card loads both the caption and a matching branded
-              graphic. Posted tips rotate out automatically for fresh ones.
+              Full-bleed HD branded graphics, vertical MP4 clips for TikTok
+              &amp; YouTube Shorts, and live AI-researched local guides.
             </p>
           </div>
 
@@ -1243,10 +1415,34 @@ export default function SocialMediaClient({
               <Sparkles size={13} />
               <span>Buyer &amp; Seller Tips ({enabledTips.length})</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setLibraryTab("videos")}
+              className={`px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                libraryTab === "videos"
+                  ? "bg-emerald-600 text-white"
+                  : "bg-[#111315] text-gray-300 border border-gray-700"
+              }`}
+            >
+              <Video size={13} />
+              <span>TikTok &amp; YT Shorts ({REELS_SHORTS_LIBRARY.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLibraryTab("local")}
+              className={`px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                libraryTab === "local"
+                  ? "bg-emerald-600 text-white"
+                  : "bg-[#111315] text-gray-300 border border-gray-700"
+              }`}
+            >
+              <MapPin size={13} />
+              <span>Local Area Spotlight (AI)</span>
+            </button>
             {libraryTab === "tips" && (
               <button
                 type="button"
-                onClick={() => setTipPageOffset((prev) => prev + 5)}
+                onClick={() => setTipPageOffset((prev) => prev + 6)}
                 className="px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 bg-[#111315] hover:bg-gray-800 text-sky-300 border border-gray-700 cursor-pointer"
               >
                 <RefreshCw size={12} />
@@ -1257,31 +1453,39 @@ export default function SocialMediaClient({
         </div>
 
         {libraryTab === "holidays" ? (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
             {HOLIDAY_LIBRARY.map((h) => {
               const active = enabledHolidays.includes(h.id);
               return (
                 <div
                   key={h.id}
-                  className={`rounded-xl p-4 border space-y-2.5 flex flex-col justify-between ${
+                  className={`rounded-xl overflow-hidden border flex flex-col justify-between ${
                     active
                       ? "bg-[#181B1D] border-emerald-500/40"
                       : "bg-[#14171A] border-gray-800 opacity-75"
                   }`}
                 >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-white text-sm">
-                        {h.name}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
+                  <div>
+                    <div className="h-36 w-full relative overflow-hidden bg-gray-900">
+                      <img
+                        src={h.bgImage}
+                        alt={h.name}
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                      />
+                      <span className="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-black/70 text-amber-300 border border-amber-500/40 text-[10px] font-semibold">
                         {h.dateLabel}
                       </span>
                     </div>
-                    <p className="text-gray-300 leading-relaxed">{h.caption}</p>
+                    <div className="p-4 space-y-1.5">
+                      <div className="font-bold text-white text-sm">{h.name}</div>
+                      <p className="text-gray-300 leading-relaxed line-clamp-3">
+                        {h.caption}
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-800">
+                  <div className="px-4 pb-4 flex items-center justify-between gap-2 pt-2 border-t border-gray-800">
                     <button
                       type="button"
                       onClick={() => {
@@ -1322,34 +1526,40 @@ export default function SocialMediaClient({
               );
             })}
           </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+        ) : libraryTab === "tips" ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
             {visibleTips.map((tip) => {
               const active = enabledTips.includes(tip.id);
               return (
                 <div
                   key={tip.id}
-                  className={`rounded-xl p-4 border space-y-2.5 flex flex-col justify-between ${
+                  className={`rounded-xl overflow-hidden border flex flex-col justify-between ${
                     active
                       ? "bg-[#181B1D] border-emerald-500/40"
                       : "bg-[#14171A] border-gray-800 opacity-75"
                   }`}
                 >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[10px] font-semibold">
+                  <div>
+                    <div className="h-36 w-full relative overflow-hidden bg-gray-900">
+                      <img
+                        src={tip.bgImage}
+                        alt={tip.title}
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                      />
+                      <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-black/75 text-indigo-300 border border-indigo-500/40 text-[10px] font-semibold">
                         {tip.audience}
                       </span>
                     </div>
-                    <div className="font-bold text-white text-sm">
-                      {tip.title}
+                    <div className="p-4 space-y-1.5">
+                      <div className="font-bold text-white text-sm">{tip.title}</div>
+                      <p className="text-gray-300 line-clamp-4 whitespace-pre-line leading-relaxed">
+                        {tip.caption}
+                      </p>
                     </div>
-                    <p className="text-gray-300 line-clamp-4 whitespace-pre-line leading-relaxed">
-                      {tip.caption}
-                    </p>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-800">
+                  <div className="px-4 pb-4 flex items-center justify-between gap-2 pt-2 border-t border-gray-800">
                     <button
                       type="button"
                       onClick={() => {
@@ -1366,9 +1576,7 @@ export default function SocialMediaClient({
                       }`}
                     >
                       {active && <Check size={11} />}
-                      <span>
-                        {active ? "In Auto-Queue" : "Add to Auto-Queue"}
-                      </span>
+                      <span>{active ? "In Auto-Queue" : "Add to Auto-Queue"}</span>
                     </button>
                     <button
                       type="button"
@@ -1393,10 +1601,123 @@ export default function SocialMediaClient({
               );
             })}
           </div>
+        ) : libraryTab === "videos" ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            {REELS_SHORTS_LIBRARY.map((vid) => (
+              <div
+                key={vid.id}
+                className="rounded-xl overflow-hidden border bg-[#181B1D] border-emerald-500/40 flex flex-col justify-between"
+              >
+                <div>
+                  <div className="h-44 w-full relative overflow-hidden bg-black">
+                    <img
+                      src={vid.thumb}
+                      alt={vid.title}
+                      loading="lazy"
+                      className="w-full h-full object-cover opacity-85"
+                    />
+                    <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-black/75 text-emerald-300 border border-emerald-500/40 text-[10px] font-semibold">
+                      9:16 HD MP4 • {vid.audience}
+                    </span>
+                  </div>
+                  <div className="p-4 space-y-1.5">
+                    <div className="font-bold text-white text-sm">{vid.title}</div>
+                    <p className="text-gray-300 line-clamp-3 whitespace-pre-line leading-relaxed">
+                      {vid.caption}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="px-4 pb-4 flex items-center justify-end pt-2 border-t border-gray-800">
+                  <button
+                    type="button"
+                    onClick={() => handleLoadVideoPost(vid)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                  >
+                    Use Video for TikTok &amp; Shorts →
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="bg-[#181B1D] border border-emerald-500/30 rounded-xl p-5 space-y-4 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-gray-400 mb-1">Target City / Area</label>
+                <input
+                  type="text"
+                  value={localCity}
+                  onChange={(e) => setLocalCity(e.target.value)}
+                  placeholder="e.g. Jacksonville, FL or St. Augustine, FL"
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-gray-400 mb-1">Spotlight Topic</label>
+                <input
+                  type="text"
+                  value={localTopic}
+                  onChange={(e) => setLocalTopic(e.target.value)}
+                  placeholder="Top 25 Restaurants of the Year"
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-gray-400 mb-1">Video B-Roll Style</label>
+                <select
+                  value={localCategory}
+                  onChange={(e) => setLocalCategory(e.target.value)}
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-emerald-500"
+                >
+                  <option value="restaurants">Restaurants &amp; Dining</option>
+                  <option value="waterfront">Waterfront &amp; Beaches</option>
+                  <option value="coffee">Coffee Shops &amp; Cafes</option>
+                  <option value="weekend">Neighborhoods &amp; Weekend Life</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
+                {[
+                  "Jacksonville, FL",
+                  "St. Augustine, FL",
+                  "Ponte Vedra Beach, FL",
+                ].map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setLocalCity(c)}
+                    className="px-2.5 py-1 rounded-full bg-[#111315] border border-gray-700 text-gray-300 hover:border-emerald-500 cursor-pointer"
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={researchingLocal}
+                onClick={handleResearchLocalPost}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {researchingLocal ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Sparkles size={14} />
+                )}
+                <span>
+                  {researchingLocal
+                    ? "Researching Live Local Spots..."
+                    : "Research & Generate Local Video Post"}
+                </span>
+              </button>
+            </div>
+          </div>
         )}
       </div>
 
-      {/* Recent Social Posts History */}
       {recentPosts.length > 0 && (
         <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white">
           <h3 className="text-sm font-semibold mb-3">
@@ -1427,6 +1748,27 @@ export default function SocialMediaClient({
           </div>
         </div>
       )}
+
+      <ListingPanningVideoModal
+        open={showPanningModal}
+        onClose={() => setShowPanningModal(false)}
+        tenantId={tenantId}
+        listing={selectedListing}
+        agentName={agentName}
+        brokerage={brokerage}
+        phone={phone}
+        onVideoReady={(url) => {
+          setMediaUrl(url);
+          setPlatforms((prev) => ({
+            ...prev,
+            tiktok: true,
+            youtube: true,
+            instagram: true,
+            facebook: true,
+          }));
+          setStatusBanner("Free Panning Walkthrough generated & loaded!");
+        }}
+      />
     </AppShell>
   );
 }

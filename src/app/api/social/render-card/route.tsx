@@ -1,4 +1,4 @@
-import { ImageResponse } from "next/og";
+﻿import { ImageResponse } from "next/og";
 import { NextRequest } from "next/server";
 
 export const runtime = "edge";
@@ -108,7 +108,6 @@ export async function GET(req: NextRequest) {
             overflow: "hidden",
           }}
         >
-          {/* Full-Bleed HD Background Photography */}
           {includeBg && bgImageUrl ? (
             <img
               src={bgImageUrl}
@@ -126,7 +125,6 @@ export async function GET(req: NextRequest) {
             />
           ) : null}
 
-          {/* Editorial Scrim for Crisp Typography Over Bright Photos */}
           <div
             style={{
               position: "absolute",
@@ -136,11 +134,10 @@ export async function GET(req: NextRequest) {
               height: "1080px",
               display: "flex",
               background:
-                "linear-gradient(180deg, rgba(9, 13, 22, 0.42) 0%, rgba(9, 13, 22, 0.58) 45%, rgba(9, 13, 22, 0.90) 100%)",
+                "linear-gradient(180deg, rgba(9, 13, 22, 0.36) 0%, rgba(9, 13, 22, 0.54) 48%, rgba(9, 13, 22, 0.90) 100%)",
             }}
           />
 
-          {/* Top Category Pill */}
           <div
             style={{
               position: "relative",
@@ -168,7 +165,6 @@ export async function GET(req: NextRequest) {
             </div>
           </div>
 
-          {/* Center Headline & Message */}
           <div
             style={{
               position: "relative",
@@ -195,7 +191,6 @@ export async function GET(req: NextRequest) {
                 fontWeight: 800,
                 lineHeight: 1.12,
                 color: "#FFFFFF",
-                textShadow: "0 4px 24px rgba(0,0,0,0.45)",
               }}
             >
               {title}
@@ -207,14 +202,12 @@ export async function GET(req: NextRequest) {
                 lineHeight: 1.45,
                 color: "#F1F5F9",
                 maxWidth: "920px",
-                textShadow: "0 2px 14px rgba(0,0,0,0.45)",
               }}
             >
               {body.length > 220 ? `${body.slice(0, 217)}...` : body}
             </div>
           </div>
 
-          {/* Bottom Agent Branding Card */}
           <div
             style={{
               position: "relative",
@@ -228,13 +221,7 @@ export async function GET(req: NextRequest) {
               width: "100%",
             }}
           >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "22px",
-              }}
-            >
+            <div style={{ display: "flex", alignItems: "center", gap: "22px" }}>
               {includeHeadshot && headshotUrl ? (
                 <img
                   src={headshotUrl}
@@ -268,31 +255,11 @@ export async function GET(req: NextRequest) {
                 </div>
               )}
 
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "4px",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    fontSize: "30px",
-                    fontWeight: 800,
-                    color: "#FFFFFF",
-                  }}
-                >
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ display: "flex", fontSize: "30px", fontWeight: 800, color: "#FFFFFF" }}>
                   {agentName}
                 </div>
-                <div
-                  style={{
-                    display: "flex",
-                    fontSize: "23px",
-                    fontWeight: 700,
-                    color: palette.accent,
-                  }}
-                >
+                <div style={{ display: "flex", fontSize: "23px", fontWeight: 700, color: palette.accent }}>
                   {brokerage}
                 </div>
               </div>
