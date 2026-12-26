@@ -304,7 +304,7 @@ export function buildMultiSceneVideoAgentPrompt(params: {
     "STRICT VISUAL & FRAMING RULES:",
     "- NEVER render a single static talking-headshot or a giant close-up face filling the frame.",
     "- Frame the presenter in a natural MEDIUM SHOT or WAIST-UP shot with natural hand gestures and realistic lighting.",
-    "- Cut to a new visual, B-roll clip, or graphic every 3 to 5 seconds so the pacing stays engaging.",
+    "- Keep narration continuous and brisk (25-35 seconds total) with ZERO silent pauses between sentences. Cut to a new visual every 2 to 4 seconds.",
     "- Include bold, clean burned-in captions throughout the entire video.",
     "- Include subtle, modern upbeat background music ducked cleanly under the presenter's voice.",
     "- Include clean brokerage branding (" + brokerage + ") and a final call-to-action end card: " + ctaText + (vars.captureUrl ? ` (${vars.captureUrl})` : "") + ".",
@@ -312,7 +312,7 @@ export function buildMultiSceneVideoAgentPrompt(params: {
 
   if (isListing) {
     return [
-      `Create a polished 35-to-45-second ${orientationLabel} real-estate social media listing video in ${langName} hosted by ${agent} with ${brokerage}.`,
+      `Create a polished 25-to-35-second ${orientationLabel} real-estate social media listing video in ${langName} hosted by ${agent} with ${brokerage}.`,
       `Use the attached real listing photos ONLY — do NOT invent fake rooms, alter the house, or generate imaginary interiors.`,
       "",
       "EXACT 4-SCENE STRUCTURE:",
@@ -345,7 +345,7 @@ export function buildMultiSceneVideoAgentPrompt(params: {
 
   // Buyer Tips / Myth-Busting / What Your Money Buys
   return [
-    `Create a punchy 35-to-50-second ${orientationLabel} real-estate education social video in ${langName} hosted by ${agent} with ${brokerage}.`,
+    `Create a punchy 25-to-35-second ${orientationLabel} real-estate education social video in ${langName} hosted by ${agent} with ${brokerage}.`,
     "",
     "EXACT MULTI-SCENE STRUCTURE:",
     `1. HOOK (0-3s): Presenter framed waist-up in a realistic bright home, office, or neighborhood setting speaking direct to camera with natural hand gestures. Big bold on-screen hook text: "${hookText}".`,

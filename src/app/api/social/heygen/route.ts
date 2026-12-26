@@ -27,6 +27,7 @@ function cleanScriptForSpeech(raw: string): string {
   const withoutUrlsAndTags = raw
     .replace(/https?:\/\/\S+/gi, "")
     .replace(/#[A-Za-z0-9_]+/g, "")
+    .replace(/\+?\d[\d\s().-]{7,}\d/g, "")
     .replace(/Listing courtesy of[^.\n]+\.?/gi, "")
     .replace(/[•|]/g, ", ")
     .replace(/\s+/g, " ")
@@ -264,9 +265,7 @@ export async function POST(req: NextRequest) {
     };
 
     const built = buildTemplateScript(resolvedTemplate, lang, mergedVars);
-    const spokenScript = cleanScriptForSpeech(
-      String(script || "").trim() || built.script
-    );
+    const spokenScript = cleanScriptForSpeech(built.script || String(script || "").trim());
     const resolvedTitle =
       title && title !== "OperReach Multi-Scene Social Video"
         ? title
