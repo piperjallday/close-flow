@@ -431,6 +431,21 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    const listMode = req.nextUrl.searchParams.get("list") === "1";
+    const tenantId = (req.nextUrl.searchParams.get("tenantId") || "").trim();
+
+    if (listMode && tenantId) {
+      const supabase = getAdminSupabase();
+      const { data: jobs } = await supabase
+        .from("social_video_jobs")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .order("created_at", { ascending: false })
+        .limit(8);
+
+      return NextResponse.json({ jobs: jobs || [] });
+    }
+
     const sessionId = (req.nextUrl.searchParams.get("sessionId") || "").trim();
     let videoId = (req.nextUrl.searchParams.get("videoId") || "").trim();
 
@@ -466,6 +481,16 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({
           status: "failed",
           error: sess.error?.message || sess.error || "Video Agent session failed.",
+        });
+      }
+
+      if (sessStatus === "waiting_for_input") {
+        return NextResponse.json({
+          status: "failed",
+          heygenStatus: "waiting_for_input",
+          error:
+            sess.message ||
+            "HeyGen Video Agent paused waiting for extra input. Try shortening the script or adding more listing details.",
         });
       }
 

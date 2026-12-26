@@ -510,6 +510,39 @@ export default function SocialMediaClient({
   >("down_payment");
   const [videoCtaKeyword, setVideoCtaKeyword] = useState("TOUR");
   const [monthlyVideosUsed, setMonthlyVideosUsed] = useState<number | null>(null);
+  const [videoJobs, setVideoJobs] = useState<any[]>([]);
+  const [loadingVideoJobs, setLoadingVideoJobs] = useState(false);
+
+  const loadVideoJobs = async (checkProcessing = false) => {
+    if (!tenantId) return;
+    setLoadingVideoJobs(true);
+    try {
+      const res = await fetch(
+        `/api/social/heygen?list=1&tenantId=${encodeURIComponent(tenantId)}`
+      );
+      const data = await res.json();
+      let jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+
+      if (checkProcessing) {
+        for (const job of jobs.filter((j: any) => j.status === "processing" && j.heygen_video_id).slice(0, 3)) {
+          const id = String(job.heygen_video_id);
+          const qs = id.startsWith("ses") || id.includes("-")
+            ? `sessionId=${encodeURIComponent(id)}`
+            : `videoId=${encodeURIComponent(id)}`;
+          await fetch(`/api/social/heygen?${qs}`).catch(() => null);
+        }
+        const res2 = await fetch(
+          `/api/social/heygen?list=1&tenantId=${encodeURIComponent(tenantId)}`
+        );
+        const data2 = await res2.json();
+        if (Array.isArray(data2?.jobs)) jobs = data2.jobs;
+      }
+
+      setVideoJobs(jobs);
+    } catch {} finally {
+      setLoadingVideoJobs(false);
+    }
+  };
 
   const isUnlimited = Boolean(initialTenant?.is_unlimited);
   const aiVideoCredits = Number(initialTenant?.ai_video_credits || 0);
@@ -1281,7 +1314,11 @@ export default function SocialMediaClient({
                 <button
                   type="button"
                   disabled={generatingHeyGen}
-                  onClick={() => setShowVideoStudio((v) => !v)}
+                  onClick={() => {
+                    const next = !showVideoStudio;
+                    setShowVideoStudio(next);
+                    if (next) loadVideoJobs(true);
+                  }}
                   className={`px-3 py-1.5 rounded-lg border font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
                     canUseHeyGen
                       ? "bg-purple-600/20 hover:bg-purple-600/30 border-purple-500/40 text-purple-200"
@@ -1454,7 +1491,60 @@ export default function SocialMediaClient({
                       2. Render Auto-Sized {videoLanguage.toUpperCase()} Video
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    disabled={loadingVideoJobs}
+                    onClick={() => loadVideoJobs(true)}
+                    className="px-3 py-1.5 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-300 text-xs font-semibold cursor-pointer"
+                  >
+                    {loadingVideoJobs ? "Checking..." : "Refresh Renders"}
+                  </button>
                 </div>
+
+                {videoJobs.length > 0 && (
+                  <div className="pt-2 border-t border-gray-800 space-y-1.5">
+                    <div className="text-[11px] font-semibold text-gray-400">
+                      Recent AI Renders (click Use in Post when ready)
+                    </div>
+                    {videoJobs.slice(0, 4).map((job: any) => (
+                      <div
+                        key={job.id}
+                        className="flex items-center justify-between gap-2 bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="truncate text-gray-200">
+                          <span className="font-semibold">{job.title}</span>{" "}
+                          <span className="text-gray-500">
+                            ({job.aspect_ratio} • {String(job.language || "en").toUpperCase()})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {job.status === "completed" && job.video_url ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMediaUrl(job.video_url);
+                                setStatusBanner(`Loaded "${job.title}" into your post preview!`);
+                              }}
+                              className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                            >
+                              Use in Post
+                            </button>
+                          ) : (
+                            <span
+                              className={`px-2 py-0.5 rounded font-semibold ${
+                                job.status === "failed"
+                                  ? "bg-red-500/15 text-red-400"
+                                  : "bg-amber-500/15 text-amber-300"
+                              }`}
+                            >
+                              {job.status}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
