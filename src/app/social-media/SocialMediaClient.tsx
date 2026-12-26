@@ -512,6 +512,90 @@ export default function SocialMediaClient({
   const [monthlyVideosUsed, setMonthlyVideosUsed] = useState<number | null>(null);
   const [videoJobs, setVideoJobs] = useState<any[]>([]);
   const [loadingVideoJobs, setLoadingVideoJobs] = useState(false);
+  const [showDigitalTwinModal, setShowDigitalTwinModal] = useState(false);
+  const [dtStatus, setDtStatus] = useState<string>(
+    initialTenant?.mainline_config?.heygen_avatar_status ||
+      (initialTenant?.mainline_config?.heygen_avatar_id ? "completed" : "not_created")
+  );
+  const [dtAvatarId, setDtAvatarId] = useState<string>(
+    initialTenant?.mainline_config?.heygen_avatar_id || ""
+  );
+  const [dtTrainingUrl, setDtTrainingUrl] = useState("");
+  const [dtConsentUrl, setDtConsentUrl] = useState("");
+  const [dtUploading, setDtUploading] = useState<"training" | "consent" | null>(null);
+  const [dtSubmitting, setDtSubmitting] = useState(false);
+
+  const checkDigitalTwinStatus = async () => {
+    if (!tenantId) return;
+    try {
+      const res = await fetch(`/api/social/heygen/digital-twin?tenantId=${encodeURIComponent(tenantId)}`);
+      const data = await res.json();
+      if (data.status) setDtStatus(data.status);
+      if (data.avatarId) setDtAvatarId(data.avatarId);
+      if (data.error) setErrorBanner(data.error);
+    } catch {}
+  };
+
+  const handleUploadDigitalTwinClip = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    kind: "training" | "consent"
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setDtUploading(kind);
+    setErrorBanner("");
+    try {
+      const folder = tenantId || "shared";
+      const ext = file.name.split(".").pop()?.toLowerCase() || "mp4";
+      const path = `${folder}/digital-twin/${kind}-${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage
+        .from("branding")
+        .upload(path, file, {
+          contentType: file.type || "video/mp4",
+          upsert: true,
+        });
+      if (upErr) throw upErr;
+      const { data: pub } = supabase.storage.from("branding").getPublicUrl(path);
+      if (kind === "training") setDtTrainingUrl(pub.publicUrl);
+      else setDtConsentUrl(pub.publicUrl);
+      setStatusBanner(`Uploaded ${kind === "training" ? "training footage" : "consent clip"}!`);
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Video upload failed.");
+    } finally {
+      setDtUploading(null);
+      e.target.value = "";
+    }
+  };
+
+  const handleSubmitDigitalTwin = async () => {
+    if (!dtTrainingUrl || !dtConsentUrl) {
+      setErrorBanner("Upload both your 2-minute training video and 10-second verbal consent video first.");
+      return;
+    }
+    setDtSubmitting(true);
+    setErrorBanner("");
+    try {
+      const res = await fetch("/api/social/heygen/digital-twin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          avatarName: `${agentName || "Agent"} Digital Twin`,
+          trainingVideoUrl: dtTrainingUrl,
+          consentVideoUrl: dtConsentUrl,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Digital Twin submission failed.");
+      setDtAvatarId(data.avatarId);
+      setDtStatus("processing");
+      setStatusBanner("Digital Twin submitted to HeyGen! Training usually takes 5-15 minutes.");
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Failed to create Digital Twin.");
+    } finally {
+      setDtSubmitting(false);
+    }
+  };
 
   const loadVideoJobs = async (checkProcessing = false) => {
     if (!tenantId) return;
@@ -1351,12 +1435,99 @@ export default function SocialMediaClient({
                       3-second hook + burned-in captions + single CTA. Personalized 1:1 videos stay restricted to verified, signed clients.
                     </div>
                   </div>
-                  <span className="text-[11px] px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-semibold">
-                    {isUnlimited
-                      ? "Founder Unlimited"
-                      : `${monthlyVideosUsed ?? 0} / ${monthlyVideoLimit} monthly cap`}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !showDigitalTwinModal;
+                        setShowDigitalTwinModal(next);
+                        if (next) checkDigitalTwinStatus();
+                      }}
+                      className={`text-[11px] px-2.5 py-1 rounded border font-semibold cursor-pointer ${
+                        dtStatus === "completed"
+                          ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                          : "bg-sky-500/15 text-sky-300 border-sky-500/40 hover:bg-sky-500/25"
+                      }`}
+                    >
+                      {dtStatus === "completed"
+                        ? "Digital Twin Ready"
+                        : dtStatus === "processing"
+                        ? "Digital Twin Training..."
+                        : "Create My Digital Twin"}
+                    </button>
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-semibold">
+                      {isUnlimited
+                        ? "Founder Unlimited"
+                        : `${monthlyVideosUsed ?? 0} / ${monthlyVideoLimit} monthly cap`}
+                    </span>
+                  </div>
                 </div>
+
+                {showDigitalTwinModal && (
+                  <div className="bg-[#111315] border border-sky-500/40 rounded-xl p-3 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <div className="font-bold text-sky-200">
+                        In-App AI Digital Twin Setup (For You &amp; Your Agents)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={checkDigitalTwinStatus}
+                        className="text-[11px] text-sky-300 hover:underline cursor-pointer"
+                      >
+                        Check Status ({dtStatus})
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-gray-400">
+                      1) Record a 2-minute waist-up video speaking naturally in a bright room with hand gestures.{" "}
+                      2) Record a 10-second verbal consent clip stating: &ldquo;I, {agentName || "your name"}, authorize HeyGen and OperReach to create my AI Digital Twin.&rdquo;
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#1A1D1F] border border-gray-700 hover:border-sky-500 text-gray-200 cursor-pointer">
+                        <input
+                          type="file"
+                          accept="video/mp4,video/quicktime,video/webm"
+                          onChange={(e) => handleUploadDigitalTwinClip(e, "training")}
+                          className="hidden"
+                        />
+                        <span>
+                          {dtUploading === "training"
+                            ? "Uploading Training Video..."
+                            : dtTrainingUrl
+                            ? "Training Video Uploaded ✓"
+                            : "Upload 2-Min Training MP4/MOV"}
+                        </span>
+                      </label>
+                      <label className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#1A1D1F] border border-gray-700 hover:border-sky-500 text-gray-200 cursor-pointer">
+                        <input
+                          type="file"
+                          accept="video/mp4,video/quicktime,video/webm"
+                          onChange={(e) => handleUploadDigitalTwinClip(e, "consent")}
+                          className="hidden"
+                        />
+                        <span>
+                          {dtUploading === "consent"
+                            ? "Uploading Consent Clip..."
+                            : dtConsentUrl
+                            ? "Consent Clip Uploaded ✓"
+                            : "Upload 10-Sec Consent MP4/MOV"}
+                        </span>
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-gray-500 truncate">
+                        {dtAvatarId ? `Avatar ID: ${dtAvatarId}` : "Saved per workspace — no separate HeyGen login needed."}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={dtSubmitting || !dtTrainingUrl || !dtConsentUrl}
+                        onClick={handleSubmitDigitalTwin}
+                        className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
+                      >
+                        {dtSubmitting ? "Submitting..." : "Submit Digital Twin"}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {!agentHeadshot && (
                   <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
