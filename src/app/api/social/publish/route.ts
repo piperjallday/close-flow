@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const GRAPH_VERSION = "v21.0";
 
@@ -31,7 +32,7 @@ async function resolvePageToken(
 }
 
 async function resolveInstagramAccountId(
-  pageToken: string,
+  accessToken: string,
   pageId: string,
   storedIgId?: string | null
 ): Promise<string | null> {
@@ -41,7 +42,7 @@ async function resolveInstagramAccountId(
       `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
         pageId
       )}?fields=instagram_business_account&access_token=${encodeURIComponent(
-        pageToken
+        accessToken
       )}`,
       { cache: "no-store" }
     );
@@ -52,6 +53,48 @@ async function resolveInstagramAccountId(
   } catch {
     return null;
   }
+}
+
+async function waitForInstagramContainer(
+  containerId: string,
+  accessToken: string,
+  isVideo: boolean
+): Promise<{ ready: boolean; error?: string }> {
+  const maxAttempts = isVideo ? 15 : 8;
+  const delayMs = isVideo ? 3000 : 1500;
+
+  for (let i = 0; i < maxAttempts; i++) {
+    await new Promise((r) => setTimeout(r, delayMs));
+    const res = await fetch(
+      `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+        containerId
+      )}?fields=status_code,status&access_token=${encodeURIComponent(
+        accessToken
+      )}`,
+      { cache: "no-store" }
+    ).catch(() => null);
+
+    const data = res ? await res.json().catch(() => ({})) : {};
+    const statusCode = String(data?.status_code || "").toUpperCase();
+
+    if (statusCode === "FINISHED" || statusCode === "PUBLISHED") {
+      return { ready: true };
+    }
+    if (statusCode === "ERROR" || statusCode === "EXPIRED") {
+      return {
+        ready: false,
+        error:
+          data?.status ||
+          `Instagram media processing failed (${statusCode}).`,
+      };
+    }
+  }
+
+  return {
+    ready: false,
+    error:
+      "Instagram media is still processing. Please try again in a moment.",
+  };
 }
 
 async function getFreshYouTubeToken(ytOauth: any): Promise<string | null> {
@@ -498,7 +541,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // 4. DIRECT INSTAGRAM REELS OR IMAGE PUBLISH (Uses meta_instagram_id!)
+    // 4. DIRECT INSTAGRAM REELS OR IMAGE PUBLISH (Uses meta_instagram_id + polling!)
     if (
       normalizedPlatform === "instagram" &&
       tenant?.meta_page_id &&
@@ -508,13 +551,9 @@ export async function POST(request: Request) {
       if (!resolvedVideoUrl && !resolvedImageUrl) {
         apiDetail = "Instagram requires a photo or MP4 video to publish.";
       } else {
-        const pageToken = await resolvePageToken(
-          tenant.meta_access_token,
-          tenant.meta_page_id,
-          tenant.meta_page_access_token
-        );
+        const igToken = String(tenant.meta_access_token).trim();
         const igId = await resolveInstagramAccountId(
-          pageToken,
+          igToken,
           tenant.meta_page_id,
           tenant.meta_instagram_id
         );
@@ -528,12 +567,12 @@ export async function POST(request: Request) {
                 media_type: "REELS",
                 video_url: resolvedVideoUrl,
                 caption: compliantCaption,
-                access_token: pageToken,
+                access_token: igToken,
               }
             : {
                 image_url: resolvedImageUrl,
                 caption: compliantCaption,
-                access_token: pageToken,
+                access_token: igToken,
               };
 
           const containerRes = await fetch(
@@ -547,28 +586,38 @@ export async function POST(request: Request) {
           const containerData = await containerRes.json().catch(() => ({}));
 
           if (containerRes.ok && containerData?.id) {
-            const pubRes = await fetch(
-              `https://graph.facebook.com/${GRAPH_VERSION}/${igId}/media_publish`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  creation_id: containerData.id,
-                  access_token: pageToken,
-                }),
-              }
+            const waitRes = await waitForInstagramContainer(
+              String(containerData.id),
+              igToken,
+              Boolean(resolvedVideoUrl)
             );
-            const pubJson = await pubRes.json().catch(() => ({}));
-            if (pubRes.ok && pubJson?.id) {
-              deliveryMode = "published_direct";
-              externalPostId = String(pubJson.id);
-              apiDetail = resolvedVideoUrl
-                ? "Reel published directly to Instagram!"
-                : "Photo published directly to Instagram!";
+
+            if (!waitRes.ready) {
+              apiDetail = `Instagram processing error: ${waitRes.error}`;
             } else {
-              apiDetail = `Instagram publish error: ${
-                pubJson?.error?.message || `HTTP ${pubRes.status}`
-              }`;
+              const pubRes = await fetch(
+                `https://graph.facebook.com/${GRAPH_VERSION}/${igId}/media_publish`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    creation_id: containerData.id,
+                    access_token: igToken,
+                  }),
+                }
+              );
+              const pubJson = await pubRes.json().catch(() => ({}));
+              if (pubRes.ok && pubJson?.id) {
+                deliveryMode = "published_direct";
+                externalPostId = String(pubJson.id);
+                apiDetail = resolvedVideoUrl
+                  ? "Reel published directly to Instagram!"
+                  : "Photo published directly to Instagram!";
+              } else {
+                apiDetail = `Instagram publish error: ${
+                  pubJson?.error?.message || `HTTP ${pubRes.status}`
+                }`;
+              }
             }
           } else {
             apiDetail = `Instagram media container error: ${
