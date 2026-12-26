@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
 export const dynamic = "force-dynamic";
@@ -66,24 +66,37 @@ export async function GET(request: Request) {
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
     );
 
-    if (tenantId) {
-      await supabase
-        .from("tenants")
-        .update({ tiktok_access_token: accessToken })
-        .eq("id", tenantId);
-    } else {
+    let targetTenantId = tenantId;
+    if (!targetTenantId) {
       const { data: firstTenant } = await supabase
         .from("tenants")
         .select("id")
         .order("created_at", { ascending: true })
         .limit(1)
         .maybeSingle();
-      if (firstTenant?.id) {
-        await supabase
-          .from("tenants")
-          .update({ tiktok_access_token: accessToken })
-          .eq("id", firstTenant.id);
-      }
+      targetTenantId = firstTenant?.id || "";
+    }
+
+    if (targetTenantId) {
+      const { data: existing } = await supabase
+        .from("tenants")
+        .select("mainline_config")
+        .eq("id", targetTenantId)
+        .maybeSingle();
+      const cfg = (existing?.mainline_config || {}) as Record<string, any>;
+      const expiresInSec = Number(tokenData?.expires_in || 86400);
+
+      await supabase
+        .from("tenants")
+        .update({
+          tiktok_access_token: accessToken,
+          mainline_config: {
+            ...cfg,
+            tiktok_refresh_token: tokenData?.refresh_token || cfg.tiktok_refresh_token || null,
+            tiktok_token_expires_at: Date.now() + expiresInSec * 1000,
+          },
+        })
+        .eq("id", targetTenantId);
     }
 
     return NextResponse.redirect(`${origin}/settings?tiktok=connected`);

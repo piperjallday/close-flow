@@ -341,7 +341,46 @@ export async function POST(request: Request) {
       !String(resolvedVideoUrl).startsWith("blob:") &&
       !scheduledFor
     ) {
-      const token = String(tenant.tiktok_access_token).trim();
+      let token = String(tenant.tiktok_access_token).trim();
+
+      // Auto-refresh TikTok's 24h access token if expired (or within 5 min of expiry)
+      const ttCfg = (tenant?.mainline_config || {}) as Record<string, any>;
+      const ttRefreshToken = String(ttCfg.tiktok_refresh_token || "").trim();
+      const ttExpiresAt = Number(ttCfg.tiktok_token_expires_at || 0);
+      if (ttRefreshToken && (!ttExpiresAt || Date.now() >= ttExpiresAt - 5 * 60 * 1000)) {
+        const clientKey = (process.env.TIKTOK_CLIENT_KEY || "").trim().replace(/^["']|["']$/g, "");
+        const clientSecret = (process.env.TIKTOK_CLIENT_SECRET || "").trim().replace(/^["']|["']$/g, "");
+        if (clientKey && clientSecret) {
+          const refBody = new URLSearchParams();
+          refBody.set("client_key", clientKey);
+          refBody.set("client_secret", clientSecret);
+          refBody.set("grant_type", "refresh_token");
+          refBody.set("refresh_token", ttRefreshToken);
+
+          const refRes = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: refBody.toString(),
+          }).catch(() => null);
+
+          const refData = refRes ? await refRes.json().catch(() => ({})) : {};
+          if (refRes?.ok && refData?.access_token) {
+            token = String(refData.access_token).trim();
+            const nextExpires = Date.now() + Number(refData.expires_in || 86400) * 1000;
+            await supabase
+              .from("tenants")
+              .update({
+                tiktok_access_token: token,
+                mainline_config: {
+                  ...ttCfg,
+                  tiktok_refresh_token: refData.refresh_token || ttRefreshToken,
+                  tiktok_token_expires_at: nextExpires,
+                },
+              })
+              .eq("id", tenantId);
+          }
+        }
+      }
 
       const reqOrigin = new URL(request.url).origin;
       const publicOrigin = reqOrigin.includes("localhost")
