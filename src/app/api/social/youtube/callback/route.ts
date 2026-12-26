@@ -7,6 +7,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const origin =
     process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+    process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
     req.nextUrl.origin;
 
   const code = req.nextUrl.searchParams.get("code");
@@ -15,12 +16,14 @@ export async function GET(req: NextRequest) {
 
   let returnTo = "/settings";
   let stateUserId = "";
+  let stateTenantId = "";
   try {
     const decoded = JSON.parse(
       Buffer.from(rawState, "base64url").toString("utf8")
     );
     if (decoded?.returnTo) returnTo = decoded.returnTo;
     if (decoded?.userId) stateUserId = decoded.userId;
+    if (decoded?.tenantId) stateTenantId = decoded.tenantId;
   } catch {}
 
   if (errParam || !code) {
@@ -65,7 +68,6 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    // Fetch connected YouTube channel title & custom handle (@channel)
     let channelId = "";
     let channelTitle = "YouTube Channel";
     let customUrl = "";
@@ -106,17 +108,29 @@ export async function GET(req: NextRequest) {
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
     );
 
-    const { data: profile } = await admin
-      .from("users")
-      .select("tenant_id")
-      .eq("id", activeUserId)
-      .maybeSingle();
+    let resolvedTenantId = stateTenantId;
+    if (!resolvedTenantId && activeUserId) {
+      const { data: byId } = await admin
+        .from("users")
+        .select("tenant_id")
+        .eq("id", activeUserId)
+        .maybeSingle();
+      resolvedTenantId = byId?.tenant_id || "";
+    }
+    if (!resolvedTenantId && user?.email) {
+      const { data: byEmail } = await admin
+        .from("users")
+        .select("tenant_id")
+        .eq("email", user.email)
+        .maybeSingle();
+      resolvedTenantId = byEmail?.tenant_id || "";
+    }
 
-    if (profile?.tenant_id) {
+    if (resolvedTenantId) {
       const { data: tenantRow } = await admin
         .from("tenants")
         .select("mainline_config, social_youtube_url")
-        .eq("id", profile.tenant_id)
+        .eq("id", resolvedTenantId)
         .maybeSingle();
 
       const existingConfig = tenantRow?.mainline_config || {};
@@ -151,7 +165,7 @@ export async function GET(req: NextRequest) {
             ? { social_youtube_url: publicChannelUrl }
             : {}),
         })
-        .eq("id", profile.tenant_id);
+        .eq("id", resolvedTenantId);
     }
 
     return NextResponse.redirect(`${origin}${returnTo}?youtube=connected`);
