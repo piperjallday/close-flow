@@ -10,6 +10,12 @@ import {
   canContactLeadNow,
   getNextAllowedOutreachIso,
 } from "@/lib/complianceSchedule";
+import {
+  resolveLeadDripTrack,
+  buildNextTrackStep,
+  DRIP_TRACK_LABELS,
+  type DripTrackId,
+} from "@/lib/dripTracks";
 
 const ROBOCALL_OR_SPAM_REGEX =
   /\b(robocall|automated\s+(?:message|recording|call|system|voice)|pre-?recorded|student\s+loan|loan\s+forgiveness|loan\s+default|auto\s+warranty|vehicle\s+service\s+contract|extended\s+warranty|medicare\s+advantage|final\s+expense|tax\s+relief|irs\s+debt|back\s+taxes|credit\s+card\s+debt|lower\s+your\s+interest\s+rate|press\s+1\s+to|press\s+2\s+to|press\s+9\s+to\s+be\s+removed|google\s+business\s+listing\s+verification|duct\s+cleaning|solar\s+incentive|telemarket|spam\s+call|scam\s+call)\b/i;
@@ -479,6 +485,90 @@ export async function POST(request: Request) {
       const safeScheduleIn = (offsetMs: number) =>
         getNextAllowedOutreachIso(new Date(nowMs + offsetMs), tz);
 
+      let preloadedLead: any = null;
+      if (!callerIsAgent && !isRobocallOrSpam) {
+        if (leadId) {
+          const { data } = await supabase
+            .from("leads")
+            .select("*")
+            .eq("id", leadId)
+            .maybeSingle();
+          preloadedLead = data;
+        }
+        if (!preloadedLead && tenantId && leadPhoneOnCall) {
+          const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
+          const { data: matchedLeads } = await supabase
+            .from("leads")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .or(`phone.eq.${leadPhoneOnCall},phone.ilike.%${digits10}`)
+            .order("created_at", { ascending: false })
+            .limit(1);
+          if (matchedLeads && matchedLeads.length > 0) {
+            preloadedLead = matchedLeads[0];
+            leadId = preloadedLead.id;
+          }
+        }
+      }
+
+      const prevQualForTrack = preloadedLead?.qualification_data || {};
+      const prevCallAttempts = Number(prevQualForTrack.call_attempts || 0);
+      const nextCallAttempts = alreadyProcessed
+        ? Math.max(1, prevCallAttempts)
+        : prevCallAttempts + 1;
+      const hasLiveConversation = !inVoicemail && !isDeadAir;
+
+      const resolvedTrack: DripTrackId = resolveLeadDripTrack(preloadedLead, {
+        timeline: custom.timeline,
+        outcome,
+        hasLiveConversation,
+        isInbound,
+      });
+
+      let targetTrackStepIndex = 0;
+      if (!hasLiveConversation) {
+        const activeStepIdx =
+          typeof prevQualForTrack.active_call_step_index === "number"
+            ? prevQualForTrack.active_call_step_index
+            : null;
+        if (alreadyProcessed && typeof prevQualForTrack.drip_step_index === "number") {
+          targetTrackStepIndex = prevQualForTrack.drip_step_index;
+        } else if (activeStepIdx !== null) {
+          targetTrackStepIndex = activeStepIdx < 0 ? 0 : activeStepIdx + 1;
+        } else if (prevCallAttempts === 0) {
+          targetTrackStepIndex = 0;
+        } else if (
+          prevQualForTrack.next_step?.channel === "Call" &&
+          typeof prevQualForTrack.drip_step_index === "number"
+        ) {
+          targetTrackStepIndex = prevQualForTrack.drip_step_index + 1;
+        } else {
+          targetTrackStepIndex = Math.max(
+            1,
+            Number(prevQualForTrack.drip_step_index || 1)
+          );
+        }
+      } else {
+        targetTrackStepIndex = 0;
+      }
+
+      const computedTrackStep = buildNextTrackStep({
+        lead: preloadedLead,
+        track: resolvedTrack,
+        stepIndex: targetTrackStepIndex,
+        nowMs,
+        timeZone: tz,
+        callAttempts: nextCallAttempts,
+        overrideDelayMs:
+          outcome === "Property Inquiry" ? 2 * 60 * 60 * 1000 : undefined,
+        overrideLabel:
+          outcome === "Lender Transfer"
+            ? "Follow Up on Pre-Approval (Active Track)"
+            : outcome === "Property Inquiry"
+            ? "Property Inquiry Fast Follow-Up SMS"
+            : undefined,
+      });
+
       const nextStep =
         outcome === "Do Not Call (Opt-Out)"
           ? {
@@ -536,40 +626,7 @@ export async function POST(request: Request) {
               scheduled_at: safeScheduleIn(2 * 60 * 60 * 1000),
               status: "scheduled",
             }
-          : outcome === "Lender Transfer"
-          ? {
-              label: "Follow Up on Pre-Approval",
-              channel: "SMS",
-              scheduled_at: safeScheduleIn(24 * 60 * 60 * 1000),
-              status: "scheduled",
-            }
-          : outcome === "Voicemail + SMS"
-          ? {
-              label: "AI Follow-Up Call & SMS Check-In",
-              channel: "SMS",
-              scheduled_at: safeScheduleIn(24 * 60 * 60 * 1000),
-              status: "scheduled",
-            }
-          : outcome === "Missed / Silent Call"
-          ? {
-              label: "AI Conversion SMS Follow-Up",
-              channel: "SMS",
-              scheduled_at: safeScheduleIn(24 * 60 * 60 * 1000),
-              status: "scheduled",
-            }
-          : outcome === "Property Inquiry"
-          ? {
-              label: "Concierge Follow-Up Call / Text",
-              channel: "SMS",
-              scheduled_at: safeScheduleIn(30 * 60 * 1000),
-              status: "scheduled",
-            }
-          : {
-              label: "AI Nurture SMS Check-In",
-              channel: "SMS",
-              scheduled_at: safeScheduleIn(24 * 60 * 60 * 1000),
-              status: "scheduled",
-            };
+          : computedTrackStep;
 
       const finalCallStatus = isRobocallOrSpam
         ? "spam"
@@ -651,11 +708,11 @@ export async function POST(request: Request) {
         }
       }
 
-      let lead: any = null;
+      let lead: any = preloadedLead;
       let agentContactLeadId: string | null = null;
 
       if (!callerIsAgent && !isRobocallOrSpam) {
-        if (leadId) {
+        if (!lead && leadId) {
           const { data } = await supabase
             .from("leads")
             .select("*")
@@ -1183,6 +1240,16 @@ export async function POST(request: Request) {
             : outcome === "Lender Transfer"
             ? "LENDER_WARM_TRANSFER"
             : "NURTURE_DRIP",
+          drip_track: shouldArchiveToDnc ? "long_term" : resolvedTrack,
+          drip_track_label: shouldArchiveToDnc
+            ? "Archived / DNC"
+            : DRIP_TRACK_LABELS[resolvedTrack],
+          drip_step_index:
+            typeof (nextStep as any)?.step_index === "number"
+              ? (nextStep as any).step_index
+              : Number(prevQual.drip_step_index || 0),
+          call_attempts: nextCallAttempts,
+          active_call_step_index: null,
           next_step: nextStep,
           routing_reason: summary,
           summary,
