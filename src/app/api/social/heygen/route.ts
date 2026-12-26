@@ -230,7 +230,17 @@ export async function POST(req: NextRequest) {
 
     // Cost guardrail 2: Monthly video cap per workspace
     let monthlyUsed = 0;
-    const monthlyLimit = Number(tenant?.monthly_video_limit ?? 12);
+    const rawTier = String(tenant?.plan_tier || "").toLowerCase();
+    const subStat = String(tenant?.subscription_status || "").toLowerCase();
+    const tierDefaultLimit =
+      subStat === "trialing"
+        ? 1
+        : rawTier.includes("white") || rawTier.includes("enterprise") || rawTier.includes("broker")
+        ? 25
+        : rawTier.includes("pro") || rawTier.includes("team")
+        ? 10
+        : 3; // Solo ($79) defaults to 3 (~$12 max HeyGen cost) unless overridden
+    const monthlyLimit = Number(tenant?.monthly_video_limit ?? tierDefaultLimit);
     if (tenant && !tenant.is_unlimited) {
       const monthStart = new Date();
       monthStart.setUTCDate(1);

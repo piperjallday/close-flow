@@ -512,20 +512,71 @@ export default function CallCenterClient({
     setIsConfigOpen(false);
   };
 
+  // Live 60-second heartbeat so due scheduled retries fire automatically while Call Center is open
+  useEffect(() => {
+    if (!tenantId) return;
+    const tick = () => {
+      fetch("/api/cron/run-scheduled-blitz", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.processedCount > 0) {
+            refreshCallCenterData();
+          }
+        })
+        .catch(() => {});
+    };
+    const timer = setInterval(tick, 60 * 1000);
+    return () => clearInterval(timer);
+  }, [tenantId, refreshCallCenterData]);
+
   const filteredLeads = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    if (!q) return leads;
-    return leads.filter((l) => {
-      const prior = getPriorCallsForLead(l);
-      const latestLog = prior[0];
-      return (
-        (l.full_name || l.name || "").toLowerCase().includes(q) ||
-        (l.phone || "").toLowerCase().includes(q) ||
-        (l.last_call_status || "").toLowerCase().includes(q) ||
-        (l.last_call_summary || "").toLowerCase().includes(q) ||
-        (latestLog?.outcome || "").toLowerCase().includes(q) ||
-        (latestLog?.summary || "").toLowerCase().includes(q)
-      );
+    const base = !q
+      ? leads
+      : leads.filter((l) => {
+          const prior = getPriorCallsForLead(l);
+          const latestLog = prior[0];
+          return (
+            (l.full_name || l.name || "").toLowerCase().includes(q) ||
+            (l.phone || "").toLowerCase().includes(q) ||
+            (l.last_call_status || "").toLowerCase().includes(q) ||
+            (l.last_call_summary || "").toLowerCase().includes(q) ||
+            (latestLog?.outcome || "").toLowerCase().includes(q) ||
+            (latestLog?.summary || "").toLowerCase().includes(q)
+          );
+        });
+
+    const getQueueSortRank = (lead: any): number => {
+      const ns = lead?.qualification_data?.next_step;
+      const st = String(ns?.status || "").toLowerCase();
+      if (
+        !ns?.scheduled_at ||
+        st === "completed" ||
+        st === "stopped" ||
+        st === "cancelled" ||
+        st === "failed"
+      ) {
+        return Number.MAX_SAFE_INTEGER;
+      }
+      const ms = new Date(ns.scheduled_at).getTime();
+      if (Number.isNaN(ms)) return Number.MAX_SAFE_INTEGER;
+      const ch = String(ns.channel || "").toLowerCase();
+      const lbl = String(ns.label || "").toLowerCase();
+      const isCallStep =
+        ch.includes("call") ||
+        ch.includes("voice") ||
+        /(call|dial|blitz|retry|callback|voice)/i.test(lbl);
+      // Prioritize scheduled Voice/Call retries ahead of SMS drips at identical timestamps
+      return isCallStep ? ms : ms + 1000;
+    };
+
+    return [...base].sort((a, b) => {
+      const rankA = getQueueSortRank(a);
+      const rankB = getQueueSortRank(b);
+      if (rankA !== rankB) return rankA - rankB;
+      const createdA = new Date(a.created_at || 0).getTime();
+      const createdB = new Date(b.created_at || 0).getTime();
+      return createdB - createdA;
     });
   }, [leads, searchQuery, getPriorCallsForLead]);
 
@@ -1057,10 +1108,19 @@ export default function CallCenterClient({
                             ? ` • ${lead.last_call_summary}`
                             : ""}
                         </div>
-                        {lead.qualification_data?.next_step?.label && (
-                          <div className="mt-1 inline-flex items-center gap-1.5 text-[10px] font-semibold px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                        {lead.qualification_data?.next_step?.label && (() => {
+                          const schedIso = lead.qualification_data?.next_step?.scheduled_at;
+                          const schedMs = schedIso ? new Date(schedIso).getTime() : NaN;
+                          const isImminentOrDue = !Number.isNaN(schedMs) && schedMs <= Date.now() + 60 * 60 * 1000;
+                          return (
+                          <div className={`mt-1 inline-flex items-center gap-1.5 text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                            isImminentOrDue
+                              ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                              : "bg-sky-500/15 text-sky-400 border-sky-500/30"
+                          }`}>
                             <span>
-                              Next: {lead.qualification_data.next_step.label}
+                              {isImminentOrDue ? "⚡ UP NEXT: " : "Next: "}
+                              {lead.qualification_data.next_step.label}
                             </span>
                             {lead.qualification_data.next_step.scheduled_at && (
                               <span className="opacity-85">
@@ -1071,7 +1131,8 @@ export default function CallCenterClient({
                               </span>
                             )}
                           </div>
-                        )}
+                          );
+                        })()}
                       </div>
                     </div>
 

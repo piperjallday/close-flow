@@ -252,11 +252,12 @@ export default function SettingsClient({
   const [metaPageName, setMetaPageName] = useState("");
   const [metaInstagramUsername, setMetaInstagramUsername] = useState("");
   const [metaUserName, setMetaUserName] = useState("");
-  const hasMetaConnected = Boolean(initialMetaAccessToken);
+  const [hasMetaConnected, setHasMetaConnected] = useState(Boolean(initialMetaAccessToken));
   const [youtubeConnected, setYoutubeConnected] = useState(false);
   const [youtubeChannelTitle, setYoutubeChannelTitle] = useState("");
-  const hasLinkedinConnected = Boolean(initialLinkedinAccessToken);
-  const hasTiktokConnected = Boolean(initialTiktokAccessToken);
+  const [hasLinkedinConnected, setHasLinkedinConnected] = useState(Boolean(initialLinkedinAccessToken));
+  const [hasTiktokConnected, setHasTiktokConnected] = useState(Boolean(initialTiktokAccessToken));
+  const [disconnectingPlatform, setDisconnectingPlatform] = useState<string | null>(null);
   const hasWebhookConnected = Boolean(initialSocialWebhookUrl);
 
   const [socialAutoPost, setSocialAutoPost] = useState<SocialAutoPostConfig>(
@@ -447,6 +448,44 @@ export default function SettingsClient({
     persistSocialAutoPost(nextConfig);
   };
 
+  const handleSocialDisconnect = async (
+    platform: "meta" | "youtube" | "tiktok" | "linkedin"
+  ) => {
+    if (!tenantId || disconnectingPlatform) return;
+    setDisconnectingPlatform(platform);
+    setSocialSetupNotice("");
+    try {
+      const res = await fetch("/api/social/disconnect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId, platform }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSocialSetupNotice(data?.error || `Could not disconnect ${platform}.`);
+        return;
+      }
+      if (platform === "tiktok") setHasTiktokConnected(false);
+      if (platform === "linkedin") setHasLinkedinConnected(false);
+      if (platform === "youtube") {
+        setYoutubeConnected(false);
+        setYoutubeChannelTitle("");
+      }
+      if (platform === "meta") {
+        setHasMetaConnected(false);
+        setMetaPageId("");
+        setMetaPageName("");
+        setMetaInstagramUsername("");
+        setMetaUserName("");
+      }
+      setSocialToggleSavedMsg(`Disconnected ${platform.toUpperCase()} — click Connect to link a fresh token.`);
+      setTimeout(() => setSocialToggleSavedMsg(""), 4000);
+      router.refresh();
+    } finally {
+      setDisconnectingPlatform(null);
+    }
+  };
+
   const handleSocialConnectClick = (
     platform: "youtube" | "tiktok" | "linkedin"
   ) => {
@@ -464,7 +503,7 @@ export default function SettingsClient({
 
     if (platform === "tiktok") {
       if (oauthConfigured.tiktok) {
-        window.location.href = "/api/social/tiktok/connect";
+        window.location.href = `/api/social/tiktok/connect?tenantId=${encodeURIComponent(tenantId || "")}`;
       } else {
         setSocialSetupNotice(
           "1-click TikTok sign-in requires TIKTOK_CLIENT_KEY and TIKTOK_CLIENT_SECRET in Vercel Environment Variables."
@@ -1672,6 +1711,16 @@ export default function SettingsClient({
                         }`
                       : "f  Connect Facebook"}
                   </a>
+                  {hasMetaConnected && (
+                    <button
+                      type="button"
+                      disabled={disconnectingPlatform === "meta"}
+                      onClick={() => handleSocialDisconnect("meta")}
+                      className="px-2.5 py-2 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 cursor-pointer transition-colors"
+                    >
+                      {disconnectingPlatform === "meta" ? "..." : "Disconnect"}
+                    </button>
+                  )}
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   {metaPageName || metaPageId ? (
@@ -1732,6 +1781,16 @@ export default function SettingsClient({
                       ? "▶  YouTube Shorts Connected"
                       : "▶  Connect YouTube Shorts"}
                   </button>
+                  {youtubeConnected && (
+                    <button
+                      type="button"
+                      disabled={disconnectingPlatform === "youtube"}
+                      onClick={() => handleSocialDisconnect("youtube")}
+                      className="px-2.5 py-2 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 cursor-pointer transition-colors"
+                    >
+                      {disconnectingPlatform === "youtube" ? "..." : "Disconnect"}
+                    </button>
+                  )}
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   {youtubeConnected ? (
@@ -1762,6 +1821,16 @@ export default function SettingsClient({
                       ? "♪  TikTok Connected"
                       : "♪  Connect TikTok"}
                   </button>
+                  {hasTiktokConnected && (
+                    <button
+                      type="button"
+                      disabled={disconnectingPlatform === "tiktok"}
+                      onClick={() => handleSocialDisconnect("tiktok")}
+                      className="px-2.5 py-2 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 cursor-pointer transition-colors"
+                    >
+                      {disconnectingPlatform === "tiktok" ? "..." : "Disconnect"}
+                    </button>
+                  )}
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   <span className="text-xs text-gray-300">
@@ -1790,6 +1859,16 @@ export default function SettingsClient({
                       ? "LinkedIn Connected"
                       : "Connect LinkedIn"}
                   </button>
+                  {hasLinkedinConnected && (
+                    <button
+                      type="button"
+                      disabled={disconnectingPlatform === "linkedin"}
+                      onClick={() => handleSocialDisconnect("linkedin")}
+                      className="px-2.5 py-2 rounded-lg text-[11px] font-semibold bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 cursor-pointer transition-colors"
+                    >
+                      {disconnectingPlatform === "linkedin" ? "..." : "Disconnect"}
+                    </button>
+                  )}
                 </div>
                 <div className="flex-1 min-w-[200px]">
                   <span className="text-xs text-gray-300">
