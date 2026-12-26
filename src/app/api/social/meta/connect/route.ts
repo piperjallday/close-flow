@@ -71,7 +71,12 @@ export async function GET(req: NextRequest) {
     "business_management",
     "pages_show_list",
     "pages_read_engagement",
+    "pages_manage_posts",
+    "pages_manage_metadata",
+    "pages_manage_ads",
     "leads_retrieval",
+    "instagram_basic",
+    "instagram_content_publish",
   ].join(",");
 
   const authUrl = new URL(
