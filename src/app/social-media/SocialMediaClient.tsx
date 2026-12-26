@@ -1,4 +1,11 @@
-﻿"use client";
+"use client";
+import {
+  PHASE1_VIDEO_TEMPLATES,
+  buildTemplateScript,
+  type VideoAspectRatio,
+  type VideoLanguage,
+  type VideoTemplateId,
+} from "@/lib/heygenTemplates";
 
 import { useState, useMemo, useRef } from "react";
 import Link from "next/link";
@@ -487,9 +494,23 @@ export default function SocialMediaClient({
   const [localCategory, setLocalCategory] = useState("restaurants");
   const [researchingLocal, setResearchingLocal] = useState(false);
   const [generatingHeyGen, setGeneratingHeyGen] = useState(false);
+  const [showVideoStudio, setShowVideoStudio] = useState(false);
+  const [videoTemplateId, setVideoTemplateId] = useState<VideoTemplateId>("listing_just_listed");
+  const [videoLanguage, setVideoLanguage] = useState<VideoLanguage>("en");
+  const [videoAspectRatio, setVideoAspectRatio] = useState<VideoAspectRatio>("9:16");
+  const [videoCaptions, setVideoCaptions] = useState(true);
+  const [videoPrice, setVideoPrice] = useState("$375,000");
+  const [videoMonthlyPayment, setVideoMonthlyPayment] = useState("$2,200/mo");
+  const [videoOpenHouseDate, setVideoOpenHouseDate] = useState("this Saturday 1-4 PM");
+  const [videoMythTopic, setVideoMythTopic] = useState<
+    "down_payment" | "credit_score" | "seller_mistakes" | "after_offer"
+  >("down_payment");
+  const [videoCtaKeyword, setVideoCtaKeyword] = useState("TOUR");
+  const [monthlyVideosUsed, setMonthlyVideosUsed] = useState<number | null>(null);
 
   const isUnlimited = Boolean(initialTenant?.is_unlimited);
   const aiVideoCredits = Number(initialTenant?.ai_video_credits || 0);
+  const monthlyVideoLimit = Number(initialTenant?.monthly_video_limit ?? 12);
   const canUseHeyGen = isUnlimited || aiVideoCredits > 0;
 
   const [savingAutoRules, setSavingAutoRules] = useState(false);
@@ -680,22 +701,66 @@ export default function SocialMediaClient({
     }
   };
 
-  const handleGenerateHeyGenVideo = async () => {
+  const getVideoTemplateVars = () => ({
+    agentName,
+    brokerageName: initialTenant?.brokerage || initialTenant?.name || "",
+    area: localCity || "Jacksonville, FL",
+    address: selectedListing?.address || "",
+    price: selectedListing?.price
+      ? `$${Number(selectedListing.price).toLocaleString()}`
+      : videoPrice,
+    monthlyPayment: videoMonthlyPayment,
+    beds: selectedListing?.beds ? String(selectedListing.beds) : "",
+    baths: selectedListing?.baths ? String(selectedListing.baths) : "",
+    openHouseDate: videoOpenHouseDate,
+    mythTopic: videoMythTopic,
+    ctaKeyword: videoCtaKeyword,
+  });
+
+  const handleLoadVideoTemplateScript = () => {
+    const built = buildTemplateScript(
+      videoTemplateId,
+      videoLanguage,
+      getVideoTemplateVars()
+    );
+    const captureUrl = selectedListing
+      ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
+      : `${origin}/valuation/${tenantId}`;
+    setCaption(`${built.script}\n\n${built.ctaText}\n${captureUrl}`);
+    setStatusBanner(
+      `Loaded "${built.title}" (${videoLanguage.toUpperCase()} • ${videoAspectRatio}) into your caption. Edit if needed, then click Render AI Video.`
+    );
+  };
+
+  const handleGenerateHeyGenVideo = async (useTemplate = false) => {
     if (!canUseHeyGen) {
       setErrorBanner(
-        "AI Talking-Headshot Video is a paid add-on. Purchase AI Video Credits to unlock."
+        "AI Social Video Studio requires an active plan or AI Video Credits."
+      );
+      return;
+    }
+    if (!agentHeadshot) {
+      setErrorBanner(
+        "No Agent Headshot connected. Upload a clear portrait photo in Settings first."
       );
       return;
     }
     setGeneratingHeyGen(true);
     setErrorBanner("");
-    setStatusBanner("Sending your headshot & script to HeyGen AI...");
+    setStatusBanner(
+      `Rendering ${videoAspectRatio} (${videoLanguage.toUpperCase()}) AI Video with HeyGen...`
+    );
     try {
       const startRes = await fetch("/api/social/heygen", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           tenantId,
+          templateId: useTemplate ? videoTemplateId : null,
+          language: videoLanguage,
+          aspectRatio: videoAspectRatio,
+          captions: videoCaptions,
+          variables: getVideoTemplateVars(),
           script: caption,
           headshotUrl: agentHeadshot,
           title: `${agentName} - ${postTheme}`,
@@ -703,8 +768,11 @@ export default function SocialMediaClient({
       });
       const startData = await startRes.json();
       if (!startRes.ok) throw new Error(startData.error || "HeyGen failed.");
+      if (typeof startData.monthlyUsed === "number") {
+        setMonthlyVideosUsed(startData.monthlyUsed);
+      }
 
-      for (let i = 0; i < 36; i++) {
+      for (let i = 0; i < 42; i++) {
         await new Promise((r) => setTimeout(r, 5000));
         const pollRes = await fetch(
           `/api/social/heygen?videoId=${encodeURIComponent(startData.videoId)}`
@@ -714,12 +782,14 @@ export default function SocialMediaClient({
           setMediaUrl(pollData.videoUrl);
           setPlatforms((prev) => ({
             ...prev,
-            tiktok: true,
+            tiktok: videoAspectRatio === "9:16" ? true : prev.tiktok,
             youtube: true,
             instagram: true,
             facebook: true,
           }));
-          setStatusBanner("AI Talking-Headshot Video is ready in your preview!");
+          setStatusBanner(
+            `AI Video (${videoAspectRatio} • ${videoLanguage.toUpperCase()}) is ready in your preview — post once everywhere!`
+          );
           return;
         }
         if (pollData.status === "failed") {
@@ -1186,7 +1256,7 @@ export default function SocialMediaClient({
                 <button
                   type="button"
                   disabled={generatingHeyGen}
-                  onClick={handleGenerateHeyGenVideo}
+                  onClick={() => setShowVideoStudio((v) => !v)}
                   className={`px-3 py-1.5 rounded-lg border font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
                     canUseHeyGen
                       ? "bg-purple-600/20 hover:bg-purple-600/30 border-purple-500/40 text-purple-200"
@@ -1202,14 +1272,179 @@ export default function SocialMediaClient({
                   )}
                   <span>
                     {generatingHeyGen
-                      ? "Generating AI Video..."
+                      ? "Rendering AI Video..."
                       : canUseHeyGen
-                      ? "AI Talking Headshot"
-                      : "AI Talking Headshot (Add-On)"}
+                      ? "AI Video Studio"
+                      : "AI Video Studio (Add-On)"}
                   </span>
                 </button>
               </div>
             </div>
+
+            {showVideoStudio && (
+              <div className="bg-[#181B1E] border border-purple-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-purple-200">
+                      Social Lead-Gen Video Studio (Render Once, Post Everywhere)
+                    </div>
+                    <div className="text-[11px] text-gray-400">
+                      3-second hook + burned-in captions + single CTA. Personalized 1:1 videos stay restricted to verified, signed clients.
+                    </div>
+                  </div>
+                  <span className="text-[11px] px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-semibold">
+                    {isUnlimited
+                      ? "Founder Unlimited"
+                      : `${monthlyVideosUsed ?? 0} / ${monthlyVideoLimit} monthly cap`}
+                  </span>
+                </div>
+
+                {!agentHeadshot && (
+                  <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+                    Connect your Agent Headshot in Settings before rendering AI videos.
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-1.5">
+                  {PHASE1_VIDEO_TEMPLATES.filter((t) => t.category === "social").map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => {
+                        setVideoTemplateId(tpl.id);
+                        if (tpl.defaultCtaKeyword) setVideoCtaKeyword(tpl.defaultCtaKeyword);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer transition ${
+                        videoTemplateId === tpl.id
+                          ? "bg-purple-600 border-purple-400 text-white"
+                          : "bg-[#111315] border-gray-700 text-gray-300 hover:border-gray-500"
+                      }`}
+                    >
+                      {tpl.name}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  <div className="flex items-center gap-1 bg-[#111315] border border-gray-700 rounded-lg p-1">
+                    {(["en", "es"] as const).map((lng) => (
+                      <button
+                        key={lng}
+                        type="button"
+                        onClick={() => setVideoLanguage(lng)}
+                        className={`flex-1 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                          videoLanguage === lng
+                            ? "bg-emerald-600 text-white"
+                            : "text-gray-400 hover:text-white"
+                        }`}
+                      >
+                        {lng === "en" ? "English" : "Español"}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1 bg-[#111315] border border-gray-700 rounded-lg p-1">
+                    {(["9:16", "16:9"] as const).map((ratio) => (
+                      <button
+                        key={ratio}
+                        type="button"
+                        onClick={() => setVideoAspectRatio(ratio)}
+                        className={`flex-1 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                          videoAspectRatio === ratio
+                            ? "bg-sky-600 text-white"
+                            : "text-gray-400 hover:text-white"
+                        }`}
+                      >
+                        {ratio === "9:16" ? "9:16 Reels/TikTok" : "16:9 YouTube/FB"}
+                      </button>
+                    ))}
+                  </div>
+
+                  <label className="flex items-center gap-2 bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-[11px] text-gray-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={videoCaptions}
+                      onChange={(e) => setVideoCaptions(e.target.checked)}
+                    />
+                    <span>Burned-In Captions</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                  {videoTemplateId === "what_money_buys" && (
+                    <>
+                      <input
+                        type="text"
+                        value={videoPrice}
+                        onChange={(e) => setVideoPrice(e.target.value)}
+                        placeholder="Target Price (e.g. $375,000)"
+                        className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-white outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={videoMonthlyPayment}
+                        onChange={(e) => setVideoMonthlyPayment(e.target.value)}
+                        placeholder="Est. Payment (e.g. $2,200/mo)"
+                        className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-white outline-none"
+                      />
+                    </>
+                  )}
+                  {videoTemplateId === "listing_open_house" && (
+                    <input
+                      type="text"
+                      value={videoOpenHouseDate}
+                      onChange={(e) => setVideoOpenHouseDate(e.target.value)}
+                      placeholder="Open House Date & Time"
+                      className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-white outline-none sm:col-span-2"
+                    />
+                  )}
+                  {videoTemplateId === "myth_busting" && (
+                    <select
+                      value={videoMythTopic}
+                      onChange={(e) => setVideoMythTopic(e.target.value as any)}
+                      className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-white outline-none sm:col-span-2"
+                    >
+                      <option value="down_payment">20% Down Payment Myth</option>
+                      <option value="credit_score">Perfect Credit Score Myth</option>
+                      <option value="seller_mistakes">Top Seller Pre-Listing Mistake</option>
+                      <option value="after_offer">What Happens After Offer Accepted</option>
+                    </select>
+                  )}
+                  <input
+                    type="text"
+                    value={videoCtaKeyword}
+                    onChange={(e) => setVideoCtaKeyword(e.target.value)}
+                    placeholder="CTA Keyword (e.g. TOUR, LIST)"
+                    className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-white outline-none"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleLoadVideoTemplateScript}
+                    className="px-3 py-1.5 rounded-lg bg-[#24282B] hover:bg-gray-800 border border-gray-600 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    1. Load Script Preview (Free)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={generatingHeyGen || !agentHeadshot}
+                    onClick={() => handleGenerateHeyGenVideo(true)}
+                    className="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {generatingHeyGen ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Sparkles size={13} />
+                    )}
+                    <span>
+                      2. Render {videoAspectRatio} {videoLanguage.toUpperCase()} Video
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             <input
               type="url"
