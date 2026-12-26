@@ -317,10 +317,9 @@ export async function POST(req: NextRequest) {
       ...(brandKitId ? { brand_kit_id: brandKitId } : {}),
       ...(validPhotos.length > 0
         ? {
-            files: validPhotos.map((url, idx) => ({
+            files: validPhotos.map((url) => ({
               type: "url",
               url,
-              name: `listing_photo_${idx + 1}.jpg`,
             })),
           }
         : {}),
@@ -337,16 +336,20 @@ export async function POST(req: NextRequest) {
 
     let json = await res.json().catch(() => ({}));
 
-    // Retry with plain URL string array if Video Agent expects URL strings in files
-    if (!res.ok && validPhotos.length > 0 && (res.status === 400 || res.status === 422)) {
-      const retryPayload = { ...agentPayload, files: validPhotos };
+    // If an optional avatar_id/voice_id/brand_kit_id was rejected, retry once without optional IDs (keeping valid files objects)
+    if (
+      !res.ok &&
+      (res.status === 400 || res.status === 422) &&
+      (agentPayload.avatar_id || agentPayload.voice_id || agentPayload.brand_kit_id)
+    ) {
+      const { avatar_id, voice_id, brand_kit_id, ...cleanPayload } = agentPayload;
       res = await fetch(`${HEYGEN_BASE}/video-agents`, {
         method: "POST",
         headers: {
           "x-api-key": apiKey,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify(retryPayload),
+        body: JSON.stringify(cleanPayload),
       });
       json = await res.json().catch(() => ({}));
     }
@@ -357,9 +360,17 @@ export async function POST(req: NextRequest) {
       json?.data?.video_id || json?.video_id || "";
 
     if (!res.ok || (!sessionId && !immediateVideoId)) {
+      const detailStr = Array.isArray(json?.detail)
+        ? json.detail
+            .map((d: any) => `${(d?.loc || []).join(".")}: ${d?.msg || ""}`)
+            .join("; ")
+        : typeof json?.detail === "string"
+        ? json.detail
+        : "";
       const errMsg =
         json?.error?.message ||
         (typeof json?.error === "string" ? json.error : "") ||
+        detailStr ||
         json?.message ||
         `HeyGen Video Agent failed (HTTP ${res.status}).`;
       return NextResponse.json(
