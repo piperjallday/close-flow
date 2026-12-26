@@ -113,11 +113,8 @@ type SocialAutoPostConfig = {
   facebook: boolean;
   instagram: boolean;
   youtube_shorts: boolean;
-  x: boolean;
   linkedin: boolean;
   tiktok: boolean;
-  google_business: boolean;
-  google_business_location: string;
 };
 
 type OAuthAvailability = {
@@ -125,7 +122,6 @@ type OAuthAvailability = {
   google: boolean;
   tiktok: boolean;
   linkedin: boolean;
-  x: boolean;
 };
 
 interface TestPostChannelResult {
@@ -142,11 +138,8 @@ const DEFAULT_SOCIAL_AUTOPOST: SocialAutoPostConfig = {
   facebook: true,
   instagram: true,
   youtube_shorts: false,
-  x: false,
   linkedin: false,
   tiktok: false,
-  google_business: false,
-  google_business_location: "",
 };
 
 function extractHandle(url: string, fallback: string): string {
@@ -247,7 +240,6 @@ export default function SettingsClient({
 
   // Public Social URLs (Auto-filled from OAuth connections unless manually overridden)
   const [facebookUrl, setFacebookUrl] = useState(initialFacebookUrl);
-  const [xUrl, setXUrl] = useState(initialXUrl);
   const [instagramUrl, setInstagramUrl] = useState(initialInstagramUrl);
   const [youtubeUrl, setYoutubeUrl] = useState(initialYoutubeUrl);
   const [linkedinUrl, setLinkedinUrl] = useState(initialLinkedinUrl);
@@ -278,7 +270,6 @@ export default function SettingsClient({
     google: false,
     tiktok: false,
     linkedin: false,
-    x: false,
   });
 
   // 1-Click Send Test Post Modal State
@@ -336,13 +327,23 @@ export default function SettingsClient({
       setTimeout(() => setSocialToggleSavedMsg(""), 4500);
     } else if (params.get("youtube_error")) {
       setSocialSetupNotice(params.get("youtube_error") || "");
+    } else if (params.get("linkedin") === "connected") {
+      setSocialToggleSavedMsg("LinkedIn connected & enabled!");
+      setTimeout(() => setSocialToggleSavedMsg(""), 4500);
+    } else if (params.get("linkedin_error")) {
+      setSocialSetupNotice(params.get("linkedin_error") || "");
     }
 
     fetch("/api/social/test-post", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.oauthConfigured) {
-          setOauthConfigured(data.oauthConfigured);
+          setOauthConfigured({
+            meta: Boolean(data.oauthConfigured.meta),
+            google: Boolean(data.oauthConfigured.google),
+            tiktok: Boolean(data.oauthConfigured.tiktok),
+            linkedin: Boolean(data.oauthConfigured.linkedin),
+          });
         }
       })
       .catch(() => {});
@@ -388,8 +389,19 @@ export default function SettingsClient({
           const savedSocial = data.mainline_config?.social_auto_post;
           if (savedSocial && typeof savedSocial === "object") {
             setSocialAutoPost({
-              ...DEFAULT_SOCIAL_AUTOPOST,
-              ...savedSocial,
+              auto_post_new_listings:
+                savedSocial.auto_post_new_listings ??
+                DEFAULT_SOCIAL_AUTOPOST.auto_post_new_listings,
+              facebook:
+                savedSocial.facebook ?? DEFAULT_SOCIAL_AUTOPOST.facebook,
+              instagram:
+                savedSocial.instagram ?? DEFAULT_SOCIAL_AUTOPOST.instagram,
+              youtube_shorts:
+                savedSocial.youtube_shorts ??
+                DEFAULT_SOCIAL_AUTOPOST.youtube_shorts,
+              linkedin:
+                savedSocial.linkedin ?? DEFAULT_SOCIAL_AUTOPOST.linkedin,
+              tiktok: savedSocial.tiktok ?? DEFAULT_SOCIAL_AUTOPOST.tiktok,
             });
           }
         });
@@ -426,9 +438,7 @@ export default function SettingsClient({
     }
   };
 
-  const toggleSocialChannel = (
-    key: keyof Omit<SocialAutoPostConfig, "google_business_location">
-  ) => {
+  const toggleSocialChannel = (key: keyof SocialAutoPostConfig) => {
     if (!isAdmin) return;
     const nextConfig = {
       ...socialAutoPost,
@@ -438,7 +448,7 @@ export default function SettingsClient({
   };
 
   const handleSocialConnectClick = (
-    platform: "youtube" | "tiktok" | "linkedin" | "x" | "google_business"
+    platform: "youtube" | "tiktok" | "linkedin"
   ) => {
     setSocialSetupNotice("");
     if (platform === "youtube") {
@@ -471,20 +481,6 @@ export default function SettingsClient({
           "1-click LinkedIn sign-in requires LINKEDIN_CLIENT_ID and LINKEDIN_CLIENT_SECRET in Vercel Environment Variables."
         );
       }
-      return;
-    }
-
-    if (platform === "x") {
-      setSocialSetupNotice(
-        "1-click X (Twitter) sign-in is coming soon — toggle ON once connected."
-      );
-      return;
-    }
-
-    if (platform === "google_business") {
-      setSocialSetupNotice(
-        "Enter your Google Business Location name in this row to sync your business listing."
-      );
     }
   };
 
@@ -747,7 +743,7 @@ export default function SettingsClient({
             brand_color: brandColor,
             ai_opening_script: openingScript.trim(),
             social_facebook_url: autoFacebookUrl || null,
-            social_x_url: xUrl.trim() || null,
+            social_x_url: initialXUrl.trim() || null,
             social_instagram_url: autoInstagramUrl || null,
             social_youtube_url: youtubeUrl.trim() || null,
             social_linkedin_url: linkedinUrl.trim() || null,
@@ -1129,7 +1125,7 @@ export default function SettingsClient({
                   >
                     {isUnlimited ? "UNLIMITED ENTERPRISE" : planTier}
                   </span>{" "}
-                  • Status:{" "}
+                  - Status:{" "}
                   <span className="capitalize">
                     {isUnlimited ? "Active" : subStatus}
                   </span>
@@ -1808,63 +1804,6 @@ export default function SettingsClient({
                   toggleSocialChannel("linkedin")
                 )}
               </div>
-
-              {/* X (Twitter) Row */}
-              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-[210px]">
-                  <button
-                    type="button"
-                    onClick={() => handleSocialConnectClick("x")}
-                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#111315] hover:bg-gray-900 border border-gray-700 text-white transition-colors cursor-pointer"
-                  >
-                    𝕏  {xUrl ? "X Profile Linked" : "Connect X (Twitter)"}
-                  </button>
-                </div>
-                <div className="flex-1 min-w-[200px]">
-                  <span className="text-xs text-gray-300 font-medium">
-                    {xUrl
-                      ? extractHandle(xUrl, xUrl)
-                      : "Link your X profile URL below or connect once enabled"}
-                  </span>
-                </div>
-                {renderToggleSwitch(socialAutoPost.x, () =>
-                  toggleSocialChannel("x")
-                )}
-              </div>
-
-              {/* Google Business Profile Row */}
-              <div className="py-3.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-[210px]">
-                  <button
-                    type="button"
-                    onClick={() => handleSocialConnectClick("google_business")}
-                    className="w-52 text-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-600/80 hover:bg-indigo-600 text-white transition-colors cursor-pointer"
-                  >
-                    G  Google Business
-                  </button>
-                </div>
-                <div className="flex-1 min-w-[200px]">
-                  <input
-                    type="text"
-                    disabled={!isAdmin}
-                    value={socialAutoPost.google_business_location}
-                    onChange={(e) =>
-                      setSocialAutoPost({
-                        ...socialAutoPost,
-                        google_business_location: e.target.value,
-                      })
-                    }
-                    onBlur={() => persistSocialAutoPost(socialAutoPost)}
-                    placeholder={`Business Location (e.g. ${
-                      workspaceName || "RE/MAX Specialists"
-                    })`}
-                    className={`w-full max-w-sm border rounded-lg px-3 py-1.5 text-xs outline-none ${inputSurface}`}
-                  />
-                </div>
-                {renderToggleSwitch(socialAutoPost.google_business, () =>
-                  toggleSocialChannel("google_business")
-                )}
-              </div>
             </div>
 
             {/* Collapsible Optional Footer / Signature URL Overrides */}
@@ -1919,12 +1858,6 @@ export default function SettingsClient({
                       val: linkedinUrl,
                       set: setLinkedinUrl,
                       ph: "https://www.linkedin.com/in/...",
-                    },
-                    {
-                      label: "X (Twitter) Profile URL",
-                      val: xUrl,
-                      set: setXUrl,
-                      ph: "https://x.com/...",
                     },
                   ].map((item) => (
                     <div key={item.label}>
@@ -2362,7 +2295,7 @@ export default function SettingsClient({
                     { id: "facebook", label: "Facebook Page" },
                     { id: "instagram", label: "Instagram Business" },
                     { id: "linkedin", label: "LinkedIn" },
-                    { id: "webhook", label: "Social Webhook (X / GBP)" },
+                    { id: "webhook", label: "Social Webhook (Make / Zapier)" },
                   ].map((ch) => {
                     const checked = testPostChannels.includes(ch.id);
                     return (
