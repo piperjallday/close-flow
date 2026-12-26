@@ -446,14 +446,34 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ jobs: jobs || [] });
     }
 
-    const sessionId = (req.nextUrl.searchParams.get("sessionId") || "").trim();
+    const supabase = getAdminSupabase();
+    const rawJobId = (req.nextUrl.searchParams.get("jobId") || "").trim();
+    let sessionId = (req.nextUrl.searchParams.get("sessionId") || "").trim();
     let videoId = (req.nextUrl.searchParams.get("videoId") || "").trim();
 
-    if (!sessionId && !videoId) {
+    if (!sessionId && !videoId && !rawJobId) {
       return NextResponse.json(
-        { error: "sessionId or videoId query parameter is required." },
+        { error: "sessionId, videoId, or jobId query parameter is required." },
         { status: 400 }
       );
+    }
+
+    const markJobFailed = async (idToMatch: string, errMsg: string) => {
+      if (!idToMatch) return;
+      await supabase
+        .from("social_video_jobs")
+        .update({
+          status: "failed",
+          error_message: errMsg.slice(0, 400),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("heygen_video_id", idToMatch)
+        .then(() => {}, () => {});
+    };
+
+    // If Refresh Renders passed a generic jobId, try Video Agent session first, then direct video
+    if (rawJobId && !sessionId && !videoId) {
+      sessionId = rawJobId;
     }
 
     // Stage 1: Poll Video Agent session until it assigns a video_id
@@ -463,44 +483,63 @@ export async function GET(req: NextRequest) {
         { headers: { "x-api-key": apiKey }, cache: "no-store" }
       );
       const sessJson = await sessRes.json().catch(() => ({}));
+
       if (!sessRes.ok) {
-        return NextResponse.json({
-          status: "failed",
-          error:
+        // If this ID is actually a direct video_id (not a session), fall through to Stage 2
+        if (sessRes.status === 404 || sessRes.status === 400) {
+          videoId = sessionId;
+        } else {
+          const msg =
             sessJson?.error?.message ||
             sessJson?.message ||
-            `Video Agent session poll failed (HTTP ${sessRes.status})`,
-        });
-      }
+            `Video Agent session poll failed (HTTP ${sessRes.status})`;
+          await markJobFailed(sessionId, msg);
+          return NextResponse.json({ status: "failed", error: msg });
+        }
+      } else {
+        const sess = sessJson?.data || sessJson || {};
+        const sessStatus = String(sess.status || "processing").toLowerCase();
+        videoId = String(sess.video_id || "").trim();
 
-      const sess = sessJson?.data || sessJson || {};
-      const sessStatus = String(sess.status || "processing").toLowerCase();
-      videoId = String(sess.video_id || "").trim();
+        if (sessStatus === "failed" || sessStatus === "cancelled") {
+          const msg = String(
+            sess.error?.message || sess.error || "Video Agent session failed."
+          );
+          await markJobFailed(sessionId, msg);
+          return NextResponse.json({ status: "failed", error: msg });
+        }
 
-      if (sessStatus === "failed" || sessStatus === "cancelled") {
-        return NextResponse.json({
-          status: "failed",
-          error: sess.error?.message || sess.error || "Video Agent session failed.",
-        });
-      }
-
-      if (sessStatus === "waiting_for_input") {
-        return NextResponse.json({
-          status: "failed",
-          heygenStatus: "waiting_for_input",
-          error:
+        if (sessStatus === "waiting_for_input") {
+          const msg = String(
             sess.message ||
-            "HeyGen Video Agent paused waiting for extra input. Try shortening the script or adding more listing details.",
-        });
-      }
+              "HeyGen Video Agent paused waiting for extra input. Try shortening the script or adding more listing details."
+          );
+          await markJobFailed(sessionId, msg);
+          return NextResponse.json({
+            status: "failed",
+            heygenStatus: "waiting_for_input",
+            error: msg,
+          });
+        }
 
-      if (!videoId) {
-        return NextResponse.json({
-          status: "processing",
-          stage: "directing_scenes",
-          progress: sess.progress ?? null,
-          heygenStatus: sessStatus,
-        });
+        if (!videoId) {
+          return NextResponse.json({
+            status: "processing",
+            stage: "directing_scenes",
+            progress: sess.progress ?? null,
+            heygenStatus: sessStatus,
+          });
+        }
+
+        // Persist the assigned video_id so future refreshes go straight to Stage 2
+        await supabase
+          .from("social_video_jobs")
+          .update({
+            heygen_video_id: videoId,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("heygen_video_id", sessionId)
+          .then(() => {}, () => {});
       }
     }
 
@@ -525,7 +564,6 @@ export async function GET(req: NextRequest) {
     const rawVideoUrl = String(
       detail.captioned_video_url || detail.video_url || ""
     ).trim();
-    const supabase = getAdminSupabase();
 
     if (rawStatus === "completed" && rawVideoUrl) {
       let finalUrl = rawVideoUrl;
@@ -580,6 +618,8 @@ export async function GET(req: NextRequest) {
         detail?.error?.message ||
         (typeof detail?.error === "string" ? detail.error : "") ||
         "Video rendering failed.";
+      await markJobFailed(videoId, String(failReason));
+      if (sessionId && sessionId !== videoId) await markJobFailed(sessionId, String(failReason));
       return NextResponse.json({ status: "failed", error: String(failReason) });
     }
 

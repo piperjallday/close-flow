@@ -526,10 +526,7 @@ export default function SocialMediaClient({
       if (checkProcessing) {
         for (const job of jobs.filter((j: any) => j.status === "processing" && j.heygen_video_id).slice(0, 3)) {
           const id = String(job.heygen_video_id);
-          const qs = id.startsWith("ses") || id.includes("-")
-            ? `sessionId=${encodeURIComponent(id)}`
-            : `videoId=${encodeURIComponent(id)}`;
-          await fetch(`/api/social/heygen?${qs}`).catch(() => null);
+          await fetch(`/api/social/heygen?jobId=${encodeURIComponent(id)}`).catch(() => null);
         }
         const res2 = await fetch(
           `/api/social/heygen?list=1&tenantId=${encodeURIComponent(tenantId)}`
@@ -1511,11 +1508,18 @@ export default function SocialMediaClient({
                         key={job.id}
                         className="flex items-center justify-between gap-2 bg-[#111315] border border-gray-800 rounded-lg px-2.5 py-1.5 text-[11px]"
                       >
-                        <div className="truncate text-gray-200">
-                          <span className="font-semibold">{job.title}</span>{" "}
-                          <span className="text-gray-500">
-                            ({job.aspect_ratio} • {String(job.language || "en").toUpperCase()})
-                          </span>
+                        <div className="min-w-0 flex-1 text-gray-200">
+                          <div className="truncate">
+                            <span className="font-semibold">{job.title}</span>{" "}
+                            <span className="text-gray-500">
+                              ({job.aspect_ratio} • {String(job.language || "en").toUpperCase()})
+                            </span>
+                          </div>
+                          {job.status === "failed" && job.error_message && (
+                            <div className="text-[10px] text-red-400 truncate" title={job.error_message}>
+                              {job.error_message}
+                            </div>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           {job.status === "completed" && job.video_url ? (
