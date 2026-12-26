@@ -7,7 +7,7 @@ import {
   type VideoTemplateId,
 } from "@/lib/heygenTemplates";
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 import Link from "next/link";
 import {
   Share2,
@@ -509,6 +509,7 @@ export default function SocialMediaClient({
     "down_payment" | "credit_score" | "seller_mistakes" | "after_offer"
   >("down_payment");
   const [videoCtaKeyword, setVideoCtaKeyword] = useState("TOUR");
+  const [customVideoPrompt, setCustomVideoPrompt] = useState("");
   const [monthlyVideosUsed, setMonthlyVideosUsed] = useState<number | null>(null);
   const [videoJobs, setVideoJobs] = useState<any[]>([]);
   const [loadingVideoJobs, setLoadingVideoJobs] = useState(false);
@@ -657,7 +658,23 @@ export default function SocialMediaClient({
 
   const isUnlimited = Boolean(initialTenant?.is_unlimited);
   const aiVideoCredits = Number(initialTenant?.ai_video_credits || 0);
-  const monthlyVideoLimit = Number(initialTenant?.monthly_video_limit ?? 12);
+  const rawPlanTier = String(initialTenant?.plan_tier || "").toLowerCase();
+  const rawSubStatus = String(initialTenant?.subscription_status || "").toLowerCase();
+  const tierDefaultVideoCap =
+    rawSubStatus === "trialing"
+      ? 1
+      : rawPlanTier.includes("white") || rawPlanTier.includes("enterprise") || rawPlanTier.includes("broker")
+      ? 25
+      : rawPlanTier.includes("pro") || rawPlanTier.includes("team")
+      ? 10
+      : 3;
+  const monthlyVideoLimit = Number(initialTenant?.monthly_video_limit ?? tierDefaultVideoCap);
+
+  // Trigger due scheduled posts & daily auto-post rotation check when Social Studio loads
+  useEffect(() => {
+    if (!tenantId) return;
+    fetch("/api/cron/social-autopost", { cache: "no-store" }).catch(() => {});
+  }, [tenantId]);
   const canUseHeyGen = isUnlimited || aiVideoCredits > 0;
 
   const [savingAutoRules, setSavingAutoRules] = useState(false);
@@ -862,6 +879,7 @@ export default function SocialMediaClient({
     openHouseDate: videoOpenHouseDate,
     mythTopic: videoMythTopic,
     ctaKeyword: videoCtaKeyword,
+    customPrompt: customVideoPrompt,
   });
 
   const handleLoadVideoTemplateScript = () => {
@@ -1602,6 +1620,21 @@ export default function SocialMediaClient({
                   ))}
                 </div>
 
+                {videoTemplateId === "custom_prompt" && (
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-semibold text-purple-300">
+                      Custom Video Script or Instructions (25–35s spoken length recommended)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={customVideoPrompt}
+                      onChange={(e) => setCustomVideoPrompt(e.target.value)}
+                      placeholder='Type exact script lines or instructions — e.g. "Share 3 reasons buyers are moving to St. Johns County this winter, show bright home B-roll, and tell viewers to comment MOVE for our relocation list."'
+                      className="w-full bg-[#111315] border border-purple-500/40 focus:border-purple-400 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-500 outline-none resize-y"
+                    />
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                   <div className="flex items-center gap-1 bg-[#111315] border border-gray-700 rounded-lg p-1">
                     {(["en", "es"] as const).map((lng) => (
@@ -1633,6 +1666,21 @@ export default function SocialMediaClient({
                     <span>Burned-In Captions</span>
                   </label>
                 </div>
+
+                {videoTemplateId === "custom_prompt" && (
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-semibold text-purple-300">
+                      Custom Video Script or Instructions (25–35s spoken length recommended)
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={customVideoPrompt}
+                      onChange={(e) => setCustomVideoPrompt(e.target.value)}
+                      placeholder='Type exact script lines or instructions — e.g. "Share 3 reasons buyers are moving to St. Johns County this winter, show bright home B-roll, and tell viewers to comment MOVE for our relocation list."'
+                      className="w-full bg-[#111315] border border-purple-500/40 focus:border-purple-400 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-500 outline-none resize-y"
+                    />
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                   {videoTemplateId === "what_money_buys" && (

@@ -5,6 +5,7 @@ export type VideoTemplateId =
   | "listing_just_sold"
   | "what_money_buys"
   | "myth_busting"
+  | "custom_prompt"
   | "signed_client_welcome";
 
 export type VideoLanguage = "en" | "es";
@@ -24,6 +25,7 @@ export interface VideoTemplateVariables {
   openHouseDate?: string;
   mythTopic?: "down_payment" | "credit_score" | "seller_mistakes" | "after_offer";
   ctaKeyword?: string;
+  customPrompt?: string;
   captureUrl?: string;
   clientFirstName?: string;
   clientRole?: "Buyer" | "Seller";
@@ -80,6 +82,13 @@ export const PHASE1_VIDEO_TEMPLATES: VideoTemplateMeta[] = [
     name: "Buyer Tips / Myth-Busting",
     description: "30-60s multi-scene educational video: waist-up hook, one tip per scene with B-roll & graphics, CTA.",
     defaultCtaKeyword: "GUIDE",
+  },
+  {
+    id: "custom_prompt",
+    category: "social",
+    name: "Custom Prompt / Script",
+    description: "Write your own custom spoken script or multi-scene topic instructions for your Digital Twin.",
+    defaultCtaKeyword: "INFO",
   },
   {
     id: "signed_client_welcome",
@@ -186,7 +195,31 @@ export function buildTemplateScript(
           ctaText: `Comenta "${kw}" para la guía gratuita`,
           script: `Deja de esperar un veinte por ciento de enganche o crédito perfecto para comprar en ${area}. Primero, muchos programas permiten entrar con mucho menos enganche. Segundo, existen ayudas locales para gastos de cierre. Tercero, una pre-aprobación rápida te muestra tus números reales. Comenta "${kw}" o toca el enlace para recibir tu guía gratuita.`,
         };
-      case "signed_client_welcome":
+      case "custom_prompt": {
+        const rawCustomEs = (vars.customPrompt || "").trim();
+        const firstLineEs = rawCustomEs.split(/[.!?\n]/)[0]?.trim().slice(0, 65) || `Actualización en ${area}`;
+        return {
+          title: `Video Personalizado - ${area}`,
+          hookText: firstLineEs,
+          ctaText: `Comenta "${kw}" o toca el enlace de detalles`,
+          script:
+            rawCustomEs ||
+            `Hola, soy ${agent} en ${area}. Aquí tienes una actualización rápida del mercado local para ayudarte a tomar la mejor decisión. Comenta "${kw}" o toca el enlace en mi perfil para hablar conmigo directamente.`,
+        };
+      }
+      case "custom_prompt": {
+      const rawCustom = (vars.customPrompt || "").trim();
+      const firstLine = rawCustom.split(/[.!?\n]/)[0]?.trim().slice(0, 65) || `${area} Market Update`;
+      return {
+        title: `Custom Video - ${area}`,
+        hookText: firstLine,
+        ctaText: `Comment "${kw}" or tap the details link`,
+        script:
+          rawCustom ||
+          `Hey everyone, it's ${agent} here in ${area}. Here is a quick custom update on what we are seeing in the market right now. Comment "${kw}" or tap the details link and I will send the full breakdown right over.`,
+      };
+    }
+    case "signed_client_welcome":
         return {
           title: `Bienvenida - ${clientName}`,
           hookText: `¡Bienvenido al equipo, ${clientName}!`,
@@ -265,6 +298,18 @@ export function buildTemplateScript(
         script: `Stop letting the 20 percent down payment myth keep you renting in ${area}. Tip one: many first-time and repeat buyers qualify with far less down. Tip two: local assistance programs and seller credits can help cover closing costs. Tip three: knowing your real monthly numbers takes ten minutes. Comment "${kw}" or tap the link and I will send you the breakdown.`,
       };
     }
+    case "custom_prompt": {
+      const rawCustom = (vars.customPrompt || "").trim();
+      const firstLine = rawCustom.split(/[.!?\n]/)[0]?.trim().slice(0, 65) || `${area} Market Update`;
+      return {
+        title: `Custom Video - ${area}`,
+        hookText: firstLine,
+        ctaText: `Comment "${kw}" or tap the details link`,
+        script:
+          rawCustom ||
+          `Hey everyone, it's ${agent} here in ${area}. Here is a quick custom update on what we are seeing in the market right now. Comment "${kw}" or tap the details link and I will send the full breakdown right over.`,
+      };
+    }
     case "signed_client_welcome":
       return {
         title: `Welcome ${clientName} - ${agent}`,
@@ -326,6 +371,30 @@ export function buildMultiSceneVideoAgentPrompt(params: {
       `SPOKEN SCRIPT (${langName}):`,
       spokenScript,
     ].join("\n");
+  }
+
+  if (templateId === "custom_prompt") {
+    const customDirection = (vars.customPrompt || "").trim();
+    const photoNote =
+      (vars.photoCount || 0) > 0
+        ? "Cut smoothly through the attached real property photos as B-roll whenever visuals are referenced."
+        : `Cut every 3-4 seconds between the waist-up presenter, relevant real-estate B-roll in ${area}, and clean on-screen callout graphics.`;
+    return [
+      `Create a polished 25-to-35-second ${orientationLabel} multi-scene real-estate social video in ${langName} hosted by ${agent} with ${brokerage}.`,
+      customDirection ? `AGENT CUSTOM TOPIC & DIRECTION: ${customDirection}` : "",
+      "",
+      "EXACT MULTI-SCENE STRUCTURE:",
+      `1. HOOK (0-3s): Presenter framed waist-up in a bright modern home or office speaking direct to camera with natural hand gestures. Bold on-screen hook text: "${hookText}".`,
+      `2. MAIN BODY (3-26s): ${photoNote} Highlight key points with crisp on-screen text overlays.`,
+      `3. CLOSE (Last 5s): Presenter waist-up to camera delivering the CTA, ending with a branded end card for ${brokerage} and "${ctaText}".`,
+      "",
+      strictQualityRules,
+      "",
+      `SPOKEN SCRIPT OR TALKING POINTS (${langName}):`,
+      spokenScript,
+    ]
+      .filter(Boolean)
+      .join("\n");
   }
 
   if (templateId === "signed_client_welcome") {

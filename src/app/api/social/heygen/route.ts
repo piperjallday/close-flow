@@ -290,7 +290,16 @@ export async function POST(req: NextRequest) {
     };
 
     const built = buildTemplateScript(resolvedTemplate, lang, mergedVars);
-    const spokenScript = cleanScriptForSpeech(built.script || String(script || "").trim());
+    const rawUserScript = String(script || "")
+      .split("\n")
+      .filter((line) => !/^https?:\/\//i.test(line.trim()) && !/^Marketed by /i.test(line.trim()))
+      .join(" ")
+      .trim();
+    const preferredRawScript =
+      resolvedTemplate === "custom_prompt"
+        ? String(mergedVars.customPrompt || rawUserScript || built.script).trim()
+        : built.script || rawUserScript;
+    const spokenScript = cleanScriptForSpeech(preferredRawScript);
     const resolvedTitle =
       title && title !== "OperReach Multi-Scene Social Video"
         ? title
