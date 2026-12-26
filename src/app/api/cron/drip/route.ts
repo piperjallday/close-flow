@@ -479,10 +479,26 @@ export async function GET(request: Request) {
         }
 
         if (!toPhone || !fromPhone) {
+          if (!toPhone) {
+            await supabase
+              .from("leads")
+              .update({
+                qualification_data: {
+                  ...currentQual,
+                  next_step: {
+                    label: "Email Lead (No Phone on File)",
+                    channel: "Email",
+                    scheduled_at: null,
+                    status: "completed",
+                  },
+                },
+              })
+              .eq("id", lead.id);
+          }
           if (skippedPastDueSample.length < 15) {
             skippedPastDueSample.push({
               name: lead.full_name || lead.name || lead.id,
-              reason: !toPhone ? "missing_lead_phone" : "missing_tenant_from_phone",
+              reason: !toPhone ? "cleared_missing_lead_phone" : "missing_tenant_from_phone",
               label: stepLabel,
             });
           }
@@ -569,11 +585,50 @@ export async function GET(request: Request) {
               continue;
             } else {
               smsSendFailures++;
+              const attempts = Number(nextStep.attempts || 0) + 1;
+              const canPivotToVoice =
+                !currentQual.sms_undeliverable && callAttempts < 3;
+
+              const fallbackStep =
+                attempts < 2 && !currentQual.sms_undeliverable
+                  ? { ...nextStep, attempts }
+                  : canPivotToVoice
+                  ? {
+                      label: "Voice Check-In Call (Landline / SMS Undeliverable)",
+                      channel: "Call",
+                      scheduled_at: getNextAllowedOutreachIso(
+                        new Date(nowMs + 4 * 60 * 60 * 1000),
+                        tz
+                      ),
+                      status: "scheduled",
+                      track,
+                      step_index: Number(nextStep.step_index ?? 0),
+                    }
+                  : {
+                      label: "SMS Undeliverable (Landline or Carrier Block)",
+                      channel: "None",
+                      scheduled_at: null,
+                      status: "failed",
+                      attempts,
+                    };
+
+              await supabase
+                .from("leads")
+                .update({
+                  qualification_data: {
+                    ...currentQual,
+                    ...(attempts >= 2 ? { sms_undeliverable: true } : {}),
+                    next_step: fallbackStep,
+                  },
+                })
+                .eq("id", lead.id);
+
               if (skippedPastDueSample.length < 15) {
                 skippedPastDueSample.push({
                   name: lead.full_name || lead.name || lead.id,
                   reason: "twilio_send_returned_false",
-                  label: stepLabel,
+                  attempts,
+                  nextAction: fallbackStep.label,
                 });
               }
               continue;
