@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createClient as createAdminClient } from "@supabase/supabase-js";
+import { createClient as createServerSupabase } from "@/lib/supabase/server";
+import { formatE164 } from "@/lib/formatE164";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
 import {
   canContactLeadNow,
@@ -14,6 +16,7 @@ import {
 } from "@/lib/dripTracks";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
@@ -21,18 +24,32 @@ const SITE_URL =
 
 const DAILY_QUEUED_SMS_BATCH_PER_TENANT = 60;
 
-function isAuthorizedCron(request: Request): boolean {
+async function isAuthorizedCronOrUser(request: Request): Promise<boolean> {
   const rawSecret = process.env.CRON_SECRET;
   if (!rawSecret) return true;
-  const trimmed = rawSecret.trim();
+
+  const trimmed = rawSecret.trim().replace(/^["']|["']$/g, "");
   const authHeader = (request.headers.get("authorization") || "").trim();
   const url = new URL(request.url);
   const querySecret = (url.searchParams.get("secret") || "").trim();
-  return (
+
+  if (
     authHeader === `Bearer ${rawSecret}` ||
     authHeader === `Bearer ${trimmed}` ||
     querySecret === trimmed
-  );
+  ) {
+    return true;
+  }
+
+  try {
+    const serverSupabase = await createServerSupabase();
+    const {
+      data: { user },
+    } = await serverSupabase.auth.getUser();
+    if (user) return true;
+  } catch {}
+
+  return false;
 }
 
 function isCobrokeAgent(lead: any): boolean {
@@ -65,7 +82,7 @@ function isDncOrOptedOut(lead: any): boolean {
 
 export async function GET(request: Request) {
   try {
-    if (!isAuthorizedCron(request)) {
+    if (!(await isAuthorizedCronOrUser(request))) {
       return NextResponse.json(
         { error: "Unauthorized cron call" },
         { status: 401 }
@@ -101,7 +118,7 @@ export async function GET(request: Request) {
       );
     }
 
-    const supabase = createClient(supabaseUrl, supabaseKey);
+    const supabase = createAdminClient(supabaseUrl, supabaseKey);
 
     const [
       { data: tenants },
@@ -114,7 +131,7 @@ export async function GET(request: Request) {
         .select("*")
         .neq("status", "Archived / DNC")
         .order("created_at", { ascending: false })
-        .limit(500),
+        .limit(1000),
       supabase
         .from("listings")
         .select(
@@ -147,6 +164,8 @@ export async function GET(request: Request) {
     let recalibratedTracks = 0;
     let ghostDripsSent = 0;
     let propertyAlertsSent = 0;
+    let smsSendFailures = 0;
+    const skippedPastDueSample: Array<Record<string, any>> = [];
     const queuedCountPerTenant = new Map<string, number>();
 
     for (const lead of leads) {
@@ -168,7 +187,14 @@ export async function GET(request: Request) {
         tenant?.brokerage || tenant?.name || "our real estate team";
       const bookingUrl = tenant?.booking_url || "";
       const fromPhone =
-        tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
+        formatE164(
+          tenant?.twilio_phone_number ||
+            tenant?.mainline_phone_number ||
+            tenant?.retell_from_number ||
+            process.env.TWILIO_PHONE_NUMBER
+        ) || "";
+      const toPhone = formatE164(lead.phone) || String(lead.phone || "").trim();
+
       const rawFirst = (lead.full_name || lead.name || "")
         .trim()
         .split(/\s+/)[0];
@@ -188,12 +214,7 @@ export async function GET(request: Request) {
       // A) DRAIN QUEUED OVERNIGHT / HOLIDAY / CSV OVERFLOW SMS
       const queuedSmsStatus =
         lead.qualification_data?.revival_queue?.sms_status;
-      if (
-        queuedSmsStatus === "queued" &&
-        canSendSmsNow &&
-        lead.phone &&
-        fromPhone
-      ) {
+      if (queuedSmsStatus === "queued" && canSendSmsNow && toPhone && fromPhone) {
         const usedToday = queuedCountPerTenant.get(tKey) || 0;
         if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
           const revivalBody =
@@ -218,7 +239,7 @@ export async function GET(request: Request) {
                 } (Reply STOP to opt out)`;
 
           const sent = await sendTwilioSms({
-            to: String(lead.phone).trim(),
+            to: toPhone,
             from: fromPhone,
             body: revivalBody,
           });
@@ -279,6 +300,8 @@ export async function GET(request: Request) {
                 })
                 .eq("id", lead.id),
             ]);
+          } else {
+            smsSendFailures++;
           }
         }
         continue;
@@ -292,17 +315,10 @@ export async function GET(request: Request) {
         continue;
       }
 
-      // B) AUTOMATED ZIP-CODE / SAVED-SEARCH PROPERTY ALERTS (Runs alongside drips every 24h)
+      // B) AUTOMATED SAVED-SEARCH PROPERTY ALERTS
       let currentQual = lead.qualification_data || {};
       const savedSearch = currentQual.saved_search;
-      if (
-        savedSearch &&
-        canSendSmsNow &&
-        lead.tcpa_consent !== false &&
-        lead.phone &&
-        fromPhone &&
-        lead.tenant_id
-      ) {
+      if (savedSearch && canSendSmsNow && toPhone && fromPhone && lead.tenant_id) {
         const lastAlertAt = currentQual.last_property_alert_at;
         const hoursSinceAlert = lastAlertAt
           ? (nowMs - new Date(lastAlertAt).getTime()) / (1000 * 60 * 60)
@@ -325,30 +341,10 @@ export async function GET(request: Request) {
             if (!wantSold && isSold) return false;
 
             const addr = String(l.address || "").toLowerCase();
-            if (
-              savedSearch.zipCode &&
-              !addr.includes(String(savedSearch.zipCode))
-            ) {
-              return false;
-            }
-            if (
-              savedSearch.city &&
-              !addr.includes(String(savedSearch.city).toLowerCase())
-            ) {
-              return false;
-            }
-            if (
-              savedSearch.minBeds &&
-              Number(l.beds || 0) < Number(savedSearch.minBeds)
-            ) {
-              return false;
-            }
-            if (
-              savedSearch.maxPrice &&
-              Number(l.price || 0) > Number(savedSearch.maxPrice)
-            ) {
-              return false;
-            }
+            if (savedSearch.zipCode && !addr.includes(String(savedSearch.zipCode))) return false;
+            if (savedSearch.city && !addr.includes(String(savedSearch.city).toLowerCase())) return false;
+            if (savedSearch.minBeds && Number(l.beds || 0) < Number(savedSearch.minBeds)) return false;
+            if (savedSearch.maxPrice && Number(l.price || 0) > Number(savedSearch.maxPrice)) return false;
             return true;
           });
 
@@ -361,28 +357,19 @@ export async function GET(request: Request) {
               const priceStr = l.price
                 ? `$${Number(l.price).toLocaleString()}`
                 : "Call for price";
-              const specs = [
-                l.beds ? `${l.beds}bd` : "",
-                l.baths ? `${l.baths}ba` : "",
-              ]
+              const specs = [l.beds ? `${l.beds}bd` : "", l.baths ? `${l.baths}ba` : ""]
                 .filter(Boolean)
                 .join("/");
               const link = wantSold ? "" : ` ${SITE_URL}/p/${l.slug || l.id}`;
-              return `- ${l.address} - ${priceStr}${
-                specs ? ` (${specs})` : ""
-              }${link}`;
+              return `- ${l.address} - ${priceStr}${specs ? ` (${specs})` : ""}${link}`;
             });
 
             const alertSms = wantSold
-              ? `Hi ${firstName}! New sold comps just posted in ${areaLabel}:\n${lines.join(
-                  "\n"
-                )}\nReply with your address if you'd like an updated value estimate! (Reply STOP to opt out)`
-              : `Hi ${firstName}! New homes matching your ${areaLabel} search just hit the market:\n${lines.join(
-                  "\n"
-                )}\nReply with a day/time if you want to tour any of these! (Reply STOP to opt out)`;
+              ? `Hi ${firstName}! New sold comps just posted in ${areaLabel}:\n${lines.join("\n")}\nReply with your address if you'd like an updated value estimate! (Reply STOP to opt out)`
+              : `Hi ${firstName}! New homes matching your ${areaLabel} search just hit the market:\n${lines.join("\n")}\nReply with a day/time if you want to tour any of these! (Reply STOP to opt out)`;
 
             const sent = await sendTwilioSms({
-              to: String(lead.phone).trim(),
+              to: toPhone,
               from: fromPhone,
               body: alertSms,
             });
@@ -419,7 +406,7 @@ export async function GET(request: Request) {
         }
       }
 
-      // A2) TRACK-BASED SCHEDULED NEXT_STEPS ( + Auto-Rescue Premature 6-Month Jumps )
+      // A2) TRACK-BASED SCHEDULED NEXT_STEPS
       const nextStep = currentQual.next_step;
       if (nextStep?.scheduled_at) {
         const stepStatus = String(nextStep.status || "").toLowerCase();
@@ -427,7 +414,6 @@ export async function GET(request: Request) {
         const stepChannel = String(nextStep.channel || "").toLowerCase();
         const stepLabel = String(nextStep.label || "");
 
-        // Auto-rescue non-long-term leads that were previously bumped >65 days out onto a 6-month timer
         if (
           !Number.isNaN(schedMs) &&
           schedMs - nowMs > 65 * 24 * 60 * 60 * 1000 &&
@@ -461,25 +447,54 @@ export async function GET(request: Request) {
           continue;
         }
 
-        const isSmsNextStep =
-          stepChannel === "sms" ||
-          (!stepChannel &&
-            /sms|nurture|soft.*check-in|check-in.*sms/i.test(stepLabel) &&
-            !/call\s*\/\s*text/i.test(stepLabel));
+        const isAgentOrManual =
+          stepChannel === "agent" ||
+          stepChannel === "manual" ||
+          stepChannel === "none" ||
+          /confirm showing|operdeal|co-broke|archived|blocked|paused|transferred live/i.test(
+            stepLabel
+          );
 
-        // If waiting on a scheduled Voice Call, Agent task, or future SMS timestamp, don't let legacy Ghost Drip double-text
-        if (!isSmsNextStep || Number.isNaN(schedMs) || schedMs > nowMs) {
+        const isHandledByVoiceBlitz =
+          stepChannel.includes("call") ||
+          stepChannel.includes("voice") ||
+          /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+            stepLabel
+          );
+
+        if (Number.isNaN(schedMs) || schedMs > nowMs) {
+          continue;
+        }
+
+        if (isAgentOrManual || isHandledByVoiceBlitz) {
+          if (skippedPastDueSample.length < 15) {
+            skippedPastDueSample.push({
+              name: lead.full_name || lead.name || lead.id,
+              reason: isAgentOrManual ? "agent_task" : "delegated_to_voice_blitz",
+              label: stepLabel,
+              channel: stepChannel,
+            });
+          }
+          continue;
+        }
+
+        if (!toPhone || !fromPhone) {
+          if (skippedPastDueSample.length < 15) {
+            skippedPastDueSample.push({
+              name: lead.full_name || lead.name || lead.id,
+              reason: !toPhone ? "missing_lead_phone" : "missing_tenant_from_phone",
+              label: stepLabel,
+            });
+          }
           continue;
         }
 
         if (
           canSendSmsNow &&
-          lead.tcpa_consent !== false &&
-          lead.phone &&
-          fromPhone &&
           stepStatus !== "sent" &&
           stepStatus !== "completed" &&
           stepStatus !== "stopped" &&
+          stepStatus !== "paused" &&
           stepStatus !== "failed"
         ) {
           const usedToday = queuedCountPerTenant.get(tKey) || 0;
@@ -499,7 +514,7 @@ export async function GET(request: Request) {
             });
 
             const sent = await sendTwilioSms({
-              to: String(lead.phone).trim(),
+              to: toPhone,
               from: fromPhone,
               body: followUpBody,
             });
@@ -553,20 +568,14 @@ export async function GET(request: Request) {
               ]);
               continue;
             } else {
-              const attempts = Number(nextStep.attempts || 0) + 1;
-              await supabase
-                .from("leads")
-                .update({
-                  qualification_data: {
-                    ...currentQual,
-                    next_step: {
-                      ...nextStep,
-                      attempts,
-                      ...(attempts >= 2 ? { status: "failed" } : {}),
-                    },
-                  },
-                })
-                .eq("id", lead.id);
+              smsSendFailures++;
+              if (skippedPastDueSample.length < 15) {
+                skippedPastDueSample.push({
+                  name: lead.full_name || lead.name || lead.id,
+                  reason: "twilio_send_returned_false",
+                  label: stepLabel,
+                });
+              }
               continue;
             }
           }
@@ -574,11 +583,10 @@ export async function GET(request: Request) {
         continue;
       }
 
-      // C) ENROLL LEGACY LEADS WITHOUT A NEXT_STEP ONTO THEIR MATCHING DRIP TRACK
+      // C) ENROLL LEGACY LEADS WITHOUT A NEXT_STEP
       if (
         !canSendSmsNow ||
-        lead.tcpa_consent === false ||
-        !lead.phone ||
+        !toPhone ||
         !fromPhone ||
         nextStep?.status === "stopped" ||
         nextStep?.status === "paused"
@@ -629,7 +637,7 @@ export async function GET(request: Request) {
       });
 
       const sent = await sendTwilioSms({
-        to: String(lead.phone).trim(),
+        to: toPhone,
         from: fromPhone,
         body: dripBody,
       });
@@ -671,6 +679,8 @@ export async function GET(request: Request) {
             })
             .eq("id", lead.id),
         ]);
+      } else {
+        smsSendFailures++;
       }
     }
 
@@ -745,12 +755,12 @@ export async function GET(request: Request) {
           const workspaceName =
             tenant?.brokerage || tenant?.name || "our real estate team";
           const fromPhone =
-            tenant?.twilio_phone_number ||
-            process.env.TWILIO_PHONE_NUMBER ||
-            "";
-          const firstName = (lead.full_name || lead.name || "there").split(
-            " "
-          )[0];
+            formatE164(
+              tenant?.twilio_phone_number ||
+                tenant?.mainline_phone_number ||
+                process.env.TWILIO_PHONE_NUMBER
+            ) || "";
+          const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
           const rendered = String(step.message || "")
             .replace(/\{\{first_name\}\}/gi, firstName)
             .replace(/\{\{workspace_name\}\}/gi, workspaceName)
@@ -759,7 +769,7 @@ export async function GET(request: Request) {
           let statusLabel = "queued_for_connected_email";
           if (step.channel === "SMS" && lead.phone && fromPhone) {
             const sent = await sendTwilioSms({
-              to: String(lead.phone).trim(),
+              to: formatE164(lead.phone) || String(lead.phone).trim(),
               from: fromPhone,
               body: `${rendered} (Reply STOP to opt out)`,
             });
@@ -847,12 +857,15 @@ export async function GET(request: Request) {
       success: true,
       canSendSmsNow,
       pauseReason: contactWindow.reason || null,
+      totalLeadsScanned: leads.length,
       queuedRevivalSmsSent,
       scheduledNextStepSmsSent,
       recalibratedTracks,
       ghostDripsSent,
       propertyAlertsSent,
       workflowStepsSent,
+      smsSendFailures,
+      skippedPastDueSample,
       checkedAt: nowIso,
     });
   } catch (err: unknown) {
