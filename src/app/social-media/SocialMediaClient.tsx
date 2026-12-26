@@ -497,7 +497,10 @@ export default function SocialMediaClient({
   const [showVideoStudio, setShowVideoStudio] = useState(false);
   const [videoTemplateId, setVideoTemplateId] = useState<VideoTemplateId>("listing_just_listed");
   const [videoLanguage, setVideoLanguage] = useState<VideoLanguage>("en");
-  const [videoAspectRatio, setVideoAspectRatio] = useState<VideoAspectRatio>("9:16");
+  const needsVerticalVideo = Boolean(
+    platforms.tiktok || platforms.instagram || platforms.youtube
+  );
+  const videoAspectRatio: VideoAspectRatio = needsVerticalVideo ? "9:16" : "16:9";
   const [videoCaptions, setVideoCaptions] = useState(true);
   const [videoPrice, setVideoPrice] = useState("$375,000");
   const [videoMonthlyPayment, setVideoMonthlyPayment] = useState("$2,200/mo");
@@ -1343,21 +1346,8 @@ export default function SocialMediaClient({
                     ))}
                   </div>
 
-                  <div className="flex items-center gap-1 bg-[#111315] border border-gray-700 rounded-lg p-1">
-                    {(["9:16", "16:9"] as const).map((ratio) => (
-                      <button
-                        key={ratio}
-                        type="button"
-                        onClick={() => setVideoAspectRatio(ratio)}
-                        className={`flex-1 py-1 rounded text-[11px] font-semibold cursor-pointer ${
-                          videoAspectRatio === ratio
-                            ? "bg-sky-600 text-white"
-                            : "text-gray-400 hover:text-white"
-                        }`}
-                      >
-                        {ratio === "9:16" ? "9:16 Reels/TikTok" : "16:9 YouTube/FB"}
-                      </button>
-                    ))}
+                  <div className="flex items-center justify-center bg-[#111315] border border-sky-500/30 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-sky-300">
+                    Auto-Sized ({videoAspectRatio} for Selected Channels)
                   </div>
 
                   <label className="flex items-center gap-2 bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-[11px] text-gray-200 cursor-pointer">
@@ -1439,7 +1429,7 @@ export default function SocialMediaClient({
                       <Sparkles size={13} />
                     )}
                     <span>
-                      2. Render {videoAspectRatio} {videoLanguage.toUpperCase()} Video
+                      2. Render Auto-Sized {videoLanguage.toUpperCase()} Video
                     </span>
                   </button>
                 </div>
