@@ -1,12 +1,12 @@
-{
+﻿{
   "crons": [
     {
       "path": "/api/cron/drip",
-      "schedule": "0 15 * * *"
+      "schedule": "*/15 * * * *"
     },
     {
       "path": "/api/cron/run-scheduled-blitz",
-      "schedule": "0 14 * * *"
+      "schedule": "*/15 * * * *"
     }
   ]
 }
