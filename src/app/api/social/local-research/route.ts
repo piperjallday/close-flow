@@ -29,141 +29,157 @@ const LOCAL_VIDEO_POOL: Record<string, { videoUrl: string; bgImage: string }> = 
   },
 };
 
-function buildFallbackLocalPost(
-  city: string,
-  topic: string,
-  category: string,
-  agentName: string
-) {
-  const cleanTag = city.replace(/[^A-Za-z0-9]/g, "");
-  const catHooks: Record<string, string> = {
-    restaurants: `One of the best parts about living in ${city} is the local food scene—from waterfront dining and neighborhood bistros to family-owned hidden gems that locals pack out every weekend.`,
-    coffee: `Morning routines hit different in ${city}! Whether you're working remotely, meeting clients, or exploring a new neighborhood, local roasters and neighborhood cafés anchor some of our most walkable pockets.`,
-    waterfront: `Outdoor living is why so many buyers relocate to ${city}—from breezy waterfront parks and scenic trails to weekend boat ramps and sunset views right minutes from home.`,
-    weekend: `Thinking about making a move to ${city}? Weekend life here blends vibrant local markets, neighborhood parks, great dining, and distinct communities for every lifestyle.`,
-  };
+interface LocalSpot {
+  name: string;
+  detail: string;
+}
 
-  return {
-    headline: `${topic} • ${city}`,
-    subtitle: `LOCAL LIFESTYLE GUIDE • ${city.toUpperCase()}`,
-    caption: `📍 ${topic} in ${city}!\n\n${
-      catHooks[category] || catHooks.restaurants
-    }\n\nMoving to a new area is about way more than bedrooms and square footage—it's about loving the neighborhood you come home to every day.\n\nDrop your favorite ${city} spot in the comments, or message ${agentName} for my custom neighborhood & relocation guide!\n\n#${cleanTag} #${cleanTag}RealEstate #LocalSpotlight #MovingTo${cleanTag} #NeighborhoodGuide #Shorts`,
-    videoScript: `Thinking about moving to ${city}? Everyone asks about house prices, but the real secret is picking the neighborhood that matches your daily lifestyle—especially when it comes to ${topic.toLowerCase()}. Reach out anytime and I will send over my favorite local spots and matching homes in ${city}!`,
-  };
+// 100% Free, Zero-API-Key Live Local Lookup via OpenStreetMap Nominatim + Overpass
+async function fetchFreeLocalOsmSpots(
+  city: string,
+  category: string
+): Promise<LocalSpot[]> {
+  try {
+    const geoRes = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+        city
+      )}`,
+      {
+        headers: {
+          "User-Agent": "OperReachRealEstateSocialStudio/1.0 (https://operreach.com)",
+        },
+        cache: "force-cache",
+      }
+    );
+    if (!geoRes.ok) return [];
+    const geoJson = await geoRes.json().catch(() => []);
+    const first = geoJson?.[0];
+    if (!first?.lat || !first?.lon) return [];
+
+    const lat = Number(first.lat);
+    const lon = Number(first.lon);
+    if (Number.isNaN(lat) || Number.isNaN(lon)) return [];
+
+    const radius = 12000; // 12km around city center
+    const filterExpr =
+      category === "coffee"
+        ? `nwr["amenity"="cafe"]["name"](around:${radius},${lat},${lon});`
+        : category === "waterfront"
+        ? `(nwr["leisure"="park"]["name"](around:${radius},${lat},${lon});nwr["natural"="beach"]["name"](around:${radius},${lat},${lon});nwr["leisure"="marina"]["name"](around:${radius},${lat},${lon}););`
+        : category === "weekend"
+        ? `(nwr["tourism"="attraction"]["name"](around:${radius},${lat},${lon});nwr["leisure"="park"]["name"](around:${radius},${lat},${lon});nwr["amenity"="marketplace"]["name"](around:${radius},${lat},${lon}););`
+        : `nwr["amenity"="restaurant"]["name"](around:${radius},${lat},${lon});`;
+
+    const ql = `[out:json][timeout:12];${filterExpr}out tags center 45;`;
+
+    const endpoints = [
+      "https://overpass.private.coffee/api/interpreter",
+      "https://overpass-api.de/api/interpreter",
+    ];
+
+    const fastChainSkip =
+      /mcdonald|burger king|wendy|taco bell|subway|starbucks|dunkin|domino|pizza hut|kfc|chick-fil-a|chipotle|panera|applebee|chili's|olive garden|ihop|waffle house|denny's/i;
+
+    for (const ep of endpoints) {
+      const ovRes = await fetch(ep, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent": "OperReachRealEstateSocialStudio/1.0 (https://operreach.com)",
+        },
+        body: `data=${encodeURIComponent(ql)}`,
+      }).catch(() => null);
+
+      if (!ovRes?.ok) continue;
+      const ovJson = await ovRes.json().catch(() => null);
+      const elements: any[] = Array.isArray(ovJson?.elements) ? ovJson.elements : [];
+
+      const seen = new Set<string>();
+      const spots: LocalSpot[] = [];
+
+      for (const el of elements) {
+        const rawName = String(el?.tags?.name || "").trim();
+        if (!rawName || rawName.length < 3 || fastChainSkip.test(rawName)) continue;
+        const key = rawName.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const cuisine = String(el?.tags?.cuisine || "")
+          .split(";")[0]
+          .replace(/_/g, " ")
+          .trim();
+        const street = String(el?.tags?.["addr:street"] || "").trim();
+        const hood = String(
+          el?.tags?.["addr:suburb"] || el?.tags?.["addr:city"] || ""
+        ).trim();
+
+        const detailParts = [
+          cuisine ? `${cuisine.charAt(0).toUpperCase()}${cuisine.slice(1)} favorite` : "",
+          street ? `on ${street}` : hood ? `in ${hood}` : "",
+        ].filter(Boolean);
+
+        spots.push({
+          name: rawName,
+          detail:
+            detailParts.join(" ") ||
+            (category === "coffee"
+              ? "popular local coffee & meetup spot"
+              : category === "waterfront"
+              ? "scenic local outdoor & waterfront escape"
+              : "standout local neighborhood spot"),
+        });
+
+        if (spots.length >= 6) break;
+      }
+
+      if (spots.length > 0) return spots;
+    }
+    return [];
+  } catch {
+    return [];
+  }
 }
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}));
     const city = String(body.city || "Jacksonville, FL").trim();
-    const topic = String(body.topic || "Top Local Restaurants & Hidden Gems").trim();
+    const topic = String(body.topic || "Local Neighborhood Favorites").trim();
     const category = String(body.category || "restaurants").toLowerCase();
     const agentName = String(body.agentName || "Your Local Realtor").trim();
-    const brokerage = String(body.brokerage || "").trim();
 
     const media = LOCAL_VIDEO_POOL[category] || LOCAL_VIDEO_POOL.restaurants;
-    const fallback = buildFallbackLocalPost(city, topic, category, agentName);
+    const cleanTag = city.replace(/[^A-Za-z0-9]/g, "") || "LocalArea";
 
-    const prompt = `You are a local real estate social media strategist for ${agentName}${
-      brokerage ? ` at ${brokerage}` : ""
-    }.
-Write an engaging local neighborhood spotlight post for ${city} on the topic: "${topic}" (category: ${category}).
-Name 5-7 real, well-known, loved local spots or neighborhood areas in ${city} with a 1-line note on why locals love each one, followed by a friendly real estate relocation/neighborhood CTA and hashtags.
-Return ONLY valid JSON with these exact keys:
-{
-  "headline": "Short punchy title (max 55 chars) mentioning ${city}",
-  "subtitle": "Short subtitle (max 45 chars)",
-  "caption": "Full ready-to-publish social media caption with emojis, bullets, CTA, and 5 local hashtags",
-  "videoScript": "A 25-30 second conversational spoken script (60-75 words) about ${topic} in ${city}"
-}`;
+    const liveSpots = await fetchFreeLocalOsmSpots(city, category);
 
-    // 1. Prefer OPENAI_API_KEY (already configured in Vercel)
-    const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
-    if (openAiKey) {
-      const aiRes = await fetch("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${openAiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "gpt-4o-mini",
-          temperature: 0.7,
-          response_format: { type: "json_object" },
-          messages: [{ role: "user", content: prompt }],
-        }),
-      }).catch(() => null);
+    const spotBullets =
+      liveSpots.length > 0
+        ? liveSpots.map((s) => `• ${s.name} — ${s.detail}`).join("\n")
+        : category === "coffee"
+        ? `• Independent neighborhood roasters & walkable morning cafés\n• Remote-work friendly lounges near our top historic & coastal districts\n• Weekend espresso & bakery stops locals line up for`
+        : category === "waterfront"
+        ? `• Scenic riverfront & coastal parks with sunset walking trails\n• Local kayak launches, marinas, and breezy weekend picnic spots\n• Family-friendly green spaces minutes from top residential pockets`
+        : `• Chef-owned neighborhood bistros & lively patio dining\n• Fresh coastal seafood, craft kitchens & weekend brunch staples\n• Hidden-gem local favorites right around our most sought-after communities`;
 
-      if (aiRes?.ok) {
-        const aiJson = await aiRes.json().catch(() => ({}));
-        const parsed = JSON.parse(
-          aiJson?.choices?.[0]?.message?.content || "{}"
-        );
-        if (parsed?.caption) {
-          return NextResponse.json({
-            success: true,
-            city,
-            topic,
-            headline: parsed.headline || fallback.headline,
-            subtitle: parsed.subtitle || fallback.subtitle,
-            caption: parsed.caption,
-            videoScript: parsed.videoScript || fallback.videoScript,
-            videoUrl: media.videoUrl,
-            bgImage: media.bgImage,
-          });
-        }
-      }
-    }
+    const spokenSpotNames =
+      liveSpots.length >= 3
+        ? `spots like ${liveSpots[0].name}, ${liveSpots[1].name}, and ${liveSpots[2].name}`
+        : `our favorite local restaurants, coffee shops, and waterfront parks`;
 
-    // 2. Optional GEMINI_API_KEY support if configured
-    const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
-    if (geminiKey) {
-      const gemRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-          geminiKey
-        )}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-          }),
-        }
-      ).catch(() => null);
+    const caption = `📍 ${topic} in ${city}!\n\nOne of the best parts about living in ${city} is the everyday lifestyle right outside your front door:\n\n${spotBullets}\n\nPicking the right home is about loving the neighborhood you come home to every day. Drop your favorite ${city} spot below—or message ${agentName} for a custom neighborhood & home list!\n\n#${cleanTag} #${cleanTag}RealEstate #LocalSpotlight #MovingTo${cleanTag} #NeighborhoodGuide #Shorts`;
 
-      if (gemRes?.ok) {
-        const gemData = await gemRes.json().catch(() => ({}));
-        const rawText: string =
-          gemData?.candidates?.[0]?.content?.parts
-            ?.map((p: any) => p?.text || "")
-            .join("\n") || "";
-        const match = rawText.match(/\{[\s\S]*\}/);
-        if (match) {
-          const parsed = JSON.parse(match[0]);
-          if (parsed?.caption) {
-            return NextResponse.json({
-              success: true,
-              city,
-              topic,
-              headline: parsed.headline || fallback.headline,
-              subtitle: parsed.subtitle || fallback.subtitle,
-              caption: parsed.caption,
-              videoScript: parsed.videoScript || fallback.videoScript,
-              videoUrl: media.videoUrl,
-              bgImage: media.bgImage,
-            });
-          }
-        }
-      }
-    }
+    const videoScript = `Thinking about making a move to ${city}? House hunting is about way more than bedrooms and square footage—it is about loving your daily routine, including ${spokenSpotNames}. Reach out anytime and I will send you my custom ${city} neighborhood guide and current homes!`;
 
-    // 3. Always succeed with built-in local spotlight + 9:16 HD MP4 even if no AI key is set
     return NextResponse.json({
       success: true,
       city,
       topic,
-      ...fallback,
+      headline: `${topic} • ${city}`,
+      subtitle: `LOCAL GUIDE • ${city.toUpperCase()}`,
+      caption,
+      videoScript,
+      spotsFound: liveSpots.length,
       videoUrl: media.videoUrl,
       bgImage: media.bgImage,
     });
