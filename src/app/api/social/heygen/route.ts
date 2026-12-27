@@ -574,6 +574,39 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   try {
+    const sp = new URL(req.url).searchParams;
+    if (sp.get("listLooks") === "1") {
+      const hgKey = (process.env.HEYGEN_API_KEY || "").trim();
+      if (!hgKey) {
+        return NextResponse.json({ looks: [], error: "HEYGEN_API_KEY is not configured." });
+      }
+      const looks = await fetchAllPrivateHeyGenLooks(hgKey);
+      if (sp.get("debug") === "1") {
+        const probeUrls = [
+          "${HEYGEN_BASE}/avatars/looks?avatar_type=photo_avatar&ownership=private&limit=10",
+          "${HEYGEN_BASE}/avatars/looks?ownership=private&limit=10",
+          "${HEYGEN_BASE}/avatars?ownership=private&limit=10",
+          "https://api.heygen.com/v2/avatar_group.list?include_public=false",
+        ];
+        const probes = await Promise.all(
+          probeUrls.map(async (u) => {
+            try {
+              const r = await fetch(u, { headers: { "x-api-key": hgKey }, cache: "no-store" });
+              const txt = await r.text();
+              return { url: u, status: r.status, sample: txt.slice(0, 300) };
+            } catch (e: any) {
+              return { url: u, status: 0, sample: String(e?.message || e) };
+            }
+          })
+        );
+        return NextResponse.json({ looksCount: looks.length, looks, probes });
+      }
+      return NextResponse.json({ looks });
+    }
+  } catch (e: any) {
+    return NextResponse.json({ looks: [], error: e?.message || "Failed to load HeyGen looks." }, { status: 500 });
+  }
+  try {
     const apiKey = (process.env.HEYGEN_API_KEY || "").trim();
     if (!apiKey) {
       return NextResponse.json(
