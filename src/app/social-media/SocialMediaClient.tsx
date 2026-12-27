@@ -943,10 +943,15 @@ export default function SocialMediaClient({
       videoLanguage,
       getVideoTemplateVars()
     );
-    const captureUrl = selectedListing
-      ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
-      : `${origin}/valuation/${tenantId}`;
-    setCaption(`${built.script}\n\n${built.ctaText}\n${captureUrl}`);
+    const isListingTemplate = videoTemplateId.startsWith("listing_");
+    const captureUrl =
+      isListingTemplate && selectedListing
+        ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
+        : `${origin}/valuation/${tenantId}`;
+    const captionWithLink = isListingTemplate
+      ? `${built.script}\n\n${built.ctaText}\n${captureUrl}`
+      : `${built.script}\n\n${built.ctaText}`;
+    setCaption(captionWithLink);
     setStatusBanner(
       `Loaded "${built.title}" (${videoLanguage.toUpperCase()} • ${videoAspectRatio}) into your caption. Edit if needed, then click Render AI Video.`
     );
@@ -995,9 +1000,10 @@ export default function SocialMediaClient({
           variables: {
             ...getVideoTemplateVars(),
             sqft: (selectedListing as any)?.sqft ? String((selectedListing as any).sqft) : "",
-            captureUrl: selectedListing
-              ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
-              : `${origin}/valuation/${tenantId}`,
+            captureUrl:
+              videoTemplateId.startsWith("listing_") && selectedListing
+                ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
+                : `${origin}/valuation/${tenantId}`,
           },
           script: caption,
           listingPhotos,
