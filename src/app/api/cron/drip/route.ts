@@ -104,7 +104,7 @@ export async function GET(request: Request) {
     }
 
     const contactWindow = canContactLeadNow(nowDate);
-    const canSendSmsNow = contactWindow.allowed;
+    const globalCanSendSmsNow = contactWindow.allowed;
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const supabaseKey =
@@ -180,7 +180,9 @@ export async function GET(request: Request) {
       const tenant =
         (lead.tenant_id && tenantMap.get(lead.tenant_id)) || fallbackTenant;
       const tKey = tenant?.id || "default";
-      const tz = tenant?.timezone || "America/New_York";
+      const tenantHoursCfg = tenant?.mainline_config?.outreach_hours || {};
+      const tz = tenantHoursCfg.timeZone || tenant?.timezone || "America/New_York";
+      const canSendSmsNow = canContactLeadNow(nowDate, tz, tenantHoursCfg).allowed;
       const assistantName = String(tenant?.ai_assistant_name || "Alex").trim();
       const agentName = String(tenant?.agent_name || "").trim();
       const workspaceName =
@@ -741,7 +743,7 @@ export async function GET(request: Request) {
 
     // D) MULTI-STEP WORKFLOW ENROLLMENTS
     let workflowStepsSent = 0;
-    if (canSendSmsNow) {
+    if (globalCanSendSmsNow) {
       try {
         const { data: dueEnrollments } = await supabase
           .from("workflow_enrollments")
@@ -910,7 +912,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       success: true,
-      canSendSmsNow,
+      canSendSmsNow: globalCanSendSmsNow,
       pauseReason: contactWindow.reason || null,
       totalLeadsScanned: leads.length,
       queuedRevivalSmsSent,

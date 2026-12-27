@@ -183,16 +183,6 @@ export async function GET(request: NextRequest) {
     const nowIso = nowDate.toISOString();
     const nowMs = nowDate.getTime();
 
-    const contactWindow = canContactLeadNow(nowDate);
-    if (!contactWindow.allowed) {
-      return NextResponse.json({
-        ok: true,
-        paused: true,
-        reason: contactWindow.reason || "Outside calling hours",
-        checkedAt: nowIso,
-      });
-    }
-
     const supabase = createAdminClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
@@ -201,9 +191,31 @@ export async function GET(request: NextRequest) {
 
     const { data: tenants } = await supabase
       .from("tenants")
-      .select("id")
+      .select("id, timezone, mainline_config")
       .order("created_at", { ascending: true })
-      .limit(10);
+      .limit(50);
+
+    const tenantWindowMap = new Map<string, { allowed: boolean; reason?: string }>();
+    for (const t of tenants || []) {
+      const hrs = t?.mainline_config?.outreach_hours || {};
+      const tz = hrs.timeZone || t?.timezone || "America/New_York";
+      tenantWindowMap.set(t.id, canContactLeadNow(nowDate, tz, hrs));
+    }
+    const anyTenantOpen =
+      tenantWindowMap.size === 0
+        ? canContactLeadNow(nowDate).allowed
+        : Array.from(tenantWindowMap.values()).some((w) => w.allowed);
+
+    if (!anyTenantOpen) {
+      const firstReason =
+        Array.from(tenantWindowMap.values())[0]?.reason || "Outside calling hours";
+      return NextResponse.json({
+        ok: true,
+        paused: true,
+        reason: firstReason,
+        checkedAt: nowIso,
+      });
+    }
     const fallbackTenantId = tenants?.[0]?.id || "";
 
     const launched: Array<{
@@ -231,6 +243,7 @@ export async function GET(request: NextRequest) {
     }
 
     for (const session of dueSessions || []) {
+      if (session.tenant_id && tenantWindowMap.get(session.tenant_id)?.allowed === false) continue;
       const pendingLeadIds: string[] = Array.isArray(session.lead_ids)
         ? session.lead_ids
         : [];
@@ -311,6 +324,7 @@ export async function GET(request: NextRequest) {
       const dueLeadMap = new Map<string, any[]>();
       for (const lead of candidateLeads || []) {
         const effectiveTenantId = lead.tenant_id || fallbackTenantId;
+        if (effectiveTenantId && tenantWindowMap.get(effectiveTenantId)?.allowed === false) continue;
         if (!effectiveTenantId) continue;
 
         const evalRes = evaluateLeadCallEligibility(lead, nowMs);

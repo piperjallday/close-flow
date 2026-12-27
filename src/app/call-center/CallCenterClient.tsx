@@ -170,8 +170,8 @@ export default function CallCenterClient({
 
   const liveWindowStatus = useMemo(() => {
     const now = new Date();
-    const check = canContactLeadNow(now);
-    const nextIso = getNextAllowedOutreachIso(now);
+    const check = canContactLeadNow(now, tenantState?.mainline_config?.outreach_hours?.timeZone || tenantState?.timezone || "America/New_York", tenantState?.mainline_config?.outreach_hours);
+    const nextIso = getNextAllowedOutreachIso(now, tenantState?.mainline_config?.outreach_hours?.timeZone || tenantState?.timezone || "America/New_York", tenantState?.mainline_config?.outreach_hours);
     return {
       allowed: check.allowed,
       reason: check.reason || "",
@@ -445,10 +445,10 @@ export default function CallCenterClient({
     setSessionDoneBanner(null);
 
     const now = new Date();
-    const nowCheck = canContactLeadNow(now);
+    const nowCheck = canContactLeadNow(now, tenantState?.mainline_config?.outreach_hours?.timeZone || tenantState?.timezone || "America/New_York", tenantState?.mainline_config?.outreach_hours);
     const effectiveScheduledIso = nowCheck.allowed
       ? null
-      : getNextAllowedOutreachIso(now);
+      : getNextAllowedOutreachIso(now, tenantState?.mainline_config?.outreach_hours?.timeZone || tenantState?.timezone || "America/New_York", tenantState?.mainline_config?.outreach_hours);
 
     const displayWindowText = formatExactLogTime(
       effectiveScheduledIso || now.toISOString()
@@ -512,19 +512,25 @@ export default function CallCenterClient({
     setIsConfigOpen(false);
   };
 
-  // Live 60-second heartbeat so due scheduled retries fire automatically while Call Center is open
+  // Live 60-second heartbeat so due Voice Retries AND overdue SMS Drips fire & advance automatically
   useEffect(() => {
     if (!tenantId) return;
-    const tick = () => {
-      fetch("/api/cron/run-scheduled-blitz", { cache: "no-store" })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (d?.processedCount > 0) {
-            refreshCallCenterData();
-          }
-        })
-        .catch(() => {});
+    const tick = async () => {
+      try {
+        const [blitzRes, dripRes] = await Promise.all([
+          fetch("/api/cron/run-scheduled-blitz", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch("/api/cron/drip", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        ]);
+        if (
+          (blitzRes?.processedCount || 0) > 0 ||
+          (dripRes?.scheduledNextStepSmsSent || 0) > 0 ||
+          (dripRes?.queuedRevivalSmsSent || 0) > 0
+        ) {
+          refreshCallCenterData();
+        }
+      } catch {}
     };
+    tick();
     const timer = setInterval(tick, 60 * 1000);
     return () => clearInterval(timer);
   }, [tenantId, refreshCallCenterData]);
@@ -565,9 +571,11 @@ export default function CallCenterClient({
       const isCallStep =
         ch.includes("call") ||
         ch.includes("voice") ||
-        /(call|dial|blitz|retry|callback|voice)/i.test(lbl);
-      // Prioritize scheduled Voice/Call retries ahead of SMS drips at identical timestamps
-      return isCallStep ? ms : ms + 1000;
+        (/(call|dial|blitz|retry|callback|voice)/i.test(lbl) && !/(sms|text)/i.test(lbl));
+      // Tier 1: All scheduled Voice/Call retries float to top chronologically.
+      // Tier 2 (+100 years offset): Automated SMS drips sit cleanly below active voice calls so SMS queues don't bury due phone calls.
+      const TIER2_SMS_OFFSET = 100 * 365 * 24 * 60 * 60 * 1000;
+      return isCallStep ? ms : ms + TIER2_SMS_OFFSET;
     };
 
     return [...base].sort((a, b) => {
@@ -1109,18 +1117,31 @@ export default function CallCenterClient({
                             : ""}
                         </div>
                         {lead.qualification_data?.next_step?.label && (() => {
-                          const schedIso = lead.qualification_data?.next_step?.scheduled_at;
+                          const ns = lead.qualification_data?.next_step || {};
+                          const schedIso = ns.scheduled_at;
                           const schedMs = schedIso ? new Date(schedIso).getTime() : NaN;
+                          const ch = String(ns.channel || "").toLowerCase();
+                          const lbl = String(ns.label || "");
+                          const isVoiceStep =
+                            ch.includes("call") ||
+                            ch.includes("voice") ||
+                            (/(call|dial|blitz|retry|callback|voice)/i.test(lbl) && !/(sms|text)/i.test(lbl));
                           const isImminentOrDue = !Number.isNaN(schedMs) && schedMs <= Date.now() + 60 * 60 * 1000;
                           return (
                           <div className={`mt-1 inline-flex items-center gap-1.5 text-[10px] font-semibold px-2 py-0.5 rounded border ${
-                            isImminentOrDue
+                            isVoiceStep && isImminentOrDue
                               ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                              : !isVoiceStep
+                              ? "bg-purple-500/15 text-purple-300 border-purple-500/30"
                               : "bg-sky-500/15 text-sky-400 border-sky-500/30"
                           }`}>
                             <span>
-                              {isImminentOrDue ? "⚡ UP NEXT: " : "Next: "}
-                              {lead.qualification_data.next_step.label}
+                              {isVoiceStep
+                                ? isImminentOrDue
+                                  ? "⚡ UP NEXT CALL: "
+                                  : "📞 Next Call: "
+                                : "💬 SMS Drip: "}
+                              {lbl}
                             </span>
                             {lead.qualification_data.next_step.scheduled_at && (
                               <span className="opacity-85">

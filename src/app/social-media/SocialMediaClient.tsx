@@ -725,11 +725,68 @@ export default function SocialMediaClient({
       : 3;
   const monthlyVideoLimit = Number(initialTenant?.monthly_video_limit ?? tierDefaultVideoCap);
 
-  // Trigger due scheduled posts & daily auto-post rotation check when Social Studio loads
+  const [upcomingAutoQueue, setUpcomingAutoQueue] = useState<any[]>([]);
+  const [loadingAutoQueue, setLoadingAutoQueue] = useState(false);
+  const [forcingAutoPost, setForcingAutoPost] = useState(false);
+
+  const loadUpcomingAutoQueue = async () => {
+    if (!tenantId) return;
+    setLoadingAutoQueue(true);
+    try {
+      const res = await fetch(
+        `/api/cron/social-autopost?preview=1&tenantId=${encodeURIComponent(tenantId)}`,
+        { cache: "no-store" }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (Array.isArray(data?.upcomingQueue)) {
+        setUpcomingAutoQueue(data.upcomingQueue);
+      }
+    } finally {
+      setLoadingAutoQueue(false);
+    }
+  };
+
+  const handleForceNextAutoRotation = async () => {
+    if (!tenantId || forcingAutoPost) return;
+    setForcingAutoPost(true);
+    setErrorBanner("");
+    try {
+      const res = await fetch(
+        `/api/cron/social-autopost?force=1&tenantId=${encodeURIComponent(tenantId)}`,
+        { cache: "no-store" }
+      );
+      const data = await res.json().catch(() => ({}));
+      const okCount = Array.isArray(data?.results)
+        ? data.results.filter((r: any) => r.ok).length
+        : 0;
+      const failItem = Array.isArray(data?.results)
+        ? data.results.find((r: any) => !r.ok && r.detail)
+        : null;
+      if (okCount > 0) {
+        setStatusBanner(
+          `Auto-Posted ${okCount} queued post(s) across your connected channels! Refreshing history...`
+        );
+      } else if (failItem) {
+        setErrorBanner(`Auto-Post notice (${failItem.platform}): ${failItem.detail}`);
+      } else {
+        setStatusBanner("Checked auto-post rotation queue (verify desired channels & videos are enabled).");
+      }
+      await loadUpcomingAutoQueue();
+    } finally {
+      setForcingAutoPost(false);
+    }
+  };
+
+  // Trigger due scheduled posts & load Up Next Auto-Post Queue preview when Social Studio opens
   useEffect(() => {
     if (!tenantId) return;
-    fetch("/api/cron/social-autopost", { cache: "no-store" }).catch(() => {});
-  }, [tenantId]);
+    fetch(`/api/cron/social-autopost?tenantId=${encodeURIComponent(tenantId)}`, {
+      cache: "no-store",
+    })
+      .then(() => loadUpcomingAutoQueue())
+      .catch(() => loadUpcomingAutoQueue());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tenantId, autoPostVideoIds.length, autoPostMasterOn]);
   const canUseHeyGen = isUnlimited || aiVideoCredits > 0;
 
   const [savingAutoRules, setSavingAutoRules] = useState(false);
@@ -944,14 +1001,17 @@ export default function SocialMediaClient({
       getVideoTemplateVars()
     );
     const isListingTemplate = videoTemplateId.startsWith("listing_");
+    const guideTopic =
+      videoTemplateId === "myth_busting"
+        ? videoMythTopic
+        : videoTemplateId === "what_money_buys"
+        ? "what_money_buys"
+        : "default";
     const captureUrl =
       isListingTemplate && selectedListing
         ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
-        : `${origin}/valuation/${tenantId}`;
-    const captionWithLink = isListingTemplate
-      ? `${built.script}\n\n${built.ctaText}\n${captureUrl}`
-      : `${built.script}\n\n${built.ctaText}`;
-    setCaption(captionWithLink);
+        : `${origin}/guide/${tenantId}?topic=${encodeURIComponent(guideTopic)}&area=${encodeURIComponent(localCity || "Jacksonville, FL")}`;
+    setCaption(`${built.script}\n\n${built.ctaText}\n${captureUrl}`);
     setStatusBanner(
       `Loaded "${built.title}" (${videoLanguage.toUpperCase()} • ${videoAspectRatio}) into your caption. Edit if needed, then click Render AI Video.`
     );
@@ -1003,7 +1063,13 @@ export default function SocialMediaClient({
             captureUrl:
               videoTemplateId.startsWith("listing_") && selectedListing
                 ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
-                : `${origin}/valuation/${tenantId}`,
+                : `${origin}/guide/${tenantId}?topic=${encodeURIComponent(
+                    videoTemplateId === "myth_busting"
+                      ? videoMythTopic
+                      : videoTemplateId === "what_money_buys"
+                      ? "what_money_buys"
+                      : "default"
+                  )}`,
           },
           script: caption,
           listingPhotos,
@@ -2412,6 +2478,79 @@ export default function SocialMediaClient({
                 </span>
               </button>
             </div>
+          </div>
+        )}
+      </div>
+
+      <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold flex items-center gap-2">
+              <span>⚡ Up Next in Auto-Post Queue ({upcomingAutoQueue.length})</span>
+              <span
+                className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${
+                  autoPostMasterOn
+                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                    : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                }`}
+              >
+                {autoPostMasterOn ? "Auto-Rotation Active (10 AM – 7 PM ET)" : "Master Auto-Post Paused"}
+              </span>
+            </h3>
+            <p className="text-xs text-gray-400 mt-0.5">
+              Rotates checked AI Videos, Active Listings, and &ldquo;In Auto-Queue&rdquo; Tip cards across your enabled channels once every 24h.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={loadingAutoQueue}
+              onClick={loadUpcomingAutoQueue}
+              className="px-3 py-1.5 rounded-lg bg-[#181B1D] hover:bg-gray-800 border border-gray-700 text-xs font-semibold text-gray-200 cursor-pointer"
+            >
+              {loadingAutoQueue ? "Refreshing..." : "Refresh Queue"}
+            </button>
+            <button
+              type="button"
+              disabled={forcingAutoPost}
+              onClick={handleForceNextAutoRotation}
+              className="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+            >
+              {forcingAutoPost ? "Posting Now..." : "Post Next Rotation Now"}
+            </button>
+          </div>
+        </div>
+
+        {upcomingAutoQueue.length === 0 ? (
+          <div className="text-xs text-gray-400 bg-[#181B1D] border border-gray-800 rounded-xl p-3.5">
+            No channels currently armed for auto-posting. Enable channel switches in Settings → Social Connections or check &ldquo;Auto-Post&rdquo; on a rendered AI video.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            {upcomingAutoQueue.map((item) => (
+              <div
+                key={item.id}
+                className="bg-[#181B1D] border border-gray-800 rounded-xl p-3.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-bold uppercase">
+                    {String(item.platform || "").replace("_", " ")}
+                  </span>
+                  <span className="text-[10px] text-sky-300 font-semibold">
+                    {item.scheduledFor
+                      ? `Next: ${new Date(item.scheduledFor).toLocaleString([], {
+                          month: "short",
+                          day: "numeric",
+                          hour: "numeric",
+                          minute: "2-digit",
+                        })}`
+                      : "Needs Approved Video"}
+                  </span>
+                </div>
+                <div className="font-semibold text-gray-100 line-clamp-2">{item.title}</div>
+                <div className="text-[10px] text-gray-400">{item.source}</div>
+              </div>
+            ))}
           </div>
         )}
       </div>

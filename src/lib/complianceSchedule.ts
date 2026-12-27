@@ -1,11 +1,34 @@
 /**
- * Business Hours (9:00 AM – 7:00 PM America/New_York by default)
+ * Editable Business Hours (defaults to 9:00 AM - 7:00 PM Mon-Sat, 11:00 AM - 6:00 PM Sun)
  * + Major US Holidays Guard for Outbound Calls, SMS & Drips.
  */
 
+export interface OutreachHoursConfig {
+  timeZone?: string;
+  weekdayStartHour?: number; // 0-23, default 9
+  weekdayEndHour?: number;   // 1-24, default 19 (7 PM)
+  allowSunday?: boolean;     // default true
+  sundayStartHour?: number;  // default 11
+  sundayEndHour?: number;    // default 18 (6 PM)
+}
+
+export function formatHour12(hour24: number): string {
+  const h = ((hour24 % 24) + 24) % 24;
+  const suffix = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:00 ${suffix}`;
+}
+
 function getZonedParts(date: Date, timeZone = "America/New_York") {
+  let safeTz = timeZone || "America/New_York";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: safeTz });
+  } catch {
+    safeTz = "America/New_York";
+  }
+
   const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone,
+    timeZone: safeTz,
     year: "numeric",
     month: "numeric",
     day: "numeric",
@@ -22,8 +45,8 @@ function getZonedParts(date: Date, timeZone = "America/New_York") {
   }
 
   const year = Number(map.year);
-  const month = Number(map.month); // 1-12
-  const day = Number(map.day); // 1-31
+  const month = Number(map.month);
+  const day = Number(map.day);
   const hour = Number(map.hour === "24" ? 0 : map.hour);
   const minute = Number(map.minute);
   const weekdayMap: Record<string, number> = {
@@ -54,17 +77,12 @@ function isLastMondayOfMay(month: number, day: number, weekday: number): boolean
   return month === 5 && weekday === 1 && day >= 25;
 }
 
-/**
- * Returns the holiday name if `date` falls on a Major US Holiday
- * when real estate cold calls / automated SMS drips should NOT fire.
- */
 export function getMajorUsHolidayName(
   date: Date = new Date(),
   timeZone = "America/New_York"
 ): string | null {
   const { month, day, weekday } = getZonedParts(date, timeZone);
 
-  // Fixed-date major holidays
   if (month === 1 && day === 1) return "New Year's Day";
   if (month === 6 && day === 19) return "Juneteenth";
   if (month === 7 && day === 4) return "Independence Day";
@@ -73,24 +91,18 @@ export function getMajorUsHolidayName(
   if (month === 12 && day === 25) return "Christmas Day";
   if (month === 12 && day === 31) return "New Year's Eve";
 
-  // Floating major US holidays
-  // MLK Day: 3rd Monday in January
   if (month === 1 && isNthWeekdayOfMonth(day, weekday, 1, 3)) {
     return "Martin Luther King Jr. Day";
   }
-  // Presidents' Day: 3rd Monday in February
   if (month === 2 && isNthWeekdayOfMonth(day, weekday, 1, 3)) {
     return "Presidents' Day";
   }
-  // Memorial Day: Last Monday in May
   if (isLastMondayOfMay(month, day, weekday)) {
     return "Memorial Day";
   }
-  // Labor Day: 1st Monday in September
   if (month === 9 && isNthWeekdayOfMonth(day, weekday, 1, 1)) {
     return "Labor Day";
   }
-  // Thanksgiving Day + Day After Thanksgiving: 4th Thursday (and Friday) in November
   if (month === 11 && isNthWeekdayOfMonth(day, weekday, 4, 4)) {
     return "Thanksgiving Day";
   }
@@ -98,54 +110,87 @@ export function getMajorUsHolidayName(
   return null;
 }
 
-/**
- * Checks whether automated outbound calls / SMS are allowed right now:
- * - Between 9:00 AM and 7:00 PM local time (Mon-Sat; Sunday starts at 10:00 AM - 6:00 PM)
- * - Not on any Major US Holiday
- */
+function normalizeHours(
+  timeZoneOrConfig?: string | OutreachHoursConfig,
+  maybeConfig?: OutreachHoursConfig
+) {
+  const cfg: OutreachHoursConfig =
+    typeof timeZoneOrConfig === "object" && timeZoneOrConfig !== null
+      ? timeZoneOrConfig
+      : maybeConfig || {};
+  const tz =
+    (typeof timeZoneOrConfig === "string" && timeZoneOrConfig) ||
+    cfg.timeZone ||
+    "America/New_York";
+
+  const weekdayStart =
+    typeof cfg.weekdayStartHour === "number" ? cfg.weekdayStartHour : 9;
+  const weekdayEnd =
+    typeof cfg.weekdayEndHour === "number" ? cfg.weekdayEndHour : 19;
+  const allowSunday = cfg.allowSunday !== undefined ? Boolean(cfg.allowSunday) : true;
+  const sundayStart =
+    typeof cfg.sundayStartHour === "number" ? cfg.sundayStartHour : 11;
+  const sundayEnd =
+    typeof cfg.sundayEndHour === "number" ? cfg.sundayEndHour : 18;
+
+  return {
+    tz,
+    weekdayStart,
+    weekdayEnd: Math.max(weekdayStart + 1, weekdayEnd),
+    allowSunday,
+    sundayStart,
+    sundayEnd: Math.max(sundayStart + 1, sundayEnd),
+  };
+}
+
 export function canContactLeadNow(
   date: Date = new Date(),
-  timeZone = "America/New_York"
+  timeZoneOrConfig: string | OutreachHoursConfig = "America/New_York",
+  maybeConfig?: OutreachHoursConfig
 ): { allowed: boolean; reason?: string } {
-  const holiday = getMajorUsHolidayName(date, timeZone);
+  const h = normalizeHours(timeZoneOrConfig, maybeConfig);
+  const holiday = getMajorUsHolidayName(date, h.tz);
   if (holiday) {
     return { allowed: false, reason: `Paused for ${holiday}` };
   }
 
-  const { weekday, hour } = getZonedParts(date, timeZone);
-  const startHour = weekday === 0 ? 11 : 9; // Sunday 11am, Mon-Sat 9am
-  const endHour = weekday === 0 ? 18 : 19; // Sunday 6pm, Mon-Sat 7pm
-
-  if (hour < startHour || hour >= endHour) {
+  const { weekday, hour } = getZonedParts(date, h.tz);
+  if (weekday === 0 && !h.allowSunday) {
     return {
       allowed: false,
-      reason: "Outside allowed calling/texting hours (9:00 AM – 7:00 PM)",
+      reason: `Sunday outreach paused (Active Mon–Sat ${formatHour12(h.weekdayStart)} – ${formatHour12(h.weekdayEnd)})`,
+    };
+  }
+
+  const startHour = weekday === 0 ? h.sundayStart : h.weekdayStart;
+  const endHour = weekday === 0 ? h.sundayEnd : h.weekdayEnd;
+
+  if (hour < startHour || hour >= endHour) {
+    const dayLabel = weekday === 0 ? "Sunday " : "";
+    return {
+      allowed: false,
+      reason: `Outside ${dayLabel}calling/texting hours (${formatHour12(startHour)} – ${formatHour12(endHour)})`,
     };
   }
 
   return { allowed: true };
 }
 
-/**
- * Computes the next legal business window (9:05 AM local time on a non-holiday)
- * so overnight leads, late-night CSV uploads, and holiday leads queue cleanly.
- */
 export function getNextAllowedOutreachIso(
   fromDate: Date = new Date(),
-  timeZone = "America/New_York"
+  timeZoneOrConfig: string | OutreachHoursConfig = "America/New_York",
+  maybeConfig?: OutreachHoursConfig
 ): string {
-  // Step forward in 30-minute increments up to 10 days until we hit an allowed window
   const probe = new Date(fromDate.getTime());
-  const immediate = canContactLeadNow(probe, timeZone);
+  const immediate = canContactLeadNow(probe, timeZoneOrConfig, maybeConfig);
   if (immediate.allowed) {
     return probe.toISOString();
   }
 
   for (let i = 1; i <= 480; i++) {
     const candidate = new Date(fromDate.getTime() + i * 30 * 60 * 1000);
-    const check = canContactLeadNow(candidate, timeZone);
+    const check = canContactLeadNow(candidate, timeZoneOrConfig, maybeConfig);
     if (check.allowed) {
-      // Add 5 minutes buffer past the top of the hour (e.g. 9:05 AM)
       return new Date(candidate.getTime() + 5 * 60 * 1000).toISOString();
     }
   }

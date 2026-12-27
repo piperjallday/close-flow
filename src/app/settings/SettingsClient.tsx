@@ -1,5 +1,7 @@
 "use client";
 
+import OutreachHoursCard from "@/components/settings/OutreachHoursCard";
+
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import TourAndAlertSettings from "@/components/TourAndAlertSettings";
@@ -1034,6 +1036,7 @@ export default function SettingsClient({
     <AppShell userEmail={userEmail} searchPlaceholder="Settings...">
       <div className="max-w-5xl space-y-6 pb-12">
         <TourAndAlertSettings themeMode={themeMode} brandColor={brandColor} />
+        <OutreachHoursCard tenantId={tenantId} isAdmin={isAdmin} themeMode={themeMode} brandColor={brandColor} />
         <LeadDistributionTools
           tenantId={tenantId}
           themeMode={themeMode}
