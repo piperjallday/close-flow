@@ -2024,27 +2024,54 @@ export default function SocialMediaClient({
                     >
                       🎬 100% Dynamic B-Roll + My Cloned Voice
                     </button>
-                    {heygenLooks.slice(0, 16).map((lk) => (
-                      <button
-                        key={lk.id}
-                        type="button"
-                        onClick={() => setSelectedLookId(lk.id)}
-                        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
-                          selectedLookId === lk.id
-                            ? "bg-purple-600 border-purple-400 text-white"
-                            : "bg-[#1A1D21] border-gray-700 text-gray-300 hover:border-gray-500"
-                        }`}
-                      >
-                        {lk.previewUrl && (
-                          <img
-                            src={lk.previewUrl}
-                            alt={lk.name}
-                            className="w-7 h-7 rounded-md object-cover border border-white/20"
-                          />
-                        )}
-                        <span>{lk.name}</span>{lk.type === "digital_twin" && <span className="text-[9px] px-1 rounded bg-amber-500/20 text-amber-300">Training</span>}
-                      </button>
-                    ))}
+                  </div>
+                  {heygenLooks.length > 0 && (
+                    <div className="grid grid-cols-3 sm:grid-cols-6 md:grid-cols-7 gap-2 pt-1.5">
+                      {heygenLooks.slice(0, 14).map((lk, idx) => {
+                        const displayLabel =
+                          /^photo avatar$/i.test(lk.name.trim())
+                            ? `Pose ${idx + 1}`
+                            : lk.name.length > 18
+                            ? `${lk.name.slice(0, 18)}…`
+                            : lk.name;
+                        const active = selectedLookId === lk.id;
+                        return (
+                          <button
+                            key={lk.id}
+                            type="button"
+                            onClick={() => setSelectedLookId(lk.id)}
+                            title={lk.name}
+                            className={`group relative rounded-lg overflow-hidden border text-left transition cursor-pointer ${
+                              active
+                                ? "border-purple-400 ring-2 ring-purple-500/60 bg-purple-950/40"
+                                : "border-gray-700 hover:border-gray-500 bg-[#1A1D21]"
+                            }`}
+                          >
+                            {lk.previewUrl ? (
+                              <img
+                                src={lk.previewUrl}
+                                alt={displayLabel}
+                                className="w-full h-24 object-cover object-top"
+                              />
+                            ) : (
+                              <div className="w-full h-24 bg-gray-800 flex items-center justify-center text-[10px] text-gray-400">
+                                {displayLabel}
+                              </div>
+                            )}
+                            <div className="px-1.5 py-1 text-[10px] font-semibold text-gray-100 truncate bg-black/75">
+                              {displayLabel}
+                            </div>
+                            {active && (
+                              <span className="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-purple-600 text-[9px] font-bold text-white shadow">
+                                ✓
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <div className="hidden">
                   </div>
                 </div>
 

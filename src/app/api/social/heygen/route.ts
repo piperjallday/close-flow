@@ -141,34 +141,6 @@ async function fetchAllPrivateHeyGenLooks(apiKey: string): Promise<
     }
   } catch {}
 
-  // 3. HeyGen v2 Private Avatar Groups (include_public=false) -> fetch avatars in each group
-  if (collected.length === 0) {
-    try {
-      const g2Res = await fetch(
-        "https://api.heygen.com/v2/avatar_group.list?include_public=false",
-        { headers, cache: "no-store" }
-      );
-      if (g2Res.ok) {
-        const g2Json = await g2Res.json().catch(() => ({}));
-        const groups = extractList(g2Json);
-        for (const g of groups.slice(0, 10)) {
-          const gid = String(g?.id || g?.group_id || "").trim();
-          if (!gid) continue;
-          const aRes = await fetch(
-            `https://api.heygen.com/v2/avatar_group/${encodeURIComponent(gid)}/avatars`,
-            { headers, cache: "no-store" }
-          ).catch(() => null);
-          if (aRes?.ok) {
-            const aJson = await aRes.json().catch(() => ({}));
-            for (const item of extractList(aJson)) {
-              pushLook(item, String(g?.group_type || "photo_avatar"));
-            }
-          }
-        }
-      }
-    } catch {}
-  }
-
   return collected;
 }
 async function resolveDigitalTwinAndVoice(
@@ -198,13 +170,23 @@ async function resolveDigitalTwinAndVoice(
     // Auto-discover ALL private poses/looks and rotate across real poses (skipping tight "headshot" looks when other poses exist!)
     const allLooks = await fetchAllPrivateHeyGenLooks(apiKey);
     if (allLooks.length > 0) {
-      // Strictly prefer polished Avatar Photo Looks over raw webcam/phone training videos (digital_twin)
+      // Strictly prefer polished vertical 9:16 Avatar Photo Looks over raw training clips (digital_twin) & square headshots
       const photoLooks = allLooks.filter(
         (l) =>
           l.type !== "digital_twin" &&
-          !/training|consent|raw|webcam/i.test(l.name)
+          !/training|consent|raw|webcam|best_frame_selection/i.test(`${l.name} ${l.previewUrl}`)
       );
-      const bestPool = photoLooks.length > 0 ? photoLooks : allLooks;
+      const verticalPhotoLooks = photoLooks.filter((l) => {
+        const m = l.previewUrl.match(/\/(\d+)x(\d+)\./);
+        if (!m) return true;
+        return Number(m[2]) / Number(m[1]) >= 1.4; // True 9:16 / tall portrait framing (skips tight square headshots)
+      });
+      const bestPool =
+        verticalPhotoLooks.length > 0
+          ? verticalPhotoLooks
+          : photoLooks.length > 0
+          ? photoLooks
+          : allLooks;
       const pickIdx = Math.floor(Date.now() / 1000) % bestPool.length;
       avatarId = bestPool[pickIdx].id;
       hasDigitalTwin = true;
@@ -601,7 +583,7 @@ export async function GET(req: NextRequest) {
         );
         return NextResponse.json({ looksCount: looks.length, looks, probes });
       }
-      return NextResponse.json({ looks });
+      const safeLooks = sp.get("includeTraining") === "1" ? looks : looks.filter((l) => l.type !== "digital_twin" && !/best_frame_selection/i.test(l.previewUrl)); return NextResponse.json({ looks: safeLooks });
     }
   } catch (e: any) {
     return NextResponse.json({ looks: [], error: e?.message || "Failed to load HeyGen looks." }, { status: 500 });
