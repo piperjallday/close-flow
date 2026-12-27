@@ -133,6 +133,72 @@ export function canGenerateVerifiedClientVideo(lead: any): {
   return { allowed: true };
 }
 
+/**
+ * Extracts pure spoken narration when a user pastes a full ChatGPT/Claude video prompt
+ * (stripping "Create a 30-second...", "Scene 1:", "[B-roll]", "Visual:", etc.)
+ */
+export function extractSpokenDialogueFromPrompt(raw: string): string {
+  const input = String(raw || "").trim();
+  if (!input) return "";
+
+  // 1. If the prompt has an explicit Spoken Script / Narration / Voiceover section header, grab everything after it
+  const scriptSectionMatch = input.match(
+    /(?:spoken\s+script|voiceover(?:\s+script)?|narration(?:\s+script)?|full\s+script|dialogue)\s*(?:\([^)]*\))?\s*:\s*([\s\S]+)$/i
+  );
+  let working = scriptSectionMatch ? scriptSectionMatch[1].trim() : input;
+
+  // 2. If the prompt contains quoted dialogue blocks alongside scene directions, check if direction lines are present
+  const hasPromptMeta =
+    /\b(?:create|generate|make|produce)\s+(?:a|an)\s+\d+[-–\s]*(?:second|sec|s)\b/i.test(working) ||
+    /^\s*(?:scene\s*\d+|shot\s*\d+|visuals?|b-?roll|camera|on-?screen\s+text|strict\s+rules)/im.test(working);
+
+  const lines = working.split(/\r?\n/);
+  const cleanedLines: string[] = [];
+
+  for (let line of lines) {
+    let s = line.trim();
+    if (!s) continue;
+
+    // Skip pure AI prompt / director instruction lines
+    if (
+      /^(?:create|generate|make|build|produce|write)\s+(?:a|an)\s+(?:\d+|short|vertical|polished|punchy|engaging)\b/i.test(s) ||
+      /^(?:format|aspect\s*ratio|orientation|duration|length|style|tone|music|pacing|visuals?|camera|b-?roll|framing|lighting|background|on-?screen(?:\s+text)?|text\s+overlay|graphics?|captions?|subtitles?|end\s*card|lower[- ]third|strict\b|rules?\b|instructions?\b|notes?\b|prompt\b)\s*[:\-]/i.test(s) ||
+      /^(?:#+\s*)?(?:exact\s+)?(?:\d+[- ])?scene\s*(?:structure|\d+)?\s*[:\-]?$/i.test(s) ||
+      /^[-*•]?\s*(?:never|always|do\s+not|avoid|keep\s+narration|frame\s+the\s+presenter|cut\s+every|include\s+bold|include\s+subtle|use\s+the\s+attached)\b/i.test(s)
+    ) {
+      continue;
+    }
+
+    // Strip leading scene/beat labels like "Scene 1 (0-3s) - Hook:" or "Voiceover:" or "Host:" while keeping any spoken words on the same line
+    s = s
+      .replace(
+        /^(?:\d+\.\s*)?(?:scene\s*\d+|hook|intro|open|body|main\s+body|tip\s*\d+|step\s*\d+|close|outro|cta|call\s+to\s+action)\s*(?:\([^)]*\))?\s*[:\-–]\s*/i,
+        ""
+      )
+      .replace(/^(?:voiceover|vo|spoken|narration|host|presenter|agent|audio|script)\s*(?:\([^)]*\))?\s*[:\-–]\s*/i, "")
+      .replace(/\[[^\]]*(?:b-?roll|cut\s+to|visual|show|pan|zoom|camera|graphic|text|overlay|pip|pause|music)[^\]]*\]/gi, " ")
+      .replace(/\([^)]*(?:b-?roll|cut\s+to|visual|on\s+screen|waist[- ]up|wide\s+shot|medium\s+shot)[^)]*\)/gi, " ")
+      .trim();
+
+    // If after stripping labels it's still pure visual stage direction (and meta directions were detected), skip it
+    if (
+      hasPromptMeta &&
+      /^(?:presenter|host|agent|cut\s+to|show\s+|pan\s+across|zoom\s+in|wide\s+shot|medium\s+shot|waist[- ]up)\b/i.test(s) &&
+      !/^["“]/.test(s)
+    ) {
+      continue;
+    }
+
+    // Unwrap surrounding quotes
+    s = s.replace(/^["“]+|["”]+$/g, "").trim();
+    if (s.length >= 2) {
+      cleanedLines.push(s);
+    }
+  }
+
+  const joined = cleanedLines.join(" ").replace(/\s+/g, " ").trim();
+  return joined || input;
+}
 export function buildTemplateScript(
   templateId: VideoTemplateId,
   language: VideoLanguage,
@@ -196,29 +262,17 @@ export function buildTemplateScript(
           script: `Deja de esperar un veinte por ciento de enganche o crédito perfecto para comprar en ${area}. Primero, muchos programas permiten entrar con mucho menos enganche. Segundo, existen ayudas locales para gastos de cierre. Tercero, una pre-aprobación rápida te muestra tus números reales. Comenta "${kw}" o toca el enlace para recibir tu guía gratuita.`,
         };
       case "custom_prompt": {
-        const rawCustomEs = (vars.customPrompt || "").trim();
-        const firstLineEs = rawCustomEs.split(/[.!?\n]/)[0]?.trim().slice(0, 65) || `Actualización en ${area}`;
+        const cleanedEs = extractSpokenDialogueFromPrompt(vars.customPrompt || "");
+        const firstLineEs = cleanedEs.split(/(?<=[.!?])\s+|\n/)[0]?.trim().slice(0, 62) || `Actualización en ${area}`;
         return {
           title: `Video Personalizado - ${area}`,
           hookText: firstLineEs,
           ctaText: `Comenta "${kw}" o toca el enlace de detalles`,
           script:
-            rawCustomEs ||
+            cleanedEs ||
             `Hola, soy ${agent} en ${area}. Aquí tienes una actualización rápida del mercado local para ayudarte a tomar la mejor decisión. Comenta "${kw}" o toca el enlace en mi perfil para hablar conmigo directamente.`,
         };
       }
-      case "custom_prompt": {
-      const rawCustom = (vars.customPrompt || "").trim();
-      const firstLine = rawCustom.split(/[.!?\n]/)[0]?.trim().slice(0, 65) || `${area} Market Update`;
-      return {
-        title: `Custom Video - ${area}`,
-        hookText: firstLine,
-        ctaText: `Comment "${kw}" or tap the details link`,
-        script:
-          rawCustom ||
-          `Hey everyone, it's ${agent} here in ${area}. Here is a quick custom update on what we are seeing in the market right now. Comment "${kw}" or tap the details link and I will send the full breakdown right over.`,
-      };
-    }
     case "signed_client_welcome":
         return {
           title: `Bienvenida - ${clientName}`,
@@ -299,14 +353,19 @@ export function buildTemplateScript(
       };
     }
     case "custom_prompt": {
-      const rawCustom = (vars.customPrompt || "").trim();
-      const firstLine = rawCustom.split(/[.!?\n]/)[0]?.trim().slice(0, 65) || `${area} Market Update`;
+      const cleanedCustom = extractSpokenDialogueFromPrompt(vars.customPrompt || "");
+      const firstSentence =
+        cleanedCustom
+          .split(/(?<=[.!?])\s+|\n/)[0]
+          ?.replace(/^["“]|["”]$/g, "")
+          .trim()
+          .slice(0, 62) || `${area} Market Update`;
       return {
         title: `Custom Video - ${area}`,
-        hookText: firstLine,
+        hookText: firstSentence,
         ctaText: `Comment "${kw}" or tap the details link`,
         script:
-          rawCustom ||
+          cleanedCustom ||
           `Hey everyone, it's ${agent} here in ${area}. Here is a quick custom update on what we are seeing in the market right now. Comment "${kw}" or tap the details link and I will send the full breakdown right over.`,
       };
     }

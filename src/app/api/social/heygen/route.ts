@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import {
   buildMultiSceneVideoAgentPrompt,
+  extractSpokenDialogueFromPrompt,
   buildTemplateScript,
   canGenerateVerifiedClientVideo,
   type VideoAspectRatio,
@@ -38,12 +39,13 @@ function getAdminSupabase() {
 }
 
 function cleanScriptForSpeech(raw: string): string {
-  const withoutUrlsAndTags = raw
+  const dialogueOnly = extractSpokenDialogueFromPrompt(raw);
+  const withoutUrlsAndTags = dialogueOnly
     .replace(/https?:\/\/\S+/gi, "")
     .replace(/#[A-Za-z0-9_]+/g, "")
-    .replace(/\+?\d[\d\s().-]{7,}\d/g, "")
-    .replace(/,\s*([A-Z]{2})\b/g, (m, code) => (US_STATE_NAMES[code] ? `, ${US_STATE_NAMES[code]}` : m))
+    .replace(/Marketed by[^\n]+/gi, "")
     .replace(/Listing courtesy of[^.\n]+\.?/gi, "")
+    .replace(/,\s*([A-Z]{2})\b/g, (m, code) => (US_STATE_NAMES[code] ? `, ${US_STATE_NAMES[code]}` : m))
     .replace(/[•|]/g, ", ")
     .replace(/\s+/g, " ")
     .trim();
@@ -51,9 +53,21 @@ function cleanScriptForSpeech(raw: string): string {
   if (withoutUrlsAndTags.length < 12) {
     return "Reach out anytime if you are thinking about buying, selling, or checking your home's updated value in today's market.";
   }
-  return withoutUrlsAndTags.slice(0, 650);
-}
 
+  const MAX_SPEECH_CHARS = 2200;
+  if (withoutUrlsAndTags.length <= MAX_SPEECH_CHARS) {
+    return withoutUrlsAndTags;
+  }
+
+  // Trim cleanly at the last complete sentence before MAX_SPEECH_CHARS so voice never cuts out mid-sentence
+  const clipped = withoutUrlsAndTags.slice(0, MAX_SPEECH_CHARS);
+  const lastPeriod = Math.max(
+    clipped.lastIndexOf(". "),
+    clipped.lastIndexOf("! "),
+    clipped.lastIndexOf("? ")
+  );
+  return lastPeriod > 400 ? clipped.slice(0, lastPeriod + 1).trim() : clipped.trim();
+}
 async function fetchAllPrivateHeyGenLooks(apiKey: string): Promise<
   Array<{ id: string; name: string; previewUrl: string; type: string }>
 > {
@@ -397,8 +411,8 @@ export async function POST(req: NextRequest) {
       .trim();
     const preferredRawScript =
       resolvedTemplate === "custom_prompt"
-        ? String(mergedVars.customPrompt || rawUserScript || built.script).trim()
-        : built.script || rawUserScript;
+        ? extractSpokenDialogueFromPrompt(String(mergedVars.customPrompt || rawUserScript || built.script))
+        : built.script || extractSpokenDialogueFromPrompt(rawUserScript);
     const spokenScript = cleanScriptForSpeech(preferredRawScript);
     const resolvedTitle =
       title && title !== "OperReach Multi-Scene Social Video"
@@ -438,7 +452,8 @@ export async function POST(req: NextRequest) {
       apiKey,
       lang,
       preferredAvatarId || undefined,
-      preferredVoiceId || undefined
+      preferredVoiceId || undefined,
+      avatarLookId
     );
 
     const agentPayload: Record<string, any> = {

@@ -1227,10 +1227,7 @@ export default function SocialMediaClient({
         ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
         : `${origin}/guide/${tenantId}?topic=${encodeURIComponent(matchedTopic)}&area=${encodeURIComponent(localCity || "Jacksonville, FL")}`;
 
-    const syncedScriptBody =
-      activeTemplateId === "custom_prompt" && customVideoPrompt.trim()
-        ? customVideoPrompt.trim()
-        : preBuilt.script;
+    const syncedScriptBody = preBuilt.script;
     const agentFooter = [agentName, brokerage, phone].filter(Boolean).join(" • ");
     const syncedFullCaption = `${syncedScriptBody}\n\n${preBuilt.ctaText}\n${matchedCaptureUrl}\n\n${agentFooter}`;
     setCaption(syncedFullCaption);
