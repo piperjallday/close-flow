@@ -54,48 +54,122 @@ function cleanScriptForSpeech(raw: string): string {
   return withoutUrlsAndTags.slice(0, 650);
 }
 
+async function fetchAllPrivateHeyGenLooks(apiKey: string): Promise<
+  Array<{ id: string; name: string; previewUrl: string; type: string }>
+> {
+  const headers = { "x-api-key": apiKey };
+  const collected: Array<{ id: string; name: string; previewUrl: string; type: string }> = [];
+  const seen = new Set<string>();
+
+  // 1. v3 Digital Twin video looks first (waist-up / real motion poses)
+  // 2. v3 All private looks (different outfits / generated poses)
+  const urls = [
+    `${HEYGEN_BASE}/avatars/looks?avatar_type=digital_twin&ownership=private&limit=50`,
+    `${HEYGEN_BASE}/avatars/looks?ownership=private&limit=50`,
+  ];
+
+  for (const u of urls) {
+    try {
+      const r = await fetch(u, { headers, cache: "no-store" });
+      if (!r.ok) continue;
+      const j = await r.json().catch(() => ({}));
+      const arr = Array.isArray(j?.data)
+        ? j.data
+        : Array.isArray(j?.data?.looks)
+        ? j.data.looks
+        : [];
+      for (const l of arr) {
+        const id = String(l?.id || l?.avatar_id || "").trim();
+        const st = String(l?.status || "completed").toLowerCase();
+        if (!id || seen.has(id) || (st !== "completed" && st !== "active")) continue;
+        seen.add(id);
+        collected.push({
+          id,
+          name: String(l?.name || l?.look_name || l?.title || `Pose ${collected.length + 1}`).trim(),
+          previewUrl: String(l?.preview_image_url || l?.image_url || l?.thumbnail_url || "").trim(),
+          type: u.includes("digital_twin")
+            ? "digital_twin"
+            : String(l?.avatar_type || l?.type || "look"),
+        });
+      }
+    } catch {}
+  }
+
+  // 3. Also check HeyGen v2/avatars private avatars in case multi-pose looks live in an Avatar Group
+  try {
+    const v2Res = await fetch("https://api.heygen.com/v2/avatars", {
+      headers,
+      cache: "no-store",
+    });
+    if (v2Res.ok) {
+      const v2Json = await v2Res.json().catch(() => ({}));
+      const avatars: any[] = Array.isArray(v2Json?.data?.avatars)
+        ? v2Json.data.avatars
+        : [];
+      // Only include user's own custom/private avatars (skip generic HeyGen stock names if private ones exist)
+      for (const av of avatars) {
+        const id = String(av?.avatar_id || "").trim();
+        if (!id || seen.has(id)) continue;
+        if (av?.is_public === false || av?.custom === true || (collected.length > 0 && av?.avatar_name && collected.some((c) => av.avatar_name.toLowerCase().includes(c.name.split(" ")[0]?.toLowerCase())))) {
+          seen.add(id);
+          collected.push({
+            id,
+            name: String(av?.avatar_name || `Look ${collected.length + 1}`),
+            previewUrl: String(av?.preview_image_url || ""),
+            type: "digital_twin",
+          });
+        }
+      }
+    }
+  } catch {}
+
+  return collected;
+}
+
 async function resolveDigitalTwinAndVoice(
   apiKey: string,
   language: VideoLanguage,
   preferredAvatarId?: string,
-  preferredVoiceId?: string
+  preferredVoiceId?: string,
+  explicitLookChoice?: string
 ): Promise<{
   avatarId: string | null;
   voiceId: string | null;
   hasDigitalTwin: boolean;
 }> {
   const headers = { "x-api-key": apiKey };
-  let avatarId: string | null = preferredAvatarId || null;
+  let avatarId: string | null = null;
   let voiceId: string | null = preferredVoiceId || null;
-  let hasDigitalTwin = Boolean(preferredAvatarId);
+  let hasDigitalTwin = false;
 
-  // 1. Discover private Digital Twin look (never a static photo avatar)
-  if (!avatarId) {
-    try {
-      const lookRes = await fetch(
-        `${HEYGEN_BASE}/avatars/looks?avatar_type=digital_twin&ownership=private&limit=10`,
-        { headers, cache: "no-store" }
+  // If user chose "broll_only", omit avatar_id so HeyGen builds pure multi-scene B-roll + cloned voiceover (zero headshot!)
+  if (explicitLookChoice === "broll_only") {
+    avatarId = null;
+    hasDigitalTwin = true;
+  } else if (explicitLookChoice && explicitLookChoice !== "auto_rotate") {
+    avatarId = explicitLookChoice;
+    hasDigitalTwin = true;
+  } else {
+    // Auto-discover ALL private poses/looks and rotate across real poses (skipping tight "headshot" looks when other poses exist!)
+    const allLooks = await fetchAllPrivateHeyGenLooks(apiKey);
+    if (allLooks.length > 0) {
+      const nonHeadshotPoses = allLooks.filter(
+        (l) => !/headshot|passport|id photo/i.test(l.name)
       );
-      if (lookRes.ok) {
-        const lookJson = await lookRes.json().catch(() => ({}));
-        const looks = Array.isArray(lookJson?.data)
-          ? lookJson.data
-          : Array.isArray(lookJson?.data?.looks)
-          ? lookJson.data.looks
-          : [];
-        const readyLook = looks.find(
-          (l: any) =>
-            l?.id &&
-            (!l.status ||
-              String(l.status).toLowerCase() === "completed" ||
-              String(l.status).toLowerCase() === "active")
-        );
-        if (readyLook?.id) {
-          avatarId = String(readyLook.id);
-          hasDigitalTwin = true;
-        }
-      }
-    } catch {}
+      const twinPoses = nonHeadshotPoses.filter((l) => l.type === "digital_twin");
+      const bestPool =
+        twinPoses.length > 0
+          ? twinPoses
+          : nonHeadshotPoses.length > 0
+          ? nonHeadshotPoses
+          : allLooks;
+      const pickIdx = Math.floor(Date.now() / 1000) % bestPool.length;
+      avatarId = bestPool[pickIdx].id;
+      hasDigitalTwin = true;
+    } else if (preferredAvatarId) {
+      avatarId = preferredAvatarId;
+      hasDigitalTwin = true;
+    }
   }
 
   // 2. Discover private cloned voice first
@@ -178,6 +252,7 @@ export async function POST(req: NextRequest) {
       listingPhotos = [],
       title = "OperReach Multi-Scene Social Video",
       batchId = null,
+      avatarLookId = "auto_rotate",
     } = body as {
       tenantId?: string;
       leadId?: string | null;
@@ -189,6 +264,7 @@ export async function POST(req: NextRequest) {
       listingPhotos?: string[];
       title?: string;
       batchId?: string | null;
+      avatarLookId?: string;
     };
 
     const lang: VideoLanguage = language === "es" ? "es" : "en";
@@ -424,8 +500,8 @@ export async function POST(req: NextRequest) {
             language: lang,
             aspect_ratio: ratio,
             title: resolvedTitle,
-            script: spokenScript,
-            cta_text: built.ctaText || null,
+            script: preferredRawScript || spokenScript,
+            cta_text: [built.ctaText, mergedVars.captureUrl].filter(Boolean).join("\n") || null,
             heygen_video_id: immediateVideoId || sessionId,
             status: "processing",
             batch_id: batchId || null,

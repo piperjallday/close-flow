@@ -360,7 +360,10 @@ export async function GET(request: NextRequest) {
           video_url: String(v.video_url),
           listing_id: v.listing_id || null,
           topicKey: "default",
-          captionBody: "",
+          captionBody: [String(v.script || "").trim(), String(v.cta_text || "").trim()]
+            .filter(Boolean)
+            .join("\n\n"),
+          savedCtaText: String(v.cta_text || "").trim(),
           isHeyGen: true,
         }));
 
@@ -371,6 +374,7 @@ export async function GET(request: NextRequest) {
         listing_id: null,
         topicKey: sv.topicKey,
         captionBody: sv.captionBody,
+        savedCtaText: "",
         isHeyGen: false,
       }));
 
@@ -517,8 +521,11 @@ export async function GET(request: NextRequest) {
         let themeLabel = "Auto-Queue Tip";
 
         if (chosenVideo) {
+          const savedLinkMatch = String(chosenVideo.savedCtaText || "").match(/https?:\/\/\S+/i);
           const isListingVid = Boolean(chosenVideo.listing_id && chosenListing);
-          captureUrl = isListingVid
+          captureUrl = savedLinkMatch
+            ? savedLinkMatch[0]
+            : isListingVid
             ? `${SITE_URL}/p/${chosenListing.slug || chosenListing.id}`
             : `${SITE_URL}/guide/${tenant.id}?topic=${encodeURIComponent(
                 chosenVideo.topicKey || "default"
@@ -527,11 +534,17 @@ export async function GET(request: NextRequest) {
           themeLabel = chosenVideo.isHeyGen
             ? `AI Video: ${chosenVideo.title}`
             : `9:16 Short: ${chosenVideo.title}`;
-          caption = isListingVid
-            ? `${dayTag} Video Tour: ${chosenListing.address}!\n\nFull photos, specs & private tour times: ${captureUrl}\n\n#RealEstate #HomeTour #PropertyVideo #Shorts`
-            : `${chosenVideo.title}\n\n${
-                chosenVideo.captionBody ? `${chosenVideo.captionBody}\n\n` : ""
-              }Get our free local guide & current numbers right here: ${captureUrl}\n\n#RealEstateTips #HomeBuying #TikTokRealEstate #Shorts`;
+
+          if (chosenVideo.isHeyGen && chosenVideo.captionBody) {
+            const hasUrlAlready = /https?:\/\/\S+/i.test(chosenVideo.captionBody);
+            caption = `${chosenVideo.captionBody}${hasUrlAlready ? "" : `\n${captureUrl}`}\n\n#RealEstate #HomeBuying #LocalMarket #Shorts`;
+          } else {
+            caption = isListingVid
+              ? `${dayTag} Video Tour: ${chosenListing.address}!\n\nFull photos, specs & private tour times: ${captureUrl}\n\n#RealEstate #HomeTour #PropertyVideo #Shorts`
+              : `${chosenVideo.title}\n\n${
+                  chosenVideo.captionBody ? `${chosenVideo.captionBody}\n\n` : ""
+                }Get our free local guide & current numbers right here: ${captureUrl}\n\n#RealEstateTips #HomeBuying #TikTokRealEstate #Shorts`;
+          }
         } else if (chosenListing) {
           const listingPhotos = Array.isArray(chosenListing?.photos)
             ? chosenListing.photos

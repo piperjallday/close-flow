@@ -510,6 +510,20 @@ export default function SocialMediaClient({
   >("down_payment");
   const [videoCtaKeyword, setVideoCtaKeyword] = useState("TOUR");
   const [customVideoPrompt, setCustomVideoPrompt] = useState("");
+  const [heygenLooks, setHeygenLooks] = useState<Array<{ id: string; name: string; previewUrl: string; type: string }>>([]);
+  const [selectedLookId, setSelectedLookId] = useState<string>("auto_rotate");
+
+  useEffect(() => {
+    if (!showVideoStudio || heygenLooks.length > 0) return;
+    fetch("/api/social/heygen?listLooks=1", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (Array.isArray(d?.looks) && d.looks.length > 0) {
+          setHeygenLooks(d.looks);
+        }
+      })
+      .catch(() => {});
+  }, [showVideoStudio, heygenLooks.length]);
   const [monthlyVideosUsed, setMonthlyVideosUsed] = useState<number | null>(null);
   const [videoJobs, setVideoJobs] = useState<any[]>([]);
   const [loadingVideoJobs, setLoadingVideoJobs] = useState(false);
@@ -935,6 +949,167 @@ export default function SocialMediaClient({
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const renderLocalSpotlightVideo = async (data: any): Promise<string | null> => {
+    try {
+      const rawImgs: string[] = Array.isArray(data?.sceneImages) && data.sceneImages.length > 0
+        ? data.sceneImages
+        : [data?.bgImage].filter(Boolean);
+      const loadViaProxy = (u: string) =>
+        new Promise<HTMLImageElement | null>((resolve) => {
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.onload = () => resolve(img);
+          img.onerror = () => resolve(null);
+          img.src = `/api/social/image-proxy?url=${encodeURIComponent(u)}`;
+        });
+      const loadedImgs = (await Promise.all(rawImgs.slice(0, 5).map(loadViaProxy))).filter(
+        Boolean
+      ) as HTMLImageElement[];
+      if (loadedImgs.length === 0) return null;
+
+      const spots: Array<{ name: string; areaLabel: string; detail: string }> =
+        Array.isArray(data?.spots) && data.spots.length > 0
+          ? data.spots.slice(0, 5)
+          : [{ name: data?.topic || localTopic, areaLabel: localCity, detail: "Local Guide" }];
+
+      const W = 720;
+      const H = 1280;
+      const canvas = document.createElement("canvas");
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext("2d")!;
+
+      const mimeType = MediaRecorder.isTypeSupported("video/mp4;codecs=avc1")
+        ? "video/mp4;codecs=avc1"
+        : MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+        ? "video/webm;codecs=vp9"
+        : "video/webm";
+
+      const stream = canvas.captureStream(30);
+      const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 3_500_000 });
+      const chunks: BlobPart[] = [];
+      rec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+      const done = new Promise<Blob>((resolve) => {
+        rec.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+      });
+
+      const wrapText = (text: string, x: number, y: number, maxW: number, lineH: number, maxLines = 3) => {
+        const words = text.split(/\s+/);
+        let line = "";
+        let linesDrawn = 0;
+        for (let n = 0; n < words.length; n++) {
+          const test = line ? `${line} ${words[n]}` : words[n];
+          if (ctx.measureText(test).width > maxW && line) {
+            ctx.fillText(line, x, y + linesDrawn * lineH);
+            linesDrawn++;
+            line = words[n];
+            if (linesDrawn >= maxLines - 1) break;
+          } else {
+            line = test;
+          }
+        }
+        if (line && linesDrawn < maxLines) {
+          ctx.fillText(line, x, y + linesDrawn * lineH);
+        }
+      };
+
+      const secPerSlide = 3.0;
+      const totalSlides = spots.length;
+      const totalMs = totalSlides * secPerSlide * 1000;
+
+      rec.start();
+      const start = performance.now();
+      while (true) {
+        const elapsed = performance.now() - start;
+        if (elapsed >= totalMs) break;
+        const idx = Math.min(totalSlides - 1, Math.floor(elapsed / (secPerSlide * 1000)));
+        const slideT = ((elapsed % (secPerSlide * 1000)) / (secPerSlide * 1000));
+        const img = loadedImgs[idx % loadedImgs.length];
+        const spot = spots[idx];
+
+        const zoom = 1.04 + slideT * 0.1;
+        const scale = Math.max(W / img.width, H / img.height) * zoom;
+        const dw = img.width * scale;
+        const dh = img.height * scale;
+        const dx = (W - dw) / 2 + (idx % 2 === 0 ? 1 : -1) * Math.max(0, (dw - W) * 0.25) * (slideT - 0.5);
+        const dy = (H - dh) / 2;
+
+        ctx.fillStyle = "#0b0f17";
+        ctx.fillRect(0, 0, W, H);
+        ctx.drawImage(img, dx, dy, dw, dh);
+
+        const grad = ctx.createLinearGradient(0, 0, 0, H);
+        grad.addColorStop(0, "rgba(0,0,0,0.72)");
+        grad.addColorStop(0.45, "rgba(0,0,0,0.22)");
+        grad.addColorStop(1, "rgba(0,0,0,0.88)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+
+        // Top Citywide Badge + Topic Title
+        ctx.fillStyle = "#10b981";
+        ctx.beginPath();
+        ctx.roundRect(40, 56, 360, 50, 14);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillText(`LOCAL SPOTLIGHT • ${(localCity || "CITYWIDE").toUpperCase()}`.slice(0, 30), 58, 88);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 34px sans-serif";
+        wrapText(String(data?.topic || localTopic), 42, 152, W - 84, 42, 2);
+
+        // Center-Lower Spot Highlight Card (Shows neighborhood region across the city!)
+        ctx.fillStyle = "rgba(15,23,42,0.88)";
+        ctx.beginPath();
+        ctx.roundRect(36, H - 420, W - 72, 215, 22);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(52,211,153,0.5)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = "#34d399";
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillText(`#${idx + 1}  •  ${spot.areaLabel.toUpperCase()}`.slice(0, 42), 62, H - 374);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 32px sans-serif";
+        wrapText(spot.name, 62, H - 330, W - 124, 38, 2);
+
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "500 23px sans-serif";
+        wrapText(spot.detail, 62, H - 246, W - 124, 30, 2);
+
+        // Bottom Agent Attribution Footer
+        ctx.fillStyle = "rgba(15,23,42,0.92)";
+        ctx.beginPath();
+        ctx.roundRect(36, H - 172, W - 72, 112, 18);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 26px sans-serif";
+        ctx.fillText(agentName, 62, H - 124);
+        ctx.fillStyle = "#38bdf8";
+        ctx.font = "600 21px sans-serif";
+        ctx.fillText(`${brokerage}${phone ? `  •  ${phone}` : ""}`.slice(0, 46), 62, H - 86);
+
+        await new Promise((r) => setTimeout(r, 1000 / 30));
+      }
+
+      rec.stop();
+      const blob = await done;
+      const supabaseClient = createClient();
+      const ext = mimeType.includes("mp4") ? "mp4" : "webm";
+      const filePath = `${tenantId}/social-media/local-spotlight-${Date.now()}.${ext}`;
+      const { error: upErr } = await supabaseClient.storage
+        .from("branding")
+        .upload(filePath, blob, { contentType: mimeType, cacheControl: "31536000", upsert: true });
+      if (upErr) return null;
+      const { data: pub } = supabaseClient.storage.from("branding").getPublicUrl(filePath);
+      return pub?.publicUrl || null;
+    } catch {
+      return null;
+    }
+  };
+
   const handleResearchLocalPost = async () => {
     setResearchingLocal(true);
     setErrorBanner("");
@@ -952,13 +1127,16 @@ export default function SocialMediaClient({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Research failed.");
+      const guideUrl = `${origin}/guide/${tenantId}?topic=what_money_buys&area=${encodeURIComponent(localCity || "Jacksonville, FL")}`;
       setPostTheme("Custom Update");
       setCaption(
-        `${data.caption}\n\n${valuationLink}\n\n${agentName} • ${brokerage}${
+        `${data.caption}\n\nGet our free ${localCity} neighborhood & home guide:\n${guideUrl}\n\n${agentName} • ${brokerage}${
           phone ? ` • ${phone}` : ""
         }`
       );
-      setMediaUrl(data.videoUrl);
+      setStatusBanner(`Found citywide ${localCity} spots — rendering your 9:16 Local Spotlight video...`);
+      const generatedVideoUrl = await renderLocalSpotlightVideo(data);
+      setMediaUrl(generatedVideoUrl || data.videoUrl);
       setPlatforms((prev) => ({
         ...prev,
         facebook: true,
@@ -1024,8 +1202,42 @@ export default function SocialMediaClient({
       );
       return;
     }
+    // Lock matching script + link into the Post Caption box BEFORE rendering so video and caption never mismatch!
+    const activeTemplateId = useTemplate ? videoTemplateId : "listing_just_listed";
+    const isListingTpl = activeTemplateId.startsWith("listing_");
+    const preBuilt = buildTemplateScript(activeTemplateId, videoLanguage, getVideoTemplateVars());
+    const matchedTopic =
+      activeTemplateId === "myth_busting"
+        ? videoMythTopic
+        : activeTemplateId === "what_money_buys"
+        ? "what_money_buys"
+        : "default";
+    const matchedCaptureUrl =
+      isListingTpl && selectedListing
+        ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
+        : `${origin}/guide/${tenantId}?topic=${encodeURIComponent(matchedTopic)}&area=${encodeURIComponent(localCity || "Jacksonville, FL")}`;
+
+    const syncedScriptBody =
+      activeTemplateId === "custom_prompt" && customVideoPrompt.trim()
+        ? customVideoPrompt.trim()
+        : preBuilt.script;
+    const syncedFullCaption = `${syncedScriptBody}\n\n${preBuilt.ctaText}\n${matchedCaptureUrl}`;
+    setCaption(syncedFullCaption);
+
     const listingPhotos: string[] = [];
-    if (selectedListing) {
+    if (isListingTpl && selectedListing?.id) {
+      try {
+        const lpRes = await fetch(
+          `/api/listings/photos?listingId=${encodeURIComponent(selectedListing.id)}`,
+          { cache: "no-store" }
+        );
+        const lpData = await lpRes.json().catch(() => ({}));
+        if (Array.isArray(lpData?.photos)) {
+          listingPhotos.push(...lpData.photos);
+        }
+      } catch {}
+    }
+    if (isListingTpl && selectedListing) {
       const rawImgs = [
         (selectedListing as any).image_url,
         (selectedListing as any).cover_photo_url,
@@ -1071,7 +1283,8 @@ export default function SocialMediaClient({
                       : "default"
                   )}`,
           },
-          script: caption,
+          avatarLookId: selectedLookId,
+          script: syncedScriptBody,
           listingPhotos,
           title: `${agentName} - ${postTheme}`,
         }),
@@ -1762,6 +1975,64 @@ export default function SocialMediaClient({
                   </div>
                 )}
 
+                <div className="bg-[#111315] border border-gray-800 rounded-lg p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-gray-300">
+                      Presenter Pose / Framing (Skips Static Headshot)
+                    </span>
+                    <span className="text-[10px] text-purple-300">
+                      {heygenLooks.length > 0
+                        ? `${heygenLooks.length} pose(s) found in your HeyGen account`
+                        : "Auto-discovers Digital Twin poses"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedLookId("auto_rotate")}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                        selectedLookId === "auto_rotate"
+                          ? "bg-emerald-600 border-emerald-400 text-white"
+                          : "bg-[#1A1D21] border-gray-700 text-gray-300 hover:border-gray-500"
+                      }`}
+                    >
+                      🔄 Rotate My Poses (Skip Headshot)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedLookId("broll_only")}
+                      className={`px-2.5 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                        selectedLookId === "broll_only"
+                          ? "bg-emerald-600 border-emerald-400 text-white"
+                          : "bg-[#1A1D21] border-gray-700 text-gray-300 hover:border-gray-500"
+                      }`}
+                    >
+                      🎬 100% Dynamic B-Roll + My Cloned Voice
+                    </button>
+                    {heygenLooks.slice(0, 8).map((lk) => (
+                      <button
+                        key={lk.id}
+                        type="button"
+                        onClick={() => setSelectedLookId(lk.id)}
+                        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-semibold border cursor-pointer ${
+                          selectedLookId === lk.id
+                            ? "bg-purple-600 border-purple-400 text-white"
+                            : "bg-[#1A1D21] border-gray-700 text-gray-300 hover:border-gray-500"
+                        }`}
+                      >
+                        {lk.previewUrl && (
+                          <img
+                            src={lk.previewUrl}
+                            alt={lk.name}
+                            className="w-4 h-4 rounded-full object-cover"
+                          />
+                        )}
+                        <span>{lk.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                   <div className="flex items-center gap-1 bg-[#111315] border border-gray-700 rounded-lg p-1">
                     {(["en", "es"] as const).map((lng) => (
@@ -1794,20 +2065,7 @@ export default function SocialMediaClient({
                   </label>
                 </div>
 
-                {videoTemplateId === "custom_prompt" && (
-                  <div className="space-y-1.5">
-                    <label className="block text-[11px] font-semibold text-purple-300">
-                      Custom Video Script or Instructions (25–35s spoken length recommended)
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={customVideoPrompt}
-                      onChange={(e) => setCustomVideoPrompt(e.target.value)}
-                      placeholder='Type exact script lines or instructions — e.g. "Share 3 reasons buyers are moving to St. Johns County this winter, show bright home B-roll, and tell viewers to comment MOVE for our relocation list."'
-                      className="w-full bg-[#111315] border border-purple-500/40 focus:border-purple-400 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-500 outline-none resize-y"
-                    />
-                  </div>
-                )}
+
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                   {videoTemplateId === "what_money_buys" && (
@@ -1940,7 +2198,18 @@ export default function SocialMediaClient({
                                 type="button"
                                 onClick={() => {
                                   setMediaUrl(job.video_url);
-                                  setStatusBanner(`Loaded "${job.title}" into your post preview!`);
+                                  const savedCaption = [
+                                    String(job.script || "").trim(),
+                                    String(job.cta_text || "").trim(),
+                                  ]
+                                    .filter(Boolean)
+                                    .join("\n\n");
+                                  if (savedCaption) {
+                                    setCaption(savedCaption);
+                                  }
+                                  setStatusBanner(
+                                    `Loaded "${job.title}" + its matching script & link into your post preview!`
+                                  );
                                 }}
                                 className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
                               >

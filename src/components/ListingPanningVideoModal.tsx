@@ -71,6 +71,7 @@ export default function ListingPanningVideoModal({
   const supabase = createClient();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [fullListing, setFullListing] = useState<any | null>(listing);
+  const [serverPhotos, setServerPhotos] = useState<string[]>([]);
   const [loadingPhotos, setLoadingPhotos] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -78,20 +79,29 @@ export default function ListingPanningVideoModal({
 
   useEffect(() => {
     setFullListing(listing);
+    setServerPhotos([]);
     if (!open || !listing?.id) return;
     let cancelled = false;
     setLoadingPhotos(true);
-    supabase
-      .from("listings")
-      .select("*")
-      .eq("id", listing.id)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (!cancelled && data) {
-          setFullListing({ ...listing, ...data });
-        }
-        if (!cancelled) setLoadingPhotos(false);
-      });
+
+    Promise.all([
+      fetch(`/api/listings/photos?listingId=${encodeURIComponent(listing.id)}`, {
+        cache: "no-store",
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      supabase.from("listings").select("*").eq("id", listing.id).maybeSingle(),
+    ]).then(([photoRes, rowRes]) => {
+      if (cancelled) return;
+      if (Array.isArray(photoRes?.photos)) {
+        setServerPhotos(photoRes.photos);
+      }
+      if (rowRes?.data) {
+        setFullListing({ ...listing, ...rowRes.data });
+      }
+      setLoadingPhotos(false);
+    });
+
     return () => {
       cancelled = true;
     };
@@ -100,12 +110,13 @@ export default function ListingPanningVideoModal({
   const allPhotos = useMemo(() => {
     const merged = Array.from(
       new Set([
+        ...serverPhotos,
         ...extractAllListingPhotoUrls(fullListing),
         ...extractAllListingPhotoUrls(listing),
       ])
     );
-    return merged.slice(0, 12); // Up to 12 rooms (~33s smooth walkthrough)
-  }, [fullListing, listing]);
+    return merged.slice(0, 16); // Up to 16 rooms (~40s smooth multi-room walkthrough)
+  }, [serverPhotos, fullListing, listing]);
 
   if (!open) return null;
 

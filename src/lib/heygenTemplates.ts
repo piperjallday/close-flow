@@ -348,7 +348,7 @@ export function buildMultiSceneVideoAgentPrompt(params: {
   const strictQualityRules = [
     "STRICT VISUAL & FRAMING RULES:",
     "- NEVER render a single static talking-headshot or a giant close-up face filling the frame.",
-    "- Frame the presenter in a natural MEDIUM SHOT or WAIST-UP shot with natural hand gestures and realistic lighting.",
+    "- Frame the presenter in a natural WAIST-UP or HALF-BODY shot (zoomed out to show torso and hand gestures — NEVER crop tight on the face/headshot). During body scenes (seconds 3 to 24), keep full-screen dynamic real-estate B-roll on screen with the presenter only in a small corner Picture-in-Picture or voiceover so the video feels dynamic and multi-pose.",
     "- Keep narration continuous and brisk (25-35 seconds total) with ZERO silent pauses between sentences. Cut to a new visual every 2 to 4 seconds.",
     "- Include bold, clean burned-in captions throughout the entire video.",
     "- Include subtle, modern upbeat background music ducked cleanly under the presenter's voice.",

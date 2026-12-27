@@ -68,6 +68,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/auth") ||
     pathname.startsWith("/p") ||
     pathname.startsWith("/valuation") ||
+    pathname.startsWith("/guide") ||
     pathname.startsWith("/agreements") ||
     pathname.startsWith("/capture") ||
     pathname.startsWith("/embed") ||
