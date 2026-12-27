@@ -260,7 +260,7 @@ export async function POST(request: Request) {
     const { data: tenant } = await supabase
       .from("tenants")
       .select(
-        "name, brokerage, agent_name, brokerage_logo_url, social_webhook_url, meta_page_id, meta_instagram_id, meta_access_token, meta_page_access_token, linkedin_access_token, tiktok_access_token, mainline_config"
+        "name, brokerage, agent_name, mainline_phone_number, business_phone, twilio_phone_number, brokerage_logo_url, social_webhook_url, meta_page_id, meta_instagram_id, meta_access_token, meta_page_access_token, linkedin_access_token, tiktok_access_token, mainline_config"
       )
       .eq("id", tenantId)
       .maybeSingle();
@@ -268,16 +268,21 @@ export async function POST(request: Request) {
     const brokerageName =
       tenant?.brokerage?.trim() || tenant?.name?.trim() || "";
     const agentName = tenant?.agent_name?.trim() || "";
+    const agentPhone = String(
+      tenant?.mainline_phone_number ||
+        tenant?.business_phone ||
+        tenant?.twilio_phone_number ||
+        ""
+    ).trim();
 
     let compliantCaption = String(caption).trim();
-    if (
-      brokerageName &&
-      !compliantCaption.toLowerCase().includes(brokerageName.toLowerCase())
-    ) {
-      const stamp = agentName
-        ? `\n\nMarketed by ${agentName} • ${brokerageName}`
-        : `\n\nMarketed by ${brokerageName}`;
-      compliantCaption = `${compliantCaption}${stamp}`;
+    const attributionParts = [agentName, brokerageName, agentPhone].filter(Boolean);
+    const hasAgent = !agentName || compliantCaption.toLowerCase().includes(agentName.toLowerCase());
+    const hasBrokerage = !brokerageName || compliantCaption.toLowerCase().includes(brokerageName.toLowerCase());
+    const hasPhone = !agentPhone || compliantCaption.replace(/\D/g, "").includes(agentPhone.replace(/\D/g, "").slice(-10));
+
+    if (attributionParts.length > 0 && (!hasAgent || !hasBrokerage || !hasPhone)) {
+      compliantCaption = `${compliantCaption}\n\nMarketed by ${attributionParts.join(" • ")}`;
     }
 
     let deliveryMode = "logged_ready";
@@ -412,6 +417,14 @@ export async function POST(request: Request) {
         ? "PUBLIC_TO_EVERYONE"
         : privacyOptions[0] || "SELF_ONLY";
 
+      // Strip raw https:// URLs from TikTok API caption (TikTok flags raw external URLs as spam_risk and doesn't hyperlink them anyway)
+      const tiktokSafeCaption = compliantCaption
+        .replace(/https?:\/\/\S+/gi, "(Link in bio)")
+        .replace(/\(\s*Link in bio\s*\)\s*\(\s*Link in bio\s*\)/gi, "(Link in bio)")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
+        .slice(0, 2000);
+
       const directTiktokRes = await fetch(
         "https://open.tiktokapis.com/v2/post/publish/video/init/",
         {
@@ -422,7 +435,7 @@ export async function POST(request: Request) {
           },
           body: JSON.stringify({
             post_info: {
-              title: compliantCaption.slice(0, 2100),
+              title: tiktokSafeCaption,
               privacy_level: privacyLevel,
               disable_duet: false,
               disable_comment: false,
@@ -437,17 +450,23 @@ export async function POST(request: Request) {
       );
 
       const directData = await directTiktokRes.json().catch(() => ({}));
+      const directErrCode = String(directData?.error?.code || "");
       const directOk =
-        directTiktokRes.ok &&
-        (!directData?.error?.code || directData.error.code === "ok");
+        directTiktokRes.ok && (!directErrCode || directErrCode === "ok");
 
       if (directOk) {
         deliveryMode = "published_tiktok_direct";
         externalPostId = directData?.data?.publish_id || null;
         apiDetail =
           privacyLevel === "SELF_ONLY"
-            ? "Video posted to TikTok (Private/Sandbox mode)."
-            : "Video posted directly to your TikTok profile!";
+            ? "Video posted directly to TikTok (Self-Only mode until app audit completes)."
+            : "Video posted directly to your public TikTok profile!";
+      } else if (directErrCode.includes("spam_risk")) {
+        // When TikTok returns spam_risk_too_many_posts or spam_risk_too_many_pending_share, TikTok rejects API uploads for ~24h (so nothing lands in Inbox either)
+        apiDetail =
+          directErrCode === "spam_risk_too_many_pending_share"
+            ? "TikTok paused new uploads because 5+ pending drafts are waiting in your TikTok mobile app (Inbox → System Notifications). Clear or publish those drafts in the TikTok app first."
+            : `TikTok temporary 24h anti-spam cooldown (${directErrCode}) from rapid API test uploads today — Facebook, Instagram, YouTube & LinkedIn remain unaffected, and TikTok resets automatically after cooldown.`;
       } else {
         const inboxRes = await fetch(
           "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
@@ -474,10 +493,10 @@ export async function POST(request: Request) {
         if (inboxOk) {
           deliveryMode = "published_tiktok_inbox";
           externalPostId = inboxData?.data?.publish_id || null;
-          apiDetail = "Video sent to your TikTok App Inbox to finish posting!";
+          apiDetail = "Video sent to your TikTok App Inbox (System Notifications) to tap publish!";
         } else {
           const errCode =
-            inboxData?.error?.code || directData?.error?.code || "tiktok_error";
+            inboxData?.error?.code || directErrCode || "tiktok_error";
           const errMsg =
             inboxData?.error?.message ||
             directData?.error?.message ||

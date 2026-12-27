@@ -1165,6 +1165,7 @@ export default function SocialMediaClient({
 
   const getVideoTemplateVars = () => ({
     agentName,
+    agentPhone: phone,
     brokerageName: initialTenant?.brokerage || initialTenant?.name || "",
     area: localCity || "Jacksonville, FL",
     address: selectedListing?.address || "",
@@ -1197,7 +1198,8 @@ export default function SocialMediaClient({
       isListingTemplate && selectedListing
         ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
         : `${origin}/guide/${tenantId}?topic=${encodeURIComponent(guideTopic)}&area=${encodeURIComponent(localCity || "Jacksonville, FL")}`;
-    setCaption(`${built.script}\n\n${built.ctaText}\n${captureUrl}`);
+    const agentFooter = [agentName, brokerage, phone].filter(Boolean).join(" • ");
+    setCaption(`${built.script}\n\n${built.ctaText}\n${captureUrl}\n\n${agentFooter}`);
     setStatusBanner(
       `Loaded "${built.title}" (${videoLanguage.toUpperCase()} • ${videoAspectRatio}) into your caption. Edit if needed, then click Render AI Video.`
     );
@@ -1229,7 +1231,8 @@ export default function SocialMediaClient({
       activeTemplateId === "custom_prompt" && customVideoPrompt.trim()
         ? customVideoPrompt.trim()
         : preBuilt.script;
-    const syncedFullCaption = `${syncedScriptBody}\n\n${preBuilt.ctaText}\n${matchedCaptureUrl}`;
+    const agentFooter = [agentName, brokerage, phone].filter(Boolean).join(" • ");
+    const syncedFullCaption = `${syncedScriptBody}\n\n${preBuilt.ctaText}\n${matchedCaptureUrl}\n\n${agentFooter}`;
     setCaption(syncedFullCaption);
 
     const listingPhotos: string[] = [];

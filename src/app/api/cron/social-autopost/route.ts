@@ -412,10 +412,12 @@ export async function GET(request: NextRequest) {
           continue;
         }
 
+        // Only count prior AUTOMATED rotation posts toward the 20h daily auto-post cooldown (manual posts never block your daily auto-poster!)
         const lastPublishedForPlatform = (recentPosts || []).find(
           (p: any) =>
             p.platform === platform &&
-            String(p.status || "").startsWith("published_")
+            String(p.status || "").startsWith("published_") &&
+            String(p.content_angle || "").startsWith("auto_")
         );
 
         const nextWindowIso = getNextAutoPostWindowIso(

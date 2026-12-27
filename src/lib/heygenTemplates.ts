@@ -331,11 +331,14 @@ export function buildMultiSceneVideoAgentPrompt(params: {
 }): string {
   const { templateId, language, aspectRatio, spokenScript, hookText, ctaText, vars } = params;
   const isListing = templateId.startsWith("listing_");
-  const orientationLabel = aspectRatio === "9:16" ? "vertical 9:16 (TikTok/Reels/Shorts)" : "horizontal 16:9 (YouTube/Facebook)";
+  const ratioTag = aspectRatio === "9:16" ? "9:16 vertical" : "16:9 horizontal";
   const langName = language === "es" ? "Spanish" : "English";
-  const brokerage = vars.brokerageName?.trim() || "OperReach Real Estate";
-  const agent = vars.agentName?.trim() || "the agent";
+  const brokerage = vars.brokerageName?.trim() || "Real Estate";
+  const agent = vars.agentName?.trim() || "Your Local Specialist";
+  const phone = vars.agentPhone?.trim() || "";
   const area = vars.area?.trim() || "Jacksonville, FL";
+  const agentContactCard = [agent, brokerage, phone].filter(Boolean).join(" • ");
+
   const specsLine = [
     vars.price || "",
     vars.beds ? `${vars.beds} Beds` : "",
@@ -345,85 +348,23 @@ export function buildMultiSceneVideoAgentPrompt(params: {
     .filter(Boolean)
     .join(" • ");
 
-  const strictQualityRules = [
-    "STRICT VISUAL & FRAMING RULES:",
-    "- NEVER render a single static talking-headshot or a giant close-up face filling the frame.",
-    "- Frame the presenter in a natural WAIST-UP or HALF-BODY shot (zoomed out to show torso and hand gestures — NEVER crop tight on the face/headshot). During body scenes (seconds 3 to 24), keep full-screen dynamic real-estate B-roll on screen with the presenter only in a small corner Picture-in-Picture or voiceover so the video feels dynamic and multi-pose.",
-    "- Keep narration continuous and brisk (25-35 seconds total) with ZERO silent pauses between sentences. Cut to a new visual every 2 to 4 seconds.",
-    "- Include bold, clean burned-in captions throughout the entire video.",
-    "- Include subtle, modern upbeat background music ducked cleanly under the presenter's voice.",
-    "- Include clean brokerage branding (" + brokerage + ") and a final call-to-action end card: " + ctaText + (vars.captureUrl ? ` (${vars.captureUrl})` : "") + ".",
-  ].join("\n");
-
-  if (isListing) {
-    return [
-      `Create a polished 25-to-35-second ${orientationLabel} real-estate social media listing video in ${langName} hosted by ${agent} with ${brokerage}.`,
-      `Use the attached real listing photos ONLY — do NOT invent fake rooms, alter the house, or generate imaginary interiors.`,
-      "",
-      "EXACT 4-SCENE STRUCTURE:",
-      `1. HOOK (0-3s): Presenter framed waist-up or full-body standing in front of the property exterior (using the first attached exterior listing photo as the matched-lighting background), gesturing naturally toward the home. Big bold on-screen hook text: "${hookText}".`,
-      `2. PROPERTY TOUR (3-25s): Cut every 3-4 seconds through the attached real listing photos with smooth slow pan/zoom transitions. Keep the presenter as a small clean picture-in-picture host in a bottom corner (or voiceover) while showing on-screen room labels and key property facts (${specsLine || vars.address || area}).`,
-      `3. HIGHLIGHT (25-35s): Show the best room full-screen, then cut to the presenter in a waist-up medium shot in a bright realistic interior/office setting explaining the strongest selling point.`,
-      `4. CLOSE (Last 5s): Presenter waist-up to camera delivering one clear call to action, followed by a branded end card with ${brokerage}, ${agent}${vars.agentPhone ? ` (${vars.agentPhone})` : ""}, and CTA: "${ctaText}".`,
-      "",
-      strictQualityRules,
-      "",
-      `SPOKEN SCRIPT (${langName}):`,
-      spokenScript,
-    ].join("\n");
-  }
-
-  if (templateId === "custom_prompt") {
-    const customDirection = (vars.customPrompt || "").trim();
-    const photoNote =
-      (vars.photoCount || 0) > 0
-        ? "Cut smoothly through the attached real property photos as B-roll whenever visuals are referenced."
-        : `Cut every 3-4 seconds between the waist-up presenter, relevant real-estate B-roll in ${area}, and clean on-screen callout graphics.`;
-    return [
-      `Create a polished 25-to-35-second ${orientationLabel} multi-scene real-estate social video in ${langName} hosted by ${agent} with ${brokerage}.`,
-      customDirection ? `AGENT CUSTOM TOPIC & DIRECTION: ${customDirection}` : "",
-      "",
-      "EXACT MULTI-SCENE STRUCTURE:",
-      `1. HOOK (0-3s): Presenter framed waist-up in a bright modern home or office speaking direct to camera with natural hand gestures. Bold on-screen hook text: "${hookText}".`,
-      `2. MAIN BODY (3-26s): ${photoNote} Highlight key points with crisp on-screen text overlays.`,
-      `3. CLOSE (Last 5s): Presenter waist-up to camera delivering the CTA, ending with a branded end card for ${brokerage} and "${ctaText}".`,
-      "",
-      strictQualityRules,
-      "",
-      `SPOKEN SCRIPT OR TALKING POINTS (${langName}):`,
-      spokenScript,
-    ]
-      .filter(Boolean)
-      .join("\n");
-  }
-
-  if (templateId === "signed_client_welcome") {
-    return [
-      `Create a warm, polished 30-second ${orientationLabel} multi-scene client welcome video in ${langName} from ${agent} at ${brokerage}.`,
-      "SCENE STRUCTURE:",
-      `1. OPEN (0-5s): Presenter framed waist-up in a bright, realistic modern real estate office, warm smile, on-screen banner: "${hookText}".`,
-      `2. NEXT STEPS (5-22s): Cut between the waist-up presenter and clean B-roll (homes in ${area}, reviewing a home plan, keys) with simple on-screen step bullets showing what happens next.`,
-      `3. CLOSE (Last 8s): Presenter waist-up to camera with direct contact info (${agent}, ${brokerage}${vars.agentPhone ? `, ${vars.agentPhone}` : ""}) and warm sign-off.`,
-      "",
-      strictQualityRules,
-      "",
-      `SPOKEN SCRIPT (${langName}):`,
-      spokenScript,
-    ].join("\n");
-  }
-
-  // Buyer Tips / Myth-Busting / What Your Money Buys
+  // CRITICAL: Put the exact spoken script FIRST and strictly forbid displaying director notes on-screen!
   return [
-    `Create a punchy 25-to-35-second ${orientationLabel} real-estate education social video in ${langName} hosted by ${agent} with ${brokerage}.`,
+    `NARRATION SCRIPT (${langName} — speak ONLY these exact words, word-for-word):`,
+    `"${spokenScript}"`,
     "",
-    "EXACT MULTI-SCENE STRUCTURE:",
-    `1. HOOK (0-3s): Presenter framed waist-up in a realistic bright home, office, or neighborhood setting speaking direct to camera with natural hand gestures. Big bold on-screen hook text: "${hookText}".`,
-    `2. TIPS BODY (3-38s): One tip per scene, cutting every 3-5 seconds between the waist-up presenter, relevant real-estate B-roll (house keys, touring a bright home, neighborhood street, signing papers), and clean on-screen text graphics highlighting each number or step.`,
-    `3. CLOSE (Last 5-7s): Presenter waist-up to camera delivering one clear call to action, ending with a branded CTA card for ${brokerage} and "${ctaText}".`,
+    `ALLOWED ON-SCREEN TEXT OVERLAYS (ONLY display text from this list — NEVER display production instructions, scene directions, or words like "Create a 30-second video" on screen!):`,
+    `- Opening Hook Headline: "${hookText}"`,
+    isListing && specsLine ? `- Property Specs Pill: "${specsLine}"` : `- Location Tag: "${area}"`,
+    `- Presenter Lower-Third & End-Card Attribution: "${agentContactCard}"`,
+    `- Final Call-To-Action Card: "${ctaText}"`,
+    "- Synchronized word-by-word captions of the spoken narration only.",
     "",
-    strictQualityRules,
-    "",
-    `SPOKEN SCRIPT (${langName}):`,
-    spokenScript,
+    `VISUAL PRODUCTION DIRECTION (DO NOT PRINT ANY OF THESE INSTRUCTIONS ON SCREEN):`,
+    `- Format: ${ratioTag}. Keep pacing brisk (25-32 seconds) with subtle background music ducked under the voice.`,
+    isListing
+      ? `- Scene 1 (0-3s): Waist-up presenter in front of the real property exterior photo. Scene 2 (3-23s): Cut smoothly every 3 seconds across the attached real listing photos with small corner PiP or voiceover. Scene 3 (Last 5s): Waist-up presenter close + clean end-card displaying "${agentContactCard}" and "${ctaText}".`
+      : `- Scene 1 (0-3s): Waist-up presenter in a bright modern home or office setting. Scene 2 (3-23s): Cut every 3-4 seconds between real-estate lifestyle B-roll in ${area} and waist-up presenter shots. Scene 3 (Last 5s): Waist-up presenter close + clean end-card displaying "${agentContactCard}" and "${ctaText}".`,
+    "- Frame presenter waist-up / medium shot showing natural hand gestures (avoid tight face crops).",
   ].join("\n");
 }

@@ -3,6 +3,7 @@ import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
 import { formatE164 } from "@/lib/formatE164";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+import { sendConnectedEmail } from "@/lib/connectedEmail";
 import {
   canContactLeadNow,
   getMajorUsHolidayName,
@@ -165,6 +166,7 @@ export async function GET(request: Request) {
     let ghostDripsSent = 0;
     let propertyAlertsSent = 0;
     let smsSendFailures = 0;
+    let connectedEmailsSent = 0;
     const skippedPastDueSample: Array<Record<string, any>> = [];
     const queuedCountPerTenant = new Map<string, number>();
 
@@ -481,6 +483,63 @@ export async function GET(request: Request) {
         }
 
         if (!toPhone || !fromPhone) {
+          if (!toPhone && lead.email && canSendSmsNow && tenant?.mainline_config?.connected_email?.access_token) {
+            const emailOnlyBody = renderTrackSmsMessage({
+              template: nextStep.template,
+              track,
+              lead,
+              firstName,
+              area,
+              assistantName,
+              agentName,
+              workspaceName,
+              bookingUrl,
+              siteUrl: SITE_URL,
+              tenantId: tenant?.id || "",
+            });
+            const emOnlyRes = await sendConnectedEmail({
+              supabase,
+              tenant,
+              toEmail: lead.email,
+              toName: lead.full_name || lead.name || "",
+              subject: `${agentName || workspaceName} — ${area} Home Follow-Up`,
+              textBody: emailOnlyBody,
+            });
+            if (emOnlyRes.ok) {
+              connectedEmailsSent++;
+              const currentIdx = typeof nextStep.step_index === "number" ? nextStep.step_index : 0;
+              const advancedStep = buildNextTrackStep({
+                lead,
+                track,
+                stepIndex: currentIdx + 1,
+                nowMs,
+                timeZone: tz,
+                callAttempts,
+              });
+              await Promise.all([
+                supabase.from("lead_messages").insert([
+                  {
+                    lead_id: lead.id,
+                    direction: "OUTBOUND",
+                    body: `[Connected Gmail Sent • ${stepLabel}] To ${lead.email}: ${emailOnlyBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "")}`,
+                  },
+                ]),
+                supabase
+                  .from("leads")
+                  .update({
+                    last_contacted_at: nowIso,
+                    last_activity_label: `Gmail Follow-Up Sent (${stepLabel})`,
+                    last_activity_at: nowIso,
+                    qualification_data: {
+                      ...currentQual,
+                      next_step: advancedStep,
+                    },
+                  })
+                  .eq("id", lead.id),
+              ]);
+              continue;
+            }
+          }
           if (!toPhone) {
             await supabase
               .from("leads")
@@ -554,14 +613,37 @@ export async function GET(request: Request) {
                 callAttempts,
               });
 
-              await Promise.all([
-                supabase.from("lead_messages").insert([
-                  {
+              let emailLogRow: any = null;
+              if (lead.email && tenant?.mainline_config?.connected_email?.access_token) {
+                const emRes = await sendConnectedEmail({
+                  supabase,
+                  tenant,
+                  toEmail: lead.email,
+                  toName: lead.full_name || lead.name || "",
+                  subject: `${agentName || workspaceName} — Quick Check-In (${area})`,
+                  textBody: followUpBody,
+                });
+                if (emRes.ok) {
+                  connectedEmailsSent++;
+                  emailLogRow = {
                     lead_id: lead.id,
                     direction: "OUTBOUND",
-                    body: `[${DRIP_TRACK_LABELS[track]} - ${stepLabel}] ${followUpBody}`,
-                  },
-                ]),
+                    body: `[Connected Gmail Sent • ${stepLabel}] To ${lead.email}: ${followUpBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "")}`,
+                  };
+                }
+              }
+
+              await Promise.all([
+                supabase.from("lead_messages").insert(
+                  [
+                    {
+                      lead_id: lead.id,
+                      direction: "OUTBOUND",
+                      body: `[${DRIP_TRACK_LABELS[track]} - ${stepLabel}] ${followUpBody}`,
+                    },
+                    emailLogRow,
+                  ].filter(Boolean)
+                ),
                 supabase
                   .from("leads")
                   .update({
@@ -824,6 +906,41 @@ export async function GET(request: Request) {
             .replace(/\{\{booking_url\}\}/gi, tenant?.booking_url || "");
 
           let statusLabel = "queued_for_connected_email";
+          if (
+            String(step.channel || "").toLowerCase() === "email" &&
+            lead.email &&
+            tenant?.mainline_config?.connected_email?.access_token
+          ) {
+            const wfEm = await sendConnectedEmail({
+              supabase,
+              tenant,
+              toEmail: lead.email,
+              toName: lead.full_name || lead.name || "",
+              subject: step.subject || `${wf.title} — ${String(tenant?.agent_name || "").trim() || workspaceName}`,
+              textBody: rendered,
+            });
+            statusLabel = wfEm.ok ? "sent_gmail" : "email_failed";
+            if (wfEm.ok) {
+              connectedEmailsSent++;
+              await Promise.all([
+                supabase.from("lead_messages").insert([
+                  {
+                    lead_id: lead.id,
+                    direction: "OUTBOUND",
+                    body: `[Connected Gmail Sent • Workflow: ${wf.title}] To ${lead.email}: ${rendered}`,
+                  },
+                ]),
+                supabase
+                  .from("leads")
+                  .update({
+                    last_contacted_at: nowIso,
+                    last_activity_label: `Workflow Gmail Sent (${wf.title})`,
+                    last_activity_at: nowIso,
+                  })
+                  .eq("id", lead.id),
+              ]);
+            }
+          }
           if (step.channel === "SMS" && lead.phone && fromPhone) {
             const sent = await sendTwilioSms({
               to: formatE164(lead.phone) || String(lead.phone).trim(),
@@ -922,6 +1039,7 @@ export async function GET(request: Request) {
       propertyAlertsSent,
       workflowStepsSent,
       smsSendFailures,
+      connectedEmailsSent,
       skippedPastDueSample,
       checkedAt: nowIso,
     });

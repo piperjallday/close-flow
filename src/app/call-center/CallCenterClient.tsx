@@ -192,7 +192,7 @@ export default function CallCenterClient({
       reason: check.reason || "",
       nextIso,
     };
-  }, []);
+  }, [tenantState]);
 
   const priorCallsByLead = useMemo(() => {
     const byLeadId = new Map<string, any[]>();
@@ -249,6 +249,12 @@ export default function CallCenterClient({
     };
   }, []);
 
+  const [todayOutreachTotals, setTodayOutreachTotals] = useState({
+    calls: 0,
+    sms: 0,
+    emails: 0,
+  });
+
   const refreshCallCenterData = useCallback(async () => {
     if (!tenantId) return;
     const [
@@ -265,10 +271,10 @@ export default function CallCenterClient({
         .limit(10),
       supabase
         .from("call_logs")
-        .select("*, leads(id, full_name, phone, status, qualification_score)")
+        .select("*, leads(id, full_name, phone, email, status, qualification_score)")
         .eq("tenant_id", tenantId)
         .order("created_at", { ascending: false })
-        .limit(150),
+        .limit(120),
       supabase
         .from("leads")
         .select("*")
@@ -276,12 +282,75 @@ export default function CallCenterClient({
         .neq("status", "Closed Deals")
         .neq("status", "Archived / DNC")
         .order("created_at", { ascending: false })
-        .limit(250),
+        .limit(300),
       supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
     ]);
 
+    const leadById = new Map((latestLeads || []).map((l: any) => [l.id, l]));
+    const leadIds = Array.from(leadById.keys());
+
+    let syntheticMsgLogs: any[] = [];
+    let smsTodayCount = 0;
+    let emailTodayCount = 0;
+    const startOfTodayMs = new Date().setHours(0, 0, 0, 0);
+
+    if (leadIds.length > 0) {
+      const { data: recentMsgs } = await supabase
+        .from("lead_messages")
+        .select("id, lead_id, direction, body, created_at")
+        .in("lead_id", leadIds.slice(0, 250))
+        .eq("direction", "OUTBOUND")
+        .order("created_at", { ascending: false })
+        .limit(80);
+
+      for (const m of recentMsgs || []) {
+        const matchedLead: any = leadById.get(m.lead_id);
+        if (!matchedLead) continue;
+        const bodyStr = String(m.body || "");
+        const isEmail = /\[Connected Gmail Sent/i.test(bodyStr);
+        const createdMs = new Date(m.created_at).getTime();
+        if (!Number.isNaN(createdMs) && createdMs >= startOfTodayMs) {
+          if (isEmail) emailTodayCount++;
+          else smsTodayCount++;
+        }
+        syntheticMsgLogs.push({
+          id: `${isEmail ? "email" : "sms"}-${m.id}`,
+          tenant_id: tenantId,
+          lead_id: m.lead_id,
+          phone_dialed: isEmail ? matchedLead.email || matchedLead.phone : matchedLead.phone,
+          status: isEmail ? "email_sent" : "sms_sent",
+          outcome: isEmail ? "✉️ Gmail Sent" : "💬 Auto SMS Sent",
+          duration_seconds: 0,
+          summary: bodyStr,
+          transcript: bodyStr,
+          created_at: m.created_at,
+          is_message_activity: true,
+          leads: {
+            id: matchedLead.id,
+            full_name: matchedLead.full_name || matchedLead.name,
+            phone: matchedLead.phone,
+            status: matchedLead.status,
+          },
+        });
+      }
+    }
+
+    const callsTodayCount = (latestLogs || []).filter((c: any) => {
+      const ms = new Date(c.created_at).getTime();
+      return !Number.isNaN(ms) && ms >= startOfTodayMs;
+    }).length;
+
+    setTodayOutreachTotals({
+      calls: callsTodayCount,
+      sms: smsTodayCount,
+      emails: emailTodayCount,
+    });
+
     if (latestSessions) setSessions(latestSessions);
-    if (latestLogs) setCallLogs(latestLogs);
+    const mergedStream = [...(latestLogs || []), ...syntheticMsgLogs].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+    setCallLogs(mergedStream.slice(0, 160));
     if (latestLeads) {
       const activeOnly = latestLeads
         .map((l: any) =>
@@ -548,6 +617,9 @@ export default function CallCenterClient({
       fetch("/api/cron/drip", { cache: "no-store" }).catch(() => null),
     ]).then(() => refreshCallCenterData());
   };
+
+  // Initial hydrate with SMS + Gmail stream
+  useEffect(() => { refreshCallCenterData(); }, [refreshCallCenterData]);
 
   // Live 60-second heartbeat so due Voice Retries AND overdue SMS Drips fire & advance automatically
   useEffect(() => {
@@ -982,7 +1054,7 @@ export default function CallCenterClient({
               </span>
               <span className="inline-flex items-center gap-1 text-sky-400 font-medium">
                 <MessageSquare size={12} />
-                SMS Sent: <strong>{activeSessionMetrics.smsSent}</strong>
+                Today SMS Sent: <strong>{Math.max(activeSessionMetrics.smsSent, todayOutreachTotals.sms)}</strong> • <span className="text-purple-400">Gmail Sent: <strong>{todayOutreachTotals.emails}</strong></span>
               </span>
               <span className="text-amber-500 font-medium">
                 Hot Handoffs:{" "}
@@ -1238,12 +1310,11 @@ export default function CallCenterClient({
           <div className="flex items-center justify-between gap-2 mb-4">
             <div>
               <h2 className="text-base font-semibold">
-                2. Live Call Stream &amp; Post-Call Summaries (
+                2. Live Call, SMS &amp; Gmail Stream (
                 {filteredCallLogs.length})
               </h2>
               <p className={`text-xs ${mutedText}`}>
-                Updates automatically as each call connects, transfers, or
-                finishes
+                Live feed of AI voice calls (with audio & transcripts), automated SMS drips, and Connected Gmail follow-ups
               </p>
             </div>
             {pinnedLogId && (
