@@ -1,4 +1,6 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+
+export const dynamic = "force-dynamic";
 
 const LOCAL_VIDEO_POOL: Record<string, { videoUrl: string; bgImage: string }> = {
   restaurants: {
@@ -27,99 +29,141 @@ const LOCAL_VIDEO_POOL: Record<string, { videoUrl: string; bgImage: string }> = 
   },
 };
 
+function buildFallbackLocalPost(
+  city: string,
+  topic: string,
+  category: string,
+  agentName: string
+) {
+  const cleanTag = city.replace(/[^A-Za-z0-9]/g, "");
+  const catHooks: Record<string, string> = {
+    restaurants: `One of the best parts about living in ${city} is the local food scene—from waterfront dining and neighborhood bistros to family-owned hidden gems that locals pack out every weekend.`,
+    coffee: `Morning routines hit different in ${city}! Whether you're working remotely, meeting clients, or exploring a new neighborhood, local roasters and neighborhood cafés anchor some of our most walkable pockets.`,
+    waterfront: `Outdoor living is why so many buyers relocate to ${city}—from breezy waterfront parks and scenic trails to weekend boat ramps and sunset views right minutes from home.`,
+    weekend: `Thinking about making a move to ${city}? Weekend life here blends vibrant local markets, neighborhood parks, great dining, and distinct communities for every lifestyle.`,
+  };
+
+  return {
+    headline: `${topic} • ${city}`,
+    subtitle: `LOCAL LIFESTYLE GUIDE • ${city.toUpperCase()}`,
+    caption: `📍 ${topic} in ${city}!\n\n${
+      catHooks[category] || catHooks.restaurants
+    }\n\nMoving to a new area is about way more than bedrooms and square footage—it's about loving the neighborhood you come home to every day.\n\nDrop your favorite ${city} spot in the comments, or message ${agentName} for my custom neighborhood & relocation guide!\n\n#${cleanTag} #${cleanTag}RealEstate #LocalSpotlight #MovingTo${cleanTag} #NeighborhoodGuide #Shorts`,
+    videoScript: `Thinking about moving to ${city}? Everyone asks about house prices, but the real secret is picking the neighborhood that matches your daily lifestyle—especially when it comes to ${topic.toLowerCase()}. Reach out anytime and I will send over my favorite local spots and matching homes in ${city}!`,
+  };
+}
+
 export async function POST(req: NextRequest) {
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: "GEMINI_API_KEY is not configured in Vercel." },
-        { status: 500 }
-      );
-    }
-
-    const body = await req.json();
+    const body = await req.json().catch(() => ({}));
     const city = String(body.city || "Jacksonville, FL").trim();
-    const topic = String(
-      body.topic || "Top 25 Restaurants of the Year"
-    ).trim();
+    const topic = String(body.topic || "Top Local Restaurants & Hidden Gems").trim();
     const category = String(body.category || "restaurants").toLowerCase();
     const agentName = String(body.agentName || "Your Local Realtor").trim();
     const brokerage = String(body.brokerage || "").trim();
 
-    const prompt = `You are a real estate social media strategist for ${agentName}${
+    const media = LOCAL_VIDEO_POOL[category] || LOCAL_VIDEO_POOL.restaurants;
+    const fallback = buildFallbackLocalPost(city, topic, category, agentName);
+
+    const prompt = `You are a local real estate social media strategist for ${agentName}${
       brokerage ? ` at ${brokerage}` : ""
     }.
-Research real, currently open, highly-rated local spots in and around ${city} for the topic: "${topic}".
-Return a valid JSON object (no markdown fences) with these exact keys:
+Write an engaging local neighborhood spotlight post for ${city} on the topic: "${topic}" (category: ${category}).
+Name 5-7 real, well-known, loved local spots or neighborhood areas in ${city} with a 1-line note on why locals love each one, followed by a friendly real estate relocation/neighborhood CTA and hashtags.
+Return ONLY valid JSON with these exact keys:
 {
-  "headline": "Short punchy graphic title (max 55 chars) mentioning ${city}",
+  "headline": "Short punchy title (max 55 chars) mentioning ${city}",
   "subtitle": "Short subtitle (max 45 chars)",
-  "caption": "Engaging social media post mentioning ${city} and its neighborhoods, highlighting 5-8 standout real local places from the Top 25 / Best list with 1-line why locals love them, ending with a friendly real estate CTA and local hashtags.",
-  "videoScript": "A 25-30 second spoken script (60-75 words) for a talking-head or vertical Reel/TikTok/Short about ${topic} in ${city}, natural and conversational."
+  "caption": "Full ready-to-publish social media caption with emojis, bullets, CTA, and 5 local hashtags",
+  "videoScript": "A 25-30 second conversational spoken script (60-75 words) about ${topic} in ${city}"
 }`;
 
-    const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(
-        apiKey
-      )}`,
-      {
+    // 1. Prefer OPENAI_API_KEY (already configured in Vercel)
+    const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
+    if (openAiKey) {
+      const aiRes = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          Authorization: `Bearer ${openAiKey}`,
+          "Content-Type": "application/json",
+        },
         body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          tools: [{ google_search: {} }],
+          model: "gpt-4o-mini",
+          temperature: 0.7,
+          response_format: { type: "json_object" },
+          messages: [{ role: "user", content: prompt }],
         }),
+      }).catch(() => null);
+
+      if (aiRes?.ok) {
+        const aiJson = await aiRes.json().catch(() => ({}));
+        const parsed = JSON.parse(
+          aiJson?.choices?.[0]?.message?.content || "{}"
+        );
+        if (parsed?.caption) {
+          return NextResponse.json({
+            success: true,
+            city,
+            topic,
+            headline: parsed.headline || fallback.headline,
+            subtitle: parsed.subtitle || fallback.subtitle,
+            caption: parsed.caption,
+            videoScript: parsed.videoScript || fallback.videoScript,
+            videoUrl: media.videoUrl,
+            bgImage: media.bgImage,
+          });
+        }
       }
-    );
-
-    const data = await geminiRes.json();
-    if (!geminiRes.ok) {
-      return NextResponse.json(
-        { error: data?.error?.message || "Gemini research request failed." },
-        { status: 502 }
-      );
     }
 
-    const rawText: string =
-      data?.candidates?.[0]?.content?.parts
-        ?.map((p: any) => p?.text || "")
-        .join("\n") || "";
+    // 2. Optional GEMINI_API_KEY support if configured
+    const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+    if (geminiKey) {
+      const gemRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+          geminiKey
+        )}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ text: prompt }] }],
+          }),
+        }
+      ).catch(() => null);
 
-    const cleaned = rawText
-      .replace(/^```json\s*/i, "")
-      .replace(/^```\s*/i, "")
-      .replace(/```$/i, "")
-      .trim();
-
-    let parsed: {
-      headline: string;
-      subtitle: string;
-      caption: string;
-      videoScript: string;
-    };
-
-    try {
-      const match = cleaned.match(/\{[\s\S]*\}/);
-      parsed = JSON.parse(match ? match[0] : cleaned);
-    } catch {
-      parsed = {
-        headline: `${topic} in ${city}`,
-        subtitle: `LOCAL FAVORITES • ${city.toUpperCase()}`,
-        caption: rawText.trim() || `Exploring ${topic} in ${city}!`,
-        videoScript: `Thinking about moving to ${city}? Here are some of the best local spots locals are raving about right now. Reach out anytime for my full ${city} neighborhood guide!`,
-      };
+      if (gemRes?.ok) {
+        const gemData = await gemRes.json().catch(() => ({}));
+        const rawText: string =
+          gemData?.candidates?.[0]?.content?.parts
+            ?.map((p: any) => p?.text || "")
+            .join("\n") || "";
+        const match = rawText.match(/\{[\s\S]*\}/);
+        if (match) {
+          const parsed = JSON.parse(match[0]);
+          if (parsed?.caption) {
+            return NextResponse.json({
+              success: true,
+              city,
+              topic,
+              headline: parsed.headline || fallback.headline,
+              subtitle: parsed.subtitle || fallback.subtitle,
+              caption: parsed.caption,
+              videoScript: parsed.videoScript || fallback.videoScript,
+              videoUrl: media.videoUrl,
+              bgImage: media.bgImage,
+            });
+          }
+        }
+      }
     }
 
-    const media = LOCAL_VIDEO_POOL[category] || LOCAL_VIDEO_POOL.restaurants;
-
+    // 3. Always succeed with built-in local spotlight + 9:16 HD MP4 even if no AI key is set
     return NextResponse.json({
       success: true,
       city,
       topic,
-      headline: parsed.headline || `${topic} in ${city}`,
-      subtitle: parsed.subtitle || `LOCAL GUIDE • ${city.toUpperCase()}`,
-      caption: parsed.caption,
-      videoScript: parsed.videoScript,
+      ...fallback,
       videoUrl: media.videoUrl,
       bgImage: media.bgImage,
     });

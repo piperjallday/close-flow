@@ -1,6 +1,6 @@
-﻿"use client";
+"use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { Film, Loader2, X, CheckCircle2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
@@ -15,6 +15,49 @@ interface ListingPanningVideoModalProps {
   onVideoReady: (publicUrl: string) => void;
 }
 
+function extractAllListingPhotoUrls(rec: any): string[] {
+  if (!rec) return [];
+  const rawCandidates: any[] = [
+    rec.image_url,
+    rec.cover_photo_url,
+    rec.hero_image_url,
+    rec.photos,
+    rec.gallery_urls,
+    rec.images,
+    rec.photo_urls,
+    rec.media_urls,
+    rec.gallery,
+    rec.additional_photos,
+  ];
+
+  const urls: string[] = [];
+  const pushUrl = (val: any) => {
+    if (!val) return;
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) parsed.forEach(pushUrl);
+          return;
+        } catch {}
+      }
+      if (/^https?:\/\//i.test(trimmed)) urls.push(trimmed);
+      return;
+    }
+    if (Array.isArray(val)) {
+      val.forEach(pushUrl);
+      return;
+    }
+    if (typeof val === "object") {
+      pushUrl(val.url || val.src || val.publicUrl || val.image_url || val.photo_url);
+    }
+  };
+
+  rawCandidates.forEach(pushUrl);
+  return Array.from(new Set(urls));
+}
+
 export default function ListingPanningVideoModal({
   open,
   onClose,
@@ -27,34 +70,125 @@ export default function ListingPanningVideoModal({
 }: ListingPanningVideoModalProps) {
   const supabase = createClient();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [fullListing, setFullListing] = useState<any | null>(listing);
+  const [loadingPhotos, setLoadingPhotos] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    setFullListing(listing);
+    if (!open || !listing?.id) return;
+    let cancelled = false;
+    setLoadingPhotos(true);
+    supabase
+      .from("listings")
+      .select("*")
+      .eq("id", listing.id)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!cancelled && data) {
+          setFullListing({ ...listing, ...data });
+        }
+        if (!cancelled) setLoadingPhotos(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, listing, supabase]);
+
+  const allPhotos = useMemo(() => {
+    const merged = Array.from(
+      new Set([
+        ...extractAllListingPhotoUrls(fullListing),
+        ...extractAllListingPhotoUrls(listing),
+      ])
+    );
+    return merged.slice(0, 12); // Up to 12 rooms (~33s smooth walkthrough)
+  }, [fullListing, listing]);
+
   if (!open) return null;
 
-  const photos: string[] = Array.from(
-    new Set(
-      [
-        listing?.image_url,
-        ...(Array.isArray(listing?.gallery_urls) ? listing.gallery_urls : []),
-        ...(Array.isArray(listing?.photos) ? listing.photos : []),
-      ].filter((u) => typeof u === "string" && /^https?:\/\//i.test(u))
-    )
-  ).slice(0, 6);
-
-  const loadImg = (src: string) =>
+  const loadImgViaProxy = (src: string) =>
     new Promise<HTMLImageElement>((resolve, reject) => {
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error(`Could not load photo: ${src}`));
-      img.src = src;
+      img.onerror = () => {
+        // Fallback direct attempt if proxy fails
+        const direct = new Image();
+        direct.crossOrigin = "anonymous";
+        direct.onload = () => resolve(direct);
+        direct.onerror = () => reject(new Error(`Could not load photo: ${src}`));
+        direct.src = src;
+      };
+      img.src = `/api/social/image-proxy?url=${encodeURIComponent(src)}`;
     });
 
+  const drawRoomFrame = (
+    ctx: CanvasRenderingContext2D,
+    img: HTMLImageElement,
+    W: number,
+    H: number,
+    t: number,
+    slideIdx: number,
+    alpha: number
+  ) => {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // 1. Softly darkened ambient full-screen vertical backdrop so horizontal rooms aren't chopped
+    const bgScale = Math.max(W / img.width, H / img.height) * 1.15;
+    const bgW = img.width * bgScale;
+    const bgH = img.height * bgScale;
+    ctx.filter = "blur(22px) brightness(0.42)";
+    ctx.drawImage(img, (W - bgW) / 2, (H - bgH) / 2, bgW, bgH);
+    ctx.filter = "none";
+
+    // 2. Cinema Center-Stage Showcase Window (shows the FULL room cleanly with gentle Ken Burns pan/zoom)
+    const stageX = 28;
+    const stageY = 206;
+    const stageW = W - 56;
+    const stageH = H - 446; // 834px tall showcase window
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(stageX, stageY, stageW, stageH, 24);
+    ctx.clip();
+
+    const isLandscape = img.width > img.height * 1.05;
+    // Fit comfortably so full rooms/kitchens/exteriors stay visible while panning smoothly
+    const baseScale = isLandscape
+      ? Math.max(stageW / img.width, (stageH * 0.78) / img.height)
+      : Math.max(stageW / img.width, stageH / img.height);
+    const zoom = 1.02 + t * 0.09;
+    const drawW = img.width * baseScale * zoom;
+    const drawH = img.height * baseScale * zoom;
+
+    const panDir = slideIdx % 2 === 0 ? 1 : -1;
+    const maxPanX = Math.max(0, (drawW - stageW) * 0.5);
+    const maxPanY = Math.max(0, (drawH - stageH) * 0.35);
+    const offsetX = (stageW - drawW) / 2 + panDir * maxPanX * (t - 0.5);
+    const offsetY = (stageH - drawH) / 2 + (slideIdx % 3 === 0 ? 1 : -1) * maxPanY * (t - 0.5);
+
+    ctx.fillStyle = "rgba(11,15,23,0.65)";
+    ctx.fillRect(stageX, stageY, stageW, stageH);
+    ctx.drawImage(img, stageX + offsetX, stageY + offsetY, drawW, drawH);
+    ctx.restore();
+
+    // Subtle crisp frame around the showcase window
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(stageX, stageY, stageW, stageH, 24);
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
   const handleGenerate = async () => {
-    if (photos.length === 0) {
-      setError("Select a listing with at least one photo first.");
+    if (allPhotos.length === 0) {
+      setError("Select a listing with uploaded property photos first.");
       return;
     }
     setError("");
@@ -63,14 +197,17 @@ export default function ListingPanningVideoModal({
 
     try {
       const loaded = await Promise.all(
-        photos.map((p) => loadImg(p).catch(() => null))
+        allPhotos.map((p) => loadImgViaProxy(p).catch(() => null))
       );
       const validImgs = loaded.filter(Boolean) as HTMLImageElement[];
       if (validImgs.length === 0) {
-        throw new Error(
-          "Listing photos blocked CORS canvas export. Upload photos to your OperReach listing first."
-        );
+        throw new Error("Could not load listing photos. Verify the listing has valid photo URLs.");
       }
+
+      // If listing only has 1 photo, run a 7s smooth showcase; otherwise ~2.8s per room across all rooms
+      const secondsPerPhoto = validImgs.length === 1 ? 7 : 2.8;
+      const transitionSec = validImgs.length > 1 ? 0.45 : 0;
+      const totalDurationMs = validImgs.length * secondsPerPhoto * 1000;
 
       const canvas = canvasRef.current!;
       const W = 720;
@@ -88,7 +225,7 @@ export default function ListingPanningVideoModal({
       const stream = canvas.captureStream(30);
       const recorder = new MediaRecorder(stream, {
         mimeType,
-        videoBitsPerSecond: 3_500_000,
+        videoBitsPerSecond: 4_000_000,
       });
 
       const chunks: BlobPart[] = [];
@@ -100,111 +237,113 @@ export default function ListingPanningVideoModal({
         recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
       });
 
-      recorder.start();
-
-      const fps = 30;
-      const secondsPerPhoto = 3;
-      const framesPerPhoto = fps * secondsPerPhoto;
-      const totalFrames = validImgs.length * framesPerPhoto;
-
-      const priceLabel = listing?.price
-        ? `$${Number(listing.price).toLocaleString()}`
+      const activeRec = fullListing || listing;
+      const priceLabel = activeRec?.price
+        ? `$${Number(activeRec.price).toLocaleString()}`
         : "FEATURED LISTING";
       const specsLabel = [
-        listing?.beds ? `${listing.beds} Beds` : "",
-        listing?.baths ? `${listing.baths} Baths` : "",
-        listing?.sqft ? `${Number(listing.sqft).toLocaleString()} SqFt` : "",
+        activeRec?.beds ? `${activeRec.beds} Beds` : "",
+        activeRec?.baths ? `${activeRec.baths} Baths` : "",
+        activeRec?.sqft ? `${Number(activeRec.sqft).toLocaleString()} SqFt` : "",
       ]
         .filter(Boolean)
         .join("  •  ");
-      const addressLabel = listing?.address || "Property Walkthrough";
+      const addressLabel = activeRec?.address || "Property Walkthrough";
 
-      let frameIndex = 0;
-      for (let i = 0; i < validImgs.length; i++) {
-        const img = validImgs[i];
-        const panLeft = i % 2 === 0;
+      recorder.start();
+      const startMs = performance.now();
+      const frameIntervalMs = 1000 / 30;
 
-        for (let f = 0; f < framesPerPhoto; f++) {
-          const t = f / framesPerPhoto;
-          const zoom = 1.08 + t * 0.14;
-          const scale = Math.max(W / img.width, H / img.height) * zoom;
-          const drawW = img.width * scale;
-          const drawH = img.height * scale;
-          const maxShiftX = Math.max(0, drawW - W);
-          const x = panLeft ? -maxShiftX * t : -maxShiftX * (1 - t);
-          const y = -(drawH - H) / 2;
+      while (true) {
+        const elapsedMs = performance.now() - startMs;
+        if (elapsedMs >= totalDurationMs) break;
 
-          ctx.fillStyle = "#0b0f17";
-          ctx.fillRect(0, 0, W, H);
-          ctx.drawImage(img, x, y, drawW, drawH);
+        const slideDurationMs = secondsPerPhoto * 1000;
+        const idx = Math.min(
+          validImgs.length - 1,
+          Math.floor(elapsedMs / slideDurationMs)
+        );
+        const slideElapsedSec = (elapsedMs - idx * slideDurationMs) / 1000;
+        const t = Math.min(1, Math.max(0, slideElapsedSec / secondsPerPhoto));
 
-          const topGrad = ctx.createLinearGradient(0, 0, 0, 260);
-          topGrad.addColorStop(0, "rgba(0,0,0,0.75)");
-          topGrad.addColorStop(1, "rgba(0,0,0,0)");
-          ctx.fillStyle = topGrad;
-          ctx.fillRect(0, 0, W, 260);
+        ctx.fillStyle = "#0b0f17";
+        ctx.fillRect(0, 0, W, H);
 
-          const botGrad = ctx.createLinearGradient(0, H - 360, 0, H);
-          botGrad.addColorStop(0, "rgba(0,0,0,0)");
-          botGrad.addColorStop(1, "rgba(0,0,0,0.88)");
-          ctx.fillStyle = botGrad;
-          ctx.fillRect(0, H - 360, W, 360);
+        drawRoomFrame(ctx, validImgs[idx], W, H, t, idx, 1);
 
-          ctx.fillStyle = "#10b981";
-          ctx.beginPath();
-          ctx.roundRect(40, 56, 300, 62, 16);
-          ctx.fill();
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 34px sans-serif";
-          ctx.fillText(priceLabel, 64, 98);
-
-          if (specsLabel) {
-            ctx.fillStyle = "rgba(15,23,42,0.78)";
-            ctx.beginPath();
-            ctx.roundRect(40, 132, W - 80, 48, 12);
-            ctx.fill();
-            ctx.fillStyle = "#e2e8f0";
-            ctx.font = "bold 24px sans-serif";
-            ctx.fillText(specsLabel, 60, 164);
-          }
-
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 32px sans-serif";
-          ctx.fillText(addressLabel.slice(0, 36), 44, H - 190);
-
-          ctx.fillStyle = "rgba(15,23,42,0.85)";
-          ctx.beginPath();
-          ctx.roundRect(40, H - 160, W - 80, 112, 20);
-          ctx.fill();
-          ctx.strokeStyle = "rgba(255,255,255,0.22)";
-          ctx.lineWidth = 2;
-          ctx.stroke();
-
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 28px sans-serif";
-          ctx.fillText(agentName, 68, H - 110);
-
-          ctx.fillStyle = "#34d399";
-          ctx.font = "600 22px sans-serif";
-          ctx.fillText(
-            `${brokerage}${phone ? `  •  ${phone}` : ""}`.slice(0, 44),
-            68,
-            H - 72
-          );
-
-          frameIndex++;
-          if (frameIndex % 5 === 0) {
-            setProgress(
-              Math.min(85, Math.round((frameIndex / totalFrames) * 80) + 5)
-            );
-          }
-          await new Promise((r) => setTimeout(r, 1000 / fps));
+        // Smooth crossfade into the next room during the final 0.45s of each photo
+        if (
+          transitionSec > 0 &&
+          idx < validImgs.length - 1 &&
+          secondsPerPhoto - slideElapsedSec <= transitionSec
+        ) {
+          const fadeAlpha =
+            1 - Math.max(0, (secondsPerPhoto - slideElapsedSec) / transitionSec);
+          drawRoomFrame(ctx, validImgs[idx + 1], W, H, 0, idx + 1, fadeAlpha);
         }
+
+        // Top & Bottom Brand Overlays
+        ctx.fillStyle = "#10b981";
+        ctx.beginPath();
+        ctx.roundRect(36, 46, 290, 58, 14);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 32px sans-serif";
+        ctx.fillText(priceLabel, 58, 86);
+
+        // Photo counter pill top-right
+        const counterText = `${idx + 1} / ${validImgs.length}`;
+        ctx.fillStyle = "rgba(15,23,42,0.82)";
+        ctx.beginPath();
+        ctx.roundRect(W - 156, 52, 120, 46, 14);
+        ctx.fill();
+        ctx.fillStyle = "#e2e8f0";
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillText(counterText, W - 126, 82);
+
+        if (specsLabel) {
+          ctx.fillStyle = "rgba(15,23,42,0.82)";
+          ctx.beginPath();
+          ctx.roundRect(36, 118, W - 72, 48, 12);
+          ctx.fill();
+          ctx.fillStyle = "#e2e8f0";
+          ctx.font = "bold 23px sans-serif";
+          ctx.fillText(specsLabel, 56, 150);
+        }
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 29px sans-serif";
+        ctx.fillText(addressLabel.slice(0, 38), 40, H - 178);
+
+        ctx.fillStyle = "rgba(15,23,42,0.88)";
+        ctx.beginPath();
+        ctx.roundRect(36, H - 152, W - 72, 108, 18);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.2)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 26px sans-serif";
+        ctx.fillText(agentName, 62, H - 104);
+
+        ctx.fillStyle = "#34d399";
+        ctx.font = "600 21px sans-serif";
+        ctx.fillText(
+          `${brokerage}${phone ? `  •  ${phone}` : ""}`.slice(0, 46),
+          62,
+          H - 68
+        );
+
+        setProgress(
+          Math.min(88, Math.round((elapsedMs / totalDurationMs) * 82) + 6)
+        );
+        await new Promise((r) => setTimeout(r, frameIntervalMs));
       }
 
       recorder.stop();
       const blob = await donePromise;
-      setProgress(90);
+      setProgress(93);
 
       const ext = mimeType.includes("mp4") ? "mp4" : "webm";
       const filePath = `${tenantId}/social-media/walkthrough-${Date.now()}.${ext}`;
@@ -234,13 +373,16 @@ export default function ListingPanningVideoModal({
     }
   };
 
+  const estSeconds =
+    allPhotos.length <= 1 ? 7 : Math.round(allPhotos.length * 2.8);
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-[#1A1D1F] border border-gray-700 rounded-2xl w-full max-w-md p-6 text-white space-y-4">
         <div className="flex items-center justify-between border-b border-gray-800 pb-3">
           <h3 className="text-sm font-semibold flex items-center gap-2">
-            <Film className="text-emerald-400" size={16}/>
-            <span>Free Panning Listing Walkthrough (9:16)</span>
+            <Film className="text-emerald-400" size={16} />
+            <span>Free Multi-Room Listing Walkthrough (9:16)</span>
           </h3>
           <button
             type="button"
@@ -248,15 +390,22 @@ export default function ListingPanningVideoModal({
             onClick={onClose}
             className="text-gray-400 hover:text-white cursor-pointer"
           >
-            <X size={16}/>
+            <X size={16} />
           </button>
         </div>
 
         <p className="text-xs text-gray-300 leading-relaxed">
-          Creates a smooth Ken Burns panning walkthrough from{" "}
-          <strong>{photos.length} listing photo(s)</strong> stamped with{" "}
-          <strong>Price, Beds, Baths, Address &amp; your Agent Contact</strong>{" "}
-          — ready for TikTok, YouTube Shorts, Reels &amp; Facebook.
+          {loadingPhotos ? (
+            "Loading all uploaded listing photos..."
+          ) : (
+            <>
+              Creates a smooth <strong>~{estSeconds}s multi-room walkthrough</strong>{" "}
+              across <strong>{allPhotos.length} listing photo(s)</strong> with
+              crossfade room transitions, ambient 9:16 framing,{" "}
+              <strong>Price, Beds, Baths, Address &amp; Agent Contact</strong> —
+              ready for TikTok, YouTube Shorts, Reels &amp; Facebook.
+            </>
+          )}
         </p>
 
         {error && (
@@ -268,7 +417,9 @@ export default function ListingPanningVideoModal({
         {rendering && (
           <div className="space-y-1.5">
             <div className="flex justify-between text-[11px] text-emerald-300">
-              <span>Rendering HD vertical walkthrough...</span>
+              <span>
+                Stitching {allPhotos.length} room(s) into HD walkthrough...
+              </span>
               <span>{progress}%</span>
             </div>
             <div className="w-full h-2 bg-gray-800 rounded-full overflow-hidden">
@@ -293,20 +444,23 @@ export default function ListingPanningVideoModal({
           </button>
           <button
             type="button"
-            disabled={rendering || photos.length === 0}
+            disabled={rendering || loadingPhotos || allPhotos.length === 0}
             onClick={handleGenerate}
             className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             {rendering ? (
-              <Loader2 className="animate-spin" size={14}/>
+              <Loader2 className="animate-spin" size={14} />
             ) : (
-              <CheckCircle2 size={14}/>
+              <CheckCircle2 size={14} />
             )}
-            <span>{rendering ? "Generating..." : "Generate Walkthrough"}</span>
+            <span>
+              {rendering
+                ? "Rendering Walkthrough..."
+                : `Generate ${allPhotos.length}-Photo Walkthrough`}
+            </span>
           </button>
         </div>
       </div>
     </div>
   );
 }
-

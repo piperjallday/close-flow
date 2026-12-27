@@ -142,7 +142,7 @@ const TIPS_LIBRARY = [
     bgImage:
       "https://images.unsplash.com/photo-1616486338812-3dadae4b4ace?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Thinking about selling in the next 6–12 months? Skip the $50k kitchen gut job first—these 3 high-ROI updates routinely deliver the strongest return:\n1. Fresh exterior curb appeal & front door refresh\n2. Warm modern lighting + neutral interior paint\n3. Servicing HVAC & documenting roof/water heater age\n\nMore home prep & renovation ideas: https://homeawakening.com",
+      "Thinking about selling in the next 6–12 months? Skip the $50k kitchen gut job first—these 3 high-ROI updates routinely deliver the strongest return:\n1. Fresh exterior curb appeal & front door refresh\n2. Warm modern lighting + neutral interior paint\n3. Servicing HVAC & documenting roof/water heater age\n\nMore home prep & renovation ideas: https://operreach.com",
   },
   {
     id: "tip_local_market_guide",
@@ -164,7 +164,7 @@ const TIPS_LIBRARY = [
     bgImage:
       "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Before you buy or list a home, insurers look closely at 4 major systems: Roof, HVAC, Electrical Panel, and Plumbing. Knowing the age and condition of all 4 upfront prevents closing surprises and can save hundreds per year on insurance.\n\nFree homeowner checklists & tips: https://homeawakening.com",
+      "Before you buy or list a home, insurers look closely at 4 major systems: Roof, HVAC, Electrical Panel, and Plumbing. Knowing the age and condition of all 4 upfront prevents closing surprises and can save hundreds per year on insurance.\n\nFree homeowner checklists & tips: https://operreach.com",
   },
   {
     id: "tip_rates_vs_price",
@@ -197,7 +197,7 @@ const TIPS_LIBRARY = [
     bgImage:
       "https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Buying your first home doesn't have to feel overwhelming:\n1. Get a same-day pre-approval (and explore down-payment assistance)\n2. Tour active + off-market homes in your target zip codes\n3. Write a strong offer backed by real sold comps\n4. Complete inspections & insurance review\n5. Final walkthrough & closing day!\n\nMore first-time buyer tips: https://homeawakening.com",
+      "Buying your first home doesn't have to feel overwhelming:\n1. Get a same-day pre-approval (and explore down-payment assistance)\n2. Tour active + off-market homes in your target zip codes\n3. Write a strong offer backed by real sold comps\n4. Complete inspections & insurance review\n5. Final walkthrough & closing day!\n\nMore first-time buyer tips: https://operreach.com",
   },
   {
     id: "tip_pricing_right",
@@ -219,7 +219,7 @@ const TIPS_LIBRARY = [
     bgImage:
       "https://images.unsplash.com/photo-1615529328331-f8917597711f?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Over 95% of buyers decide whether to tour a home based on the first 5 listing photos. Clearing countertops, opening blinds, and matching warm light bulbs make rooms feel larger and brighter instantly.\n\nMore home staging & design inspiration: https://homeawakening.com",
+      "Over 95% of buyers decide whether to tour a home based on the first 5 listing photos. Clearing countertops, opening blinds, and matching warm light bulbs make rooms feel larger and brighter instantly.\n\nMore home staging & design inspiration: https://operreach.com",
   },
   {
     id: "tip_closing_costs",
@@ -241,7 +241,7 @@ const TIPS_LIBRARY = [
     bgImage:
       "https://images.unsplash.com/photo-1600566753376-12c8ab7fb75b?auto=format&fit=crop&w=1080&h=1080&q=85",
     caption:
-      "Worried about selling before you find your next home—or getting stuck with two mortgages? With contingent offers, post-closing occupancy, and bridge options, you can line up both closings smoothly.\n\nExplore move-up planning guides: https://homeawakening.com",
+      "Worried about selling before you find your next home—or getting stuck with two mortgages? With contingent offers, post-closing occupancy, and bridge options, you can line up both closings smoothly.\n\nExplore move-up planning guides: https://operreach.com",
   },
 ] as const;
 
@@ -255,7 +255,7 @@ const REELS_SHORTS_LIBRARY = [
     videoUrl:
       "https://videos.pexels.com/video-files/7578552/7578552-hd_1080_1920_30fps.mp4",
     caption:
-      "Want your home to stand out in the first 3 seconds online? Open every blind, clear countertops, and pull furniture slightly off the walls to open up sightlines.\n\nMore free home staging tips: https://homeawakening.com\n#RealEstateTips #HomeStaging #TikTokRealEstate #Shorts",
+      "Want your home to stand out in the first 3 seconds online? Open every blind, clear countertops, and pull furniture slightly off the walls to open up sightlines.\n\nMore free home staging tips: https://operreach.com\n#RealEstateTips #HomeStaging #TikTokRealEstate #Shorts",
   },
   {
     id: "short_kitchen_roi",
@@ -266,7 +266,7 @@ const REELS_SHORTS_LIBRARY = [
     videoUrl:
       "https://videos.pexels.com/video-files/7578544/7578544-hd_1080_1920_30fps.mp4",
     caption:
-      "Before spending $40k on a full remodel, focus on cabinet hardware, under-cabinet LEDs, and a fresh neutral backsplash—buyers notice these immediately!\n\nFree homeowner guides: https://homeawakening.com\n#SellingYourHome #HomeRenovation #RealEstate #Shorts",
+      "Before spending $40k on a full remodel, focus on cabinet hardware, under-cabinet LEDs, and a fresh neutral backsplash—buyers notice these immediately!\n\nFree homeowner guides: https://operreach.com\n#SellingYourHome #HomeRenovation #RealEstate #Shorts",
   },
   {
     id: "short_buyer_walkthrough",

@@ -9,6 +9,70 @@ export const maxDuration = 60;
 const SITE_URL =
   process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://operreach.com";
 
+// Ready-made 9:16 HD Vertical Real Estate & Local Lifestyle Videos for TikTok, YouTube Shorts & Reels
+const BUILTIN_VERTICAL_VIDEOS: Array<{
+  id: string;
+  title: string;
+  topicKey: string;
+  video_url: string;
+  captionBody: string;
+}> = [
+  {
+    id: "stock_staging_secrets",
+    title: "3 Staging Secrets That Make Any Living Room Look Bigger",
+    topicKey: "seller_mistakes",
+    video_url:
+      "https://videos.pexels.com/video-files/7578552/7578552-hd_1080_1920_30fps.mp4",
+    captionBody:
+      "Want your home to stand out in the first 3 seconds online? Open every blind, clear countertops, and pull furniture slightly off the walls to open up sightlines.",
+  },
+  {
+    id: "stock_kitchen_roi",
+    title: "Kitchen Updates That Actually Pay You Back at Closing",
+    topicKey: "seller_mistakes",
+    video_url:
+      "https://videos.pexels.com/video-files/7578544/7578544-hd_1080_1920_30fps.mp4",
+    captionBody:
+      "Before spending $40k on a full kitchen gut-job, focus on cabinet hardware, under-cabinet LEDs, and a crisp neutral backsplash—buyers notice these immediately!",
+  },
+  {
+    id: "stock_buyer_walkthrough",
+    title: "First-Time Buyer Tip: What to Check on Every Home Tour",
+    topicKey: "what_money_buys",
+    video_url:
+      "https://videos.pexels.com/video-files/7578546/7578546-hd_1080_1920_30fps.mp4",
+    captionBody:
+      "Look past staging on your next home tour: check window seals, water pressure, HVAC age, natural light orientation, and street noise before writing your offer.",
+  },
+  {
+    id: "stock_local_dining",
+    title: "Why Neighborhood Lifestyle Matters Just as Much as Square Footage",
+    topicKey: "what_money_buys",
+    video_url:
+      "https://videos.pexels.com/video-files/3298572/3298572-hd_1080_1920_25fps.mp4",
+    captionBody:
+      "Buying the right home means picking the lifestyle you love coming home to—great local dining, parks, and strong neighborhood resale demand.",
+  },
+  {
+    id: "stock_coastal_outdoor",
+    title: "Outdoor & Waterfront Living: Finding Hidden-Value Pockets Locally",
+    topicKey: "down_payment",
+    video_url:
+      "https://videos.pexels.com/video-files/1409899/1409899-hd_1080_1920_25fps.mp4",
+    captionBody:
+      "You don't need 20% down to get into a great lifestyle community—comparing low-down-payment programs and seller credits opens doors faster than most buyers think.",
+  },
+  {
+    id: "stock_coffee_morning",
+    title: "Morning Coffee & Market Check: Know Your Real Buying Power",
+    topicKey: "credit_score",
+    video_url:
+      "https://videos.pexels.com/video-files/2909914/2909914-hd_1080_1920_25fps.mp4",
+    captionBody:
+      "Stop waiting for an 800 credit score to explore your home options. A 10-minute monthly comfort-zone breakdown shows exactly which neighborhoods fit your budget right now.",
+  },
+];
+
 const BUILTIN_TIPS: Array<{
   id: string;
   title: string;
@@ -104,7 +168,11 @@ async function dispatchInProcess(payload: Record<string, any>) {
   return { ok: res.ok, status: res.status, data };
 }
 
-function getNextAutoPostWindowIso(now: Date, lastPostedIso?: string | null, minHours = 20): string {
+function getNextAutoPostWindowIso(
+  now: Date,
+  lastPostedIso?: string | null,
+  minHours = 20
+): string {
   const cooldownTarget = lastPostedIso
     ? new Date(new Date(lastPostedIso).getTime() + minHours * 60 * 60 * 1000)
     : now;
@@ -147,7 +215,6 @@ export async function GET(request: NextRequest) {
     const results: Array<Record<string, any>> = [];
     const upcomingQueue: Array<Record<string, any>> = [];
 
-    // PART 1: Scheduled posts in social_posts
     const scheduledQuery = supabase
       .from("social_posts")
       .select("*")
@@ -165,7 +232,9 @@ export async function GET(request: NextRequest) {
           id: post.id,
           source: "Explicitly Scheduled Post",
           platform: post.platform,
-          title: (post.caption || "").split("\n")[0]?.slice(0, 75) || "Scheduled Social Post",
+          title:
+            (post.caption || "").split("\n")[0]?.slice(0, 75) ||
+            "Scheduled Social Post",
           scheduledFor: post.scheduled_for || nowIso,
           hasVideo: Boolean(post.video_url),
         });
@@ -174,7 +243,10 @@ export async function GET(request: NextRequest) {
       for (const post of (scheduledRows || []).filter(
         (p: any) => p.scheduled_for && p.scheduled_for <= nowIso
       )) {
-        await supabase.from("social_posts").update({ status: "publishing" }).eq("id", post.id);
+        await supabase
+          .from("social_posts")
+          .update({ status: "publishing" })
+          .eq("id", post.id);
         const pubRes = await dispatchInProcess({
           tenantId: post.tenant_id,
           listingId: post.listing_id,
@@ -190,7 +262,9 @@ export async function GET(request: NextRequest) {
         await supabase
           .from("social_posts")
           .update({
-            status: pubRes.ok ? pubRes.data?.mode || "published_direct" : "failed_schedule",
+            status: pubRes.ok
+              ? pubRes.data?.mode || "published_direct"
+              : "failed_schedule",
           })
           .eq("id", post.id);
         results.push({
@@ -221,14 +295,12 @@ export async function GET(request: NextRequest) {
       const autoChannels = (cfg.social_auto_post || {}) as Record<string, boolean>;
       const studioAutoCfg = (cfg.social_autopost || {}) as Record<string, any>;
 
-      // Master switch in Social Media Studio defaults to true unless explicitly set false
       if (studioAutoCfg.enabled === false && !forceNow) continue;
 
       const enabledPlatforms = (
         ["facebook", "instagram", "youtube_shorts", "tiktok", "linkedin"] as const
       ).filter((p) => {
         if (autoChannels[p] !== undefined) return Boolean(autoChannels[p]);
-        // Fallback: if connected, treat as eligible when studio master auto-post is ON
         if (p === "tiktok") return Boolean(tenant.tiktok_access_token);
         if (p === "linkedin") return Boolean(tenant.linkedin_access_token);
         if (p === "youtube_shorts") return Boolean(cfg.youtube_oauth?.connected);
@@ -248,10 +320,12 @@ export async function GET(request: NextRequest) {
         await Promise.all([
           supabase
             .from("social_posts")
-            .select("platform, video_url, media_url, listing_id, content_angle, status, created_at")
+            .select(
+              "platform, video_url, media_url, listing_id, content_angle, status, created_at"
+            )
             .eq("tenant_id", tenant.id)
             .order("created_at", { ascending: false })
-            .limit(40),
+            .limit(50),
           supabase
             .from("social_video_jobs")
             .select("*")
@@ -268,16 +342,40 @@ export async function GET(request: NextRequest) {
             .limit(25),
         ]);
 
+      // Checked HeyGen AI videos + Built-in 9:16 HD Stock Shorts Library rotate together!
       const approvedVideoIds = new Set<string>(
         Array.isArray(cfg.auto_post_video_ids)
           ? cfg.auto_post_video_ids.map(String)
           : []
       );
-      const videos = (completedVideos || []).filter(
-        (v: any) =>
-          approvedVideoIds.has(String(v.id)) &&
-          /^https?:\/\//i.test(String(v.video_url || ""))
-      );
+      const heygenVideos = (completedVideos || [])
+        .filter(
+          (v: any) =>
+            approvedVideoIds.has(String(v.id)) &&
+            /^https?:\/\//i.test(String(v.video_url || ""))
+        )
+        .map((v: any) => ({
+          id: String(v.id),
+          title: String(v.title || "AI Studio Video"),
+          video_url: String(v.video_url),
+          listing_id: v.listing_id || null,
+          topicKey: "default",
+          captionBody: "",
+          isHeyGen: true,
+        }));
+
+      const stockVideos = BUILTIN_VERTICAL_VIDEOS.map((sv) => ({
+        id: sv.id,
+        title: sv.title,
+        video_url: sv.video_url,
+        listing_id: null,
+        topicKey: sv.topicKey,
+        captionBody: sv.captionBody,
+        isHeyGen: false,
+      }));
+
+      const combinedVideoPool = [...heygenVideos, ...stockVideos];
+
       const listings = (activeListings || []).filter(
         (l: any) => !/sold|closed|archived/i.test(String(l.status || ""))
       );
@@ -292,9 +390,11 @@ export async function GET(request: NextRequest) {
         enabledTipIds.length > 0 ? enabledTipIds.includes(t.id) : true
       );
       const nextTip =
-        tipPool.find((t) => !postedTipIds.includes(t.id)) || tipPool[0] || BUILTIN_TIPS[0];
+        tipPool.find((t) => !postedTipIds.includes(t.id)) ||
+        tipPool[0] ||
+        BUILTIN_TIPS[0];
 
-      let newRecentStudioEntries: any[] = [];
+      const newRecentStudioEntries: any[] = [];
       let newlyPostedTipId: string | null = null;
 
       for (const platform of enabledPlatforms) {
@@ -310,7 +410,8 @@ export async function GET(request: NextRequest) {
 
         const lastPublishedForPlatform = (recentPosts || []).find(
           (p: any) =>
-            p.platform === platform && String(p.status || "").startsWith("published_")
+            p.platform === platform &&
+            String(p.status || "").startsWith("published_")
         );
 
         const nextWindowIso = getNextAutoPostWindowIso(
@@ -319,65 +420,76 @@ export async function GET(request: NextRequest) {
           cooldownHours
         );
 
-        const requiresVideo = platform === "tiktok" || platform === "youtube_shorts";
+        const isVideoFirstChannel =
+          platform === "tiktok" || platform === "youtube_shorts";
+
         const usedUrlsOnPlatform = (recentPosts || [])
           .filter((p: any) => p.platform === platform && (p.video_url || p.media_url))
           .map((p: any) => String(p.video_url || p.media_url));
 
-        const chosenVideo =
-          videos.find((v: any) => !usedUrlsOnPlatform.includes(String(v.video_url))) ||
-          videos[0] ||
+        // Pick least-recently-used video on this platform (rotates HeyGen + Stock 9:16 library seamlessly)
+        const nextUnusedVideo =
+          combinedVideoPool.find(
+            (v) => !usedUrlsOnPlatform.includes(String(v.video_url))
+          ) ||
+          // If all videos were posted once, pick the one posted longest ago
+          [...combinedVideoPool].sort(
+            (a, b) =>
+              usedUrlsOnPlatform.indexOf(b.video_url) -
+              usedUrlsOnPlatform.indexOf(a.video_url)
+          )[0] ||
           null;
+
+        const lastAngle = lastPublishedForPlatform?.content_angle || "";
+
+        // On Facebook/IG/LinkedIn: rotate Listing Spotlight -> Tip Card -> Video; on TikTok/YT Shorts: always rotate Video!
+        const useVideoThisTurn =
+          isVideoFirstChannel ||
+          (heygenVideos.length > 0 && lastAngle !== "auto_video_rotation") ||
+          lastAngle === "auto_tip_rotation";
+
+        const chosenVideo = useVideoThisTurn ? nextUnusedVideo : null;
 
         const usedListingIds = (recentPosts || [])
           .filter((p: any) => p.platform === platform && p.listing_id)
           .map((p: any) => String(p.listing_id));
 
-        // Alternate between Approved AI Video -> Active Listing Spotlight -> Queued Buyer/Seller Tip Card
-        const lastAngle = lastPublishedForPlatform?.content_angle || "";
         const preferTipCard =
-          !requiresVideo &&
+          !isVideoFirstChannel &&
           !chosenVideo &&
           (listings.length === 0 || lastAngle === "auto_listing_spotlight");
 
-        const chosenListing = !preferTipCard
-          ? (chosenVideo?.listing_id &&
-              listings.find((l: any) => l.id === chosenVideo.listing_id)) ||
-            listings.find((l: any) => !usedListingIds.includes(String(l.id))) ||
-            listings[0] ||
-            null
-          : null;
+        const chosenListing =
+          !preferTipCard && !isVideoFirstChannel
+            ? (chosenVideo?.listing_id &&
+                listings.find((l: any) => l.id === chosenVideo.listing_id)) ||
+              listings.find((l: any) => !usedListingIds.includes(String(l.id))) ||
+              listings[0] ||
+              null
+            : chosenVideo?.listing_id
+            ? listings.find((l: any) => l.id === chosenVideo.listing_id) || null
+            : null;
 
         if (previewOnly) {
-          if (requiresVideo && !chosenVideo) {
-            upcomingQueue.push({
-              id: `wait-${platform}`,
-              source: "Waiting for Approved Video",
-              platform,
-              title: "Check 'Auto-Post' on at least 1 rendered AI video to start video rotation",
-              scheduledFor: null,
-              hasVideo: false,
-              waitingForVideo: true,
-            });
-          } else {
-            const itemTitle = chosenVideo
-              ? `AI Video: ${chosenVideo.title}`
+          const itemTitle = chosenVideo
+            ? `${chosenVideo.isHeyGen ? "AI Studio Video" : "9:16 Short"}: ${chosenVideo.title}`
+            : chosenListing
+            ? `Listing Spotlight: ${chosenListing.address}`
+            : `Auto-Queue Tip: ${nextTip.title}`;
+          upcomingQueue.push({
+            id: `next-${platform}`,
+            source: chosenVideo
+              ? chosenVideo.isHeyGen
+                ? "Approved HeyGen Video + Stock Rotation"
+                : "Done-For-You TikTok & YT Shorts Library"
               : chosenListing
-              ? `Listing Spotlight: ${chosenListing.address}`
-              : `Auto-Queue Tip: ${nextTip.title}`;
-            upcomingQueue.push({
-              id: `next-${platform}`,
-              source: chosenVideo
-                ? "Approved AI Video Rotation"
-                : chosenListing
-                ? "Active Listing Rotation"
-                : "In Auto-Queue Tip Library",
-              platform,
-              title: itemTitle,
-              scheduledFor: nextWindowIso,
-              hasVideo: Boolean(chosenVideo),
-            });
-          }
+              ? "Active Listing Rotation"
+              : "In Auto-Queue Tip Library",
+            platform,
+            title: itemTitle,
+            scheduledFor: nextWindowIso,
+            hasVideo: Boolean(chosenVideo),
+          });
           continue;
         }
 
@@ -390,16 +502,6 @@ export async function GET(request: NextRequest) {
               lastPublishedForPlatform.created_at >= sinceCooldownIso
           );
         if (postedRecently) continue;
-
-        if (requiresVideo && !chosenVideo) {
-          results.push({
-            type: "auto_rotate_skipped",
-            tenantId: tenant.id,
-            platform,
-            reason: "No video checked for Auto-Post yet",
-          });
-          continue;
-        }
 
         const agentName = tenant.agent_name || "Your Local Specialist";
         const brokerage = tenant.brokerage || tenant.name || "Real Estate";
@@ -418,22 +520,31 @@ export async function GET(request: NextRequest) {
           const isListingVid = Boolean(chosenVideo.listing_id && chosenListing);
           captureUrl = isListingVid
             ? `${SITE_URL}/p/${chosenListing.slug || chosenListing.id}`
-            : `${SITE_URL}/guide/${tenant.id}`;
+            : `${SITE_URL}/guide/${tenant.id}?topic=${encodeURIComponent(
+                chosenVideo.topicKey || "default"
+              )}`;
           contentAngle = "auto_video_rotation";
-          themeLabel = `Auto Video: ${chosenVideo.title}`;
+          themeLabel = chosenVideo.isHeyGen
+            ? `AI Video: ${chosenVideo.title}`
+            : `9:16 Short: ${chosenVideo.title}`;
           caption = isListingVid
-            ? `${dayTag} Video Tour: ${chosenListing.address}!\n\nFull photos, specs & private tour times: ${captureUrl}\n\n#RealEstate #HomeTour #PropertyVideo`
-            : `${chosenVideo.title} (${dayTag}) — Get our free local roadmap & current numbers right here: ${captureUrl}\n\n#RealEstateTips #HomeBuying #LocalMarket`;
+            ? `${dayTag} Video Tour: ${chosenListing.address}!\n\nFull photos, specs & private tour times: ${captureUrl}\n\n#RealEstate #HomeTour #PropertyVideo #Shorts`
+            : `${chosenVideo.title}\n\n${
+                chosenVideo.captionBody ? `${chosenVideo.captionBody}\n\n` : ""
+              }Get our free local guide & current numbers right here: ${captureUrl}\n\n#RealEstateTips #HomeBuying #TikTokRealEstate #Shorts`;
         } else if (chosenListing) {
           const listingPhotos = Array.isArray(chosenListing?.photos)
             ? chosenListing.photos
+            : Array.isArray(chosenListing?.gallery_urls)
+            ? chosenListing.gallery_urls
             : Array.isArray(chosenListing?.images)
             ? chosenListing.images
             : chosenListing?.image_url
             ? [chosenListing.image_url]
             : [];
           imageUrl =
-            listingPhotos.find((u: any) => /^https?:\/\//i.test(String(u || ""))) || null;
+            listingPhotos.find((u: any) => /^https?:\/\//i.test(String(u || ""))) ||
+            null;
           if (!imageUrl && platform === "instagram") continue;
           captureUrl = `${SITE_URL}/p/${chosenListing.slug || chosenListing.id}`;
           contentAngle = "auto_listing_spotlight";
@@ -444,7 +555,9 @@ export async function GET(request: NextRequest) {
           const specs = [
             chosenListing?.beds ? `${chosenListing.beds} Beds` : "",
             chosenListing?.baths ? `${chosenListing.baths} Baths` : "",
-            chosenListing?.sqft ? `${Number(chosenListing.sqft).toLocaleString()} SqFt` : "",
+            chosenListing?.sqft
+              ? `${Number(chosenListing.sqft).toLocaleString()} SqFt`
+              : "",
           ]
             .filter(Boolean)
             .join(" • ");
@@ -452,7 +565,6 @@ export async function GET(request: NextRequest) {
             priceStr ? ` — Offered at ${priceStr}` : ""
           }.\n${specs ? `${specs}\n` : ""}\nSee full photo tour & details: ${captureUrl}\n\n#RealEstate #JustListed #HomeTour`;
         } else {
-          // Branded Tip Card from In Auto-Queue
           captureUrl = `${SITE_URL}/guide/${tenant.id}?topic=${encodeURIComponent(
             nextTip.topicKey
           )}`;
@@ -503,7 +615,6 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      // Sync published auto-posts back into mainline_config.social_autopost.recent_posts so UI shows them!
       if (!previewOnly && newRecentStudioEntries.length > 0) {
         const existingRecent = Array.isArray(studioAutoCfg.recent_posts)
           ? studioAutoCfg.recent_posts
@@ -520,7 +631,10 @@ export async function GET(request: NextRequest) {
               social_autopost: {
                 ...studioAutoCfg,
                 posted_tip_ids: nextPostedTips,
-                recent_posts: [...newRecentStudioEntries, ...existingRecent].slice(0, 18),
+                recent_posts: [...newRecentStudioEntries, ...existingRecent].slice(
+                  0,
+                  18
+                ),
               },
             },
           })

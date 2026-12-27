@@ -150,6 +150,21 @@ export default function CallCenterClient({
     retell_agent_id: initialTenant?.retell_agent_id || "",
   });
 
+  const initHrs = initialTenant?.mainline_config?.outreach_hours || {};
+  const [outreachHoursConfig, setOutreachHoursConfig] = useState({
+    timeZone: initHrs.timeZone || initialTenant?.timezone || "America/New_York",
+    weekdayStartHour: typeof initHrs.weekdayStartHour === "number" ? initHrs.weekdayStartHour : 9,
+    weekdayEndHour: typeof initHrs.weekdayEndHour === "number" ? initHrs.weekdayEndHour : 19,
+    allowSunday: initHrs.allowSunday !== undefined ? Boolean(initHrs.allowSunday) : true,
+    sundayStartHour: typeof initHrs.sundayStartHour === "number" ? initHrs.sundayStartHour : 11,
+    sundayEndHour: typeof initHrs.sundayEndHour === "number" ? initHrs.sundayEndHour : 18,
+  });
+  const fmtHr = (h: number) => {
+    const s = h >= 12 ? "PM" : "AM";
+    const h12 = h % 12 === 0 ? 12 : h % 12;
+    return `${h12}:00 ${s}`;
+  };
+
   const isLight = themeMode === "light";
 
   const activeVoiceLine =
@@ -506,10 +521,32 @@ export default function CallCenterClient({
       retell_agent_id: voiceConfig.retell_agent_id.trim() || null,
     };
 
-    await supabase.from("tenants").update(updates).eq("id", tenantId);
-    setTenantState((prev: any) => ({ ...prev, ...updates }));
+    const safeWeekEnd = Math.max(outreachHoursConfig.weekdayStartHour + 1, outreachHoursConfig.weekdayEndHour);
+    const safeSunEnd = Math.max(outreachHoursConfig.sundayStartHour + 1, outreachHoursConfig.sundayEndHour);
+    const mergedMainline = {
+      ...(tenantState?.mainline_config || {}),
+      outreach_hours: {
+        ...outreachHoursConfig,
+        weekdayEndHour: safeWeekEnd,
+        sundayEndHour: safeSunEnd,
+      },
+    };
+    const fullUpdates: Record<string, any> = {
+      ...updates,
+      timezone: outreachHoursConfig.timeZone,
+      mainline_config: mergedMainline,
+    };
+
+    await supabase.from("tenants").update(fullUpdates).eq("id", tenantId);
+    setTenantState((prev: any) => ({ ...prev, ...fullUpdates }));
     setSavingConfig(false);
     setIsConfigOpen(false);
+
+    // Immediately trigger due SMS drips & scheduled calls in case new hours opened the window
+    Promise.all([
+      fetch("/api/cron/run-scheduled-blitz", { cache: "no-store" }).catch(() => null),
+      fetch("/api/cron/drip", { cache: "no-store" }).catch(() => null),
+    ]).then(() => refreshCallCenterData());
   };
 
   // Live 60-second heartbeat so due Voice Retries AND overdue SMS Drips fire & advance automatically
@@ -1394,7 +1431,7 @@ export default function CallCenterClient({
       {isConfigOpen && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
           <div
-            className={`border rounded-xl w-full max-w-md p-6 ${cardSurface}`}
+            className={`border rounded-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-6 ${cardSurface}`}
           >
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-lg font-semibold">AI Voice ISA Settings</h3>
@@ -1538,6 +1575,124 @@ export default function CallCenterClient({
                         placeholder="Leave blank for OperReach Master Agent"
                         className={`w-full border rounded-lg px-3 py-2 outline-none ${subSurface}`}
                       />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-3 border-t border-gray-700/50 space-y-2.5">
+                <div className="font-semibold text-xs flex items-center justify-between">
+                  <span>Calling &amp; Automated SMS Working Hours</span>
+                  <span className={`text-[10px] font-normal ${mutedText}`}>8 AM – 8 PM TCPA safe range</span>
+                </div>
+
+                <div>
+                  <label className={`block mb-1 font-medium ${mutedText}`}>Timezone</label>
+                  <select
+                    value={outreachHoursConfig.timeZone}
+                    onChange={(e) =>
+                      setOutreachHoursConfig({ ...outreachHoursConfig, timeZone: e.target.value })
+                    }
+                    className={`w-full border rounded-lg px-2.5 py-1.5 outline-none ${subSurface}`}
+                  >
+                    <option value="America/New_York">Eastern Time (ET)</option>
+                    <option value="America/Chicago">Central Time (CT)</option>
+                    <option value="America/Denver">Mountain Time (MT)</option>
+                    <option value="America/Phoenix">Arizona Time (MST)</option>
+                    <option value="America/Los_Angeles">Pacific Time (PT)</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className={`block mb-1 font-medium ${mutedText}`}>Mon–Sat Start</label>
+                    <select
+                      value={outreachHoursConfig.weekdayStartHour}
+                      onChange={(e) =>
+                        setOutreachHoursConfig({
+                          ...outreachHoursConfig,
+                          weekdayStartHour: Number(e.target.value),
+                        })
+                      }
+                      className={`w-full border rounded-lg px-2.5 py-1.5 outline-none ${subSurface}`}
+                    >
+                      {Array.from({ length: 12 }, (_, i) => i + 7).map((h) => (
+                        <option key={h} value={h}>{fmtHr(h)}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={`block mb-1 font-medium ${mutedText}`}>Mon–Sat End</label>
+                    <select
+                      value={outreachHoursConfig.weekdayEndHour}
+                      onChange={(e) =>
+                        setOutreachHoursConfig({
+                          ...outreachHoursConfig,
+                          weekdayEndHour: Number(e.target.value),
+                        })
+                      }
+                      className={`w-full border rounded-lg px-2.5 py-1.5 outline-none ${subSurface}`}
+                    >
+                      {Array.from({ length: 13 }, (_, i) => i + 8)
+                        .filter((h) => h > outreachHoursConfig.weekdayStartHour)
+                        .map((h) => (
+                          <option key={h} value={h}>{fmtHr(h)}</option>
+                        ))}
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={outreachHoursConfig.allowSunday}
+                    onChange={(e) =>
+                      setOutreachHoursConfig({
+                        ...outreachHoursConfig,
+                        allowSunday: e.target.checked,
+                      })
+                    }
+                  />
+                  <span className="font-semibold">Allow Sunday AI Calls &amp; Texts</span>
+                </label>
+
+                {outreachHoursConfig.allowSunday && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className={`block mb-1 font-medium ${mutedText}`}>Sunday Start</label>
+                      <select
+                        value={outreachHoursConfig.sundayStartHour}
+                        onChange={(e) =>
+                          setOutreachHoursConfig({
+                            ...outreachHoursConfig,
+                            sundayStartHour: Number(e.target.value),
+                          })
+                        }
+                        className={`w-full border rounded-lg px-2.5 py-1.5 outline-none ${subSurface}`}
+                      >
+                        {Array.from({ length: 12 }, (_, i) => i + 7).map((h) => (
+                          <option key={h} value={h}>{fmtHr(h)}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={`block mb-1 font-medium ${mutedText}`}>Sunday End</label>
+                      <select
+                        value={outreachHoursConfig.sundayEndHour}
+                        onChange={(e) =>
+                          setOutreachHoursConfig({
+                            ...outreachHoursConfig,
+                            sundayEndHour: Number(e.target.value),
+                          })
+                        }
+                        className={`w-full border rounded-lg px-2.5 py-1.5 outline-none ${subSurface}`}
+                      >
+                        {Array.from({ length: 13 }, (_, i) => i + 8)
+                          .filter((h) => h > outreachHoursConfig.sundayStartHour)
+                          .map((h) => (
+                            <option key={h} value={h}>{fmtHr(h)}</option>
+                          ))}
+                      </select>
                     </div>
                   </div>
                 )}
