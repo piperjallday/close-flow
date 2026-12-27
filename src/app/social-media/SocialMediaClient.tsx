@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import ListingPanningVideoModal from "@/components/ListingPanningVideoModal";
+import { formatDashedPhone, formatAgentBrandFooter, extractListingCourtesyLine } from "@/lib/socialFormatting";
 import { createClient } from "@/lib/supabase/client";
 
 type SocialPostTheme =
@@ -535,6 +536,23 @@ export default function SocialMediaClient({
   const [monthlyVideosUsed, setMonthlyVideosUsed] = useState<number | null>(null);
   const [videoJobs, setVideoJobs] = useState<any[]>([]);
   const [loadingVideoJobs, setLoadingVideoJobs] = useState(false);
+  const [renderTickNow, setRenderTickNow] = useState<number>(() => Date.now());
+
+  const estimateJobProgress = (job: any): { pct: number; stageLabel: string } => {
+    const createdMs = job?.created_at ? new Date(job.created_at).getTime() : renderTickNow;
+    const elapsedSec = Math.max(4, Math.floor((renderTickNow - createdMs) / 1000));
+    // Smooth asymptotic curve over ~175s typical HeyGen multi-scene render (caps at 95% until completed)
+    const pct = Math.min(95, Math.max(8, Math.round(96 * (1 - Math.exp(-elapsedSec / 72)))));
+    const stageLabel =
+      pct < 26
+        ? "Scripting & Cloned Voice"
+        : pct < 55
+        ? "Animating Avatar Pose"
+        : pct < 82
+        ? "Compositing B-Roll & Captions"
+        : "Finalizing HD MP4";
+    return { pct, stageLabel };
+  };
   const [autoPostVideoIds, setAutoPostVideoIds] = useState<string[]>(
     Array.isArray(initialTenant?.mainline_config?.auto_post_video_ids)
       ? initialTenant.mainline_config.auto_post_video_ids.map(String)
@@ -732,6 +750,20 @@ export default function SocialMediaClient({
       setLoadingVideoJobs(false);
     }
   };
+
+  useEffect(() => {
+    const hasProcessing = videoJobs.some((j: any) => j?.status === "processing");
+    if (!hasProcessing) return;
+    const tickTimer = setInterval(() => setRenderTickNow(Date.now()), 2000);
+    const pollTimer = setInterval(() => {
+      loadVideoJobs(true);
+    }, 8000);
+    return () => {
+      clearInterval(tickTimer);
+      clearInterval(pollTimer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoJobs]);
 
   const isUnlimited = Boolean(initialTenant?.is_unlimited);
   const aiVideoCredits = Number(initialTenant?.ai_video_credits || 0);
@@ -1198,7 +1230,7 @@ export default function SocialMediaClient({
       isListingTemplate && selectedListing
         ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
         : `${origin}/guide/${tenantId}?topic=${encodeURIComponent(guideTopic)}&area=${encodeURIComponent(localCity || "Jacksonville, FL")}`;
-    const agentFooter = [agentName, brokerage, phone].filter(Boolean).join(" • ");
+    const courtesyExtra = String(videoTemplateId || "").startsWith("listing_") ? extractListingCourtesyLine(selectedListing, brokerage) : null; const agentFooter = [formatAgentBrandFooter({ agentName, brokerageName: brokerage, phone }), courtesyExtra].filter(Boolean).join("\n");
     setCaption(`${built.script}\n\n${built.ctaText}\n${captureUrl}\n\n${agentFooter}`);
     setStatusBanner(
       `Loaded "${built.title}" (${videoLanguage.toUpperCase()} • ${videoAspectRatio}) into your caption. Edit if needed, then click Render AI Video.`
@@ -1228,7 +1260,7 @@ export default function SocialMediaClient({
         : `${origin}/guide/${tenantId}?topic=${encodeURIComponent(matchedTopic)}&area=${encodeURIComponent(localCity || "Jacksonville, FL")}`;
 
     const syncedScriptBody = preBuilt.script;
-    const agentFooter = [agentName, brokerage, phone].filter(Boolean).join(" • ");
+    const courtesyExtra = String(videoTemplateId || "").startsWith("listing_") ? extractListingCourtesyLine(selectedListing, brokerage) : null; const agentFooter = [formatAgentBrandFooter({ agentName, brokerageName: brokerage, phone }), courtesyExtra].filter(Boolean).join("\n");
     const syncedFullCaption = `${syncedScriptBody}\n\n${preBuilt.ctaText}\n${matchedCaptureUrl}\n\n${agentFooter}`;
     setCaption(syncedFullCaption);
 
@@ -2266,7 +2298,12 @@ export default function SocialMediaClient({
                                   : "bg-amber-500/15 text-amber-300"
                               }`}
                             >
-                              {job.status}
+                              {job.status === "processing"
+                                ? (() => {
+                                    const est = estimateJobProgress(job);
+                                    return `⏳ ${est.pct}% • ${est.stageLabel}`;
+                                  })()
+                                : job.status}
                             </span>
                           )}
                           <button

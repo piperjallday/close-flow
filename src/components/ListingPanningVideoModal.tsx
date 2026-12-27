@@ -76,6 +76,7 @@ export default function ListingPanningVideoModal({
   const [rendering, setRendering] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
+  const [panStyle, setPanStyle] = useState<"cinema_sweep" | "framed_showcase">("cinema_sweep");
 
   useEffect(() => {
     setFullListing(listing);
@@ -147,6 +148,38 @@ export default function ListingPanningVideoModal({
   ) => {
     ctx.save();
     ctx.globalAlpha = alpha;
+
+    if (panStyle === "cinema_sweep") {
+      // Full-Bleed Edge-to-Edge 9:16 Cinema Camera Pan (LinkedIn / Reels luxury tour style!)
+      const easeT = 0.5 - 0.5 * Math.cos(Math.PI * t); // smooth ease-in-out glide
+      const coverScale = Math.max(W / img.width, H / img.height) * 1.06;
+      const drawW = img.width * coverScale;
+      const drawH = img.height * coverScale;
+      const maxTravelX = Math.max(0, drawW - W);
+      const panRight = slideIdx % 2 === 0;
+      const x = panRight
+        ? -maxTravelX * easeT
+        : -maxTravelX * (1 - easeT);
+      const y = (H - drawH) / 2;
+
+      ctx.drawImage(img, x, y, drawW, drawH);
+
+      // Subtle top & bottom cinema gradient vignette so white specs & agent contact pop cleanly
+      const topGrad = ctx.createLinearGradient(0, 0, 0, 230);
+      topGrad.addColorStop(0, "rgba(0,0,0,0.72)");
+      topGrad.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = topGrad;
+      ctx.fillRect(0, 0, W, 230);
+
+      const botGrad = ctx.createLinearGradient(0, H - 310, 0, H);
+      botGrad.addColorStop(0, "rgba(0,0,0,0)");
+      botGrad.addColorStop(1, "rgba(0,0,0,0.84)");
+      ctx.fillStyle = botGrad;
+      ctx.fillRect(0, H - 310, W, 310);
+
+      ctx.restore();
+      return;
+    }
 
     // 1. Softly darkened ambient full-screen vertical backdrop so horizontal rooms aren't chopped
     const bgScale = Math.max(W / img.width, H / img.height) * 1.15;
@@ -341,7 +374,7 @@ export default function ListingPanningVideoModal({
         ctx.fillStyle = "#34d399";
         ctx.font = "600 21px sans-serif";
         ctx.fillText(
-          `${brokerage}${phone ? `  •  ${phone}` : ""}`.slice(0, 46),
+          `${brokerage}${phone ? `  •  📞 ${phone.replace(/\D/g, "").replace(/^1?(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3")}` : ""}`.slice(0, 46),
           62,
           H - 68
         );
@@ -441,6 +474,44 @@ export default function ListingPanningVideoModal({
             </div>
           </div>
         )}
+
+        <div className="space-y-1.5">
+          <label className="block text-[11px] font-semibold text-gray-300">
+            Camera Pan Style
+          </label>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <button
+              type="button"
+              disabled={rendering}
+              onClick={() => setPanStyle("cinema_sweep")}
+              className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                panStyle === "cinema_sweep"
+                  ? "bg-emerald-600/20 border-emerald-400 text-white"
+                  : "bg-[#111315] border-gray-700 text-gray-300 hover:border-gray-500"
+              }`}
+            >
+              <div className="font-semibold">🎬 Full-Screen Cinema Pan</div>
+              <div className="text-[10px] text-gray-400 mt-0.5">
+                Edge-to-edge 9:16 horizontal room sweep (Reels / LinkedIn style)
+              </div>
+            </button>
+            <button
+              type="button"
+              disabled={rendering}
+              onClick={() => setPanStyle("framed_showcase")}
+              className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                panStyle === "framed_showcase"
+                  ? "bg-emerald-600/20 border-emerald-400 text-white"
+                  : "bg-[#111315] border-gray-700 text-gray-300 hover:border-gray-500"
+              }`}
+            >
+              <div className="font-semibold">🖼️ Framed Wide View</div>
+              <div className="text-[10px] text-gray-400 mt-0.5">
+                Full wide-angle photo centered over blurred backdrop
+              </div>
+            </button>
+          </div>
+        </div>
 
         <canvas ref={canvasRef} className="hidden" />
 

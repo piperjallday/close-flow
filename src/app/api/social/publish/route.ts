@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { formatDashedPhone, formatAgentBrandFooter, extractListingCourtesyLine } from "@/lib/socialFormatting";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -275,14 +276,38 @@ export async function POST(request: Request) {
         ""
     ).trim();
 
-    let compliantCaption = String(caption).trim();
-    const attributionParts = [agentName, brokerageName, agentPhone].filter(Boolean);
+    // Normalize any raw +1XXXXXXXXXX phone numbers inside caption into 📞 904-559-1723 format
+    let compliantCaption = String(caption)
+      .trim()
+      .replace(/\+1(\d{3})(\d{3})(\d{4})\b/g, "📞 $1-$2-$3");
+
+    const dashedPhone = formatDashedPhone(agentPhone);
+    const brandFooter = formatAgentBrandFooter({
+      agentName,
+      brokerageName,
+      phone: dashedPhone,
+    });
+
     const hasAgent = !agentName || compliantCaption.toLowerCase().includes(agentName.toLowerCase());
     const hasBrokerage = !brokerageName || compliantCaption.toLowerCase().includes(brokerageName.toLowerCase());
-    const hasPhone = !agentPhone || compliantCaption.replace(/\D/g, "").includes(agentPhone.replace(/\D/g, "").slice(-10));
+    const phoneDigits10 = dashedPhone.replace(/\D/g, "").slice(-10);
+    const hasPhone = !phoneDigits10 || compliantCaption.replace(/\D/g, "").includes(phoneDigits10);
 
-    if (attributionParts.length > 0 && (!hasAgent || !hasBrokerage || !hasPhone)) {
-      compliantCaption = `${compliantCaption}\n\nMarketed by ${attributionParts.join(" • ")}`;
+    if (brandFooter && (!hasAgent || !hasBrokerage || !hasPhone)) {
+      compliantCaption = `${compliantCaption}\n\n${brandFooter}`;
+    }
+
+    // If tied to a courtesy listing, ensure "Listing courtesy of ..." appears at the bottom
+    if (listingId && !/listing courtesy of/i.test(compliantCaption)) {
+      const { data: listingRow } = await supabase
+        .from("listings")
+        .select("*")
+        .eq("id", listingId)
+        .maybeSingle();
+      const courtesyLine = extractListingCourtesyLine(listingRow, brokerageName);
+      if (courtesyLine) {
+        compliantCaption = `${compliantCaption}\n${courtesyLine}`;
+      }
     }
 
     let deliveryMode = "logged_ready";

@@ -829,6 +829,13 @@ export async function DELETE(req: NextRequest) {
     }
 
     const supabase = getAdminSupabase();
+    const { data: targetJob } = await supabase
+      .from("social_video_jobs")
+      .select("id, video_url, title")
+      .eq("id", jobId)
+      .eq("tenant_id", tenantId)
+      .maybeSingle();
+
     const { error } = await supabase
       .from("social_video_jobs")
       .delete()
@@ -839,7 +846,17 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    // Also remove from tenants.mainline_config.auto_post_video_ids
+    // Cancel any scheduled/queued social_posts that referenced this deleted video URL
+    if (targetJob?.video_url) {
+      await supabase
+        .from("social_posts")
+        .delete()
+        .eq("tenant_id", tenantId)
+        .eq("video_url", targetJob.video_url)
+        .in("status", ["scheduled", "scheduled_direct", "queued"]);
+    }
+
+    // Remove from tenants.mainline_config.auto_post_video_ids AND clean any prompt-leaked recent_posts
     const { data: tenant } = await supabase
       .from("tenants")
       .select("mainline_config")
@@ -850,17 +867,29 @@ export async function DELETE(req: NextRequest) {
       ? cfg.auto_post_video_ids.map(String)
       : [];
     const nextIds = currentIds.filter((id: string) => id !== jobId);
-    if (nextIds.length !== currentIds.length) {
-      await supabase
-        .from("tenants")
-        .update({
-          mainline_config: {
-            ...cfg,
-            auto_post_video_ids: nextIds,
+    const studioAuto = (cfg.social_autopost || {}) as Record<string, any>;
+    const existingRecent = Array.isArray(studioAuto.recent_posts)
+      ? studioAuto.recent_posts
+      : [];
+    const cleanedRecent = existingRecent.filter((rp: any) => {
+      if (targetJob?.video_url && rp?.mediaUrl === targetJob.video_url) return false;
+      if (/^Create a \d+-second vertical/i.test(String(rp?.caption || "").trim())) return false;
+      return true;
+    });
+
+    await supabase
+      .from("tenants")
+      .update({
+        mainline_config: {
+          ...cfg,
+          auto_post_video_ids: nextIds,
+          social_autopost: {
+            ...studioAuto,
+            recent_posts: cleanedRecent,
           },
-        })
-        .eq("id", tenantId);
-    }
+        },
+      })
+      .eq("id", tenantId);
 
     return NextResponse.json({ ok: true, deletedJobId: jobId });
   } catch (err: any) {

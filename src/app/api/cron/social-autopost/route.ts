@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
 import { POST as publishSocialPost } from "@/app/api/social/publish/route";
+import { extractSpokenDialogueFromPrompt } from "@/lib/heygenTemplates";
+import { buildEngagingAutoListingCaption, formatAgentBrandFooter } from "@/lib/socialFormatting";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -267,12 +269,15 @@ export async function GET(request: NextRequest) {
               : "failed_schedule",
           })
           .eq("id", post.id);
+        const schedPublished =
+          pubRes.ok && String(pubRes.data?.mode || "").startsWith("published_");
         results.push({
           type: "scheduled_post",
           postId: post.id,
           platform: post.platform,
-          ok: pubRes.ok,
-          detail: pubRes.data?.error || pubRes.data?.mode,
+          ok: schedPublished,
+          mode: pubRes.data?.mode,
+          detail: pubRes.data?.detail || pubRes.data?.error || pubRes.data?.mode,
         });
       }
     }
@@ -360,7 +365,10 @@ export async function GET(request: NextRequest) {
           video_url: String(v.video_url),
           listing_id: v.listing_id || null,
           topicKey: "default",
-          captionBody: [String(v.script || "").trim(), String(v.cta_text || "").trim()]
+          captionBody: [
+            extractSpokenDialogueFromPrompt(String(v.script || "").trim()),
+            String(v.cta_text || "").trim(),
+          ]
             .filter(Boolean)
             .join("\n\n"),
           savedCtaText: String(v.cta_text || "").trim(),
@@ -564,21 +572,18 @@ export async function GET(request: NextRequest) {
           captureUrl = `${SITE_URL}/p/${chosenListing.slug || chosenListing.id}`;
           contentAngle = "auto_listing_spotlight";
           themeLabel = "Auto Listing Spotlight";
-          const priceStr = chosenListing?.price
-            ? `$${Number(chosenListing.price).toLocaleString()}`
-            : "";
-          const specs = [
-            chosenListing?.beds ? `${chosenListing.beds} Beds` : "",
-            chosenListing?.baths ? `${chosenListing.baths} Baths` : "",
-            chosenListing?.sqft
-              ? `${Number(chosenListing.sqft).toLocaleString()} SqFt`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" • ");
-          caption = `Featured ${dayTag} Spotlight: ${chosenListing.address}${
-            priceStr ? ` — Offered at ${priceStr}` : ""
-          }.\n${specs ? `${specs}\n` : ""}\nSee full photo tour & details: ${captureUrl}\n\n#RealEstate #JustListed #HomeTour`;
+          const tenantPhone =
+            tenant.mainline_phone_number ||
+            tenant.business_phone ||
+            tenant.twilio_phone_number ||
+            "";
+          caption = buildEngagingAutoListingCaption({
+            listing: chosenListing,
+            captureUrl,
+            agentName,
+            brokerageName: brokerage,
+            phone: tenantPhone,
+          });
         } else {
           captureUrl = `${SITE_URL}/guide/${tenant.id}?topic=${encodeURIComponent(
             nextTip.topicKey
@@ -595,7 +600,12 @@ export async function GET(request: NextRequest) {
           contentAngle = "auto_tip_rotation";
           themeLabel = nextTip.badge;
           newlyPostedTipId = nextTip.id;
-          caption = `${nextTip.title}\n\n${nextTip.caption}\n\nGrab the full free guide here: ${captureUrl}\n\n#RealEstateTips #HomeBuying #HomeSelling`;
+                    const tipBrand = formatAgentBrandFooter({
+            agentName,
+            brokerageName: brokerage,
+            phone: tenant.mainline_phone_number || tenant.business_phone || tenant.twilio_phone_number || "",
+          });
+          caption = `💡 ${nextTip.title}\n\n${nextTip.caption}\n\n👉 Grab the free step-by-step guide here:\n${captureUrl}\n\n${tipBrand}\n#RealEstateTips #HomeBuying #HomeSelling`;
         }
 
         const pubRes = await dispatchInProcess({
@@ -609,7 +619,8 @@ export async function GET(request: NextRequest) {
           contentAngle,
         });
 
-        if (pubRes.ok) {
+        const actuallyPublished = pubRes.ok && String(pubRes.data?.mode || "").startsWith("published_");
+        if (actuallyPublished) {
           newRecentStudioEntries.push({
             id: `auto-${platform}-${Date.now()}`,
             theme: themeLabel,
@@ -625,8 +636,9 @@ export async function GET(request: NextRequest) {
           tenantId: tenant.id,
           platform,
           usedVideo: Boolean(chosenVideo?.video_url),
-          ok: pubRes.ok,
-          detail: pubRes.data?.error || pubRes.data?.mode,
+          ok: actuallyPublished,
+          mode: pubRes.data?.mode,
+          detail: pubRes.data?.detail || pubRes.data?.error || pubRes.data?.mode,
         });
       }
 
