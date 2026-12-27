@@ -81,7 +81,7 @@ export async function GET(req: NextRequest) {
         .from(tbl)
         .select("*")
         .eq("listing_id", listingId)
-        .limit(50);
+        .limit(150);
       if (!error && Array.isArray(rows) && rows.length > 0) {
         collectImageUrlsDeep(rows, found, "photo_url");
       }

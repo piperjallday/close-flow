@@ -63,8 +63,9 @@ async function fetchAllPrivateHeyGenLooks(apiKey: string): Promise<
 
   // 1. v3 Digital Twin video looks first (waist-up / real motion poses)
   // 2. v3 All private looks (different outfits / generated poses)
+  // Query polished Avatar Photo Looks FIRST, then all private looks (never prioritize raw training video clips!)
   const urls = [
-    `${HEYGEN_BASE}/avatars/looks?avatar_type=digital_twin&ownership=private&limit=50`,
+    `${HEYGEN_BASE}/avatars/looks?avatar_type=photo&ownership=private&limit=50`,
     `${HEYGEN_BASE}/avatars/looks?ownership=private&limit=50`,
   ];
 
@@ -87,9 +88,9 @@ async function fetchAllPrivateHeyGenLooks(apiKey: string): Promise<
           id,
           name: String(l?.name || l?.look_name || l?.title || `Pose ${collected.length + 1}`).trim(),
           previewUrl: String(l?.preview_image_url || l?.image_url || l?.thumbnail_url || "").trim(),
-          type: u.includes("digital_twin")
-            ? "digital_twin"
-            : String(l?.avatar_type || l?.type || "look"),
+          type: u.includes("avatar_type=photo")
+            ? "photo_avatar"
+            : String(l?.avatar_type || l?.type || "photo_avatar"),
         });
       }
     } catch {}
@@ -153,16 +154,13 @@ async function resolveDigitalTwinAndVoice(
     // Auto-discover ALL private poses/looks and rotate across real poses (skipping tight "headshot" looks when other poses exist!)
     const allLooks = await fetchAllPrivateHeyGenLooks(apiKey);
     if (allLooks.length > 0) {
-      const nonHeadshotPoses = allLooks.filter(
-        (l) => !/headshot|passport|id photo/i.test(l.name)
+      // Strictly prefer polished Avatar Photo Looks over raw webcam/phone training videos (digital_twin)
+      const photoLooks = allLooks.filter(
+        (l) =>
+          l.type !== "digital_twin" &&
+          !/training|consent|raw|webcam/i.test(l.name)
       );
-      const twinPoses = nonHeadshotPoses.filter((l) => l.type === "digital_twin");
-      const bestPool =
-        twinPoses.length > 0
-          ? twinPoses
-          : nonHeadshotPoses.length > 0
-          ? nonHeadshotPoses
-          : allLooks;
+      const bestPool = photoLooks.length > 0 ? photoLooks : allLooks;
       const pickIdx = Math.floor(Date.now() / 1000) % bestPool.length;
       avatarId = bestPool[pickIdx].id;
       hasDigitalTwin = true;

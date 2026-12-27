@@ -115,7 +115,7 @@ export default function ListingPanningVideoModal({
         ...extractAllListingPhotoUrls(listing),
       ])
     );
-    return merged.slice(0, 16); // Up to 16 rooms (~40s smooth multi-room walkthrough)
+    return merged; // Pulls ALL uploaded listing photos (16, 30, 50+)
   }, [serverPhotos, fullListing, listing]);
 
   if (!open) return null;
@@ -216,7 +216,7 @@ export default function ListingPanningVideoModal({
       }
 
       // If listing only has 1 photo, run a 7s smooth showcase; otherwise ~2.8s per room across all rooms
-      const secondsPerPhoto = validImgs.length === 1 ? 7 : 2.8;
+      const secondsPerPhoto = validImgs.length === 1 ? 7 : validImgs.length <= 15 ? 2.5 : validImgs.length <= 30 ? 1.8 : 1.3;
       const transitionSec = validImgs.length > 1 ? 0.45 : 0;
       const totalDurationMs = validImgs.length * secondsPerPhoto * 1000;
 
@@ -384,8 +384,8 @@ export default function ListingPanningVideoModal({
     }
   };
 
-  const estSeconds =
-    allPhotos.length <= 1 ? 7 : Math.round(allPhotos.length * 2.8);
+  const perPhotoSec = allPhotos.length <= 1 ? 7 : allPhotos.length <= 15 ? 2.5 : allPhotos.length <= 30 ? 1.8 : 1.3;
+  const estSeconds = allPhotos.length <= 1 ? 7 : Math.round(allPhotos.length * perPhotoSec);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
@@ -393,7 +393,7 @@ export default function ListingPanningVideoModal({
         <div className="flex items-center justify-between border-b border-gray-800 pb-3">
           <h3 className="text-sm font-semibold flex items-center gap-2">
             <Film className="text-emerald-400" size={16} />
-            <span>Free Multi-Room Listing Walkthrough (9:16)</span>
+            <span>Multi-Room Listing Walkthrough (9:16)</span>
           </h3>
           <button
             type="button"

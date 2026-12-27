@@ -1778,7 +1778,7 @@ export default function SocialMediaClient({
                   className="px-3 py-1.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Film size={13} />
-                  <span>Panning Walkthrough (Free)</span>
+                  <span>Panning Walkthrough</span>
                 </button>
                 <button
                   type="button"
@@ -1978,7 +1978,7 @@ export default function SocialMediaClient({
                 <div className="bg-[#111315] border border-gray-800 rounded-lg p-2.5 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="font-semibold text-gray-300">
-                      Presenter Pose / Framing (Skips Static Headshot)
+                      Select Your Avatar Photo Look (Skips Raw Training Videos)
                     </span>
                     <span className="text-[10px] text-purple-300">
                       {heygenLooks.length > 0
@@ -1996,7 +1996,7 @@ export default function SocialMediaClient({
                           : "bg-[#1A1D21] border-gray-700 text-gray-300 hover:border-gray-500"
                       }`}
                     >
-                      🔄 Rotate My Poses (Skip Headshot)
+                      🔄 Auto-Rotate Avatar Photos Only
                     </button>
                     <button
                       type="button"
@@ -2024,10 +2024,10 @@ export default function SocialMediaClient({
                           <img
                             src={lk.previewUrl}
                             alt={lk.name}
-                            className="w-4 h-4 rounded-full object-cover"
+                            className="w-7 h-7 rounded-md object-cover border border-white/20"
                           />
                         )}
-                        <span>{lk.name}</span>
+                        <span>{lk.name}</span>{lk.type === "digital_twin" && <span className="text-[9px] px-1 rounded bg-amber-500/20 text-amber-300">Training</span>}
                       </button>
                     ))}
                   </div>
@@ -2122,7 +2122,7 @@ export default function SocialMediaClient({
                     onClick={handleLoadVideoTemplateScript}
                     className="px-3 py-1.5 rounded-lg bg-[#24282B] hover:bg-gray-800 border border-gray-600 text-white text-xs font-semibold cursor-pointer"
                   >
-                    1. Load Script Preview (Free)
+                    1. Load Script Preview
                   </button>
                   <button
                     type="button"
@@ -2872,7 +2872,7 @@ export default function SocialMediaClient({
             instagram: true,
             facebook: true,
           }));
-          setStatusBanner("Free Panning Walkthrough generated & loaded!");
+          setStatusBanner("Panning Walkthrough generated & loaded!");
         }}
       />
     </AppShell>
