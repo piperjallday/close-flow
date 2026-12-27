@@ -513,17 +513,25 @@ export default function SocialMediaClient({
   const [heygenLooks, setHeygenLooks] = useState<Array<{ id: string; name: string; previewUrl: string; type: string }>>([]);
   const [selectedLookId, setSelectedLookId] = useState<string>("auto_rotate");
 
+  const [loadingLooks, setLoadingLooks] = useState(false);
+  const loadHeygenLooks = async () => {
+    setLoadingLooks(true);
+    try {
+      const r = await fetch("/api/social/heygen?listLooks=1", { cache: "no-store" });
+      const d = r.ok ? await r.json().catch(() => null) : null;
+      if (Array.isArray(d?.looks)) {
+        setHeygenLooks(d.looks);
+      }
+    } finally {
+      setLoadingLooks(false);
+    }
+  };
+
   useEffect(() => {
-    if (!showVideoStudio || heygenLooks.length > 0) return;
-    fetch("/api/social/heygen?listLooks=1", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (Array.isArray(d?.looks) && d.looks.length > 0) {
-          setHeygenLooks(d.looks);
-        }
-      })
-      .catch(() => {});
-  }, [showVideoStudio, heygenLooks.length]);
+    if (!showVideoStudio) return;
+    loadHeygenLooks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showVideoStudio]);
   const [monthlyVideosUsed, setMonthlyVideosUsed] = useState<number | null>(null);
   const [videoJobs, setVideoJobs] = useState<any[]>([]);
   const [loadingVideoJobs, setLoadingVideoJobs] = useState(false);
@@ -1980,11 +1988,18 @@ export default function SocialMediaClient({
                     <span className="font-semibold text-gray-300">
                       Select Your Avatar Photo Look (Skips Raw Training Videos)
                     </span>
-                    <span className="text-[10px] text-purple-300">
-                      {heygenLooks.length > 0
-                        ? `${heygenLooks.length} pose(s) found in your HeyGen account`
-                        : "Auto-discovers Digital Twin poses"}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={loadHeygenLooks}
+                      disabled={loadingLooks}
+                      className="text-[10px] text-purple-300 hover:text-white underline cursor-pointer"
+                    >
+                      {loadingLooks
+                        ? "Loading HeyGen looks..."
+                        : heygenLooks.length > 0
+                        ? `${heygenLooks.length} look(s) found • Refresh`
+                        : "Refresh HeyGen Looks"}
+                    </button>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     <button
@@ -2009,7 +2024,7 @@ export default function SocialMediaClient({
                     >
                       🎬 100% Dynamic B-Roll + My Cloned Voice
                     </button>
-                    {heygenLooks.slice(0, 8).map((lk) => (
+                    {heygenLooks.slice(0, 16).map((lk) => (
                       <button
                         key={lk.id}
                         type="button"

@@ -61,72 +61,116 @@ async function fetchAllPrivateHeyGenLooks(apiKey: string): Promise<
   const collected: Array<{ id: string; name: string; previewUrl: string; type: string }> = [];
   const seen = new Set<string>();
 
-  // 1. v3 Digital Twin video looks first (waist-up / real motion poses)
-  // 2. v3 All private looks (different outfits / generated poses)
-  // Query polished Avatar Photo Looks FIRST, then all private looks (never prioritize raw training video clips!)
-  const urls = [
-    `${HEYGEN_BASE}/avatars/looks?avatar_type=photo&ownership=private&limit=50`,
+  const pushLook = (raw: any, fallbackType: string) => {
+    const id = String(raw?.id || raw?.avatar_id || raw?.talking_photo_id || "").trim();
+    if (!id || seen.has(id)) return;
+    const st = String(raw?.status || "completed").toLowerCase();
+    if (st && st !== "completed" && st !== "active" && st !== "ready") return;
+    seen.add(id);
+    collected.push({
+      id,
+      name: String(
+        raw?.name ||
+          raw?.look_name ||
+          raw?.avatar_name ||
+          raw?.talking_photo_name ||
+          raw?.title ||
+          `Look ${collected.length + 1}`
+      ).trim(),
+      previewUrl: String(
+        raw?.preview_image_url ||
+          raw?.image_url ||
+          raw?.thumbnail_url ||
+          raw?.preview_url ||
+          ""
+      ).trim(),
+      type: String(raw?.avatar_type || raw?.type || fallbackType || "photo_avatar").toLowerCase(),
+    });
+  };
+
+  const extractList = (j: any): any[] => {
+    if (Array.isArray(j?.data)) return j.data;
+    if (Array.isArray(j?.data?.looks)) return j.data.looks;
+    if (Array.isArray(j?.data?.items)) return j.data.items;
+    if (Array.isArray(j?.data?.avatar_list)) return j.data.avatar_list;
+    if (Array.isArray(j?.data?.avatars)) return j.data.avatars;
+    if (Array.isArray(j?.data?.avatar_group_list)) return j.data.avatar_group_list;
+    return [];
+  };
+
+  // 1. HeyGen v3 Photo Avatar Looks (exact enum: avatar_type=photo_avatar) + all private looks
+  const v3Urls = [
+    `${HEYGEN_BASE}/avatars/looks?avatar_type=photo_avatar&ownership=private&limit=50`,
     `${HEYGEN_BASE}/avatars/looks?ownership=private&limit=50`,
   ];
-
-  for (const u of urls) {
+  for (const u of v3Urls) {
     try {
       const r = await fetch(u, { headers, cache: "no-store" });
       if (!r.ok) continue;
       const j = await r.json().catch(() => ({}));
-      const arr = Array.isArray(j?.data)
-        ? j.data
-        : Array.isArray(j?.data?.looks)
-        ? j.data.looks
-        : [];
-      for (const l of arr) {
-        const id = String(l?.id || l?.avatar_id || "").trim();
-        const st = String(l?.status || "completed").toLowerCase();
-        if (!id || seen.has(id) || (st !== "completed" && st !== "active")) continue;
-        seen.add(id);
-        collected.push({
-          id,
-          name: String(l?.name || l?.look_name || l?.title || `Pose ${collected.length + 1}`).trim(),
-          previewUrl: String(l?.preview_image_url || l?.image_url || l?.thumbnail_url || "").trim(),
-          type: u.includes("avatar_type=photo")
-            ? "photo_avatar"
-            : String(l?.avatar_type || l?.type || "photo_avatar"),
-        });
+      const items = extractList(j);
+      for (const item of items) {
+        pushLook(item, u.includes("photo_avatar") ? "photo_avatar" : "look");
       }
     } catch {}
   }
 
-  // 3. Also check HeyGen v2/avatars private avatars in case multi-pose looks live in an Avatar Group
+  // 2. HeyGen v3 Private Avatar Groups -> fetch looks inside each group
   try {
-    const v2Res = await fetch("https://api.heygen.com/v2/avatars", {
+    const gRes = await fetch(`${HEYGEN_BASE}/avatars?ownership=private&limit=50`, {
       headers,
       cache: "no-store",
     });
-    if (v2Res.ok) {
-      const v2Json = await v2Res.json().catch(() => ({}));
-      const avatars: any[] = Array.isArray(v2Json?.data?.avatars)
-        ? v2Json.data.avatars
-        : [];
-      // Only include user's own custom/private avatars (skip generic HeyGen stock names if private ones exist)
-      for (const av of avatars) {
-        const id = String(av?.avatar_id || "").trim();
-        if (!id || seen.has(id)) continue;
-        if (av?.is_public === false || av?.custom === true || (collected.length > 0 && av?.avatar_name && collected.some((c) => av.avatar_name.toLowerCase().includes(c.name.split(" ")[0]?.toLowerCase())))) {
-          seen.add(id);
-          collected.push({
-            id,
-            name: String(av?.avatar_name || `Look ${collected.length + 1}`),
-            previewUrl: String(av?.preview_image_url || ""),
-            type: "digital_twin",
-          });
+    if (gRes.ok) {
+      const gJson = await gRes.json().catch(() => ({}));
+      const groups = extractList(gJson);
+      for (const g of groups.slice(0, 10)) {
+        const gid = String(g?.id || "").trim();
+        if (!gid) continue;
+        const lRes = await fetch(
+          `${HEYGEN_BASE}/avatars/looks?group_id=${encodeURIComponent(gid)}&limit=50`,
+          { headers, cache: "no-store" }
+        ).catch(() => null);
+        if (lRes?.ok) {
+          const lJson = await lRes.json().catch(() => ({}));
+          for (const item of extractList(lJson)) {
+            pushLook(item, "photo_avatar");
+          }
         }
       }
     }
   } catch {}
 
+  // 3. HeyGen v2 Private Avatar Groups (include_public=false) -> fetch avatars in each group
+  if (collected.length === 0) {
+    try {
+      const g2Res = await fetch(
+        "https://api.heygen.com/v2/avatar_group.list?include_public=false",
+        { headers, cache: "no-store" }
+      );
+      if (g2Res.ok) {
+        const g2Json = await g2Res.json().catch(() => ({}));
+        const groups = extractList(g2Json);
+        for (const g of groups.slice(0, 10)) {
+          const gid = String(g?.id || g?.group_id || "").trim();
+          if (!gid) continue;
+          const aRes = await fetch(
+            `https://api.heygen.com/v2/avatar_group/${encodeURIComponent(gid)}/avatars`,
+            { headers, cache: "no-store" }
+          ).catch(() => null);
+          if (aRes?.ok) {
+            const aJson = await aRes.json().catch(() => ({}));
+            for (const item of extractList(aJson)) {
+              pushLook(item, String(g?.group_type || "photo_avatar"));
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
   return collected;
 }
-
 async function resolveDigitalTwinAndVoice(
   apiKey: string,
   language: VideoLanguage,
