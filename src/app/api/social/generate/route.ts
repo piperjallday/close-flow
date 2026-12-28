@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { sanitizeSocialCaption } from "@/lib/socialFormatting";
 
 export const dynamic = "force-dynamic";
 
@@ -144,7 +145,7 @@ export async function POST(request: Request) {
           : `Stop scrolling—inside ${address} (${formattedPrice}) 🔥`
       }\n${specsLine ? `📐 ${specsLine}\n` : ""}${
         description || "Standout layout, prime location & serious upside."
-      }\n\n📲 Full price sheet & private tour link in bio:\n${captureUrl}\n\nListed/Marketed by ${complianceLine}\n#realestate #tiktokrealestate #housetour #homebuying #floridarealestate`,
+      }\n\n📲 Full price sheet & private tour link in bio:\n${captureUrl}\n\nListed/${complianceLine}\n#realestate #tiktokrealestate #housetour #homebuying #floridarealestate`,
       instagram: `📍 ${address} | ${formattedPrice}\n${
         specsLine ? `✨ ${specsLine}\n\n` : "\n"
       }${
@@ -154,7 +155,7 @@ export async function POST(request: Request) {
       }${
         description ||
         "The layout and natural light on this one hit different in person."
-      }\n\nComment "TOUR" or tap the link for full photos & disclosures:\n🔗 ${captureUrl}\n\nMarketed by ${complianceLine}\n#RealEstate #HomeTour #ReelsRealEstate #NewListing #HouseHunting #PropertyTour`,
+      }\n\nComment "TOUR" or tap the link for full photos & disclosures:\n🔗 ${captureUrl}\n\n${complianceLine}\n#RealEstate #HomeTour #ReelsRealEstate #NewListing #HouseHunting #PropertyTour`,
       facebook: `🏡 ${
         tag?.toUpperCase() || "FEATURED OPPORTUNITY"
       }: ${address}\n💰 ${formattedPrice}${specsLine ? `  |  ${specsLine}` : ""}\n\n${
@@ -164,7 +165,7 @@ export async function POST(request: Request) {
       }• ${
         description ||
         "Turnkey condition with flexible living space and strong neighborhood demand."
-      }\n\n👉 See all photos, floorplan details & book a private showing:\n${captureUrl}\n\nMarketed by ${complianceLine}`,
+      }\n\n👉 See all photos, floorplan details & book a private showing:\n${captureUrl}\n\n${complianceLine}`,
       linkedin: `Market Spotlight: ${address} (${formattedPrice})\n${
         specsLine ? `Specs: ${specsLine}\n\n` : "\n"
       }${
@@ -173,8 +174,14 @@ export async function POST(request: Request) {
       }\n\nFull property brief & private tour scheduling:\n${captureUrl}\n\n${complianceLine} #RealEstate #PropertyMarket #RealEstateInvesting`,
       youtube: `${address} (${formattedPrice}) — Full 30s Walkthrough! #Shorts\n\n${
         specsLine ? `${specsLine}\n` : ""
-      }Full Photos & Private Tour Link: ${captureUrl}\n\n Voiceover Script:\n"${defaultVoiceover}"\n\nMarketed by ${complianceLine}`,
+      }Full Photos & Private Tour Link: ${captureUrl}\n\n Voiceover Script:\n"${defaultVoiceover}"\n\n${complianceLine}`,
     };
+
+    fallbackPack.tiktok = sanitizeSocialCaption(fallbackPack.tiktok);
+    fallbackPack.instagram = sanitizeSocialCaption(fallbackPack.instagram);
+    fallbackPack.facebook = sanitizeSocialCaption(fallbackPack.facebook);
+    fallbackPack.linkedin = sanitizeSocialCaption(fallbackPack.linkedin);
+    fallbackPack.youtube = sanitizeSocialCaption(fallbackPack.youtube);
 
     const integrations = {
       agentName,
@@ -209,14 +216,14 @@ PROPERTY DATA:
 - Tag: ${tag || "Active"}
 - Highlights: ${description || "Strong layout and local upside"}
 - Lead Capture URL: ${captureUrl}
-- Mandatory Florida FREC Compliance Attribution (MUST appear in every post caption): "Marketed by ${complianceLine}"
+- Mandatory Florida FREC Compliance Attribution (MUST appear in every post caption): "${complianceLine}"
 
 Return ONLY valid JSON with these exact keys:
-1. "tiktok": Ready-to-publish TikTok caption (max 450 chars, punchy first-line hook, specs, CTA to ${captureUrl}, "Marketed by ${complianceLine}", 5 targeted hashtags). Do NOT put stage directions like "HOOK:" inside the caption itself so it can auto-post directly to TikTok!
-2. "instagram": Ready-to-publish Instagram Reels/Feed caption with hook, bullet specs, "Comment TOUR", ${captureUrl}, "Marketed by ${complianceLine}", and 6 hashtags.
-3. "facebook": Engaging local community post with real numbers/highlights, ${captureUrl}, and "Marketed by ${complianceLine}".
+1. "tiktok": Ready-to-publish TikTok caption (max 450 chars, punchy first-line hook, specs, CTA to ${captureUrl}, "${complianceLine}", 5 targeted hashtags). Do NOT put stage directions like "HOOK:" inside the caption itself so it can auto-post directly to TikTok!
+2. "instagram": Ready-to-publish Instagram Reels/Feed caption with hook, bullet specs, "Comment TOUR", ${captureUrl}, "${complianceLine}", and 6 hashtags.
+3. "facebook": Engaging local community post with real numbers/highlights, ${captureUrl}, and "${complianceLine}".
 4. "linkedin": Sharp market-insight post for professionals/investors with ${captureUrl} and "${complianceLine}".
-5. "youtube": YouTube Shorts title + description including ${captureUrl} and "Marketed by ${complianceLine}".
+5. "youtube": YouTube Shorts title + description including ${captureUrl} and "${complianceLine}".
 6. "voiceoverText": Natural 18-to-25 second spoken voiceover script (55-70 words, conversational human tone, mentions ${address}, key numbers, and "${agentName} with ${brokerageName}").
 7. "videoScenes": Array of exactly 4 objects [{ "headline": "max 28 chars", "subtext": "max 65 chars" }] for on-screen 9:16 video text overlays.`;
 
@@ -248,11 +255,11 @@ Return ONLY valid JSON with these exact keys:
 
     return NextResponse.json({
       posts: {
-        tiktok: parsed.tiktok || fallbackPack.tiktok,
-        instagram: parsed.instagram || fallbackPack.instagram,
-        facebook: parsed.facebook || fallbackPack.facebook,
-        linkedin: parsed.linkedin || fallbackPack.linkedin,
-        youtube: parsed.youtube || fallbackPack.youtube,
+        tiktok: sanitizeSocialCaption(parsed.tiktok || fallbackPack.tiktok),
+        instagram: sanitizeSocialCaption(parsed.instagram || fallbackPack.instagram),
+        facebook: sanitizeSocialCaption(parsed.facebook || fallbackPack.facebook),
+        linkedin: sanitizeSocialCaption(parsed.linkedin || fallbackPack.linkedin),
+        youtube: sanitizeSocialCaption(parsed.youtube || fallbackPack.youtube),
       },
       videoScenes:
         Array.isArray(parsed.videoScenes) && parsed.videoScenes.length >= 3

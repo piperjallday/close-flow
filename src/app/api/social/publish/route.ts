@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
-import { formatDashedPhone, formatAgentBrandFooter, extractListingCourtesyLine } from "@/lib/socialFormatting";
+import { formatDashedPhone, formatAgentBrandFooter, extractListingCourtesyLine, sanitizeSocialCaption } from "@/lib/socialFormatting";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -276,10 +276,11 @@ export async function POST(request: Request) {
         ""
     ).trim();
 
-    // Normalize any raw +1XXXXXXXXXX phone numbers inside caption into 📞 904-559-1723 format
-    let compliantCaption = String(caption)
-      .trim()
-      .replace(/\+1(\d{3})(\d{3})(\d{4})\b/g, "📞 $1-$2-$3");
+    // Sanitize placeholders/punctuation/CTA line breaks & normalize +1XXXXXXXXXX phones
+    let compliantCaption = sanitizeSocialCaption(String(caption)).replace(
+      /\+1(\d{3})(\d{3})(\d{4})\b/g,
+      "\uD83D\uDCDE $1-$2-$3"
+    );
 
     const dashedPhone = formatDashedPhone(agentPhone);
     const brandFooter = formatAgentBrandFooter({
@@ -288,28 +289,75 @@ export async function POST(request: Request) {
       phone: dashedPhone,
     });
 
-    const hasAgent = !agentName || compliantCaption.toLowerCase().includes(agentName.toLowerCase());
-    const hasBrokerage = !brokerageName || compliantCaption.toLowerCase().includes(brokerageName.toLowerCase());
+    const hasAgent =
+      !agentName ||
+      compliantCaption.toLowerCase().includes(agentName.toLowerCase());
+    const hasBrokerage =
+      !brokerageName ||
+      compliantCaption.toLowerCase().includes(brokerageName.toLowerCase());
     const phoneDigits10 = dashedPhone.replace(/\D/g, "").slice(-10);
-    const hasPhone = !phoneDigits10 || compliantCaption.replace(/\D/g, "").includes(phoneDigits10);
+    const hasPhone =
+      !phoneDigits10 ||
+      compliantCaption.replace(/\D/g, "").includes(phoneDigits10);
 
-    if (brandFooter && (!hasAgent || !hasBrokerage || !hasPhone)) {
-      compliantCaption = `${compliantCaption}\n\n${brandFooter}`;
-    }
-
-    // If tied to a courtesy listing, ensure "Listing courtesy of ..." appears at the bottom
+    // If tied to a courtesy listing, resolve "Listing courtesy of ..."
+    let courtesyLine: string | null = null;
     if (listingId && !/listing courtesy of/i.test(compliantCaption)) {
       const { data: listingRow } = await supabase
         .from("listings")
         .select("*")
         .eq("id", listingId)
         .maybeSingle();
-      const courtesyLine = extractListingCourtesyLine(listingRow, brokerageName);
-      if (courtesyLine) {
-        compliantCaption = `${compliantCaption}\n${courtesyLine}`;
-      }
+      courtesyLine = extractListingCourtesyLine(listingRow, brokerageName);
     }
 
+    const needsBrandFooter = Boolean(
+      brandFooter && (!hasAgent || !hasBrokerage || !hasPhone)
+    );
+    if (needsBrandFooter && agentName) {
+      const escapedAgent = agentName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const escapedBrok = brokerageName
+        ? brokerageName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        : "";
+      // Remove redundant partial "Marketed by <agent>" line before inserting the complete footer with phone
+      compliantCaption = compliantCaption.replace(
+        new RegExp(
+          `[ \\t]*(?:Listed\\/Marketed|Marketed)\\s+by\\s+[^\\n]*${escapedAgent}[^\\n]*\\.?`,
+          "gi"
+        ),
+        ""
+      );
+      if (escapedBrok) {
+        compliantCaption = compliantCaption.replace(
+          new RegExp(
+            `^[ \\t]*${escapedAgent}\\s*(?:\\u2022|\\||-|,)\\s*${escapedBrok}\\.?[ \\t]*$`,
+            "gim"
+          ),
+          ""
+        );
+      }
+      compliantCaption = compliantCaption.replace(/\n{3,}/g, "\n\n").trim();
+    }
+
+    const footerLines = [
+      needsBrandFooter ? brandFooter : "",
+      courtesyLine || "",
+    ].filter(Boolean);
+
+    if (footerLines.length > 0) {
+      const footerBlock = footerLines.join("\n");
+      const captionLines = compliantCaption.split("\n");
+      let lastIdx = captionLines.length - 1;
+      while (lastIdx >= 0 && captionLines[lastIdx].trim() === "") lastIdx--;
+      const lastLine = lastIdx >= 0 ? captionLines[lastIdx].trim() : "";
+
+      if (lastLine && /^(#[A-Za-z0-9_]+\s*)+$/.test(lastLine)) {
+        const bodyPart = captionLines.slice(0, lastIdx).join("\n").trimEnd();
+        compliantCaption = `${bodyPart}\n\n${footerBlock}\n\n${lastLine}`;
+      } else {
+        compliantCaption = `${compliantCaption}\n\n${footerBlock}`;
+      }
+    }
     let deliveryMode = "logged_ready";
     let apiDetail = "Could not publish directly — verify account connection.";
     let externalPostId: string | null = null;

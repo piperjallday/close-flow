@@ -48,6 +48,7 @@ export function sanitizeSocialCaption(raw?: string | null): string {
       ""
     )
     .replace(/\s*[\u2022\-\|,]?\s*OperReach\s+Real\s+Estate\.?/gi, "");
+  text = text.replace(/[ \t]*(?:Listed\/Marketed|Marketed)\s+by\s*\.?(?=[ \t]*(?:\n|$))/gi, "");
 
   // Remove trailing punctuation glued onto URLs so links stay clickable
   text = text.replace(/(https?:\/\/[^\s"'<>]+?)[.,;:!?]+(?=\s|$)/gi, "$1");
