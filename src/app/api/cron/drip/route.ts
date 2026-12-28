@@ -4,6 +4,8 @@ import { createClient as createServerSupabase } from "@/lib/supabase/server";
 import { formatE164 } from "@/lib/formatE164";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
 import { sendConnectedEmail } from "@/lib/connectedEmail";
+import { ensureOperReachDripPackInstalled } from "@/lib/operreachDripPack";
+import { renderSafeDripTemplate, appendEmailUnsubscribeFooter, canSendMarketingSmsUnderCap, buildSourceBasedEntrySms } from "@/lib/dripRenderer";
 import {
   canContactLeadNow,
   getMajorUsHolidayName,
@@ -150,6 +152,70 @@ export async function GET(request: Request) {
     }
 
     const tenantMap = new Map((tenants || []).map((t) => [t.id, t]));
+    for (const t of tenants || []) {
+      await ensureOperReachDripPackInstalled({ supabase, tenant: t }).catch(() => null);
+    }
+
+    // Auto-heal any misclassified Realtor/Co-Broke calls (e.g., Middleton Realty) or "just looking" brush-offs before sending drips
+    for (const l of leads || []) {
+      const hay = `${l.full_name || ""} ${l.tag || ""} ${l.last_call_summary || ""} ${l.notes || ""}`;
+      if (
+        !l.qualification_data?.is_cobroke_agent &&
+        /\b(middleton\s+realty|real\s+estate\s+agent\s+from|co-?broke\s+agent|discuss\s+a\s+contract\s+potentially)\b/i.test(hay)
+      ) {
+        l.lead_role = "Co-Broke Agent";
+        l.status = "Co-Broke / Agent";
+        l.qualification_data = {
+          ...(l.qualification_data || {}),
+          is_cobroke_agent: true,
+          ai_paused: true,
+          outreach_track: "paused",
+          next_step: {
+            label: "Co-Broke Agent Inquiry — Team Callback Only (AI Drips Off)",
+            channel: "Agent",
+            scheduled_at: null,
+            status: "completed",
+          },
+        };
+        await supabase
+          .from("leads")
+          .update({
+            lead_role: "Co-Broke Agent",
+            status: "Co-Broke / Agent",
+            tag: "Co-Broke / Agent",
+            last_call_status: "Co-Broke / Agent Call",
+            qualification_data: l.qualification_data,
+          })
+          .eq("id", l.id);
+      } else if (
+        l.qualification_data?.drip_track !== "long_term" &&
+        /\b(was\s+just\s+looking|no,?\s*no,?\s*no,?\s*thanks|not\s+interested\s+in\s+buying\s+or\s+selling)\b/i.test(hay)
+      ) {
+        const thirtyDaysOut = getNextAllowedOutreachIso(new Date(nowMs + 30 * 24 * 60 * 60 * 1000));
+        l.qualification_data = {
+          ...(l.qualification_data || {}),
+          drip_track: "long_term",
+          drip_track_label: "KW 36-Touch (30-Day Smart Check-In)",
+          drip_step_index: 0,
+          next_step: {
+            label: "30-Day KW 36-Touch Check-In (SMS + Gmail)",
+            channel: "SMS",
+            scheduled_at: thirtyDaysOut,
+            status: "scheduled",
+            track: "long_term",
+            step_index: 0,
+            template: "long_soft",
+          },
+        };
+        await supabase
+          .from("leads")
+          .update({
+            last_call_status: "30-Day Nurture (Just Looking)",
+            qualification_data: l.qualification_data,
+          })
+          .eq("id", l.id);
+      }
+    }
     const fallbackTenant = tenants?.[0];
 
     const listingsByTenant = new Map<string, any[]>();
@@ -311,10 +377,14 @@ export async function GET(request: Request) {
         continue;
       }
 
+      // Rule 2: Ready-now / booked tour / active offer / signed agreement bypasses automated chasing drips
       if (
         lead.status === "Closed Deals" ||
         lead.status === "Active Offers" ||
-        lead.status === "Fav Offers"
+        lead.status === "Fav Offers" ||
+        lead.status === "Property Tours" ||
+        lead.status === "Co-Broke / Agent" ||
+        Boolean(lead.agreement_signed || lead.qualification_data?.agreement_signed)
       ) {
         continue;
       }
@@ -576,19 +646,35 @@ export async function GET(request: Request) {
         ) {
           const usedToday = queuedCountPerTenant.get(tKey) || 0;
           if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
-            const followUpBody = renderTrackSmsMessage({
-              template: nextStep.template,
-              track,
-              lead,
-              firstName,
-              area,
-              assistantName,
-              agentName,
-              workspaceName,
-              bookingUrl,
-              siteUrl: SITE_URL,
-              tenantId: tenant?.id || "",
+            const smsCap = await canSendMarketingSmsUnderCap({
+              supabase,
+              leadId: lead.id,
+              nowMs,
             });
+            if (!smsCap.allowed) {
+              continue;
+            }
+
+            const sourceEntryOverride =
+              Number(nextStep.step_index ?? 0) === 0 && !currentQual.source_entry_sent
+                ? buildSourceBasedEntrySms({ lead, tenant, siteUrl: SITE_URL })
+                : null;
+
+            const followUpBody =
+              sourceEntryOverride ||
+              renderTrackSmsMessage({
+                template: nextStep.template,
+                track,
+                lead,
+                firstName,
+                area,
+                assistantName,
+                agentName,
+                workspaceName,
+                bookingUrl,
+                siteUrl: SITE_URL,
+                tenantId: tenant?.id || "",
+              });
 
             const sent = await sendTwilioSms({
               to: toPhone,
@@ -621,7 +707,7 @@ export async function GET(request: Request) {
                   toEmail: lead.email,
                   toName: lead.full_name || lead.name || "",
                   subject: `${agentName || workspaceName} — Quick Check-In (${area})`,
-                  textBody: followUpBody,
+                  textBody: appendEmailUnsubscribeFooter({ textBody: followUpBody, tenant, leadId: lead.id, siteUrl: SITE_URL }),
                 });
                 if (emRes.ok) {
                   connectedEmailsSent++;
@@ -863,19 +949,41 @@ export async function GET(request: Request) {
             continue;
           }
 
-          const { count: repliesSinceEnroll } = await supabase
+          // Rule 3: Any reply pauses automation immediately — and if the conversation goes quiet for 7 days (and not booked/DNC), auto-resumes at the next unsent step!
+          const { data: latestInbound } = await supabase
             .from("lead_messages")
-            .select("id", { count: "exact", head: true })
+            .select("id, created_at")
             .eq("lead_id", lead.id)
             .eq("direction", "INBOUND")
-            .gte("created_at", enrollment.enrolled_at || enrollment.created_at);
+            .gte("created_at", enrollment.enrolled_at || enrollment.created_at)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
 
-          if ((repliesSinceEnroll || 0) > 0) {
-            await supabase
-              .from("workflow_enrollments")
-              .update({ status: "replied_stopped", updated_at: nowIso })
-              .eq("id", enrollment.id);
-            continue;
+          if (latestInbound?.created_at) {
+            const silenceMs = nowMs - new Date(latestInbound.created_at).getTime();
+            const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+            if (
+              lead.status === "Property Tours" ||
+              lead.status === "Active Offers" ||
+              lead.status === "Closed Deals"
+            ) {
+              await supabase
+                .from("workflow_enrollments")
+                .update({ status: "booked_completed", updated_at: nowIso })
+                .eq("id", enrollment.id);
+              continue;
+            }
+            if (silenceMs < SEVEN_DAYS_MS) {
+              const resumeIso = getNextAllowedOutreachIso(
+                new Date(new Date(latestInbound.created_at).getTime() + SEVEN_DAYS_MS)
+              );
+              await supabase
+                .from("workflow_enrollments")
+                .update({ next_run_at: resumeIso, updated_at: nowIso })
+                .eq("id", enrollment.id);
+              continue;
+            }
           }
 
           const steps = Array.isArray(wf.steps) ? wf.steps : [];
@@ -899,13 +1007,29 @@ export async function GET(request: Request) {
                 tenant?.mainline_phone_number ||
                 process.env.TWILIO_PHONE_NUMBER
             ) || "";
-          const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
-          const rendered = String(step.message || "")
-            .replace(/\{\{first_name\}\}/gi, firstName)
-            .replace(/\{\{workspace_name\}\}/gi, workspaceName)
-            .replace(/\{\{booking_url\}\}/gi, tenant?.booking_url || "");
+          const safeRender = renderSafeDripTemplate({
+            rawBody: String(step.message || ""),
+            rawSubject: String(step.subject || wf.title || ""),
+            ctx: { lead, tenant, siteUrl: SITE_URL },
+          });
+          if (!safeRender.ok) {
+            continue;
+          }
+          const rendered = safeRender.body;
 
           let statusLabel = "queued_for_connected_email";
+          if (String(step.channel || "").toLowerCase() === "call" && lead.phone && Number(lead.qualification_data?.call_attempts || 0) < 4) {
+            const dialRes = await fetch(`${SITE_URL}/api/call-center/dial`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                tenantId: enrollment.tenant_id,
+                leadIds: [lead.id],
+                sessionName: `Alex Workflow Call: ${wf.title}`,
+              }),
+            }).catch(() => null);
+            statusLabel = dialRes?.ok ? "alex_call_launched" : "call_skipped";
+          }
           if (
             String(step.channel || "").toLowerCase() === "email" &&
             lead.email &&
@@ -941,7 +1065,8 @@ export async function GET(request: Request) {
               ]);
             }
           }
-          if (step.channel === "SMS" && lead.phone && fromPhone) {
+          const wfSmsCap = step.channel === "SMS" ? await canSendMarketingSmsUnderCap({ supabase, leadId: lead.id, nowMs }) : { allowed: true };
+          if (step.channel === "SMS" && wfSmsCap.allowed && lead.phone && fromPhone) {
             const sent = await sendTwilioSms({
               to: formatE164(lead.phone) || String(lead.phone).trim(),
               from: fromPhone,

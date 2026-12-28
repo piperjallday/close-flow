@@ -10,7 +10,7 @@ export const DRIP_TRACK_LABELS: Record<DripTrackId, string> = {
   ad_speed: "Paid Ad Speed-to-Lead",
   hot_active: "Active Mover (0-90 Days)",
   warm_midterm: "Mid-Term Pipeline (3-6 Months)",
-  long_term: "Long-Term / Revival Nurture",
+  long_term: "KW 36-Touch (30-Day Smart Check-In)",
 };
 
 interface TrackStepDef {
@@ -76,16 +76,15 @@ const TRACK_SEQUENCES: Record<
   },
   long_term: {
     steps: [
-      { delayMs: 2 * DAY, channel: "SMS", label: "48-Hr Revival Follow-Up SMS", template: "long_day2" },
-      { delayMs: 6 * DAY, channel: "SMS", label: "1-Week Local Value Check SMS", template: "mid_value" },
-      { delayMs: 22 * DAY, channel: "SMS", label: "30-Day Local Market Pulse SMS", template: "mid_checkin" },
-      { delayMs: 30 * DAY, channel: "SMS", label: "60-Day Equity & Inventory SMS", template: "long_soft" },
-      { delayMs: 30 * DAY, channel: "Call", label: "90-Day Quarterly AI Voice Check-In", template: "mid_value" },
-      { delayMs: 45 * DAY, channel: "SMS", label: "4.5-Mo Market Snapshot SMS", template: "mid_value" },
-      { delayMs: 45 * DAY, channel: "SMS", label: "6-Mo Soft SMS Check-In", template: "long_soft" },
+      { delayMs: 30 * DAY, channel: "SMS", label: "30-Day KW 36-Touch Check-In (SMS + Gmail)", template: "long_soft" },
+      { delayMs: 30 * DAY, channel: "SMS", label: "60-Day Local Market & Value Pulse", template: "mid_value" },
+      { delayMs: 30 * DAY, channel: "Call", label: "90-Day Alex Quarterly Check-In Call", template: "mid_checkin" },
+      { delayMs: 30 * DAY, channel: "SMS", label: "120-Day Neighborhood Equity & Deals Update", template: "long_soft" },
+      { delayMs: 30 * DAY, channel: "SMS", label: "150-Day Monthly Market Check-In", template: "mid_value" },
+      { delayMs: 30 * DAY, channel: "Call", label: "6-Month Alex Re-Qualification Call", template: "long_soft" },
     ],
-    loopDelayMs: 60 * DAY,
-    loopLabel: "60-Day Soft Market Check-In SMS",
+    loopDelayMs: 30 * DAY,
+    loopLabel: "30-Day KW 36-Touch Check-In",
     loopTemplate: "long_soft",
   },
 };
@@ -121,6 +120,7 @@ export function resolveLeadDripTrack(
     score?: number;
     hasLiveConversation?: boolean;
     isInbound?: boolean;
+    transcriptAndSummary?: string;
   }
 ): DripTrackId {
   const qd = lead?.qualification_data || {};
@@ -152,7 +152,15 @@ export function resolveLeadDripTrack(
       rawTimeline
     );
 
-  if (isLongTimeline) return "long_term";
+  const callText = String(context?.transcriptAndSummary || qd.summary || lead?.last_call_summary || "");
+  const saidJustLookingOrNotNow =
+    /\b(just\s+(?:looking|browsing|window\s+shopping|curious|checking)|not\s+(?:interested|ready|looking\s+to\s+buy|looking\s+to\s+sell)|no\s*,?\s*no\s*,?\s*(?:no\s*,?\s*)?thanks|staying\s+put|happy\s+where\s+(?:i\s+am|we\s+are)|maybe\s+next\s+year|not\s+in\s+the\s+market)\b/i.test(
+      `${rawTimeline}\n${outcome}\n${callText}`
+    );
+
+  if (isLongTimeline || saidJustLookingOrNotNow || outcome === "30-Day Nurture (Just Looking)") {
+    return "long_term";
+  }
   if (isMidTimeline) return "warm_midterm";
 
   const isPaidOrFunnel = isPaidAdOrFastFunnelLead(lead);

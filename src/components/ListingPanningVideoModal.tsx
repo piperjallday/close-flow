@@ -149,18 +149,38 @@ export default function ListingPanningVideoModal({
     ctx.save();
     ctx.globalAlpha = alpha;
 
+    // Luxury Speed-Ramp Curve: snappy acceleration in/out of room cuts, slow buttery glide through the heart of the room
+    const speedRamp =
+      t < 0.14
+        ? 0.22 * Math.pow(t / 0.14, 2.2)
+        : t > 0.86
+        ? 0.78 + 0.22 * (1 - Math.pow((1 - t) / 0.14, 2.2))
+        : 0.22 + 0.56 * ((t - 0.14) / 0.72);
+
     if (panStyle === "cinema_sweep") {
-      // Full-Bleed Edge-to-Edge 9:16 Cinema Camera Pan (LinkedIn / Reels luxury tour style!)
-      const easeT = 0.5 - 0.5 * Math.cos(Math.PI * t); // smooth ease-in-out glide
-      const coverScale = Math.max(W / img.width, H / img.height) * 1.06;
+      // Alternates Horizontal Sweep -> Vertical Architectural Tilt-Up -> Diagonal Push-In Reveal!
+      const moveMode = slideIdx % 3; // 0 = horizontal sweep, 1 = vertical tilt-up + push, 2 = reverse sweep + subtle tilt
+      const zoomBoost = moveMode === 1 ? 1.14 + 0.05 * speedRamp : 1.08 + 0.03 * speedRamp;
+      const coverScale = Math.max(W / img.width, H / img.height) * zoomBoost;
       const drawW = img.width * coverScale;
       const drawH = img.height * coverScale;
       const maxTravelX = Math.max(0, drawW - W);
-      const panRight = slideIdx % 2 === 0;
-      const x = panRight
-        ? -maxTravelX * easeT
-        : -maxTravelX * (1 - easeT);
-      const y = (H - drawH) / 2;
+      const maxTravelY = Math.max(0, drawH - H);
+
+      let x = (W - drawW) / 2;
+      let y = (H - drawH) / 2;
+
+      if (moveMode === 0) {
+        x = -maxTravelX * speedRamp;
+        y = -maxTravelY * (0.6 - 0.2 * speedRamp);
+      } else if (moveMode === 1) {
+        // Vertical architectural tilt-up (starts lower on flooring/island, tilts smoothly up toward ceiling/lighting)
+        x = -maxTravelX * (0.35 + 0.3 * speedRamp);
+        y = -maxTravelY * (1 - speedRamp);
+      } else {
+        x = -maxTravelX * (1 - speedRamp);
+        y = -maxTravelY * (0.35 + 0.35 * speedRamp);
+      }
 
       ctx.drawImage(img, x, y, drawW, drawH);
 
@@ -249,7 +269,7 @@ export default function ListingPanningVideoModal({
       }
 
       // If listing only has 1 photo, run a 7s smooth showcase; otherwise ~2.8s per room across all rooms
-      const secondsPerPhoto = validImgs.length === 1 ? 7 : validImgs.length <= 15 ? 2.5 : validImgs.length <= 30 ? 1.8 : 1.3;
+      const secondsPerPhoto = validImgs.length === 1 ? 8 : validImgs.length <= 12 ? 4.3 : validImgs.length <= 25 ? 3.5 : 2.7;
       const transitionSec = validImgs.length > 1 ? 0.45 : 0;
       const totalDurationMs = validImgs.length * secondsPerPhoto * 1000;
 
@@ -267,6 +287,51 @@ export default function ListingPanningVideoModal({
         : "video/webm";
 
       const stream = canvas.captureStream(30);
+      let audioCtx: AudioContext | null = null;
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          audioCtx = new AudioCtx();
+          const dest = audioCtx.createMediaStreamDestination();
+          const master = audioCtx.createGain();
+          master.gain.setValueAtTime(0.001, audioCtx.currentTime);
+          master.gain.linearRampToValueAtTime(0.14, audioCtx.currentTime + 0.8);
+          master.connect(dest);
+
+          // Warm luxury real-estate ambient lounge chord progression (Fmaj7 -> Cmaj7 -> Am7 -> G6)
+          const chords = [
+            [174.61, 220.0, 261.63, 329.63],
+            [130.81, 196.0, 246.94, 329.63],
+            [110.0, 164.81, 220.0, 261.63],
+            [196.0, 246.94, 293.66, 329.63],
+          ];
+          const totalDur = Math.max(8, totalDurationMs / 1000 + 1);
+          const beatLen = 3.2;
+          for (let t0 = 0, idx = 0; t0 < totalDur; t0 += beatLen, idx++) {
+            const chord = chords[idx % chords.length];
+            const startAt = audioCtx.currentTime + t0;
+            for (const freq of chord) {
+              const osc = audioCtx.createOscillator();
+              const g = audioCtx.createGain();
+              const filt = audioCtx.createBiquadFilter();
+              osc.type = "triangle";
+              osc.frequency.setValueAtTime(freq, startAt);
+              filt.type = "lowpass";
+              filt.frequency.setValueAtTime(920, startAt);
+              g.gain.setValueAtTime(0.001, startAt);
+              g.gain.linearRampToValueAtTime(0.18, startAt + 0.55);
+              g.gain.exponentialRampToValueAtTime(0.015, startAt + beatLen);
+              osc.connect(filt);
+              filt.connect(g);
+              g.connect(master);
+              osc.start(startAt);
+              osc.stop(startAt + beatLen + 0.1);
+            }
+          }
+          const audioTrack = dest.stream.getAudioTracks()[0];
+          if (audioTrack) stream.addTrack(audioTrack);
+        }
+      } catch {}
       const recorder = new MediaRecorder(stream, {
         mimeType,
         videoBitsPerSecond: 4_000_000,
@@ -386,6 +451,7 @@ export default function ListingPanningVideoModal({
       }
 
       recorder.stop();
+      if (audioCtx) { audioCtx.close().catch(() => {}); }
       const blob = await donePromise;
       setProgress(93);
 
@@ -417,7 +483,7 @@ export default function ListingPanningVideoModal({
     }
   };
 
-  const perPhotoSec = allPhotos.length <= 1 ? 7 : allPhotos.length <= 15 ? 2.5 : allPhotos.length <= 30 ? 1.8 : 1.3;
+  const perPhotoSec = allPhotos.length <= 1 ? 8 : allPhotos.length <= 12 ? 4.3 : allPhotos.length <= 25 ? 3.5 : 2.7;
   const estSeconds = allPhotos.length <= 1 ? 7 : Math.round(allPhotos.length * perPhotoSec);
 
   return (

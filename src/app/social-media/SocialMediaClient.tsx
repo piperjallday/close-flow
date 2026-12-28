@@ -586,6 +586,23 @@ export default function SocialMediaClient({
     }
   };
 
+  const handleRenameVideoJob = async (job: any) => {
+    if (!tenantId) return;
+    const nextTitle = window.prompt("Rename this AI Video Render (for your queue & tracking — does not alter the post caption):", job.title || "");
+    if (!nextTitle || !nextTitle.trim() || nextTitle.trim() === job.title) return;
+    const clean = nextTitle.trim();
+    const res = await fetch("/api/social/heygen", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tenantId, jobId: job.id, title: clean }),
+    });
+    if (res.ok) {
+      setVideoJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, title: clean } : j)));
+      setStatusBanner(`Renamed render to "${clean}".`);
+    } else {
+      setErrorBanner("Could not rename video render.");
+    }
+  };
   const handleDeleteVideoJob = async (job: any) => {
     if (!tenantId || deletingJobId) return;
     const ok = window.confirm(`Delete "${job.title}" from Recent AI Renders?`);
@@ -2236,6 +2253,14 @@ export default function SocialMediaClient({
                         <div className="min-w-0 flex-1 text-gray-200">
                           <div className="truncate">
                             <span className="font-semibold">{job.title}</span>{" "}
+                            <button
+                              type="button"
+                              onClick={() => handleRenameVideoJob(job)}
+                              className="text-[10px] text-sky-400 hover:text-sky-200 underline mr-1 cursor-pointer"
+                              title="Rename this AI render"
+                            >
+                              Rename
+                            </button>
                             <span className="text-gray-500">
                               ({job.aspect_ratio} • {String(job.language || "en").toUpperCase()})
                             </span>
@@ -2919,7 +2944,7 @@ export default function SocialMediaClient({
                     {item.theme}
                   </span>
                   <span className="text-[10px] text-gray-500">
-                    {new Date(item.createdAt).toLocaleDateString()}
+                    {new Date(item.createdAt).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
                   </span>
                 </div>
                 <p className="text-gray-300 line-clamp-3 whitespace-pre-line">

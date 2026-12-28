@@ -492,9 +492,13 @@ export async function POST(request: Request) {
           directErrCode === "spam_risk_too_many_pending_share"
             ? "TikTok paused new uploads because 5+ pending drafts are waiting in your TikTok mobile app (Inbox → System Notifications). Clear or publish those drafts in the TikTok app first."
             : `TikTok temporary 24h anti-spam cooldown (${directErrCode}) from rapid API test uploads today — Facebook, Instagram, YouTube & LinkedIn remain unaffected, and TikTok resets automatically after cooldown.`;
-      } else {
-        const inboxRes = await fetch(
-          "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
+      } else if (
+        directErrCode === "unaudited_client_can_only_post_to_private_accounts" &&
+        privacyLevel !== "SELF_ONLY"
+      ) {
+        // Retry Direct Post automatically with SELF_ONLY so it still auto-posts straight to the profile without going to Inbox drafts
+        const retryDirect = await fetch(
+          "https://open.tiktokapis.com/v2/post/publish/video/init/",
           {
             method: "POST",
             headers: {
@@ -502,6 +506,13 @@ export async function POST(request: Request) {
               "Content-Type": "application/json; charset=UTF-8",
             },
             body: JSON.stringify({
+              post_info: {
+                title: tiktokSafeCaption,
+                privacy_level: "SELF_ONLY",
+                disable_duet: false,
+                disable_comment: false,
+                disable_stitch: false,
+              },
               source_info: {
                 source: "PULL_FROM_URL",
                 video_url: verifiedTiktokVideoUrl,
@@ -509,25 +520,21 @@ export async function POST(request: Request) {
             }),
           }
         );
-
-        const inboxData = await inboxRes.json().catch(() => ({}));
-        const inboxOk =
-          inboxRes.ok &&
-          (!inboxData?.error?.code || inboxData.error.code === "ok");
-
-        if (inboxOk) {
-          deliveryMode = "published_tiktok_inbox";
-          externalPostId = inboxData?.data?.publish_id || null;
-          apiDetail = "Video sent to your TikTok App Inbox (System Notifications) to tap publish!";
+        const retryData = await retryDirect.json().catch(() => ({}));
+        const retryCode = String(retryData?.error?.code || "");
+        if (retryDirect.ok && (!retryCode || retryCode === "ok")) {
+          deliveryMode = "published_tiktok_direct";
+          externalPostId = retryData?.data?.publish_id || null;
+          apiDetail = "Video auto-posted directly to TikTok (Self-Only visibility until TikTok app audit is approved).";
         } else {
-          const errCode =
-            inboxData?.error?.code || directErrCode || "tiktok_error";
-          const errMsg =
-            inboxData?.error?.message ||
-            directData?.error?.message ||
-            "Verify TikTok token in Settings.";
-          apiDetail = `TikTok API error (${errCode}): ${errMsg}`;
+          apiDetail = `TikTok Direct Post error (${retryCode || directErrCode}): ${retryData?.error?.message || directData?.error?.message || "Reconnect TikTok in Settings to refresh video.publish scope."}`;
         }
+      } else {
+        // Never dump un-posted drafts into TikTok Inbox (which triggers TikTok's 5-draft pending spam cap!)
+        const errMsg =
+          directData?.error?.message ||
+          "Reconnect TikTok in Settings to ensure Direct Post (video.publish) permission is active.";
+        apiDetail = `TikTok Direct Post error (${directErrCode || "tiktok_direct_error"}): ${errMsg}`;
       }
     } else if (normalizedPlatform === "tiktok" && !scheduledFor) {
       const reasons: string[] = [];

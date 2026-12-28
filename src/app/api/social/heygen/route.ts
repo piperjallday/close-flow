@@ -905,6 +905,7 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json();
     const jobId = String(body?.jobId || "").trim();
     const tenantId = String(body?.tenantId || "").trim();
+    const newTitle = typeof body?.title === "string" ? body.title.trim() : "";
     const enabled = Boolean(body?.autoPost);
 
     if (!jobId || !tenantId) {
@@ -915,6 +916,19 @@ export async function PATCH(req: NextRequest) {
     }
 
     const supabase = getAdminSupabase();
+
+    // Support renaming an AI Render title cleanly (only updates display title — never overwrites the spoken caption!)
+    if (newTitle) {
+      const { error: titleErr } = await supabase
+        .from("social_video_jobs")
+        .update({ title: newTitle.slice(0, 120), updated_at: new Date().toISOString() })
+        .eq("id", jobId)
+        .eq("tenant_id", tenantId);
+      if (titleErr) {
+        return NextResponse.json({ error: titleErr.message }, { status: 500 });
+      }
+      return NextResponse.json({ ok: true, jobId, title: newTitle.slice(0, 120) });
+    }
     const { data: tenant } = await supabase
       .from("tenants")
       .select("mainline_config")

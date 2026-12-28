@@ -33,10 +33,10 @@ const KNOWN_BROKERAGE_REGEX =
   /\b(berkshire\s+hathaway|bhhs|homeservices|re\s*\/?\s*max|keller\s+williams|coldwell\s+banker|century\s*21|compass|exp\s+realty|sotheby'?s|douglas\s+elliman|weichert|watson\s+realty|florida\s+homes\s+realty|exit\s+realty|fathom\s+realty|real\s+broker|lpt\s+realty|dalton\s+wade|charles\s+rutenberg|united\s+real\s+estate|better\s+homes\s+and\s+gardens|engel\s*(?:&|and)\s*v[oö]lkers|christie'?s\s+international|premier\s+sotheby|[a-z0-9&'-]+\s+(?:realty|real\s+estate|brokerage|properties|realtors))\b/i;
 
 const AGENT_SELF_ID_REGEX =
-  /\b(i'?m\s+a\s+(?:realtor|real\s+estate\s+agent|broker|listing\s+agent|buyer'?s?\s+agent|selling\s+agent|transaction\s+coordinator)|i\s+am\s+a\s+(?:realtor|real\s+estate\s+agent|broker|transaction\s+coordinator)|buyer'?s?\s+agent|co-?broke(?:\s+agent)?|co-?op\s+agent|transaction\s+coordinator|calling\s+(?:for|on\s+behalf\s+of)\s+(?:a|my)\s+(?:client|buyer|seller)|my\s+(?:buyer|client|seller)\s+(?:is|wants|would|submitted|signed))\b/i;
+  /\b(i'?m\s+a\s+(?:realtor|real\s+estate\s+agent|broker|listing\s+agent|buyer'?s?\s+agent|selling\s+agent|transaction\s+coordinator)|i\s+am\s+a\s+(?:realtor|real\s+estate\s+agent|broker|transaction\s+coordinator)|^\s*(?:a\s+)?(?:real\s+estate\s+agent|realtor|broker|buyer'?s?\s+agent|listing\s+agent)\b|buyer'?s?\s+agent|co-?broke(?:\s+agent)?|co-?op\s+agent|transaction\s+coordinator|calling\s+(?:for|on\s+behalf\s+of)\s+(?:a|my)\s+(?:client|buyer|seller)|my\s+(?:buyer|client|seller)\s+(?:is|wants|would|submitted|signed))\b/im;
 
 const AGENT_TRANSACTION_TOPIC_REGEX =
-  /\b(repair\s+request|repair\s+addendum|inspection\s+response|binsr|earnest\s+money|escrow\s+deposit|binder\s+deposit|closing\s+disclosure|clear\s+to\s+close|lockbox\s+code|cbs\s+code|supra\s+(?:box|key|lockbox)|showingtime|showing\s+instructions|co-?op\s+commission|commission\s+split|submitted\s+an?\s+offer|sent\s+over\s+an?\s+offer|counter\s*offer)\b/i;
+  /\b(discuss\s+a\s+contract|purchase\s+contract|under\s+contract|contract\s+(?:potentially\s+)?for|repair\s+request|repair\s+addendum|inspection\s+response|binsr|earnest\s+money|escrow\s+deposit|binder\s+deposit|closing\s+disclosure|clear\s+to\s+close|lockbox\s+code|cbs\s+code|supra\s+(?:box|key|lockbox)|showingtime|showing\s+instructions|co-?op\s+commission|commission\s+split|submitted\s+an?\s+offer|sent\s+over\s+an?\s+offer|counter\s*offer)\b/i;
 
 function detectCobrokeAgentFromCall(params: {
   custom: any;
@@ -66,11 +66,26 @@ function detectCobrokeAgentFromCall(params: {
   if (/\b(agent|realtor|broker|co-?broke|tc)\b/i.test(roleField)) return true;
   if (AGENT_SELF_ID_REGEX.test(combined)) return true;
   if (AGENT_TRANSACTION_TOPIC_REGEX.test(combined)) return true;
-  if (
-    /\b(?:with|from|at)\s+/i.test(userSpeech) &&
-    KNOWN_BROKERAGE_REGEX.test(userSpeech)
-  ) {
+  if (KNOWN_BROKERAGE_REGEX.test(userSpeech)) {
     return true;
+  }
+
+  // Direct Q&A pair: Alex asks "Are you a real estate agent...?" and caller replies "Yes / Real estate agent / Realtor"
+  const lines = transcript.split("\n").map((l) => l.trim()).filter(Boolean);
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (
+      /^Agent:/i.test(lines[i]) &&
+      /\b(are you a real estate agent|which brokerage are you with)\b/i.test(lines[i]) &&
+      /^User:/i.test(lines[i + 1])
+    ) {
+      const reply = lines[i + 1].replace(/^User:\s*/i, "").trim();
+      if (
+        /\b(real\s+estate\s+agent|realtor|broker|agent|yes|yeah|yep|for\s+a\s+client)\b/i.test(reply) ||
+        KNOWN_BROKERAGE_REGEX.test(reply)
+      ) {
+        return true;
+      }
+    }
   }
 
   return false;
@@ -477,6 +492,12 @@ export async function POST(request: Request) {
         ? "Offer Ready"
         : requestedOrBookedTour
         ? "Tour Requested"
+        : !isDeadAir &&
+          !inVoicemail &&
+          /\b(just\s+(?:looking|browsing|curious)|not\s+(?:interested|ready|looking\s+to)|no\s*,?\s*no\s*,?\s*(?:no\s*,?\s*)?thanks|staying\s+put)\b/i.test(
+            `${userLines}\n${summary}`
+          )
+        ? "30-Day Nurture (Just Looking)"
         : isPropertyInquiry
         ? "Property Inquiry"
         : "Nurture Drip";
@@ -523,6 +544,7 @@ export async function POST(request: Request) {
         outcome,
         hasLiveConversation,
         isInbound,
+        transcriptAndSummary: combinedSummaryTranscript,
       });
 
       let targetTrackStepIndex = 0;
@@ -1802,16 +1824,29 @@ function extractCallerAndBrokerage(
       }
     }
 
+    for (let i = 0; i < lines.length - 1; i++) {
+      if (
+        /^Agent:/i.test(lines[i]) &&
+        /\b(which brokerage|what brokerage|who are you with)\b/i.test(lines[i]) &&
+        /^User:/i.test(lines[i + 1])
+      ) {
+        const rawB = lines[i + 1].replace(/^User:\s*/i, "").split(/[.!?]/)[0].trim();
+        if (rawB.length >= 3 && rawB.length <= 55 && !/\b(none|myself|no)\b/i.test(rawB)) {
+          brokerage = titleCaseWords(rawB);
+        }
+      }
+    }
+
     if (!brokerage) {
       const userLines = lines
         .filter((l) => /^User:/i.test(l))
         .map((l) => l.replace(/^User:\s*/i, ""))
         .join(" ");
-      const brokMatch = userLines.match(
-        /\b(?:with|from|at)\s+([A-Za-z0-9&/'\s-]{3,45})/i
-      );
+      const brokMatch =
+        userLines.match(/\b(?:with|from|at)\s+([A-Za-z0-9&/'\s-]{3,45})/i) ||
+        userLines.match(KNOWN_BROKERAGE_REGEX);
       if (brokMatch?.[1] && KNOWN_BROKERAGE_REGEX.test(brokMatch[1])) {
-        brokerage = brokMatch[1].split(/[.,!?]/)[0].trim();
+        brokerage = titleCaseWords(brokMatch[1].split(/[.,!?]/)[0].trim());
       }
     }
   }
