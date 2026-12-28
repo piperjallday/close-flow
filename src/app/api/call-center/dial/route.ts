@@ -314,7 +314,7 @@ export async function POST(request: Request) {
                 first_name: firstName,
                 full_name: lead.full_name || lead.name || "Prospect",
                 agent_name: agentName,
-                brokerage_name: brokerageName,
+                brokerage_name: brokerageName.replace(/RE\/MAX/gi, "Remax"),
                 known_location:
                   lead.qualification_data?.location || lead.location || "",
                 known_budget:
