@@ -517,8 +517,8 @@ export async function GET(request: NextRequest) {
           );
         if (postedRecently) continue;
 
-        const agentName = tenant.agent_name || "Your Local Specialist";
-        const brokerage = tenant.brokerage || tenant.name || "Real Estate";
+        const agentName = tenant.agent_name || "";
+        const brokerage = tenant.brokerage || tenant.name || "";
         const dayTag = new Intl.DateTimeFormat("en-US", {
           month: "short",
           day: "numeric",

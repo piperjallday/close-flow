@@ -392,7 +392,7 @@ export default function SocialAutoposterModal({
   isOpen,
   onClose,
   tenantId,
-  brokerageName: fallbackBrokerage = "OperReach Real Estate",
+  brokerageName: fallbackBrokerage = "",
   listing,
 }: SocialAutoposterModalProps) {
   const [activePlatform, setActivePlatform] = useState<PlatformKey>("tiktok");

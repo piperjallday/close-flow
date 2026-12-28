@@ -43,13 +43,15 @@ export async function POST(request: Request) {
       tenant = data;
     }
 
-    const agentName = tenant?.agent_name?.trim() || "Your Local Specialist";
-    const brokerageName =
+    const rawAgentName = tenant?.agent_name?.trim() || "";
+    const rawBrokerageName =
       tenant?.brokerage?.trim() ||
       tenant?.name?.trim() ||
-      passedBrokerage ||
-      "OperReach Real Estate";
-    const complianceLine = `${agentName} • ${brokerageName}`;
+      passedBrokerage?.trim() ||
+      "";
+    const agentName = /^your\s+local\s+specialist$/i.test(rawAgentName) ? "" : rawAgentName;
+    const brokerageName = /^operreach\s+real\s+estate$/i.test(rawBrokerageName) ? "" : rawBrokerageName;
+    const complianceLine = [agentName, brokerageName].filter(Boolean).join(" \u2022 ");
 
     const numericPrice = Number(price || 0);
     const numericSqft = Number(sqft || 0);

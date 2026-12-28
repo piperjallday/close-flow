@@ -1,3 +1,11 @@
+const PLACEHOLDER_BRAND_RE =
+  /^(?:your\s+local\s+specialist|your\s+listing\s+specialist|operreach\s+real\s+estate|real\s+estate)$/i;
+
+function isPlaceholderBrand(val?: string | null): boolean {
+  const cleaned = String(val || "").trim();
+  return !cleaned || PLACEHOLDER_BRAND_RE.test(cleaned);
+}
+
 export function formatDashedPhone(raw?: string | null): string {
   const digits = String(raw || "").replace(/\D/g, "");
   if (digits.length === 11 && digits.startsWith("1")) {
@@ -14,12 +22,49 @@ export function formatAgentBrandFooter(params: {
   brokerageName?: string | null;
   phone?: string | null;
 }): string {
-  const agent = String(params.agentName || "").trim();
-  const brokerage = String(params.brokerageName || "").trim();
+  const agent = isPlaceholderBrand(params.agentName)
+    ? ""
+    : String(params.agentName || "").trim();
+  const brokerage = isPlaceholderBrand(params.brokerageName)
+    ? ""
+    : String(params.brokerageName || "").trim();
   const dashed = formatDashedPhone(params.phone);
-  const nameAndBrok = [agent, brokerage].filter(Boolean).join(" • ");
-  const phoneBit = dashed ? `📞 ${dashed}` : "";
-  return [nameAndBrok, phoneBit].filter(Boolean).join(" • ");
+  const nameAndBrok = [agent, brokerage].filter(Boolean).join(" \u2022 ");
+  const phoneBit = dashed ? `\uD83D\uDCDE ${dashed}` : "";
+  return [nameAndBrok, phoneBit].filter(Boolean).join(" \u2022 ");
+}
+
+export function sanitizeSocialCaption(raw?: string | null): string {
+  let text = String(raw || "");
+
+  // Strip leaked placeholder branding lines
+  text = text
+    .replace(
+      /\s*(?:Listed\/Marketed|Marketed|Listed)\s+by\s+Your\s+Local\s+Specialist(?:\s*[\u2022\-\|,]+\s*OperReach\s+Real\s+Estate)?\.?/gi,
+      ""
+    )
+    .replace(
+      /\s*Your\s+Local\s+Specialist(?:\s*[\u2022\-\|,]+\s*OperReach\s+Real\s+Estate)?\.?/gi,
+      ""
+    )
+    .replace(/\s*[\u2022\-\|,]?\s*OperReach\s+Real\s+Estate\.?/gi, "");
+
+  // Remove trailing punctuation glued onto URLs so links stay clickable
+  text = text.replace(/(https?:\/\/[^\s"'<>]+?)[.,;:!?]+(?=\s|$)/gi, "$1");
+
+  // Break inline CTA phrases + links out onto their own spaced line
+  text = text.replace(
+    /[ \t]+(Explore more here:|Tap for all photos[^:\n]*:|See full details here:|View all photos[^:\n]*:|Check it out here:)\s*(https?:\/\/\S+)/gi,
+    "\n\n\uD83D\uDC49 $1\n$2"
+  );
+
+  // Clean up excessive spacing
+  text = text
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  return text;
 }
 
 export function extractListingCourtesyLine(
@@ -39,9 +84,14 @@ export function extractListingCourtesyLine(
   ];
   for (const tf of textFields) {
     const str = String(tf || "");
-    const match = str.match(/Listing courtesy of\s+([^\n.]+(?:\.\s*(?:Inc|LLC|Co|Corp))?)/i);
+    const match = str.match(
+      /Listing courtesy of\s+([^\n.]+(?:\.\s*(?:Inc|LLC|Co|Corp))?)/i
+    );
     if (match?.[1]?.trim()) {
-      return `Listing courtesy of ${match[1].trim().replace(/\.$/, "")}`;
+      const cleaned = match[1].trim().replace(/\.$/, "");
+      if (!isPlaceholderBrand(cleaned)) {
+        return `Listing courtesy of ${cleaned}`;
+      }
     }
   }
 
@@ -58,7 +108,7 @@ export function extractListingCourtesyLine(
       ""
   ).trim();
 
-  if (explicitCourtesy) {
+  if (explicitCourtesy && !isPlaceholderBrand(explicitCourtesy)) {
     if (/^listing courtesy of/i.test(explicitCourtesy)) {
       return explicitCourtesy.replace(/\.$/, "");
     }
@@ -72,14 +122,15 @@ export function extractListingCourtesyLine(
     /\/courtesy_/i.test(String(listing.image_url || ""));
 
   if (isCourtesyFlag) {
+    const safeOwn = isPlaceholderBrand(ownBrokerage) ? "" : ownBrokerage;
     const listingAgentOrOffice = String(
       listing.listing_agent_brokerage ||
         listing.brokerage_name ||
         listing.office_name ||
-        ownBrokerage ||
+        safeOwn ||
         ""
     ).trim();
-    if (listingAgentOrOffice) {
+    if (listingAgentOrOffice && !isPlaceholderBrand(listingAgentOrOffice)) {
       return `Listing courtesy of ${listingAgentOrOffice}`;
     }
   }
@@ -87,7 +138,10 @@ export function extractListingCourtesyLine(
   return null;
 }
 
-export function extractEngagingListingSnippet(listing: any, maxChars = 190): string {
+export function extractEngagingListingSnippet(
+  listing: any,
+  maxChars = 190
+): string {
   const raw = String(
     listing?.description || listing?.public_remarks || listing?.remarks || ""
   )
@@ -126,12 +180,14 @@ export function buildEngagingAutoListingCaption(params: {
     ? `$${Number(listing.price).toLocaleString()}`
     : "";
   const specs = [
-    listing?.beds ? `🛏️ ${listing.beds} Beds` : "",
-    listing?.baths ? `🛁 ${listing.baths} Baths` : "",
-    listing?.sqft ? `📐 ${Number(listing.sqft).toLocaleString()} SqFt` : "",
+    listing?.beds ? `\uD83D\uDECF\uFE0F ${listing.beds} Beds` : "",
+    listing?.baths ? `\uD83D\uDEC1 ${listing.baths} Baths` : "",
+    listing?.sqft
+      ? `\uD83D\uDCD0 ${Number(listing.sqft).toLocaleString()} SqFt`
+      : "",
   ]
     .filter(Boolean)
-    .join("  •  ");
+    .join("  \u2022  ");
 
   const snippet = extractEngagingListingSnippet(listing, 195);
   const brandLine = formatAgentBrandFooter({ agentName, brokerageName, phone });
@@ -141,12 +197,14 @@ export function buildEngagingAutoListingCaption(params: {
   const cityClean = cityMatch?.[1]?.replace(/[^A-Za-z0-9]/g, "") || "Local";
 
   return [
-    `🏡✨ Take a look inside ${address}${priceStr ? ` — Offered at ${priceStr}!` : "!"}`,
+    `\uD83C\uDFE1\u2728 Take a look inside ${address}${
+      priceStr ? ` \u2014 Offered at ${priceStr}!` : "!"
+    }`,
     specs ? `${specs}` : "",
     "",
     `${snippet}`,
     "",
-    `👉 Tap for all photos, full details & private tour times:`,
+    `\uD83D\uDC49 Tap for all photos, full details & private tour times:`,
     `${captureUrl}`,
     "",
     brandLine ? `${brandLine}` : "",
