@@ -22,7 +22,7 @@ export async function GET() {
     {
       ok: true,
       endpoint: "OperReach <- OperDeal Live Deal & Milestone Sync Webhook",
-      supports: ["web", "ios", "android_capacitor", "supabase_db_webhook"],
+      requires: "Active paid subscriptions to both OperReach and OperDeal",
     },
     { headers: CORS_HEADERS }
   );
@@ -44,6 +44,19 @@ export async function POST(req: NextRequest) {
       cards,
       deletedDealIds,
     });
+
+    if (result.processed === 0 && result.unauthorizedSkipped > 0) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: "BOTH_APPS_SUBSCRIPTION_REQUIRED",
+          error:
+            result.unauthorizedReason ||
+            "Active paid subscriptions to both OperReach and OperDeal are required to sync deal cards.",
+        },
+        { status: 403, headers: CORS_HEADERS }
+      );
+    }
 
     return NextResponse.json(
       {

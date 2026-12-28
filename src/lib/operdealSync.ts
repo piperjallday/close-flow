@@ -4,6 +4,100 @@ import { canContactLeadNow } from "@/lib/complianceSchedule";
 export type OperDealSide = "Buyer" | "Seller" | "Dual";
 export type CongratsMilestoneKey = "under_contract" | "clear_to_close" | "closed";
 
+export const FOUNDER_UNLIMITED_EMAILS = new Set([
+  "frankieguerridoworks@gmail.com",
+  "frankieguerridworks@gmail.com",
+]);
+
+export interface DualAppEntitlementResult {
+  allowed: boolean;
+  isFounderUnlimited: boolean;
+  hasPaidOperReach: boolean;
+  hasPaidOperDeal: boolean;
+  code?: "BOTH_APPS_SUBSCRIPTION_REQUIRED";
+  error?: string;
+}
+
+export function isFounderWorkspace(
+  tenant: any,
+  workspaceEmails: Iterable<string>
+): boolean {
+  if (Boolean(tenant?.is_unlimited)) return true;
+  for (const em of workspaceEmails) {
+    if (FOUNDER_UNLIMITED_EMAILS.has(String(em || "").trim().toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isPaidOperDealPlanName(plan?: string | null): boolean {
+  const p = String(plan || "").trim().toLowerCase();
+  if (!p) return false;
+  return !["free tier", "free", "none", "trial", "cancelled", "canceled"].includes(p);
+}
+
+export function checkDualAppSubscriptionEntitlement(params: {
+  tenant: any;
+  workspaceEmails: Iterable<string>;
+  operDealPlanVerified?: boolean;
+}): DualAppEntitlementResult {
+  const emailList = Array.from(params.workspaceEmails || []).map((e) =>
+    String(e || "").trim().toLowerCase()
+  );
+  const founder = isFounderWorkspace(params.tenant, emailList);
+  if (founder) {
+    return {
+      allowed: true,
+      isFounderUnlimited: true,
+      hasPaidOperReach: true,
+      hasPaidOperDeal: true,
+    };
+  }
+
+  const subStatus = String(params.tenant?.subscription_status || "")
+    .trim()
+    .toLowerCase();
+  // Trialing, canceled, past_due, unpaid, or empty do NOT qualify as an active paid OperReach plan
+  const hasPaidOperReach = subStatus === "active";
+
+  const hasBundleFlag = Boolean(
+    params.tenant?.has_clearclose_ai || params.tenant?.has_operdeal
+  );
+  const hasPaidOperDeal = Boolean(hasBundleFlag || params.operDealPlanVerified);
+
+  if (hasPaidOperReach && hasPaidOperDeal) {
+    return {
+      allowed: true,
+      isFounderUnlimited: false,
+      hasPaidOperReach: true,
+      hasPaidOperDeal: true,
+    };
+  }
+
+  let error =
+    "Both Paid Apps Required: You must have an active paid subscription to both OperReach and OperDeal to sync deal cards and send automated milestone congratulation texts.";
+  if (!hasPaidOperReach && !hasPaidOperDeal) {
+    error =
+      "Both Paid Apps Required: Active paid subscriptions to both OperReach and OperDeal are required to sync deal cards and send automated milestone congratulation texts. Upgrade in Settings to unlock.";
+  } else if (!hasPaidOperDeal) {
+    error =
+      "OperDeal Subscription Required: You have an active OperReach plan, but syncing deal cards and automated milestone texts requires an active paid OperDeal subscription (or the 20% 2-App Bundle in Settings).";
+  } else if (!hasPaidOperReach) {
+    error =
+      "Active Paid OperReach Plan Required: Live OperDeal sync and automated milestone congratulation texts are not available on free trials or inactive plans. Upgrade your OperReach subscription in Settings.";
+  }
+
+  return {
+    allowed: false,
+    isFounderUnlimited: false,
+    hasPaidOperReach,
+    hasPaidOperDeal,
+    code: "BOTH_APPS_SUBSCRIPTION_REQUIRED",
+    error,
+  };
+}
+
 export interface NormalizedOperDealCard {
   id: string;
   updatedAt: number;
@@ -63,9 +157,32 @@ export function formatPhoneE164(raw?: string | null): string {
   return "";
 }
 
+function isRealCallablePhone(raw?: string | null): boolean {
+  const e164 = formatPhoneE164(raw);
+  if (!e164) return false;
+  const last10 = e164.replace(/\D/g, "").slice(-10);
+  if (last10.length !== 10) return false;
+  // Block placeholder / fictional numbers like 904-999-9999, 904-555-xxxx, 000-000-0000
+  if (/^(\d)\1{9}$/.test(last10)) return false;
+  if (last10.endsWith("9999999") || last10.endsWith("0000000")) return false;
+  if (last10.slice(3, 6) === "555") return false;
+  return true;
+}
+
+function safeFormatCallablePhone(raw?: string | null): string {
+  return isRealCallablePhone(raw) ? formatPhoneE164(raw) : "";
+}
+
 function last10Digits(raw?: string | null): string {
+  if (!isRealCallablePhone(raw)) return "";
   const digits = String(raw || "").replace(/\D/g, "");
   return digits.length >= 10 ? digits.slice(-10) : "";
+}
+
+function cleanEmailAddr(raw?: string | null): string {
+  const e = String(raw || "").trim().toLowerCase();
+  if (!e || e === "email" || !e.includes("@")) return "";
+  return e;
 }
 
 function normalizeStreetKey(addr?: string | null): string {
@@ -79,7 +196,11 @@ function normalizeStreetKey(addr?: string | null): string {
 function isHubRecordId(id?: string | null): boolean {
   if (!id) return true;
   const s = String(id).trim();
-  return s === "00000000-0000-4000-8000-000000000000" || s.startsWith("00000000-0000-");
+  return (
+    s === "00000000-0000-4000-8000-000000000000" ||
+    s.startsWith("00000000-0000-") ||
+    s === "clearclose-sync-hub"
+  );
 }
 
 function daysSinceIsoDate(isoDate?: string | null): number | null {
@@ -97,7 +218,7 @@ async function dispatchTwilioSmsDirect(params: {
 }): Promise<boolean> {
   const sid = (process.env.TWILIO_ACCOUNT_SID || "").trim();
   const token = (process.env.TWILIO_AUTH_TOKEN || "").trim();
-  const to = formatPhoneE164(params.to);
+  const to = safeFormatCallablePhone(params.to);
   const from = formatPhoneE164(params.from);
   if (!sid || !token || !to || !from || !params.body.trim()) return false;
 
@@ -144,7 +265,16 @@ export function normalizeIncomingOperDealCard(
   const street = String(
     typeof rawAddr === "string" ? rawAddr : rawAddr.street || raw.street || ""
   ).trim();
-  if (!street || /mock scan sample|mock trial scan/i.test(street)) return null;
+  const contractType = String(
+    meta.contractType || raw.contractType || raw.contract_type || "Purchase Contract"
+  );
+  if (
+    !street ||
+    /mock scan sample|mock trial scan/i.test(street) ||
+    /mock trial scan/i.test(contractType)
+  ) {
+    return null;
+  }
 
   const city = String(rawAddr.city || raw.city || "").trim();
   const state = String(rawAddr.state || raw.state || "FL").trim();
@@ -182,9 +312,7 @@ export function normalizeIncomingOperDealCard(
     isFullyExecuted: Boolean(
       meta.isFullyExecuted ?? raw.isFullyExecuted ?? status === "Under Contract"
     ),
-    contractType: String(
-      meta.contractType || raw.contractType || raw.contract_type || "Purchase Contract"
-    ),
+    contractType,
     purchasePrice:
       Number(meta.purchasePrice ?? raw.purchasePrice ?? raw.purchase_price ?? 0) || 0,
     initialDeposit:
@@ -198,25 +326,19 @@ export function normalizeIncomingOperDealCard(
     financingType: String(
       meta.financingType || raw.financingType || raw.financing_type || "Conventional"
     ),
-    ownerEmail: String(
+    ownerEmail: cleanEmailAddr(
       meta.ownerEmail ||
         raw.ownerEmail ||
         raw.owner_email ||
         envelope?.agentEmail ||
-        parties?.sellingAgent?.email ||
-        ""
-    )
-      .trim()
-      .toLowerCase(),
-    assignedToEmail: String(
+        parties?.sellingAgent?.email
+    ),
+    assignedToEmail: cleanEmailAddr(
       meta.assignedToEmail ||
         raw.assignedToEmail ||
         raw.assigned_to_email ||
-        envelope?.agentEmail ||
-        ""
-    )
-      .trim()
-      .toLowerCase(),
+        envelope?.agentEmail
+    ),
     assignedToName: String(
       meta.assignedToName ||
         raw.assignedToName ||
@@ -231,9 +353,7 @@ export function normalizeIncomingOperDealCard(
       envelope?.operreachTenantId || meta.operreachTenantId || raw.operreachTenantId || ""
     ).trim(),
     fallbackClientPhone: String(envelope?.fallbackClientPhone || "").trim(),
-    fallbackClientEmail: String(envelope?.fallbackClientEmail || "")
-      .trim()
-      .toLowerCase(),
+    fallbackClientEmail: cleanEmailAddr(envelope?.fallbackClientEmail),
     platform: String(envelope?.platform || raw.platform || "operdeal").trim(),
     parties,
     milestones,
@@ -251,13 +371,31 @@ export function extractCardsFromWebhookPayload(body: any): {
     body.deletedDealIds.forEach((id: any) => id && deletedSet.add(String(id)));
   }
 
-  // Support Supabase Database Webhook payload ({ type: 'INSERT'|'UPDATE'|'DELETE', record, old_record })
   if (body?.type === "DELETE" && body?.old_record?.id && !isHubRecordId(body.old_record.id)) {
     deletedSet.add(String(body.old_record.id));
   }
 
   const pushRawItem = (item: any) => {
     if (!item || typeof item !== "object") return;
+
+    // Support Supabase webhook on team_members _sync_relay@clearclose.internal row!
+    if (
+      String(item?.email || "").trim().toLowerCase() ===
+        "_sync_relay@clearclose.internal" &&
+      typeof item?.name === "string"
+    ) {
+      try {
+        const parsedRelay = JSON.parse(item.name);
+        if (Array.isArray(parsedRelay?.deletedDealIds)) {
+          parsedRelay.deletedDealIds.forEach((id: any) => id && deletedSet.add(String(id)));
+        }
+        if (Array.isArray(parsedRelay?.deals)) {
+          parsedRelay.deals.forEach(pushRawItem);
+        }
+      } catch {}
+      return;
+    }
+
     if (Array.isArray(item?.compliance?._deletedDealIds)) {
       item.compliance._deletedDealIds.forEach((id: any) => id && deletedSet.add(String(id)));
     }
@@ -301,8 +439,8 @@ export function resolveDealSideFromCard(params: {
   const { card, workspaceEmails, workspacePhones10, matchedExclusiveListing } = params;
   const roleLow = card.clientRole.toLowerCase();
 
-  const listingEmail = String(card.parties?.listingAgent?.email || "").trim().toLowerCase();
-  const sellingEmail = String(card.parties?.sellingAgent?.email || "").trim().toLowerCase();
+  const listingEmail = cleanEmailAddr(card.parties?.listingAgent?.email);
+  const sellingEmail = cleanEmailAddr(card.parties?.sellingAgent?.email);
   const listingPhone10 = last10Digits(card.parties?.listingAgent?.phone);
   const sellingPhone10 = last10Digits(card.parties?.sellingAgent?.phone);
 
@@ -322,12 +460,6 @@ export function resolveDealSideFromCard(params: {
   }
   if (/listing|seller/i.test(roleLow)) {
     return { side: "Seller", roleBadge: card.clientRole || "Listing Agent" };
-  }
-  if (matchesListingSlot && matchesSellingSlot && listingEmail && listingEmail === sellingEmail) {
-    // Only classify as Dual when clientRole says Dual; otherwise check if external co-broke exists
-    if (/dual|both/i.test(roleLow)) {
-      return { side: "Dual", roleBadge: "Dual Agent" };
-    }
   }
   if ((matchesListingSlot || matchedExclusiveListing) && !matchesSellingSlot && sellingIsExternal) {
     return { side: "Seller", roleBadge: "Listing Agent" };
@@ -367,10 +499,10 @@ export function buildCongratsSmsText(params: {
 
   const street = params.street || "your property";
   const signoff = params.agentName || params.workspaceName || "your real estate team";
-  const hasFutureOrValidClose = Boolean(
+  const hasValidClose = Boolean(
     params.closingDate && /^\d{4}-\d{2}-\d{2}$/.test(params.closingDate)
   );
-  const closeBit = hasFutureOrValidClose
+  const closeBit = hasValidClose
     ? ` Target closing is set for ${params.closingDate}.`
     : "";
 
@@ -388,7 +520,6 @@ export function buildCongratsSmsText(params: {
     return `Big milestone, ${firstName} — loan approval is complete and we're officially Clear to Close on ${street}!${closeBit} Almost time to get your keys! — ${signoff}`;
   }
 
-  // milestone === "closed"
   if (params.recipientSide === "Seller") {
     return `Congratulations on officially closing the sale of ${street}, ${firstName}! Thank you so much for trusting me with your home sale — wishing you all the best in your next chapter! — ${signoff}`;
   }
@@ -399,6 +530,8 @@ export async function ingestOperDealCards(params: {
   cards: NormalizedOperDealCard[];
   deletedDealIds?: string[];
   targetTenantId?: string;
+  operDealPlanVerified?: boolean;
+  extraAllowedEmailsByTenant?: Map<string, Set<string>>;
   forceCongratsMilestone?: CongratsMilestoneKey;
   db?: SupabaseClient;
 }): Promise<{
@@ -406,6 +539,8 @@ export async function ingestOperDealCards(params: {
   deleted: number;
   smsSent: number;
   smsQueued: number;
+  unauthorizedSkipped: number;
+  unauthorizedReason?: string;
 }> {
   const db = params.db || getOperReachAdminDb();
   const cards = params.cards || [];
@@ -424,8 +559,9 @@ export async function ingestOperDealCards(params: {
 
   const tenantIdByEmail = new Map<string, string>();
   const emailsByTenant = new Map<string, Set<string>>();
+
   (users || []).forEach((u: any) => {
-    const em = String(u?.email || "").trim().toLowerCase();
+    const em = cleanEmailAddr(u?.email);
     const tid = String(u?.tenant_id || "").trim();
     if (em && tid) {
       tenantIdByEmail.set(em, tid);
@@ -438,12 +574,55 @@ export async function ingestOperDealCards(params: {
     const tid = String(t?.id || "");
     if (!tid) return;
     if (!emailsByTenant.has(tid)) emailsByTenant.set(tid, new Set());
-    const alertEm = String(t?.agent_alert_email || "").trim().toLowerCase();
+    const alertEm = cleanEmailAddr(t?.agent_alert_email);
     if (alertEm) {
       emailsByTenant.get(tid)!.add(alertEm);
       if (!tenantIdByEmail.has(alertEm)) tenantIdByEmail.set(alertEm, tid);
     }
+    const linkedEm = cleanEmailAddr(t?.mainline_config?.operdeal_linked_email);
+    if (linkedEm) {
+      emailsByTenant.get(tid)!.add(linkedEm);
+      if (!tenantIdByEmail.has(linkedEm)) tenantIdByEmail.set(linkedEm, tid);
+    }
+    // Unify founder email spellings ONLY for founder workspace
+    if (isFounderWorkspace(t, emailsByTenant.get(tid)!)) {
+      FOUNDER_UNLIMITED_EMAILS.forEach((fe) => {
+        emailsByTenant.get(tid)!.add(fe);
+        if (!tenantIdByEmail.has(fe)) tenantIdByEmail.set(fe, tid);
+      });
+    }
   });
+
+  if (params.extraAllowedEmailsByTenant) {
+    params.extraAllowedEmailsByTenant.forEach((set, tid) => {
+      if (!emailsByTenant.has(tid)) emailsByTenant.set(tid, new Set());
+      set.forEach((em) => {
+        emailsByTenant.get(tid)!.add(em);
+        if (!tenantIdByEmail.has(em)) tenantIdByEmail.set(em, tid);
+      });
+    });
+  }
+
+  // If a specific tenant requested sync, enforce dual-app subscription gate upfront
+  if (params.targetTenantId) {
+    const targetTenant = tenantById.get(params.targetTenantId);
+    const targetEmails = emailsByTenant.get(params.targetTenantId) || new Set<string>();
+    const gate = checkDualAppSubscriptionEntitlement({
+      tenant: targetTenant,
+      workspaceEmails: targetEmails,
+      operDealPlanVerified: params.operDealPlanVerified,
+    });
+    if (!gate.allowed) {
+      return {
+        processed: 0,
+        deleted: 0,
+        smsSent: 0,
+        smsQueued: 0,
+        unauthorizedSkipped: cards.length,
+        unauthorizedReason: gate.error,
+      };
+    }
+  }
 
   let deletedCount = 0;
   if (deletedDealIds.length > 0) {
@@ -456,6 +635,14 @@ export async function ingestOperDealCards(params: {
       const odId = String(row?.qualification_data?.operdeal_deal_id || "");
       if (odId && deletedDealIds.includes(odId)) {
         if (params.targetTenantId && row.tenant_id !== params.targetTenantId) continue;
+        const rowTenant = tenantById.get(row.tenant_id);
+        const rowEmails = emailsByTenant.get(row.tenant_id) || new Set<string>();
+        const gate = checkDualAppSubscriptionEntitlement({
+          tenant: rowTenant,
+          workspaceEmails: rowEmails,
+          operDealPlanVerified: params.operDealPlanVerified,
+        });
+        if (!gate.allowed) continue;
         await db.from("leads").delete().eq("id", row.id);
         deletedCount += 1;
       }
@@ -465,9 +652,11 @@ export async function ingestOperDealCards(params: {
   let processed = 0;
   let smsSent = 0;
   let smsQueued = 0;
+  let unauthorizedSkipped = 0;
+  let unauthorizedReason: string | undefined;
 
   for (const card of cards) {
-    // 1. Resolve target OperReach tenant
+    // 1. Resolve target OperReach tenant strictly by workspace email / explicit handoff ID (NEVER fallback to random tenant!)
     let tenantId =
       params.targetTenantId ||
       (card.operreachTenantId && tenantById.has(card.operreachTenantId)
@@ -478,8 +667,8 @@ export async function ingestOperDealCards(params: {
       const candidateEmails = [
         card.assignedToEmail,
         card.ownerEmail,
-        String(card.parties?.sellingAgent?.email || "").trim().toLowerCase(),
-        String(card.parties?.listingAgent?.email || "").trim().toLowerCase(),
+        cleanEmailAddr(card.parties?.sellingAgent?.email),
+        cleanEmailAddr(card.parties?.listingAgent?.email),
       ].filter(Boolean);
 
       for (const em of candidateEmails) {
@@ -491,14 +680,24 @@ export async function ingestOperDealCards(params: {
       }
     }
 
-    if (!tenantId && (tenants || []).length === 1) {
-      tenantId = tenants![0].id;
-    }
     if (!tenantId) continue;
     if (params.targetTenantId && tenantId !== params.targetTenantId) continue;
 
     const tenant = tenantById.get(tenantId);
     const workspaceEmails = emailsByTenant.get(tenantId) || new Set<string>();
+
+    // Enforce Dual-App Paid Subscription Gate (Founder = Unlimited)
+    const gate = checkDualAppSubscriptionEntitlement({
+      tenant,
+      workspaceEmails,
+      operDealPlanVerified: params.operDealPlanVerified,
+    });
+    if (!gate.allowed) {
+      unauthorizedSkipped += 1;
+      unauthorizedReason = gate.error;
+      continue;
+    }
+
     const workspacePhones10 = new Set<string>(
       [
         last10Digits(tenant?.agent_transfer_phone),
@@ -508,7 +707,7 @@ export async function ingestOperDealCards(params: {
       ].filter(Boolean)
     );
 
-    // 2. Match any workspace listing by street address
+    // 2. Match workspace listing by street address
     const cardStreetKey = normalizeStreetKey(card.street);
     const tenantListings = (allListings || []).filter(
       (l: any) => l.tenant_id === tenantId
@@ -553,7 +752,7 @@ export async function ingestOperDealCards(params: {
         ? cleanSellerName || cleanBuyerName || "Seller Client"
         : cleanBuyerName || cleanSellerName || "Buyer Client";
 
-    // 4. Match existing OperReach lead / deal row (prevent duplicates)
+    // 4. Match existing OperReach lead / deal row
     const { data: tenantLeads } = await db
       .from("leads")
       .select("*")
@@ -562,13 +761,11 @@ export async function ingestOperDealCards(params: {
     const leadsList = tenantLeads || [];
     const primaryPhone10 =
       last10Digits(primaryParty.phone) || last10Digits(card.fallbackClientPhone);
-    const primaryEmail = String(
-      primaryParty.email || card.fallbackClientEmail || ""
-    )
-      .trim()
-      .toLowerCase();
+    const primaryEmail = cleanEmailAddr(
+      primaryParty.email || card.fallbackClientEmail
+    );
 
-    let existingLead =
+    const existingLead =
       leadsList.find(
         (l: any) => String(l?.qualification_data?.operdeal_deal_id || "") === card.id
       ) ||
@@ -589,33 +786,14 @@ export async function ingestOperDealCards(params: {
         ? leadsList.find((l: any) => last10Digits(l.phone) === primaryPhone10)
         : null) ||
       (primaryEmail
-        ? leadsList.find(
-            (l: any) => String(l.email || "").trim().toLowerCase() === primaryEmail
-          )
+        ? leadsList.find((l: any) => cleanEmailAddr(l.email) === primaryEmail)
         : null) ||
       null;
 
     const isFirstTimeImport = !existingLead?.qualification_data?.operdeal_deal_id;
     const prevQual = (existingLead?.qualification_data || {}) as Record<string, any>;
 
-    // Resolve client phone(s) & email using contract party first, then existing CRM lead fallback
-    const resolvedPrimaryPhone =
-      formatPhoneE164(primaryParty.phone) ||
-      formatPhoneE164(card.fallbackClientPhone) ||
-      formatPhoneE164(existingLead?.phone) ||
-      String(primaryParty.phone || existingLead?.phone || "").trim();
-
-    const resolvedPrimaryEmail =
-      primaryEmail || String(existingLead?.email || "").trim();
-
-    const buyerPhoneResolved =
-      formatPhoneE164(buyerParty.phone) ||
-      (side !== "Seller" ? formatPhoneE164(existingLead?.phone) || formatPhoneE164(card.fallbackClientPhone) : "");
-    const sellerPhoneResolved =
-      formatPhoneE164(sellerParty.phone) ||
-      (side === "Seller" ? formatPhoneE164(existingLead?.phone) || formatPhoneE164(card.fallbackClientPhone) : "");
-
-    // Handle Cancelled deals cleanly (clear queued texts, archive off active volume if it was pure OperDeal card)
+    // Handle Cancelled deals cleanly without inflating active deal count
     if (card.status === "Cancelled") {
       if (existingLead) {
         await db
@@ -634,9 +812,29 @@ export async function ingestOperDealCards(params: {
           })
           .eq("id", existingLead.id);
       }
-      processed += 1;
       continue;
     }
+
+    const resolvedPrimaryPhone =
+      safeFormatCallablePhone(primaryParty.phone) ||
+      safeFormatCallablePhone(card.fallbackClientPhone) ||
+      safeFormatCallablePhone(existingLead?.phone);
+
+    const resolvedPrimaryEmail =
+      primaryEmail || cleanEmailAddr(existingLead?.email);
+
+    const buyerPhoneResolved =
+      safeFormatCallablePhone(buyerParty.phone) ||
+      (side !== "Seller"
+        ? safeFormatCallablePhone(existingLead?.phone) ||
+          safeFormatCallablePhone(card.fallbackClientPhone)
+        : "");
+    const sellerPhoneResolved =
+      safeFormatCallablePhone(sellerParty.phone) ||
+      (side === "Seller"
+        ? safeFormatCallablePhone(existingLead?.phone) ||
+          safeFormatCallablePhone(card.fallbackClientPhone)
+        : "");
 
     const nextPipelineStage =
       card.status === "Closed" ? "Closed Deals" : "Active Offers";
@@ -660,7 +858,6 @@ export async function ingestOperDealCards(params: {
       ? [...prevQual.operdeal_queued_sms]
       : [];
 
-    // 5. Evaluate Side-Aware Milestone Congratulation Texts
     const autoCongratsEnabled =
       tenant?.mainline_config?.operdeal_auto_congrats_sms !== false;
     const isOptedOut = Boolean(
@@ -676,13 +873,15 @@ export async function ingestOperDealCards(params: {
       if (card.status === "Under Contract") {
         const effDaysAgo = daysSinceIsoDate(card.effectiveDate);
         if (isFirstTimeImport && effDaysAgo !== null && effDaysAgo > 14) {
-          sentCongratsSet.add(`under_contract:${side}:historical`);
+          sentCongratsSet.add(`under_contract:Buyer:historical`);
+          sentCongratsSet.add(`under_contract:Seller:historical`);
         } else {
           candidateMilestones.push("under_contract");
         }
         if (clearToCloseDone) {
           if (isFirstTimeImport && effDaysAgo !== null && effDaysAgo > 30) {
-            sentCongratsSet.add(`clear_to_close:${side}:historical`);
+            sentCongratsSet.add(`clear_to_close:Buyer:historical`);
+            sentCongratsSet.add(`clear_to_close:Seller:historical`);
           } else {
             candidateMilestones.push("clear_to_close");
           }
@@ -690,7 +889,8 @@ export async function ingestOperDealCards(params: {
       } else if (card.status === "Closed") {
         const closeDaysAgo = daysSinceIsoDate(card.closingDate);
         if (isFirstTimeImport && closeDaysAgo !== null && closeDaysAgo > 7) {
-          sentCongratsSet.add(`closed:${side}:historical`);
+          sentCongratsSet.add(`closed:Buyer:historical`);
+          sentCongratsSet.add(`closed:Seller:historical`);
         } else {
           candidateMilestones.push("closed");
         }
@@ -706,9 +906,7 @@ export async function ingestOperDealCards(params: {
         : existingLead?.assigned_agent_email) || null;
 
     const tagLabel = `${side} Deal • ${
-      clearToCloseDone
-        ? "Clear to Close"
-        : card.status
+      clearToCloseDone ? "Clear to Close" : card.status
     }`;
 
     const nextQualData: Record<string, any> = {
@@ -735,7 +933,6 @@ export async function ingestOperDealCards(params: {
       last_operdeal_sync_at: nowIso,
     };
 
-    // Upsert Lead / Deal Row first so we always have lead.id for lead_messages logging
     let savedLeadId = existingLead?.id || "";
     if (existingLead?.id) {
       const updatePayload: Record<string, any> = {
@@ -823,20 +1020,17 @@ export async function ingestOperDealCards(params: {
         phone: string;
       }> = [];
 
-      if (side === "Buyer" && (buyerPhoneResolved || formatPhoneE164(resolvedPrimaryPhone))) {
+      if (side === "Buyer" && (buyerPhoneResolved || resolvedPrimaryPhone)) {
         recipients.push({
           recipientSide: "Buyer",
           name: cleanBuyerName || primaryClientName,
-          phone: buyerPhoneResolved || formatPhoneE164(resolvedPrimaryPhone),
+          phone: buyerPhoneResolved || resolvedPrimaryPhone,
         });
-      } else if (
-        side === "Seller" &&
-        (sellerPhoneResolved || formatPhoneE164(resolvedPrimaryPhone))
-      ) {
+      } else if (side === "Seller" && (sellerPhoneResolved || resolvedPrimaryPhone)) {
         recipients.push({
           recipientSide: "Seller",
           name: cleanSellerName || primaryClientName,
-          phone: sellerPhoneResolved || formatPhoneE164(resolvedPrimaryPhone),
+          phone: sellerPhoneResolved || resolvedPrimaryPhone,
         });
       } else if (side === "Dual") {
         if (buyerPhoneResolved) {
@@ -913,7 +1107,6 @@ export async function ingestOperDealCards(params: {
         }
       }
 
-      // Persist updated congrats deduplication & queue state
       await db
         .from("leads")
         .update({
@@ -930,7 +1123,14 @@ export async function ingestOperDealCards(params: {
     processed += 1;
   }
 
-  return { processed, deleted: deletedCount, smsSent, smsQueued };
+  return {
+    processed,
+    deleted: deletedCount,
+    smsSent,
+    smsQueued,
+    unauthorizedSkipped,
+    unauthorizedReason,
+  };
 }
 
 export async function pullDealsFromOperDeal(params?: {
@@ -938,6 +1138,7 @@ export async function pullDealsFromOperDeal(params?: {
   filterEmails?: string[];
 }): Promise<{
   ok: boolean;
+  code?: string;
   source: string;
   processed: number;
   deleted: number;
@@ -946,6 +1147,53 @@ export async function pullDealsFromOperDeal(params?: {
   error?: string;
 }> {
   const db = getOperReachAdminDb();
+
+  // Pre-load target tenant & emails so we can verify 2-app subscription before ingesting
+  let targetTenant: any = null;
+  const requestedEmails = new Set<string>(
+    (params?.filterEmails || []).map((e) => cleanEmailAddr(e)).filter(Boolean)
+  );
+
+  if (params?.targetTenantId) {
+    const [{ data: tRow }, { data: uRows }] = await Promise.all([
+      db.from("tenants").select("*").eq("id", params.targetTenantId).maybeSingle(),
+      db.from("users").select("email").eq("tenant_id", params.targetTenantId),
+    ]);
+    targetTenant = tRow;
+    (uRows || []).forEach((u: any) => {
+      const em = cleanEmailAddr(u?.email);
+      if (em) requestedEmails.add(em);
+    });
+    const alertEm = cleanEmailAddr(tRow?.agent_alert_email);
+    if (alertEm) requestedEmails.add(alertEm);
+    const linkedEm = cleanEmailAddr(tRow?.mainline_config?.operdeal_linked_email);
+    if (linkedEm) requestedEmails.add(linkedEm);
+
+    if (isFounderWorkspace(tRow, requestedEmails)) {
+      FOUNDER_UNLIMITED_EMAILS.forEach((fe) => requestedEmails.add(fe));
+    } else {
+      // Block immediately if OperReach plan itself is free trial / canceled / inactive
+      const subStatus = String(tRow?.subscription_status || "").trim().toLowerCase();
+      if (subStatus !== "active") {
+        const earlyGate = checkDualAppSubscriptionEntitlement({
+          tenant: tRow,
+          workspaceEmails: requestedEmails,
+          operDealPlanVerified: false,
+        });
+        return {
+          ok: false,
+          code: earlyGate.code,
+          source: "entitlement_gate",
+          processed: 0,
+          deleted: 0,
+          smsSent: 0,
+          smsQueued: 0,
+          error: earlyGate.error,
+        };
+      }
+    }
+  }
+
   const odSbUrl = (process.env.OPERDEAL_SUPABASE_URL || "").trim();
   const odSbKey = (
     process.env.OPERDEAL_SUPABASE_SERVICE_ROLE_KEY ||
@@ -953,25 +1201,98 @@ export async function pullDealsFromOperDeal(params?: {
     ""
   ).trim();
 
-  // Method 1: Direct server-to-server read from OperDeal's Supabase (catches all Web, iOS & Android deals immediately)
+  // Method 1: Direct server-to-server read from OperDeal Supabase (team_members _sync_relay + transactions)
   if (odSbUrl && odSbKey) {
     try {
       const odDb = createClient(odSbUrl, odSbKey);
-      const { data: rows, error } = await odDb.from("transactions").select("*");
-      if (!error && Array.isArray(rows)) {
+      const [{ data: teamRows, error: teamErr }, { data: txRows }] = await Promise.all([
+        odDb.from("team_members").select("*"),
+        odDb.from("transactions").select("*"),
+      ]);
+
+      if (!teamErr && Array.isArray(teamRows)) {
         const { cards, deletedDealIds } = extractCardsFromWebhookPayload({
-          deals: rows,
+          deals: [...teamRows, ...(txRows || [])],
         });
+
+        const realMembers = teamRows.filter(
+          (m: any) =>
+            cleanEmailAddr(m?.email) &&
+            cleanEmailAddr(m?.email) !== "_sync_relay@clearclose.internal"
+        );
+        const memberByEmail = new Map<string, any>(
+          realMembers.map((m: any) => [cleanEmailAddr(m.email), m])
+        );
+
+        let operDealPlanVerified = false;
+        const expandedEmails = new Set<string>(requestedEmails);
+        for (const em of Array.from(requestedEmails)) {
+          const mem = memberByEmail.get(em);
+          if (mem) {
+            if (
+              FOUNDER_UNLIMITED_EMAILS.has(em) ||
+              isPaidOperDealPlanName(mem.plan)
+            ) {
+              operDealPlanVerified = true;
+            }
+            const inviterEm = cleanEmailAddr(mem.invited_by ?? mem.invitedBy);
+            if (inviterEm) {
+              const inv = memberByEmail.get(inviterEm);
+              if (
+                inv &&
+                (FOUNDER_UNLIMITED_EMAILS.has(inviterEm) ||
+                  isPaidOperDealPlanName(inv.plan))
+              ) {
+                operDealPlanVerified = true;
+              }
+            }
+          }
+        }
+
+        if (params?.targetTenantId && targetTenant) {
+          const gate = checkDualAppSubscriptionEntitlement({
+            tenant: targetTenant,
+            workspaceEmails: expandedEmails,
+            operDealPlanVerified,
+          });
+          if (!gate.allowed) {
+            return {
+              ok: false,
+              code: gate.code,
+              source: "entitlement_gate",
+              processed: 0,
+              deleted: 0,
+              smsSent: 0,
+              smsQueued: 0,
+              error: gate.error,
+            };
+          }
+        }
+
+        // Include invited team roster members under a paid/founder Team Lead
+        for (const m of realMembers) {
+          const mEm = cleanEmailAddr(m.email);
+          const invEm = cleanEmailAddr(m.invited_by ?? m.invitedBy);
+          if (mEm && invEm && expandedEmails.has(invEm)) {
+            expandedEmails.add(mEm);
+          }
+        }
+
+        const extraMap = new Map<string, Set<string>>();
+        if (params?.targetTenantId) {
+          extraMap.set(params.targetTenantId, expandedEmails);
+        }
+
         const filteredCards =
-          params?.filterEmails && params.filterEmails.length > 0
+          expandedEmails.size > 0
             ? cards.filter((c) => {
-                const set = new Set(params.filterEmails!.map((e) => e.toLowerCase()));
-                return [
+                const cEmails = [
                   c.ownerEmail,
                   c.assignedToEmail,
-                  String(c.parties?.sellingAgent?.email || "").toLowerCase(),
-                  String(c.parties?.listingAgent?.email || "").toLowerCase(),
-                ].some((em) => em && set.has(em));
+                  cleanEmailAddr(c.parties?.sellingAgent?.email),
+                  cleanEmailAddr(c.parties?.listingAgent?.email),
+                ].filter(Boolean);
+                return cEmails.some((em) => expandedEmails.has(em));
               })
             : cards;
 
@@ -979,8 +1300,11 @@ export async function pullDealsFromOperDeal(params?: {
           cards: filteredCards,
           deletedDealIds,
           targetTenantId: params?.targetTenantId,
+          operDealPlanVerified,
+          extraAllowedEmailsByTenant: extraMap,
           db,
         });
+
         return { ok: true, source: "operdeal_supabase_direct", ...res };
       }
     } catch {}
@@ -995,16 +1319,20 @@ export async function pullDealsFromOperDeal(params?: {
   const syncSecret = (process.env.OPERDEAL_SYNC_SECRET || "").trim();
 
   try {
+    const emailArr = Array.from(requestedEmails);
     const qs =
-      params?.filterEmails && params.filterEmails.length > 0
-        ? `?emails=${encodeURIComponent(params.filterEmails.join(","))}`
+      emailArr.length > 0
+        ? `?emails=${encodeURIComponent(emailArr.join(","))}`
         : "";
-    const resp = await fetch(`${operdealBase}/api/integrations/operreach/deals${qs}`, {
-      headers: {
-        ...(syncSecret ? { "x-operdeal-secret": syncSecret } : {}),
-      },
-      cache: "no-store",
-    });
+    const resp = await fetch(
+      `${operdealBase}/api/integrations/operreach/deals${qs}`,
+      {
+        headers: {
+          ...(syncSecret ? { "x-operdeal-secret": syncSecret } : {}),
+        },
+        cache: "no-store",
+      }
+    );
     if (!resp.ok) {
       return {
         ok: false,
@@ -1016,14 +1344,52 @@ export async function pullDealsFromOperDeal(params?: {
         error: `OperDeal feed returned HTTP ${resp.status}`,
       };
     }
+
     const json = await resp.json();
+    const operDealPlanVerified = Boolean(json?.entitlement?.hasPaidOperDeal);
+
+    if (params?.targetTenantId && targetTenant) {
+      const gate = checkDualAppSubscriptionEntitlement({
+        tenant: targetTenant,
+        workspaceEmails: requestedEmails,
+        operDealPlanVerified,
+      });
+      if (!gate.allowed) {
+        return {
+          ok: false,
+          code: gate.code,
+          source: "entitlement_gate",
+          processed: 0,
+          deleted: 0,
+          smsSent: 0,
+          smsQueued: 0,
+          error: gate.error,
+        };
+      }
+    }
+
     const { cards, deletedDealIds } = extractCardsFromWebhookPayload(json);
+
+    // Collect any team-roster emails present on returned cards for this verified tenant
+    const extraMap = new Map<string, Set<string>>();
+    if (params?.targetTenantId) {
+      const expanded = new Set<string>(requestedEmails);
+      cards.forEach((c) => {
+        if (c.ownerEmail) expanded.add(c.ownerEmail);
+        if (c.assignedToEmail) expanded.add(c.assignedToEmail);
+      });
+      extraMap.set(params.targetTenantId, expanded);
+    }
+
     const res = await ingestOperDealCards({
       cards,
       deletedDealIds,
       targetTenantId: params?.targetTenantId,
+      operDealPlanVerified,
+      extraAllowedEmailsByTenant: extraMap,
       db,
     });
+
     return { ok: true, source: "operdeal_http", ...res };
   } catch (err: any) {
     return {
@@ -1040,8 +1406,9 @@ export async function pullDealsFromOperDeal(params?: {
 
 export async function drainQueuedOperDealCongratsSms(nowDate = new Date()): Promise<number> {
   const db = getOperReachAdminDb();
-  const [{ data: tenants }, { data: dealLeads }] = await Promise.all([
+  const [{ data: tenants }, { data: users }, { data: dealLeads }] = await Promise.all([
     db.from("tenants").select("*"),
+    db.from("users").select("email, tenant_id"),
     db
       .from("leads")
       .select("*")
@@ -1051,6 +1418,16 @@ export async function drainQueuedOperDealCongratsSms(nowDate = new Date()): Prom
   const tenantMap = new Map<string, any>();
   (tenants || []).forEach((t: any) => t?.id && tenantMap.set(t.id, t));
 
+  const emailsByTenant = new Map<string, Set<string>>();
+  (users || []).forEach((u: any) => {
+    const em = cleanEmailAddr(u?.email);
+    const tid = String(u?.tenant_id || "");
+    if (em && tid) {
+      if (!emailsByTenant.has(tid)) emailsByTenant.set(tid, new Set());
+      emailsByTenant.get(tid)!.add(em);
+    }
+  });
+
   let drained = 0;
 
   for (const lead of dealLeads || []) {
@@ -1059,7 +1436,20 @@ export async function drainQueuedOperDealCongratsSms(nowDate = new Date()): Prom
       ? qual.operdeal_queued_sms
       : [];
     if (queue.length === 0) continue;
-    if (lead.opted_out || lead.sms_opted_out || qual.operdeal_status === "Cancelled") {
+
+    const tenant = tenantMap.get(lead.tenant_id);
+    const wsEmails = emailsByTenant.get(lead.tenant_id) || new Set<string>();
+    const gate = checkDualAppSubscriptionEntitlement({
+      tenant,
+      workspaceEmails: wsEmails,
+    });
+
+    if (
+      !gate.allowed ||
+      lead.opted_out ||
+      lead.sms_opted_out ||
+      qual.operdeal_status === "Cancelled"
+    ) {
       await db
         .from("leads")
         .update({ qualification_data: { ...qual, operdeal_queued_sms: [] } })
@@ -1067,7 +1457,6 @@ export async function drainQueuedOperDealCongratsSms(nowDate = new Date()): Prom
       continue;
     }
 
-    const tenant = tenantMap.get(lead.tenant_id);
     if (!tenant || tenant?.mainline_config?.operdeal_auto_congrats_sms === false) continue;
 
     const hoursCfg = tenant?.mainline_config?.outreach_hours || {};

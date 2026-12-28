@@ -25,6 +25,7 @@ interface DealsClientProps {
   themeMode: string;
   brandColor: string;
   hasOperDealSubscription: boolean;
+  isFounderUnlimited?: boolean;
   initialAutoCongratsSms?: boolean;
   initialDeals: any[];
   listings: any[];
@@ -36,6 +37,7 @@ export default function DealsClient({
   tenantId,
   themeMode,
   hasOperDealSubscription,
+  isFounderUnlimited = false,
   initialAutoCongratsSms = true,
   initialDeals,
   listings,
@@ -49,6 +51,10 @@ export default function DealsClient({
   const [errorMsg, setErrorMsg] = useState("");
   const [syncingOperDeal, setSyncingOperDeal] = useState(false);
   const [syncBanner, setSyncBanner] = useState("");
+  const [syncErrorBanner, setSyncErrorBanner] = useState("");
+  const [liveBridgeEntitled, setLiveBridgeEntitled] = useState<boolean>(
+    hasOperDealSubscription
+  );
   const [autoCongratsSms, setAutoCongratsSms] = useState<boolean>(
     initialAutoCongratsSms
   );
@@ -86,7 +92,10 @@ export default function DealsClient({
 
   const handleSyncOperDeal = useCallback(async (silent = false) => {
     setSyncingOperDeal(true);
-    if (!silent) setSyncBanner("");
+    if (!silent) {
+      setSyncBanner("");
+      setSyncErrorBanner("");
+    }
     try {
       const res = await fetch("/api/integrations/operdeal/sync", {
         method: "POST",
@@ -94,6 +103,21 @@ export default function DealsClient({
         body: JSON.stringify({ action: "pull" }),
       });
       const data = await res.json().catch(() => ({}));
+
+      if (res.status === 403 || data?.code === "BOTH_APPS_SUBSCRIPTION_REQUIRED") {
+        setLiveBridgeEntitled(false);
+        if (!silent) {
+          setSyncErrorBanner(
+            data?.error ||
+              "Both Paid Apps Required: You must have an active paid subscription to both OperReach and OperDeal to sync deal cards and send automated milestone texts."
+          );
+        }
+        return;
+      }
+
+      if (data?.ok) {
+        setLiveBridgeEntitled(true);
+      }
       if (Array.isArray(data?.deals)) {
         setDeals(data.deals);
       }
@@ -109,22 +133,24 @@ export default function DealsClient({
             `Synced ${data.processed || 0} deal card(s) from OperDeal (Web, iOS & Android)${smsNote}`
           );
         } else if (data?.error) {
-          setSyncBanner(`OperDeal webhook active (${data.error}).`);
+          setSyncErrorBanner(data.error);
         }
       }
     } catch {
       if (!silent) {
-        setSyncBanner("Could not reach OperDeal right now.");
+        setSyncErrorBanner("Could not reach OperDeal right now.");
       }
     } finally {
       setSyncingOperDeal(false);
     }
   }, []);
 
-  // Auto-pull latest Web / iOS / Android deals on mount
+  // Auto-pull latest Web / iOS / Android deals on mount ONLY for entitled 2-app / Founder workspaces
   useEffect(() => {
-    handleSyncOperDeal(true);
-  }, [handleSyncOperDeal]);
+    if (hasOperDealSubscription || isFounderUnlimited) {
+      handleSyncOperDeal(true);
+    }
+  }, [handleSyncOperDeal, hasOperDealSubscription, isFounderUnlimited]);
 
   // Realtime subscription when OperDeal webhook or Leads pipeline updates a deal
   useEffect(() => {
@@ -169,11 +195,21 @@ export default function DealsClient({
     setAutoCongratsSms(nextVal);
     setTogglingAutoSms(true);
     try {
-      await fetch("/api/integrations/operdeal/sync", {
+      const res = await fetch("/api/integrations/operdeal/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "toggle_auto_sms", enabled: nextVal }),
       });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAutoCongratsSms(!nextVal);
+        setSyncErrorBanner(
+          data?.error ||
+            "Both Paid Apps Required: Subscribe to both OperReach and OperDeal to enable automated milestone congratulation texts."
+        );
+        return;
+      }
+      setSyncErrorBanner("");
       setSyncBanner(
         nextVal
           ? "Side-aware milestone congratulation texts enabled (9 AM – 7 PM)."
@@ -417,12 +453,7 @@ export default function DealsClient({
     .filter((d) => d.status === "Active Offers")
     .reduce((sum, d) => sum + Number(d.estimated_value || 0), 0);
 
-  const hasAnySyncedDeal = useMemo(
-    () =>
-      hasOperDealSubscription ||
-      deals.some((d) => Boolean(d?.qualification_data?.operdeal_synced)),
-    [hasOperDealSubscription, deals]
-  );
+  const hasAnySyncedDeal = isFounderUnlimited || liveBridgeEntitled;
 
   const agentOptions = Array.from(
     new Set([userEmail, ...teamEmails].filter(Boolean))
@@ -506,6 +537,30 @@ export default function DealsClient({
         </div>
       </div>
 
+      {syncErrorBanner && (
+        <div className="mb-4 rounded-xl bg-red-500/15 border border-red-500/40 px-4 py-3 text-xs text-red-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Lock size={14} className="text-red-400 shrink-0" />
+            <span>{syncErrorBanner}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Link
+              href="/settings"
+              className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold"
+            >
+              Manage Subscriptions in Settings →
+            </Link>
+            <button
+              type="button"
+              onClick={() => setSyncErrorBanner("")}
+              className="text-red-300 hover:text-white cursor-pointer"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {syncBanner && (
         <div className="mb-4 rounded-xl bg-sky-500/10 border border-sky-500/30 px-4 py-2.5 text-xs text-sky-200 flex items-center justify-between gap-2">
           <span>{syncBanner}</span>
@@ -532,7 +587,7 @@ export default function DealsClient({
             </span>
           </div>
           <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold">
-            OperDeal Bridge Active
+            {isFounderUnlimited ? "Founder Unlimited • Both Apps Active" : "2-App Bundle Active"}
           </span>
         </div>
       ) : (

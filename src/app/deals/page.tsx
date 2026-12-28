@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { createClient } from "../../lib/supabase/server";
+import { checkDualAppSubscriptionEntitlement } from "@/lib/operdealSync";
 import DealsClient from "./DealsClient";
 
 export const dynamic = "force-dynamic";
@@ -65,12 +66,20 @@ export default async function DealsPage() {
       : Promise.resolve({ data: [] }),
   ]);
 
-  const hasOperDealSubscription = Boolean(
-    tenant?.has_clearclose_ai ||
-      tenant?.has_operdeal ||
-      tenant?.is_unlimited ||
-      (leadDeals || []).some((d: any) => d?.qualification_data?.operdeal_synced)
+  const teamEmails = Array.from(
+    new Set(
+      [
+        user.email || "",
+        ...(teamUsers || []).map((u: any) => String(u?.email || "").trim()),
+      ].filter(Boolean)
+    )
   );
+
+  const entitlement = checkDualAppSubscriptionEntitlement({
+    tenant,
+    workspaceEmails: teamEmails,
+  });
+
   const initialAutoCongratsSms =
     tenant?.mainline_config?.operdeal_auto_congrats_sms !== false;
 
@@ -85,13 +94,12 @@ export default async function DealsPage() {
       tenantId={tenantId}
       themeMode={tenant?.theme_mode || "dark"}
       brandColor={tenant?.brand_color || "#16a34a"}
-      hasOperDealSubscription={hasOperDealSubscription}
+      hasOperDealSubscription={entitlement.allowed}
+      isFounderUnlimited={entitlement.isFounderUnlimited}
       initialAutoCongratsSms={initialAutoCongratsSms}
       initialDeals={normalizedDeals}
       listings={listings || []}
-      teamEmails={(teamUsers || [])
-        .map((u: any) => String(u?.email || "").trim())
-        .filter(Boolean)}
+      teamEmails={teamEmails}
     />
   );
 }

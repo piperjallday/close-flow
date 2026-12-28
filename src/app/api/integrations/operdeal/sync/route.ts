@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import {
   buildCongratsSmsText,
+  checkDualAppSubscriptionEntitlement,
   CongratsMilestoneKey,
   formatPhoneE164,
   getOperReachAdminDb,
+  isFounderWorkspace,
   pullDealsFromOperDeal,
 } from "@/lib/operdealSync";
 
@@ -49,12 +51,23 @@ async function resolveAuthWorkspace() {
       [
         user.email || "",
         tenant?.agent_alert_email || "",
+        tenant?.mainline_config?.operdeal_linked_email || "",
         ...(teamUsers || []).map((u: any) => String(u?.email || "")),
       ]
         .map((e) => e.trim().toLowerCase())
         .filter(Boolean)
     )
   );
+
+  // Ensure founder tenant always persists is_unlimited = true
+  if (isFounderWorkspace(tenant, teamEmails) && tenant && !tenant.is_unlimited) {
+    await adminDb
+      .from("tenants")
+      .update({ is_unlimited: true })
+      .eq("id", tenantId)
+      .then(() => {}, () => {});
+    tenant.is_unlimited = true;
+  }
 
   return { user, tenantId, tenant, teamEmails, adminDb };
 }
@@ -64,8 +77,13 @@ export async function GET() {
   if ("error" in ctx) {
     return NextResponse.json({ error: ctx.error }, { status: ctx.status });
   }
+  const gate = checkDualAppSubscriptionEntitlement({
+    tenant: ctx.tenant,
+    workspaceEmails: ctx.teamEmails,
+  });
   return NextResponse.json({
     ok: true,
+    entitlement: gate,
     autoCongratsSms:
       ctx.tenant?.mainline_config?.operdeal_auto_congrats_sms !== false,
   });
@@ -81,8 +99,19 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const action = String(body?.action || "pull").trim();
 
-  // 1. Toggle Auto-Congrats SMS setting
+  // 1. Toggle Auto-Congrats SMS setting (requires both apps subscribed)
   if (action === "toggle_auto_sms") {
+    const gate = checkDualAppSubscriptionEntitlement({
+      tenant,
+      workspaceEmails: teamEmails,
+    });
+    if (!gate.allowed) {
+      return NextResponse.json(
+        { ok: false, code: gate.code, error: gate.error },
+        { status: 403 }
+      );
+    }
+
     const enabled = Boolean(body?.enabled);
     const nextCfg = {
       ...(tenant?.mainline_config || {}),
@@ -96,8 +125,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, autoCongratsSms: enabled });
   }
 
-  // 2. Manual or Stage-Change Congrats SMS Dispatch for a Deal Row
+  // 2. Manual or Stage-Change Congrats SMS Dispatch (requires both apps subscribed)
   if (action === "send_congrats") {
+    const gate = checkDualAppSubscriptionEntitlement({
+      tenant,
+      workspaceEmails: teamEmails,
+    });
+    if (!gate.allowed) {
+      return NextResponse.json(
+        { ok: false, code: gate.code, error: gate.error },
+        { status: 403 }
+      );
+    }
+
     const dealLeadId = String(body?.dealId || "").trim();
     const milestone: CongratsMilestoneKey =
       body?.milestone === "closed"
@@ -220,11 +260,22 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // 3. Default: Pull live Web, iOS & Android deals from OperDeal & return refreshed list
+  // 3. Default: Pull live Web, iOS & Android deals (enforces 2-app paid subscription gate!)
   const syncResult = await pullDealsFromOperDeal({
     targetTenantId: tenantId,
     filterEmails: teamEmails,
   });
+
+  if (!syncResult.ok && syncResult.code === "BOTH_APPS_SUBSCRIPTION_REQUIRED") {
+    return NextResponse.json(
+      {
+        ok: false,
+        code: syncResult.code,
+        error: syncResult.error,
+      },
+      { status: 403 }
+    );
+  }
 
   const { data: deals } = await adminDb
     .from("leads")
