@@ -1737,6 +1737,47 @@ export default function ListingsClient({
     }
   };
 
+  const [uploadingEditPhotos, setUploadingEditPhotos] = useState(false);
+
+  const handleEditPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    setUploadingEditPhotos(true);
+    try {
+      const uploadedUrls: string[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const ext = file.name.split(".").pop() || "jpg";
+        const filePath = `uploads/edit_${Date.now()}_${i}.${ext}`;
+        const { error } = await supabase.storage
+          .from("property-photos")
+          .upload(filePath, file);
+        if (error) throw error;
+        const { data: pub } = supabase.storage
+          .from("property-photos")
+          .getPublicUrl(filePath);
+        if (pub?.publicUrl) uploadedUrls.push(pub.publicUrl);
+      }
+      if (uploadedUrls.length > 0) {
+        setEditingListing((prev: any) =>
+          prev
+            ? {
+                ...prev,
+                imageUrls: Array.from(
+                  new Set([...(Array.isArray(prev.imageUrls) ? prev.imageUrls : []), ...uploadedUrls])
+                ),
+              }
+            : prev
+        );
+      }
+    } catch {
+      alert("Could not upload photo. Ensure the 'property-photos' bucket is public.");
+    } finally {
+      setUploadingEditPhotos(false);
+      e.target.value = "";
+    }
+  };
+
   const handleWalkthroughVideoUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
     target: "new" | "edit" | "courtesy"
@@ -2094,6 +2135,17 @@ export default function ListingsClient({
       status: item.status || "For Sale",
       tag: item.tag || item.status || "Active",
       is_borrowed: Boolean(item.is_borrowed),
+      imageUrls: Array.from(
+        new Set(
+          [
+            ...(Array.isArray(item.photos) ? item.photos : []),
+            ...(Array.isArray(item.gallery_urls) ? item.gallery_urls : []),
+            ...(Array.isArray(item.images) ? item.images : []),
+            item.image_url,
+          ].filter((u: any) => typeof u === "string" && /^https?:\/\//i.test(u.trim()))
+        )
+      ),
+      newPhotoUrlInput: "",
       courtesy_of: sanitizeCourtesyText(item.courtesy_of || ""),
       description: item.description || "",
       roof_age: item.roof_age || "",
@@ -2154,6 +2206,12 @@ export default function ListingsClient({
           editingListing.showing_instructions.trim() || null,
         video_walkthrough_url:
           (editingListing.video_walkthrough_url || "").trim() || null,
+        ...(Array.isArray(editingListing.imageUrls)
+          ? {
+              image_url: editingListing.imageUrls[0] || null,
+              photos: editingListing.imageUrls,
+            }
+          : {}),
         ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
       };
 
@@ -4858,6 +4916,117 @@ export default function ListingsClient({
                   }
                   className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
                 />
+              </div>
+
+              <div className="bg-[#111315] border border-emerald-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-emerald-300 font-semibold inline-flex items-center gap-1.5">
+                    <span>Property Photos ({Array.isArray(editingListing.imageUrls) ? editingListing.imageUrls.length : 0})</span>
+                  </label>
+                  <label
+                    className={`text-[11px] inline-flex items-center gap-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 px-2.5 py-1 rounded-lg cursor-pointer font-semibold ${
+                      uploadingEditPhotos ? "opacity-50 pointer-events-none" : ""
+                    }`}
+                  >
+                    <UploadCloud size={12} />
+                    <span>{uploadingEditPhotos ? "Uploading..." : "Upload Photos"}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      onChange={handleEditPhotoUpload}
+                      className="hidden"
+                      disabled={uploadingEditPhotos}
+                    />
+                  </label>
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    placeholder="Or paste a direct photo URL (https://...) and click Add"
+                    value={editingListing.newPhotoUrlInput || ""}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        newPhotoUrlInput: e.target.value,
+                      })
+                    }
+                    className="flex-1 bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const raw = String(editingListing.newPhotoUrlInput || "").trim();
+                      if (!/^https?:\/\//i.test(raw)) return;
+                      setEditingListing((prev: any) => ({
+                        ...prev,
+                        imageUrls: Array.from(new Set([...(prev.imageUrls || []), raw])),
+                        newPhotoUrlInput: "",
+                      }));
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </div>
+
+                {Array.isArray(editingListing.imageUrls) && editingListing.imageUrls.length > 0 ? (
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-48 overflow-y-auto pr-1">
+                    {editingListing.imageUrls.map((url: string, idx: number) => (
+                      <div
+                        key={`${url}-${idx}`}
+                        className="relative group rounded-lg overflow-hidden border border-gray-700 bg-black aspect-[4/3]"
+                      >
+                        <img
+                          src={url}
+                          alt={`Listing photo ${idx + 1}`}
+                          className="w-full h-full object-cover"
+                        />
+                        {idx === 0 && (
+                          <span className="absolute top-1 left-1 bg-emerald-600 text-white text-[9px] font-bold px-1.5 py-0.5 rounded">
+                            COVER
+                          </span>
+                        )}
+                        <div className="absolute inset-x-0 bottom-0 bg-black/75 p-1 flex items-center justify-between gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition">
+                          {idx > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setEditingListing((prev: any) => {
+                                  const arr = [...(prev.imageUrls || [])];
+                                  const [picked] = arr.splice(idx, 1);
+                                  return { ...prev, imageUrls: [picked, ...arr] };
+                                })
+                              }
+                              className="text-[9px] text-emerald-300 hover:text-white font-semibold cursor-pointer"
+                            >
+                              Set Cover
+                            </button>
+                          ) : (
+                            <span className="text-[9px] text-gray-400">Primary</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingListing((prev: any) => ({
+                                ...prev,
+                                imageUrls: (prev.imageUrls || []).filter((_: string, i: number) => i !== idx),
+                              }))
+                            }
+                            className="text-[9px] text-red-400 hover:text-red-300 font-semibold cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-gray-500">
+                    No photos attached yet. Upload photos or paste a URL above.
+                  </p>
+                )}
               </div>
 
               <div className="bg-[#111315] border border-sky-500/30 rounded-xl p-3.5 space-y-2">
