@@ -435,37 +435,6 @@ export default function ListingPanningVideoModal({
         ctx.fillStyle = "#ffffff";
         drawFittedText(ctx, priceLabel, 56, 86, 250, 32, 22, "bold");
 
-        // Top-Right Agent / Brokerage Logo from Settings (NO photo counter!)
-        if (loadedLogo && loadedLogo.width > 0 && loadedLogo.height > 0) {
-          const maxBoxW = 190;
-          const maxBoxH = 66;
-          const pad = 10;
-          const innerMaxW = maxBoxW - pad * 2;
-          const innerMaxH = maxBoxH - pad * 2;
-          const logoScale = Math.min(
-            innerMaxW / loadedLogo.width,
-            innerMaxH / loadedLogo.height
-          );
-          const lw = Math.round(loadedLogo.width * logoScale);
-          const lh = Math.round(loadedLogo.height * logoScale);
-          const boxW = Math.max(lw + pad * 2, 84);
-          const boxH = Math.max(lh + pad * 2, 54);
-          const boxX = W - 36 - boxW;
-          const boxY = 42;
-
-          ctx.fillStyle = "rgba(255,255,255,0.94)";
-          ctx.beginPath();
-          ctx.roundRect(boxX, boxY, boxW, boxH, 14);
-          ctx.fill();
-          ctx.drawImage(
-            loadedLogo,
-            boxX + (boxW - lw) / 2,
-            boxY + (boxH - lh) / 2,
-            lw,
-            lh
-          );
-        }
-
         // Specs Pill (Beds • Baths • SqFt)
         if (specsLabel) {
           ctx.fillStyle = "rgba(15,23,42,0.84)";

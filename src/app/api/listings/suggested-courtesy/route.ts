@@ -1265,11 +1265,11 @@ async function fetchUncappedMlsForLocation(params: {
   );
 
   const w1 = await Promise.all(gisUrlsWave1.map((u) => fetchStingrayJson(u, 5500)));
-  await new Promise((r) => setTimeout(r, 220));
+  await new Promise((r) => setTimeout(r, 450));
   const w2 = await Promise.all(gisUrlsWave2.map((u) => fetchStingrayJson(u, 5500)));
   let w3: any[] = [];
   if (gisUrlsWave3.length > 0) {
-    await new Promise((r) => setTimeout(r, 220));
+    await new Promise((r) => setTimeout(r, 450));
     w3 = await Promise.all(gisUrlsWave3.map((u) => fetchStingrayJson(u, 5500)));
   }
   const csvPayloads = await Promise.all(csvRequests);

@@ -156,6 +156,78 @@ export async function GET(request: Request) {
       await ensureOperReachDripPackInstalled({ supabase, tenant: t }).catch(() => null);
     }
 
+    // AUTO-ENROLL ELIGIBLE LEADS INTO PRE-BUILT WORKFLOWS (so Active workflows don't sit at 0 Run)
+    try {
+      const [{ data: activeWfs }, { data: existingEnrolls }] = await Promise.all([
+        supabase.from("workflows").select("id, tenant_id, title, trigger_stage, status").eq("status", "Active"),
+        supabase.from("workflow_enrollments").select("lead_id, workflow_id"),
+      ]);
+      const enrolledPairs = new Set(
+        (existingEnrolls || []).map((e: any) => `${e.lead_id}:${e.workflow_id}`)
+      );
+      const newEnrollRows: any[] = [];
+
+      for (const l of leads || []) {
+        if (
+          !l.tenant_id ||
+          l.opted_out ||
+          l.sms_opted_out ||
+          l.qualification_data?.is_cobroke_agent ||
+          l.qualification_data?.dnc ||
+          l.status === "Co-Broke / Agent" ||
+          l.status === "Archived / DNC" ||
+          l.status === "Property Tours" ||
+          l.status === "Active Offers"
+        ) {
+          continue;
+        }
+
+        const tenantWfs = (activeWfs || []).filter((w: any) => w.tenant_id === l.tenant_id);
+        if (tenantWfs.length === 0) continue;
+
+        const roleLow = String(l.lead_role || l.qualification_data?.asset_type || "").toLowerCase();
+        const isLongTerm =
+          l.qualification_data?.drip_track === "long_term" ||
+          l.status === "Long-Term Nurture" ||
+          /just looking/i.test(String(l.last_call_status || ""));
+
+        let targetWf: any = null;
+        if (isLongTerm) {
+          targetWf = tenantWfs.find((w: any) => /36-touch/i.test(String(w.title || "")));
+        } else if (l.status === "New Leads") {
+          if (roleLow.includes("invest")) {
+            targetWf = tenantWfs.find((w: any) => /investor/i.test(String(w.title || "")));
+          } else if (roleLow.includes("sell")) {
+            targetWf = tenantWfs.find((w: any) => /seller 14-day/i.test(String(w.title || "")));
+          } else {
+            targetWf = tenantWfs.find((w: any) => /buyer 14-day/i.test(String(w.title || "")));
+          }
+        } else if (l.status === "Closed Deals") {
+          targetWf = roleLow.includes("sell")
+            ? tenantWfs.find((w: any) => /past-seller/i.test(String(w.title || "")))
+            : tenantWfs.find((w: any) => /past-buyer/i.test(String(w.title || "")));
+        }
+
+        if (targetWf && !enrolledPairs.has(`${l.id}:${targetWf.id}`)) {
+          enrolledPairs.add(`${l.id}:${targetWf.id}`);
+          newEnrollRows.push({
+            tenant_id: l.tenant_id,
+            workflow_id: targetWf.id,
+            lead_id: l.id,
+            status: "active",
+            current_step_index: 0,
+            next_run_at: isLongTerm
+              ? getNextAllowedOutreachIso(new Date(nowMs + 30 * 24 * 60 * 60 * 1000))
+              : getNextAllowedOutreachIso(new Date(nowMs + 10 * 60 * 1000)),
+          });
+        }
+      }
+
+      if (newEnrollRows.length > 0) {
+        await supabase.from("workflow_enrollments").insert(newEnrollRows.slice(0, 50));
+      }
+    } catch {}
+
     // Auto-heal any misclassified Realtor/Co-Broke calls (e.g., Middleton Realty) or "just looking" brush-offs before sending drips
     for (const l of leads || []) {
       const hay = `${l.full_name || ""} ${l.tag || ""} ${l.last_call_summary || ""} ${l.notes || ""}`;
