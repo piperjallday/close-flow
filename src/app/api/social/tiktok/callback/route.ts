@@ -46,7 +46,9 @@ export async function GET(request: Request) {
     });
 
     const tokenData = await tokenRes.json();
-    const accessToken = tokenData?.access_token;
+    const payload = tokenData?.data?.access_token ? tokenData.data : tokenData;
+    const accessToken = String(payload?.access_token || "").trim();
+    const refreshToken = String(payload?.refresh_token || "").trim();
 
     if (!tokenRes.ok || !accessToken) {
       const msg =
@@ -84,7 +86,7 @@ export async function GET(request: Request) {
         .eq("id", targetTenantId)
         .maybeSingle();
       const cfg = (existing?.mainline_config || {}) as Record<string, any>;
-      const expiresInSec = Number(tokenData?.expires_in || 86400);
+      const expiresInSec = Number(payload?.expires_in || 86400);
 
       await supabase
         .from("tenants")
@@ -92,7 +94,8 @@ export async function GET(request: Request) {
           tiktok_access_token: accessToken,
           mainline_config: {
             ...cfg,
-            tiktok_refresh_token: tokenData?.refresh_token || cfg.tiktok_refresh_token || null,
+            tiktok_refresh_token: refreshToken || cfg.tiktok_refresh_token || null,
+            tiktok_scope: payload?.scope || null,
             tiktok_token_expires_at: Date.now() + expiresInSec * 1000,
           },
         })

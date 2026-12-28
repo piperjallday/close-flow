@@ -371,61 +371,86 @@ export async function POST(request: Request) {
       !String(resolvedVideoUrl).startsWith("blob:") &&
       !scheduledFor
     ) {
-      let token = String(tenant.tiktok_access_token).trim();
-
-      // Auto-refresh TikTok's 24h access token if expired (or within 5 min of expiry)
+      let token = String(tenant.tiktok_access_token).trim().replace(/^["']|["']$/g, "");
       const ttCfg = (tenant?.mainline_config || {}) as Record<string, any>;
-      const ttRefreshToken = String(ttCfg.tiktok_refresh_token || "").trim();
+      let ttRefreshToken = String(ttCfg.tiktok_refresh_token || "").trim().replace(/^["']|["']$/g, "");
       const ttExpiresAt = Number(ttCfg.tiktok_token_expires_at || 0);
-      if (ttRefreshToken && (!ttExpiresAt || Date.now() >= ttExpiresAt - 5 * 60 * 1000)) {
+
+      const forceRefreshTikTokToken = async (): Promise<string | null> => {
+        if (!ttRefreshToken) return null;
         const clientKey = (process.env.TIKTOK_CLIENT_KEY || "").trim().replace(/^["']|["']$/g, "");
         const clientSecret = (process.env.TIKTOK_CLIENT_SECRET || "").trim().replace(/^["']|["']$/g, "");
-        if (clientKey && clientSecret) {
-          const refBody = new URLSearchParams();
-          refBody.set("client_key", clientKey);
-          refBody.set("client_secret", clientSecret);
-          refBody.set("grant_type", "refresh_token");
-          refBody.set("refresh_token", ttRefreshToken);
+        if (!clientKey || !clientSecret) return null;
 
-          const refRes = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
-            method: "POST",
-            headers: { "Content-Type": "application/x-www-form-urlencoded" },
-            body: refBody.toString(),
-          }).catch(() => null);
+        const refBody = new URLSearchParams();
+        refBody.set("client_key", clientKey);
+        refBody.set("client_secret", clientSecret);
+        refBody.set("grant_type", "refresh_token");
+        refBody.set("refresh_token", ttRefreshToken);
 
-          const refData = refRes ? await refRes.json().catch(() => ({})) : {};
-          if (refRes?.ok && refData?.access_token) {
-            token = String(refData.access_token).trim();
-            const nextExpires = Date.now() + Number(refData.expires_in || 86400) * 1000;
-            await supabase
-              .from("tenants")
-              .update({
-                tiktok_access_token: token,
-                mainline_config: {
-                  ...ttCfg,
-                  tiktok_refresh_token: refData.refresh_token || ttRefreshToken,
-                  tiktok_token_expires_at: nextExpires,
-                },
-              })
-              .eq("id", tenantId);
-          }
-        }
-      }
-
-      const creatorRes = await fetch(
-        "https://open.tiktokapis.com/v2/post/publish/creator_info/query/",
-        {
+        const refRes = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
           method: "POST",
           headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json; charset=UTF-8",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Cache-Control": "no-cache",
           },
-        }
-      ).catch(() => null);
+          body: refBody.toString(),
+        }).catch(() => null);
 
-      const creatorData = creatorRes
-        ? await creatorRes.json().catch(() => ({}))
-        : {};
+        const rawRef = refRes ? await refRes.json().catch(() => ({})) : {};
+        const refPayload = rawRef?.data?.access_token ? rawRef.data : rawRef;
+        const freshAccess = String(refPayload?.access_token || "").trim();
+        if (!freshAccess) return null;
+
+        const freshRefresh = String(refPayload?.refresh_token || ttRefreshToken).trim();
+        const nextExpires = Date.now() + Number(refPayload?.expires_in || 86400) * 1000;
+        ttRefreshToken = freshRefresh;
+
+        await supabase
+          .from("tenants")
+          .update({
+            tiktok_access_token: freshAccess,
+            mainline_config: {
+              ...ttCfg,
+              tiktok_refresh_token: freshRefresh,
+              tiktok_token_expires_at: nextExpires,
+            },
+          })
+          .eq("id", tenantId);
+
+        return freshAccess;
+      };
+
+      // 1) Pre-emptive refresh if 24h token is expired or within 10 minutes of expiry
+      if (ttRefreshToken && (!ttExpiresAt || Date.now() >= ttExpiresAt - 10 * 60 * 1000)) {
+        const refreshed = await forceRefreshTikTokToken();
+        if (refreshed) token = refreshed;
+      }
+
+      const queryCreatorInfo = async (activeToken: string) => {
+        const r = await fetch(
+          "https://open.tiktokapis.com/v2/post/publish/creator_info/query/",
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${activeToken}`,
+              "Content-Type": "application/json; charset=UTF-8",
+            },
+          }
+        ).catch(() => null);
+        return r ? await r.json().catch(() => ({})) : {};
+      };
+
+      let creatorData = await queryCreatorInfo(token);
+
+      // 2) Live self-heal: if TikTok invalidated the 24h token early, force-refresh right now and retry!
+      if (String(creatorData?.error?.code || "") === "access_token_invalid") {
+        const rescuedToken = await forceRefreshTikTokToken();
+        if (rescuedToken) {
+          token = rescuedToken;
+          creatorData = await queryCreatorInfo(token);
+        }
+      }
       const privacyOptions: string[] =
         creatorData?.data?.privacy_level_options || [];
       const privacyLevel = privacyOptions.includes("PUBLIC_TO_EVERYONE")
@@ -532,7 +557,7 @@ export async function POST(request: Request) {
               ? "TikTok paused uploads because 5+ un-posted drafts are sitting in your TikTok app Inbox. Delete those old drafts in the TikTok app to resume."
               : `TikTok temporary 24h anti-spam rate-limit (${attempt.errCode}) — resets automatically after 24h cooldown.`;
         } else {
-          apiDetail = `TikTok Direct Post error (${attempt.errCode || "init_failed"}): ${
+          apiDetail = attempt.errCode === "access_token_invalid" ? "TikTok session expired — open Settings and click Connect/Reconnect TikTok once to refresh your Direct Post token." : `TikTok Direct Post error (${attempt.errCode || "init_failed"}): ${
             attempt.data?.error?.message ||
             "Reconnect TikTok in Settings to authorize Direct Post (video.publish)."
           }`;
