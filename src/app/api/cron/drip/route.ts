@@ -194,7 +194,7 @@ export async function GET(request: Request) {
         let targetWf: any = null;
         if (isLongTerm) {
           targetWf = tenantWfs.find((w: any) => /36-touch/i.test(String(w.title || "")));
-        } else if (l.status === "New Leads") {
+        } else if (l.status === "New Leads" || l.status === "Contacted") {
           if (roleLow.includes("invest")) {
             targetWf = tenantWfs.find((w: any) => /investor/i.test(String(w.title || "")));
           } else if (roleLow.includes("sell")) {
@@ -233,7 +233,7 @@ export async function GET(request: Request) {
       const hay = `${l.full_name || ""} ${l.tag || ""} ${l.last_call_summary || ""} ${l.notes || ""}`;
       if (
         !l.qualification_data?.is_cobroke_agent &&
-        /\b(middleton\s+realty|real\s+estate\s+agent\s+from|co-?broke\s+agent|discuss\s+a\s+contract\s+potentially)\b/i.test(hay)
+        /\b(middleton\s+realty|real\s+estate\s+agent|co-?broke\s+agent|discuss\s+a\s+contract)\b/i.test(hay)
       ) {
         l.lead_role = "Co-Broke Agent";
         l.status = "Co-Broke / Agent";
@@ -259,9 +259,13 @@ export async function GET(request: Request) {
             qualification_data: l.qualification_data,
           })
           .eq("id", l.id);
+        await supabase
+          .from("call_logs")
+          .update({ outcome: "Co-Broke / Agent Call" })
+          .eq("lead_id", l.id);
       } else if (
         l.qualification_data?.drip_track !== "long_term" &&
-        /\b(was\s+just\s+looking|no,?\s*no,?\s*no,?\s*thanks|not\s+interested\s+in\s+buying\s+or\s+selling)\b/i.test(hay)
+        /\b(just\s+looking|just\s+browsing|no,?\s*no,?\s*no,?\s*thanks|not\s+interested)\b/i.test(hay)
       ) {
         const thirtyDaysOut = getNextAllowedOutreachIso(new Date(nowMs + 30 * 24 * 60 * 60 * 1000));
         l.qualification_data = {
