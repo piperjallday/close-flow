@@ -12,6 +12,7 @@ interface ListingPanningVideoModalProps {
   agentName: string;
   brokerage: string;
   phone: string;
+  logoUrl?: string | null;
   onVideoReady: (publicUrl: string) => void;
 }
 
@@ -66,17 +67,23 @@ export default function ListingPanningVideoModal({
   agentName,
   brokerage,
   phone,
+  logoUrl,
   onVideoReady,
 }: ListingPanningVideoModalProps) {
   const supabase = createClient();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [fullListing, setFullListing] = useState<any | null>(listing);
   const [serverPhotos, setServerPhotos] = useState<string[]>([]);
+  const [resolvedLogoUrl, setResolvedLogoUrl] = useState<string>(logoUrl || "");
   const [loadingPhotos, setLoadingPhotos] = useState(false);
   const [rendering, setRendering] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
   const [panStyle, setPanStyle] = useState<"cinema_sweep" | "framed_showcase">("cinema_sweep");
+
+  useEffect(() => {
+    if (logoUrl) setResolvedLogoUrl(logoUrl);
+  }, [logoUrl]);
 
   useEffect(() => {
     setFullListing(listing);
@@ -92,7 +99,14 @@ export default function ListingPanningVideoModal({
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
       supabase.from("listings").select("*").eq("id", listing.id).maybeSingle(),
-    ]).then(([photoRes, rowRes]) => {
+      tenantId
+        ? supabase
+            .from("tenants")
+            .select("brokerage_logo_url, mainline_config")
+            .eq("id", tenantId)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]).then(([photoRes, rowRes, tenantRes]) => {
       if (cancelled) return;
       if (Array.isArray(photoRes?.photos)) {
         setServerPhotos(photoRes.photos);
@@ -100,23 +114,29 @@ export default function ListingPanningVideoModal({
       if (rowRes?.data) {
         setFullListing({ ...listing, ...rowRes.data });
       }
+      const dbLogo = String(
+        logoUrl ||
+          tenantRes?.data?.brokerage_logo_url ||
+          (tenantRes?.data?.mainline_config as any)?.logo_url ||
+          ""
+      ).trim();
+      if (dbLogo) setResolvedLogoUrl(dbLogo);
       setLoadingPhotos(false);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [open, listing, supabase]);
+  }, [open, listing, tenantId, logoUrl, supabase]);
 
   const allPhotos = useMemo(() => {
-    const merged = Array.from(
+    return Array.from(
       new Set([
         ...serverPhotos,
         ...extractAllListingPhotoUrls(fullListing),
         ...extractAllListingPhotoUrls(listing),
       ])
     );
-    return merged; // Pulls ALL uploaded listing photos (16, 30, 50+)
   }, [serverPhotos, fullListing, listing]);
 
   if (!open) return null;
@@ -127,7 +147,6 @@ export default function ListingPanningVideoModal({
       img.crossOrigin = "anonymous";
       img.onload = () => resolve(img);
       img.onerror = () => {
-        // Fallback direct attempt if proxy fails
         const direct = new Image();
         direct.crossOrigin = "anonymous";
         direct.onload = () => resolve(direct);
@@ -136,6 +155,25 @@ export default function ListingPanningVideoModal({
       };
       img.src = `/api/social/image-proxy?url=${encodeURIComponent(src)}`;
     });
+
+  const drawFittedText = (
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    x: number,
+    y: number,
+    maxWidth: number,
+    maxFontPx: number,
+    minFontPx = 17,
+    weight = "bold"
+  ) => {
+    let size = maxFontPx;
+    ctx.font = `${weight} ${size}px sans-serif`;
+    while (size > minFontPx && ctx.measureText(text).width > maxWidth) {
+      size -= 1;
+      ctx.font = `${weight} ${size}px sans-serif`;
+    }
+    ctx.fillText(text, x, y);
+  };
 
   const drawRoomFrame = (
     ctx: CanvasRenderingContext2D,
@@ -149,7 +187,7 @@ export default function ListingPanningVideoModal({
     ctx.save();
     ctx.globalAlpha = alpha;
 
-    // Luxury Speed-Ramp Curve: snappy acceleration in/out of room cuts, slow buttery glide through the heart of the room
+    // Luxury Speed-Ramp Curve: smooth acceleration in/out of room cuts, slow buttery glide through the room
     const speedRamp =
       t < 0.14
         ? 0.22 * Math.pow(t / 0.14, 2.2)
@@ -158,7 +196,6 @@ export default function ListingPanningVideoModal({
         : 0.22 + 0.56 * ((t - 0.14) / 0.72);
 
     if (panStyle === "cinema_sweep") {
-      // Alternates Horizontal Sweep -> Vertical Architectural Tilt-Up -> Diagonal Push-In Reveal!
       const moveMode = slideIdx % 3; // 0 = horizontal sweep, 1 = vertical tilt-up + push, 2 = reverse sweep + subtle tilt
       const zoomBoost = moveMode === 1 ? 1.14 + 0.05 * speedRamp : 1.08 + 0.03 * speedRamp;
       const coverScale = Math.max(W / img.width, H / img.height) * zoomBoost;
@@ -174,7 +211,6 @@ export default function ListingPanningVideoModal({
         x = -maxTravelX * speedRamp;
         y = -maxTravelY * (0.6 - 0.2 * speedRamp);
       } else if (moveMode === 1) {
-        // Vertical architectural tilt-up (starts lower on flooring/island, tilts smoothly up toward ceiling/lighting)
         x = -maxTravelX * (0.35 + 0.3 * speedRamp);
         y = -maxTravelY * (1 - speedRamp);
       } else {
@@ -184,24 +220,23 @@ export default function ListingPanningVideoModal({
 
       ctx.drawImage(img, x, y, drawW, drawH);
 
-      // Subtle top & bottom cinema gradient vignette so white specs & agent contact pop cleanly
-      const topGrad = ctx.createLinearGradient(0, 0, 0, 230);
-      topGrad.addColorStop(0, "rgba(0,0,0,0.72)");
+      const topGrad = ctx.createLinearGradient(0, 0, 0, 235);
+      topGrad.addColorStop(0, "rgba(0,0,0,0.74)");
       topGrad.addColorStop(1, "rgba(0,0,0,0)");
       ctx.fillStyle = topGrad;
-      ctx.fillRect(0, 0, W, 230);
+      ctx.fillRect(0, 0, W, 235);
 
-      const botGrad = ctx.createLinearGradient(0, H - 310, 0, H);
+      const botGrad = ctx.createLinearGradient(0, H - 320, 0, H);
       botGrad.addColorStop(0, "rgba(0,0,0,0)");
-      botGrad.addColorStop(1, "rgba(0,0,0,0.84)");
+      botGrad.addColorStop(1, "rgba(0,0,0,0.86)");
       ctx.fillStyle = botGrad;
-      ctx.fillRect(0, H - 310, W, 310);
+      ctx.fillRect(0, H - 320, W, 320);
 
       ctx.restore();
       return;
     }
 
-    // 1. Softly darkened ambient full-screen vertical backdrop so horizontal rooms aren't chopped
+    // Framed Wide View with blurred backdrop + speed-ramped pan/tilt
     const bgScale = Math.max(W / img.width, H / img.height) * 1.15;
     const bgW = img.width * bgScale;
     const bgH = img.height * bgScale;
@@ -209,11 +244,10 @@ export default function ListingPanningVideoModal({
     ctx.drawImage(img, (W - bgW) / 2, (H - bgH) / 2, bgW, bgH);
     ctx.filter = "none";
 
-    // 2. Cinema Center-Stage Showcase Window (shows the FULL room cleanly with gentle Ken Burns pan/zoom)
     const stageX = 28;
     const stageY = 206;
     const stageW = W - 56;
-    const stageH = H - 446; // 834px tall showcase window
+    const stageH = H - 446;
 
     ctx.save();
     ctx.beginPath();
@@ -221,26 +255,24 @@ export default function ListingPanningVideoModal({
     ctx.clip();
 
     const isLandscape = img.width > img.height * 1.05;
-    // Fit comfortably so full rooms/kitchens/exteriors stay visible while panning smoothly
     const baseScale = isLandscape
       ? Math.max(stageW / img.width, (stageH * 0.78) / img.height)
       : Math.max(stageW / img.width, stageH / img.height);
-    const zoom = 1.02 + t * 0.09;
+    const zoom = 1.02 + speedRamp * 0.09;
     const drawW = img.width * baseScale * zoom;
     const drawH = img.height * baseScale * zoom;
 
     const panDir = slideIdx % 2 === 0 ? 1 : -1;
     const maxPanX = Math.max(0, (drawW - stageW) * 0.5);
-    const maxPanY = Math.max(0, (drawH - stageH) * 0.35);
-    const offsetX = (stageW - drawW) / 2 + panDir * maxPanX * (t - 0.5);
-    const offsetY = (stageH - drawH) / 2 + (slideIdx % 3 === 0 ? 1 : -1) * maxPanY * (t - 0.5);
+    const maxPanY = Math.max(0, (drawH - stageH) * 0.4);
+    const offsetX = (stageW - drawW) / 2 + panDir * maxPanX * (speedRamp - 0.5);
+    const offsetY = (stageH - drawH) / 2 + (slideIdx % 3 === 1 ? -1 : 1) * maxPanY * (speedRamp - 0.5);
 
     ctx.fillStyle = "rgba(11,15,23,0.65)";
     ctx.fillRect(stageX, stageY, stageW, stageH);
     ctx.drawImage(img, stageX + offsetX, stageY + offsetY, drawW, drawH);
     ctx.restore();
 
-    // Subtle crisp frame around the showcase window
     ctx.strokeStyle = "rgba(255,255,255,0.22)";
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -260,16 +292,18 @@ export default function ListingPanningVideoModal({
     setProgress(5);
 
     try {
-      const loaded = await Promise.all(
-        allPhotos.map((p) => loadImgViaProxy(p).catch(() => null))
-      );
+      const [loaded, loadedLogo] = await Promise.all([
+        Promise.all(allPhotos.map((p) => loadImgViaProxy(p).catch(() => null))),
+        resolvedLogoUrl ? loadImgViaProxy(resolvedLogoUrl).catch(() => null) : Promise.resolve(null),
+      ]);
+
       const validImgs = loaded.filter(Boolean) as HTMLImageElement[];
       if (validImgs.length === 0) {
         throw new Error("Could not load listing photos. Verify the listing has valid photo URLs.");
       }
 
-      // If listing only has 1 photo, run a 7s smooth showcase; otherwise ~2.8s per room across all rooms
-      const secondsPerPhoto = validImgs.length === 1 ? 8 : validImgs.length <= 12 ? 4.3 : validImgs.length <= 25 ? 3.5 : 2.7;
+      const secondsPerPhoto =
+        validImgs.length === 1 ? 8 : validImgs.length <= 12 ? 4.3 : validImgs.length <= 25 ? 3.5 : 2.7;
       const transitionSec = validImgs.length > 1 ? 0.45 : 0;
       const totalDurationMs = validImgs.length * secondsPerPhoto * 1000;
 
@@ -298,7 +332,6 @@ export default function ListingPanningVideoModal({
           master.gain.linearRampToValueAtTime(0.14, audioCtx.currentTime + 0.8);
           master.connect(dest);
 
-          // Warm luxury real-estate ambient lounge chord progression (Fmaj7 -> Cmaj7 -> Am7 -> G6)
           const chords = [
             [174.61, 220.0, 261.63, 329.63],
             [130.81, 196.0, 246.94, 329.63],
@@ -332,6 +365,7 @@ export default function ListingPanningVideoModal({
           if (audioTrack) stream.addTrack(audioTrack);
         }
       } catch {}
+
       const recorder = new MediaRecorder(stream, {
         mimeType,
         videoBitsPerSecond: 4_000_000,
@@ -357,7 +391,10 @@ export default function ListingPanningVideoModal({
       ]
         .filter(Boolean)
         .join("  •  ");
-      const addressLabel = activeRec?.address || "Property Walkthrough";
+      const addressLabel = String(activeRec?.address || "Property Walkthrough").trim();
+      const formattedPhone = phone
+        ? phone.replace(/\D/g, "").replace(/^1?(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3")
+        : "";
 
       recorder.start();
       const startMs = performance.now();
@@ -380,7 +417,6 @@ export default function ListingPanningVideoModal({
 
         drawRoomFrame(ctx, validImgs[idx], W, H, t, idx, 1);
 
-        // Smooth crossfade into the next room during the final 0.45s of each photo
         if (
           transitionSec > 0 &&
           idx < validImgs.length - 1 &&
@@ -391,40 +427,65 @@ export default function ListingPanningVideoModal({
           drawRoomFrame(ctx, validImgs[idx + 1], W, H, 0, idx + 1, fadeAlpha);
         }
 
-        // Top & Bottom Brand Overlays
+        // Top-Left Price Badge
         ctx.fillStyle = "#10b981";
         ctx.beginPath();
         ctx.roundRect(36, 46, 290, 58, 14);
         ctx.fill();
         ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 32px sans-serif";
-        ctx.fillText(priceLabel, 58, 86);
+        drawFittedText(ctx, priceLabel, 56, 86, 250, 32, 22, "bold");
 
-        // Photo counter pill top-right
-        const counterText = `${idx + 1} / ${validImgs.length}`;
-        ctx.fillStyle = "rgba(15,23,42,0.82)";
-        ctx.beginPath();
-        ctx.roundRect(W - 156, 52, 120, 46, 14);
-        ctx.fill();
-        ctx.fillStyle = "#e2e8f0";
-        ctx.font = "bold 22px sans-serif";
-        ctx.fillText(counterText, W - 126, 82);
+        // Top-Right Agent / Brokerage Logo from Settings (NO photo counter!)
+        if (loadedLogo && loadedLogo.width > 0 && loadedLogo.height > 0) {
+          const maxBoxW = 190;
+          const maxBoxH = 66;
+          const pad = 10;
+          const innerMaxW = maxBoxW - pad * 2;
+          const innerMaxH = maxBoxH - pad * 2;
+          const logoScale = Math.min(
+            innerMaxW / loadedLogo.width,
+            innerMaxH / loadedLogo.height
+          );
+          const lw = Math.round(loadedLogo.width * logoScale);
+          const lh = Math.round(loadedLogo.height * logoScale);
+          const boxW = Math.max(lw + pad * 2, 84);
+          const boxH = Math.max(lh + pad * 2, 54);
+          const boxX = W - 36 - boxW;
+          const boxY = 42;
 
+          ctx.fillStyle = "rgba(255,255,255,0.94)";
+          ctx.beginPath();
+          ctx.roundRect(boxX, boxY, boxW, boxH, 14);
+          ctx.fill();
+          ctx.drawImage(
+            loadedLogo,
+            boxX + (boxW - lw) / 2,
+            boxY + (boxH - lh) / 2,
+            lw,
+            lh
+          );
+        }
+
+        // Specs Pill (Beds • Baths • SqFt)
         if (specsLabel) {
-          ctx.fillStyle = "rgba(15,23,42,0.82)";
+          ctx.fillStyle = "rgba(15,23,42,0.84)";
           ctx.beginPath();
           ctx.roundRect(36, 118, W - 72, 48, 12);
           ctx.fill();
           ctx.fillStyle = "#e2e8f0";
-          ctx.font = "bold 23px sans-serif";
-          ctx.fillText(specsLabel, 56, 150);
+          drawFittedText(ctx, specsLabel, 56, 150, W - 112, 23, 17, "bold");
         }
 
+        // Full Address + Complete 5-Digit ZIP Code (Auto-fitted so ZIP is never cut off!)
+        ctx.save();
+        ctx.shadowColor = "rgba(0,0,0,0.85)";
+        ctx.shadowBlur = 8;
         ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 29px sans-serif";
-        ctx.fillText(addressLabel.slice(0, 38), 40, H - 178);
+        drawFittedText(ctx, addressLabel, 40, H - 174, W - 80, 27, 17, "bold");
+        ctx.restore();
 
-        ctx.fillStyle = "rgba(15,23,42,0.88)";
+        // Bottom Agent & Brokerage Card (with optional mini logo emblem on the right)
+        ctx.fillStyle = "rgba(15,23,42,0.9)";
         ctx.beginPath();
         ctx.roundRect(36, H - 152, W - 72, 108, 18);
         ctx.fill();
@@ -432,17 +493,29 @@ export default function ListingPanningVideoModal({
         ctx.lineWidth = 2;
         ctx.stroke();
 
+        const footerTextMaxW = loadedLogo ? W - 210 : W - 124;
+
         ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 26px sans-serif";
-        ctx.fillText(agentName, 62, H - 104);
+        drawFittedText(ctx, agentName, 60, H - 104, footerTextMaxW, 26, 18, "bold");
 
         ctx.fillStyle = "#34d399";
-        ctx.font = "600 21px sans-serif";
-        ctx.fillText(
-          `${brokerage}${phone ? `  •  📞 ${phone.replace(/\D/g, "").replace(/^1?(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3")}` : ""}`.slice(0, 46),
-          62,
-          H - 68
-        );
+        const contactLine = `${brokerage}${formattedPhone ? `  •  📞 ${formattedPhone}` : ""}`;
+        drawFittedText(ctx, contactLine, 60, H - 68, footerTextMaxW, 21, 15, "600");
+
+        if (loadedLogo && loadedLogo.width > 0 && loadedLogo.height > 0) {
+          const fMaxW = 92;
+          const fMaxH = 56;
+          const fScale = Math.min(fMaxW / loadedLogo.width, fMaxH / loadedLogo.height);
+          const fw = Math.round(loadedLogo.width * fScale);
+          const fh = Math.round(loadedLogo.height * fScale);
+          const fx = W - 56 - fw - 12;
+          const fy = H - 152 + (108 - fh) / 2;
+          ctx.fillStyle = "rgba(255,255,255,0.95)";
+          ctx.beginPath();
+          ctx.roundRect(fx - 8, fy - 6, fw + 16, fh + 12, 10);
+          ctx.fill();
+          ctx.drawImage(loadedLogo, fx, fy, fw, fh);
+        }
 
         setProgress(
           Math.min(88, Math.round((elapsedMs / totalDurationMs) * 82) + 6)
@@ -451,7 +524,9 @@ export default function ListingPanningVideoModal({
       }
 
       recorder.stop();
-      if (audioCtx) { audioCtx.close().catch(() => {}); }
+      if (audioCtx) {
+        audioCtx.close().catch(() => {});
+      }
       const blob = await donePromise;
       setProgress(93);
 
@@ -483,7 +558,8 @@ export default function ListingPanningVideoModal({
     }
   };
 
-  const perPhotoSec = allPhotos.length <= 1 ? 8 : allPhotos.length <= 12 ? 4.3 : allPhotos.length <= 25 ? 3.5 : 2.7;
+  const perPhotoSec =
+    allPhotos.length <= 1 ? 8 : allPhotos.length <= 12 ? 4.3 : allPhotos.length <= 25 ? 3.5 : 2.7;
   const estSeconds = allPhotos.length <= 1 ? 7 : Math.round(allPhotos.length * perPhotoSec);
 
   return (
@@ -511,9 +587,8 @@ export default function ListingPanningVideoModal({
             <>
               Creates a smooth <strong>~{estSeconds}s multi-room walkthrough</strong>{" "}
               across <strong>{allPhotos.length} listing photo(s)</strong> with
-              crossfade room transitions, ambient 9:16 framing,{" "}
-              <strong>Price, Beds, Baths, Address &amp; Agent Contact</strong> —
-              ready for TikTok, YouTube Shorts, Reels &amp; Facebook.
+              speed-ramped tilt-ups &amp; sweeps, ambient music, your{" "}
+              <strong>Settings Logo, Full Address + ZIP &amp; Agent Contact</strong>.
             </>
           )}
         </p>
@@ -558,7 +633,7 @@ export default function ListingPanningVideoModal({
             >
               <div className="font-semibold">🎬 Full-Screen Cinema Pan</div>
               <div className="text-[10px] text-gray-400 mt-0.5">
-                Edge-to-edge 9:16 horizontal room sweep (Reels / LinkedIn style)
+                Edge-to-edge 9:16 sweeps &amp; vertical tilt-ups
               </div>
             </button>
             <button

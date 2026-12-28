@@ -2967,6 +2967,7 @@ export default function SocialMediaClient({
         agentName={agentName}
         brokerage={brokerage}
         phone={phone}
+        logoUrl={initialTenant?.brokerage_logo_url || ""}
         onVideoReady={(url) => {
           setMediaUrl(url);
           setPlatforms((prev) => ({

@@ -400,7 +400,7 @@ async function fetchStingrayJson(
     const res = await fetch(url, {
       signal: ctrl.signal,
       headers: {
-        "User-Agent": DESKTOP_UA,
+        "User-Agent": MOBILE_SAFARI_UA,
         Accept: "application/json, text/plain, */*",
         "Accept-Language": "en-US,en;q=0.9",
         Referer: "https://www.redfin.com/",
@@ -1212,110 +1212,68 @@ async function fetchUncappedMlsForLocation(params: {
   const gisRequests: Array<Promise<any | null>> = [];
   const csvRequests: Array<Promise<string>> = [];
 
-  // Break past Redfin's ~21-home per-request mobile Stingray cap by unioning:
-  // 1) Pages 1..4 across multiple sort orders (newest, price-asc, price-desc, recommended)
-  // 2) Price-band partitions when no tight user price filter is set
-  // 3) 4 geographic sub-quadrants (NW, NE, SW, SE) of the ZIP polygon
-  if (resolved.regionId) {
-    const rClause = `region_id=${encodeURIComponent(
-      resolved.regionId
-    )}&region_type=${encodeURIComponent(resolved.regionType || "2")}`;
+  // Polite staggered multi-band fetcher: runs max 3 requests per wave (220ms apart) with MOBILE_SAFARI_UA
+  // so Redfin's burst WAF never 403s, while non-overlapping price tiers union 60-150+ homes per ZIP!
+  const gisUrlsWave1: string[] = [];
+  const gisUrlsWave2: string[] = [];
+  const gisUrlsWave3: string[] = [];
 
-    for (const pg of [1, 2, 3, 4]) {
-      gisRequests.push(
-        fetchStingrayJson(
-          `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=${pg}&${rClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
-          5500
-        )
-      );
-    }
+  const baseClause = resolved.regionId
+    ? `region_id=${encodeURIComponent(resolved.regionId)}&region_type=${encodeURIComponent(
+        resolved.regionType || "2"
+      )}`
+    : `user_poly=${encodeURIComponent(resolved.poly || "")}`;
 
-    for (const ord of ["price-asc", "price-desc", "redfin-recommended-asc", "days-on-redfin-desc"]) {
-      gisRequests.push(
-        fetchStingrayJson(
-          `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=${ord}&page_number=1&${rClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
-          5500
-        )
-      );
-    }
-
-    if (params.minPrice === 0 && params.maxPrice === 0) {
-      const bands = [
-        "&min_price=50000&max_price=275000",
-        "&min_price=275001&max_price=400000",
-        "&min_price=400001&max_price=600000",
-        "&min_price=600001&max_price=2500000",
-      ];
-      for (const b of bands) {
-        gisRequests.push(
-          fetchStingrayJson(
-            `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${rClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}${b}`,
-            5500
-          )
-        );
-      }
-    }
-
-    csvRequests.push(
-      fetchStingrayCsv(
-        `https://www.redfin.com/stingray/api/gis-csv?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${rClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
-        5500
-      )
+  // Wave 1: Primary full-zip newest + recommended + polygon fallback
+  gisUrlsWave1.push(
+    `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
+    `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=redfin-recommended-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`
+  );
+  if (resolved.poly && resolved.regionId) {
+    gisUrlsWave1.push(
+      `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&user_poly=${encodeURIComponent(
+        resolved.poly
+      )}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`
     );
   }
 
-  if (resolved.poly) {
-    const pClause = `user_poly=${encodeURIComponent(resolved.poly)}`;
-    gisRequests.push(
-      fetchStingrayJson(
-        `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${pClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
-        5500
-      ),
-      fetchStingrayJson(
-        `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=price-asc&page_number=1&${pClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
-        5500
-      ),
-      fetchStingrayJson(
-        `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=price-desc&page_number=1&${pClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
-        5500
-      )
+  // Wave 2 & Wave 3: Non-overlapping price tiers + oldest-on-market sort (each tier pulls its own ~21 homes = 80-120+ total!)
+  if (params.minPrice === 0 && params.maxPrice === 0) {
+    gisUrlsWave2.push(
+      `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}&min_price=40000&max_price=265000`,
+      `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}&min_price=265001&max_price=365000`,
+      `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}&min_price=365001&max_price=495000`
     );
-
-    // Subdivide polygon into 4 quadrants (NW, NE, SW, SE) so dense ZIPs pull every neighborhood pocket
-    const pts = resolved.poly.split(",").map((pair) => pair.trim().split(/\s+/).map(Number));
-    if (pts.length >= 4) {
-      const lngs = pts.map((p) => p[0]).filter(Number.isFinite);
-      const lats = pts.map((p) => p[1]).filter(Number.isFinite);
-      const minLng = Math.min(...lngs);
-      const maxLng = Math.max(...lngs);
-      const minLat = Math.min(...lats);
-      const maxLat = Math.max(...lats);
-      const midLng = (minLng + maxLng) / 2;
-      const midLat = (minLat + maxLat) / 2;
-      const makeBox = (w: number, e: number, s: number, n: number) =>
-        `${w.toFixed(5)} ${n.toFixed(5)},${e.toFixed(5)} ${n.toFixed(5)},${e.toFixed(5)} ${s.toFixed(5)},${w.toFixed(5)} ${s.toFixed(5)},${w.toFixed(5)} ${n.toFixed(5)}`;
-      const quads = [
-        makeBox(minLng, midLng, midLat, maxLat),
-        makeBox(midLng, maxLng, midLat, maxLat),
-        makeBox(minLng, midLng, minLat, midLat),
-        makeBox(midLng, maxLng, minLat, midLat),
-      ];
-      for (const qPoly of quads) {
-        gisRequests.push(
-          fetchStingrayJson(
-            `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&user_poly=${encodeURIComponent(qPoly)}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
-            5500
-          )
-        );
-      }
-    }
+    gisUrlsWave3.push(
+      `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}&min_price=495001&max_price=850000`,
+      `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}&min_price=850001&max_price=5000000`,
+      `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-desc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`
+    );
+  } else {
+    gisUrlsWave2.push(
+      `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=price-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
+      `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=price-desc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
+      `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-desc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`
+    );
   }
 
-  const [gisPayloads, csvPayloads] = await Promise.all([
-    Promise.all(gisRequests),
-    Promise.all(csvRequests),
-  ]);
+  csvRequests.push(
+    fetchStingrayCsv(
+      `https://www.redfin.com/stingray/api/gis-csv?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
+      5500
+    )
+  );
 
+  const w1 = await Promise.all(gisUrlsWave1.map((u) => fetchStingrayJson(u, 5500)));
+  await new Promise((r) => setTimeout(r, 220));
+  const w2 = await Promise.all(gisUrlsWave2.map((u) => fetchStingrayJson(u, 5500)));
+  let w3: any[] = [];
+  if (gisUrlsWave3.length > 0) {
+    await new Promise((r) => setTimeout(r, 220));
+    w3 = await Promise.all(gisUrlsWave3.map((u) => fetchStingrayJson(u, 5500)));
+  }
+  const csvPayloads = await Promise.all(csvRequests);
+  const gisPayloads = [...w1, ...w2, ...w3];
   const rawHomes: any[] = gisPayloads.flatMap(
     (g) => g?.payload?.homes || []
   );

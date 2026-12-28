@@ -412,16 +412,6 @@ export async function POST(request: Request) {
         }
       }
 
-      const reqOrigin = new URL(request.url).origin;
-      const publicOrigin = reqOrigin.includes("localhost")
-        ? "https://operreach.com"
-        : reqOrigin;
-      const verifiedTiktokVideoUrl = resolvedVideoUrl.startsWith(publicOrigin)
-        ? resolvedVideoUrl
-        : `${publicOrigin}/api/social/tiktok/media?src=${encodeURIComponent(
-            resolvedVideoUrl
-          )}`;
-
       const creatorRes = await fetch(
         "https://open.tiktokapis.com/v2/post/publish/creator_info/query/",
         {
@@ -442,7 +432,6 @@ export async function POST(request: Request) {
         ? "PUBLIC_TO_EVERYONE"
         : privacyOptions[0] || "SELF_ONLY";
 
-      // Strip raw https:// URLs from TikTok API caption (TikTok flags raw external URLs as spam_risk and doesn't hyperlink them anyway)
       const tiktokSafeCaption = compliantCaption
         .replace(/https?:\/\/\S+/gi, "(Link in bio)")
         .replace(/\(\s*Link in bio\s*\)\s*\(\s*Link in bio\s*\)/gi, "(Link in bio)")
@@ -450,91 +439,104 @@ export async function POST(request: Request) {
         .trim()
         .slice(0, 2000);
 
-      const directTiktokRes = await fetch(
-        "https://open.tiktokapis.com/v2/post/publish/video/init/",
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json; charset=UTF-8",
-          },
-          body: JSON.stringify({
-            post_info: {
-              title: tiktokSafeCaption,
-              privacy_level: privacyLevel,
-              disable_duet: false,
-              disable_comment: false,
-              disable_stitch: false,
-            },
-            source_info: {
-              source: "PULL_FROM_URL",
-              video_url: verifiedTiktokVideoUrl,
-            },
-          }),
-        }
-      );
+      // Download the MP4 binary once so we push via FILE_UPLOAD (bypasses TikTok PULL_FROM_URL domain-verification drops!)
+      const mp4Fetch = await fetch(resolvedVideoUrl, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        },
+      }).catch(() => null);
 
-      const directData = await directTiktokRes.json().catch(() => ({}));
-      const directErrCode = String(directData?.error?.code || "");
-      const directOk =
-        directTiktokRes.ok && (!directErrCode || directErrCode === "ok");
-
-      if (directOk) {
-        deliveryMode = "published_tiktok_direct";
-        externalPostId = directData?.data?.publish_id || null;
-        apiDetail =
-          privacyLevel === "SELF_ONLY"
-            ? "Video posted directly to TikTok (Self-Only mode until app audit completes)."
-            : "Video posted directly to your public TikTok profile!";
-      } else if (directErrCode.includes("spam_risk")) {
-        // When TikTok returns spam_risk_too_many_posts or spam_risk_too_many_pending_share, TikTok rejects API uploads for ~24h (so nothing lands in Inbox either)
-        apiDetail =
-          directErrCode === "spam_risk_too_many_pending_share"
-            ? "TikTok paused new uploads because 5+ pending drafts are waiting in your TikTok mobile app (Inbox → System Notifications). Clear or publish those drafts in the TikTok app first."
-            : `TikTok temporary 24h anti-spam cooldown (${directErrCode}) from rapid API test uploads today — Facebook, Instagram, YouTube & LinkedIn remain unaffected, and TikTok resets automatically after cooldown.`;
-      } else if (
-        directErrCode === "unaudited_client_can_only_post_to_private_accounts" &&
-        privacyLevel !== "SELF_ONLY"
-      ) {
-        // Retry Direct Post automatically with SELF_ONLY so it still auto-posts straight to the profile without going to Inbox drafts
-        const retryDirect = await fetch(
-          "https://open.tiktokapis.com/v2/post/publish/video/init/",
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "Content-Type": "application/json; charset=UTF-8",
-            },
-            body: JSON.stringify({
-              post_info: {
-                title: tiktokSafeCaption,
-                privacy_level: "SELF_ONLY",
-                disable_duet: false,
-                disable_comment: false,
-                disable_stitch: false,
-              },
-              source_info: {
-                source: "PULL_FROM_URL",
-                video_url: verifiedTiktokVideoUrl,
-              },
-            }),
-          }
-        );
-        const retryData = await retryDirect.json().catch(() => ({}));
-        const retryCode = String(retryData?.error?.code || "");
-        if (retryDirect.ok && (!retryCode || retryCode === "ok")) {
-          deliveryMode = "published_tiktok_direct";
-          externalPostId = retryData?.data?.publish_id || null;
-          apiDetail = "Video auto-posted directly to TikTok (Self-Only visibility until TikTok app audit is approved).";
-        } else {
-          apiDetail = `TikTok Direct Post error (${retryCode || directErrCode}): ${retryData?.error?.message || directData?.error?.message || "Reconnect TikTok in Settings to refresh video.publish scope."}`;
-        }
+      if (!mp4Fetch || !mp4Fetch.ok) {
+        apiDetail = `TikTok upload skipped: could not download video file (HTTP ${mp4Fetch?.status || 0}).`;
       } else {
-        // Never dump un-posted drafts into TikTok Inbox (which triggers TikTok's 5-draft pending spam cap!)
-        const errMsg =
-          directData?.error?.message ||
-          "Reconnect TikTok in Settings to ensure Direct Post (video.publish) permission is active.";
-        apiDetail = `TikTok Direct Post error (${directErrCode || "tiktok_direct_error"}): ${errMsg}`;
+        const videoBuf = Buffer.from(await mp4Fetch.arrayBuffer());
+        const videoSize = videoBuf.byteLength;
+
+        // TikTok FILE_UPLOAD chunk sizing rules: single chunk if <= 64MB
+        const chunkSize = videoSize;
+        const totalChunks = 1;
+
+        const initDirectUpload = async (targetPrivacy: string) => {
+          const r = await fetch(
+            "https://open.tiktokapis.com/v2/post/publish/video/init/",
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json; charset=UTF-8",
+              },
+              body: JSON.stringify({
+                post_info: {
+                  title: tiktokSafeCaption,
+                  privacy_level: targetPrivacy,
+                  disable_duet: false,
+                  disable_comment: false,
+                  disable_stitch: false,
+                },
+                source_info: {
+                  source: "FILE_UPLOAD",
+                  video_size: videoSize,
+                  chunk_size: chunkSize,
+                  total_chunk_count: totalChunks,
+                },
+              }),
+            }
+          );
+          const j = await r.json().catch(() => ({}));
+          return { res: r, data: j, errCode: String(j?.error?.code || "") };
+        };
+
+        let attempt = await initDirectUpload(privacyLevel);
+        let usedPrivacy = privacyLevel;
+
+        if (
+          attempt.errCode === "unaudited_client_can_only_post_to_private_accounts" &&
+          privacyLevel !== "SELF_ONLY"
+        ) {
+          usedPrivacy = "SELF_ONLY";
+          attempt = await initDirectUpload("SELF_ONLY");
+        }
+
+        const uploadUrl = String(attempt.data?.data?.upload_url || "").trim();
+        const publishId = String(attempt.data?.data?.publish_id || "").trim();
+        const initOk =
+          attempt.res.ok &&
+          (!attempt.errCode || attempt.errCode === "ok") &&
+          Boolean(uploadUrl);
+
+        if (initOk) {
+          const putRes = await fetch(uploadUrl, {
+            method: "PUT",
+            headers: {
+              "Content-Type": "video/mp4",
+              "Content-Length": String(videoSize),
+              "Content-Range": `bytes 0-${videoSize - 1}/${videoSize}`,
+            },
+            body: videoBuf,
+          }).catch(() => null);
+
+          if (putRes && (putRes.ok || putRes.status === 201 || putRes.status === 206)) {
+            deliveryMode = "published_tiktok_direct";
+            externalPostId = publishId || null;
+            apiDetail =
+              usedPrivacy === "SELF_ONLY"
+                ? "Video uploaded & auto-posted directly to your TikTok profile (Private / Lock-tab visibility until TikTok app audit is approved)."
+                : "Video uploaded & auto-posted directly to your public TikTok profile!";
+          } else {
+            apiDetail = `TikTok binary PUT failed (HTTP ${putRes?.status || 0}).`;
+          }
+        } else if (attempt.errCode.includes("spam_risk")) {
+          apiDetail =
+            attempt.errCode === "spam_risk_too_many_pending_share"
+              ? "TikTok paused uploads because 5+ un-posted drafts are sitting in your TikTok app Inbox. Delete those old drafts in the TikTok app to resume."
+              : `TikTok temporary 24h anti-spam rate-limit (${attempt.errCode}) — resets automatically after 24h cooldown.`;
+        } else {
+          apiDetail = `TikTok Direct Post error (${attempt.errCode || "init_failed"}): ${
+            attempt.data?.error?.message ||
+            "Reconnect TikTok in Settings to authorize Direct Post (video.publish)."
+          }`;
+        }
       }
     } else if (normalizedPlatform === "tiktok" && !scheduledFor) {
       const reasons: string[] = [];
