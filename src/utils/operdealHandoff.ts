@@ -91,9 +91,11 @@ export function sendLeadToOperDeal(lead: OperReachLead) {
   if (isSeller) {
     params.set("sellerName", displayName);
     if (lead.email) params.set("sellerEmail", lead.email);
+    if (lead.phone) params.set("sellerPhone", lead.phone);
   } else {
     params.set("buyerName", displayName);
     if (lead.email) params.set("buyerEmail", lead.email);
+    if (lead.phone) params.set("buyerPhone", lead.phone);
   }
 
   window.open(`${OPERDEAL_URL}/?${params.toString()}`, "_blank", "noopener,noreferrer");

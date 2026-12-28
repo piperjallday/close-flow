@@ -1,3 +1,4 @@
+import { runScheduledOperDealSyncAndQueueDrain } from "@/lib/operdealSync";
 import { NextResponse } from "next/server";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
@@ -108,6 +109,10 @@ export async function GET(request: Request) {
 
     const contactWindow = canContactLeadNow(nowDate);
     const globalCanSendSmsNow = contactWindow.allowed;
+
+    await runScheduledOperDealSyncAndQueueDrain(nowDate).catch((err) =>
+      console.warn("OperDeal background sync note:", err)
+    );
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const supabaseKey =

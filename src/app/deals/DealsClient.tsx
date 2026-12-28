@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import Link from "next/link";
 import {
   Plus,
@@ -13,6 +13,8 @@ import {
   ExternalLink,
   Trash2,
   RefreshCw,
+  MessageSquare,
+  Clock,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -23,6 +25,7 @@ interface DealsClientProps {
   themeMode: string;
   brandColor: string;
   hasOperDealSubscription: boolean;
+  initialAutoCongratsSms?: boolean;
   initialDeals: any[];
   listings: any[];
   teamEmails: string[];
@@ -33,6 +36,7 @@ export default function DealsClient({
   tenantId,
   themeMode,
   hasOperDealSubscription,
+  initialAutoCongratsSms = true,
   initialDeals,
   listings,
   teamEmails,
@@ -43,6 +47,15 @@ export default function DealsClient({
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [syncingOperDeal, setSyncingOperDeal] = useState(false);
+  const [syncBanner, setSyncBanner] = useState("");
+  const [autoCongratsSms, setAutoCongratsSms] = useState<boolean>(
+    initialAutoCongratsSms
+  );
+  const [togglingAutoSms, setTogglingAutoSms] = useState(false);
+  const [sendingCongratsId, setSendingCongratsId] = useState<string | null>(
+    null
+  );
 
   const [form, setForm] = useState({
     selectedListingId: "",
@@ -71,7 +84,49 @@ export default function DealsClient({
     : "bg-[#111315] border-gray-700 text-white";
   const mutedText = isLight ? "text-slate-500" : "text-gray-400";
 
-  // Live sync when OperDeal or Leads pipeline updates a deal
+  const handleSyncOperDeal = useCallback(async (silent = false) => {
+    setSyncingOperDeal(true);
+    if (!silent) setSyncBanner("");
+    try {
+      const res = await fetch("/api/integrations/operdeal/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "pull" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (Array.isArray(data?.deals)) {
+        setDeals(data.deals);
+      }
+      if (!silent) {
+        if (data?.ok) {
+          const smsNote =
+            data.smsSent > 0
+              ? ` • ${data.smsSent} congrats SMS sent!`
+              : data.smsQueued > 0
+              ? ` • ${data.smsQueued} congrats SMS queued for 9 AM.`
+              : "";
+          setSyncBanner(
+            `Synced ${data.processed || 0} deal card(s) from OperDeal (Web, iOS & Android)${smsNote}`
+          );
+        } else if (data?.error) {
+          setSyncBanner(`OperDeal webhook active (${data.error}).`);
+        }
+      }
+    } catch {
+      if (!silent) {
+        setSyncBanner("Could not reach OperDeal right now.");
+      }
+    } finally {
+      setSyncingOperDeal(false);
+    }
+  }, []);
+
+  // Auto-pull latest Web / iOS / Android deals on mount
+  useEffect(() => {
+    handleSyncOperDeal(true);
+  }, [handleSyncOperDeal]);
+
+  // Realtime subscription when OperDeal webhook or Leads pipeline updates a deal
   useEffect(() => {
     if (!tenantId) return;
     const channel = supabase
@@ -108,6 +163,75 @@ export default function DealsClient({
     };
   }, [supabase, tenantId]);
 
+  const handleToggleAutoCongrats = async () => {
+    if (togglingAutoSms) return;
+    const nextVal = !autoCongratsSms;
+    setAutoCongratsSms(nextVal);
+    setTogglingAutoSms(true);
+    try {
+      await fetch("/api/integrations/operdeal/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "toggle_auto_sms", enabled: nextVal }),
+      });
+      setSyncBanner(
+        nextVal
+          ? "Side-aware milestone congratulation texts enabled (9 AM – 7 PM)."
+          : "Automated milestone congratulation texts paused."
+      );
+    } finally {
+      setTogglingAutoSms(false);
+    }
+  };
+
+  const handleSendCongratsManual = async (
+    deal: any,
+    milestoneOverride?: "under_contract" | "clear_to_close" | "closed"
+  ) => {
+    const qual = deal.qualification_data || {};
+    const inferredMilestone =
+      milestoneOverride ||
+      (deal.status === "Closed Deals" || qual.operdeal_status === "Closed"
+        ? "closed"
+        : qual.operdeal_substage === "Clear to Close"
+        ? "clear_to_close"
+        : "under_contract");
+
+    setSendingCongratsId(deal.id);
+    setSyncBanner("");
+    try {
+      const res = await fetch("/api/integrations/operdeal/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "send_congrats",
+          dealId: deal.id,
+          milestone: inferredMilestone,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data?.error || "Could not send congratulation SMS.");
+        return;
+      }
+      setDeals((prev) =>
+        prev.map((d) =>
+          d.id === deal.id
+            ? { ...d, qualification_data: data.qualification_data }
+            : d
+        )
+      );
+      setSyncBanner(
+        `Sent ${data.recipientSide}-side ${inferredMilestone.replace(
+          /_/g,
+          " "
+        )} congratulation SMS to ${deal.full_name || "client"}!`
+      );
+    } finally {
+      setSendingCongratsId(null);
+    }
+  };
+
   const handleSelectWorkspaceListing = (listingId: string) => {
     if (!listingId) {
       setForm((prev) => ({ ...prev, selectedListingId: "" }));
@@ -123,8 +247,7 @@ export default function DealsClient({
       dealValue: found.price ? String(found.price) : prev.dealValue,
       mlsNumber: found.mls_number || prev.mlsNumber,
       dealSide: found.is_borrowed ? "Buyer" : "Seller",
-      stage:
-        found.status === "Sold" ? "Closed Deals" : "Active Offers",
+      stage: found.status === "Sold" ? "Closed Deals" : "Active Offers",
     }));
   };
 
@@ -165,6 +288,8 @@ export default function DealsClient({
         qualification_data: {
           manual_deal: !hasOperDealSubscription,
           operdeal_synced: hasOperDealSubscription,
+          operdeal_status:
+            form.stage === "Closed Deals" ? "Closed" : "Under Contract",
           listing_id: form.selectedListingId || null,
           property_address: form.propertyAddress.trim(),
           mls_number: form.mlsNumber.trim() || null,
@@ -188,6 +313,14 @@ export default function DealsClient({
 
       setDeals((prev) => [data, ...prev]);
       setIsAddOpen(false);
+
+      if (autoCongratsSms && data.phone) {
+        void handleSendCongratsManual(
+          data,
+          form.stage === "Closed Deals" ? "closed" : "under_contract"
+        );
+      }
+
       setForm({
         selectedListingId: "",
         clientName: "",
@@ -211,18 +344,45 @@ export default function DealsClient({
 
   const handleStageToggle = async (deal: any, nextStage: string) => {
     const nowIso = new Date().toISOString();
+    const nextOdStatus =
+      nextStage === "Closed Deals" ? "Closed" : "Under Contract";
+    const updatedQual = {
+      ...(deal.qualification_data || {}),
+      operdeal_status: nextOdStatus,
+    };
+
     setDeals((prev) =>
-      prev.map((d) => (d.id === deal.id ? { ...d, status: nextStage } : d))
+      prev.map((d) =>
+        d.id === deal.id
+          ? { ...d, status: nextStage, qualification_data: updatedQual }
+          : d
+      )
     );
     await supabase
       .from("leads")
       .update({
         status: nextStage,
         ...(nextStage === "Closed Deals" ? { closed_at: nowIso } : {}),
+        qualification_data: updatedQual,
         last_activity_label: `Moved to ${nextStage}`,
         last_activity_at: nowIso,
       })
       .eq("id", deal.id);
+
+    if (nextStage === "Closed Deals" && autoCongratsSms && deal.phone) {
+      const sentArr: string[] = Array.isArray(updatedQual.operdeal_congrats_sent)
+        ? updatedQual.operdeal_congrats_sent
+        : [];
+      const alreadyClosedTexted = sentArr.some((k) =>
+        String(k).startsWith("closed:")
+      );
+      if (!alreadyClosedTexted) {
+        void handleSendCongratsManual(
+          { ...deal, status: nextStage, qualification_data: updatedQual },
+          "closed"
+        );
+      }
+    }
   };
 
   const handleDeleteDeal = async (id: string) => {
@@ -237,12 +397,14 @@ export default function DealsClient({
     return deals.filter((d) => {
       const addr =
         d.qualification_data?.property_address || d.location || "";
+      const side = d.qualification_data?.deal_side || d.lead_role || "";
       return (
         String(d.full_name || d.name || "")
           .toLowerCase()
           .includes(q) ||
         String(addr).toLowerCase().includes(q) ||
-        String(d.tag || "").toLowerCase().includes(q)
+        String(d.tag || "").toLowerCase().includes(q) ||
+        String(side).toLowerCase().includes(q)
       );
     });
   }, [deals, searchQuery]);
@@ -255,6 +417,13 @@ export default function DealsClient({
     .filter((d) => d.status === "Active Offers")
     .reduce((sum, d) => sum + Number(d.estimated_value || 0), 0);
 
+  const hasAnySyncedDeal = useMemo(
+    () =>
+      hasOperDealSubscription ||
+      deals.some((d) => Boolean(d?.qualification_data?.operdeal_synced)),
+    [hasOperDealSubscription, deals]
+  );
+
   const agentOptions = Array.from(
     new Set([userEmail, ...teamEmails].filter(Boolean))
   );
@@ -264,7 +433,7 @@ export default function DealsClient({
       userEmail={userEmail}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
-      searchPlaceholder="Search deals by client, property address, or tag..."
+      searchPlaceholder="Search deals by client, property address, side, or tag..."
     >
       <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
         <div>
@@ -272,25 +441,54 @@ export default function DealsClient({
             Deals &amp; Closing Pipeline
           </h1>
           <p className={`text-sm ${mutedText}`}>
-            {hasOperDealSubscription
-              ? "Live contract-to-close feed synced with OperDeal Transaction Suite"
+            {hasAnySyncedDeal
+              ? "Live Web, iOS & Android contract feed synced with OperDeal + side-aware milestone texts"
               : "Track active offers and closed transaction volume manually, or connect OperDeal to automate"}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {hasOperDealSubscription ? (
-            <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-purple-500/15 border border-purple-500/40 text-purple-300">
-              <RefreshCw size={13} className="text-purple-400" />
-              <span>OperDeal Live Sync: ON</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={syncingOperDeal}
+            onClick={() => handleSyncOperDeal(false)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/40 text-purple-200 transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw
+              size={13}
+              className={`text-purple-400 ${
+                syncingOperDeal ? "animate-spin" : ""
+              }`}
+            />
+            <span>
+              {syncingOperDeal ? "Syncing OperDeal..." : "Sync OperDeal Now"}
             </span>
-          ) : (
+          </button>
+
+          <button
+            type="button"
+            disabled={togglingAutoSms}
+            onClick={handleToggleAutoCongrats}
+            title="Automatically send Buyer-side or Seller-side congratulation texts when deals go Under Contract, Clear to Close, or Closed"
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+              autoCongratsSms
+                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                : "bg-gray-800 border-gray-700 text-gray-400"
+            }`}
+          >
+            <MessageSquare size={13} />
+            <span>
+              Auto-Congrats SMS: {autoCongratsSms ? "ON" : "OFF"}
+            </span>
+          </button>
+
+          {!hasAnySyncedDeal && (
             <Link
               href="/settings"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 transition"
             >
               <Lock size={13} />
-              <span>Unlock OperDeal Auto-Sync (Save 20%)</span>
+              <span>Unlock OperDeal Bundle (Save 20%)</span>
             </Link>
           )}
 
@@ -308,19 +506,33 @@ export default function DealsClient({
         </div>
       </div>
 
+      {syncBanner && (
+        <div className="mb-4 rounded-xl bg-sky-500/10 border border-sky-500/30 px-4 py-2.5 text-xs text-sky-200 flex items-center justify-between gap-2">
+          <span>{syncBanner}</span>
+          <button
+            type="button"
+            onClick={() => setSyncBanner("")}
+            className="text-sky-300 hover:text-white cursor-pointer"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {/* OperDeal Subscription Status Banner */}
-      {hasOperDealSubscription ? (
+      {hasAnySyncedDeal ? (
         <div className="mb-6 bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5 text-emerald-400">
             <CheckCircle2 size={17} className="shrink-0" />
             <span>
-              <strong>OperDeal Live Feed Connected:</strong> Active offers,
-              executed contracts, and closing milestones automatically feed into
-              this pipeline and update your Dashboard quota.
+              <strong>OperDeal Live Feed Connected (Web, iOS &amp; Android):</strong>{" "}
+              Deal cards automatically sync representation side (Buyer, Seller,
+              or Dual), contract status, milestones, and side-specific
+              congratulation texts.
             </span>
           </div>
           <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold">
-            2-App Bundle Active
+            OperDeal Bridge Active
           </span>
         </div>
       ) : (
@@ -333,9 +545,8 @@ export default function DealsClient({
               </div>
               <p className={mutedText}>
                 You can manually add deals below (and auto-fill property info
-                from your listings), but automated contract parsing, inspection
-                &amp; escrow deadline tracking, and live transaction syncing
-                require an active <strong>OperDeal</strong> subscription.
+                from your listings), or sync live deals directly from{" "}
+                <strong>OperDeal</strong> across Web, iOS, and Android.
               </p>
             </div>
           </div>
@@ -384,9 +595,9 @@ export default function DealsClient({
             >
               <th className="py-3.5 px-6">Client &amp; Property</th>
               <th className="py-3.5 px-4">Deal Value</th>
-              <th className="py-3.5 px-4">Side / Source</th>
+              <th className="py-3.5 px-4">Side Worked</th>
+              <th className="py-3.5 px-4">Card Status &amp; Congrats SMS</th>
               <th className="py-3.5 px-4">Est. Closing</th>
-              <th className="py-3.5 px-4">Assigned Agent</th>
               <th className="py-3.5 px-4">Stage</th>
               <th className="py-3.5 px-6 text-right">Actions</th>
             </tr>
@@ -400,31 +611,60 @@ export default function DealsClient({
               <tr>
                 <td colSpan={7} className={`py-10 text-center ${mutedText}`}>
                   No active offers or closed deals yet. Click{" "}
-                  <strong>+ Add Deal</strong> above{hasOperDealSubscription
-                    ? " or push an offer from OperDeal"
-                    : ""}{" "}
-                  to track your closings here.
+                  <strong>Sync OperDeal Now</strong> or{" "}
+                  <strong>+ Add Deal</strong> above to track your closings here.
                 </td>
               </tr>
             ) : (
               filteredDeals.map((deal) => {
-                const propAddr =
-                  deal.qualification_data?.property_address ||
-                  deal.location ||
-                  "—";
+                const qual = deal.qualification_data || {};
+                const propAddr = qual.property_address || deal.location || "—";
                 const closingDate =
-                  deal.qualification_data?.closing_date ||
+                  qual.closing_date ||
                   (deal.closed_at ? String(deal.closed_at).slice(0, 10) : "");
-                const side =
-                  deal.qualification_data?.deal_side ||
-                  deal.lead_role ||
-                  "Buyer";
+                const side = qual.deal_side || deal.lead_role || "Buyer";
+                const roleBadge = qual.operdeal_client_role || "";
                 const isSynced = Boolean(
-                  deal.qualification_data?.operdeal_synced ||
+                  qual.operdeal_synced ||
                     String(deal.source || "")
                       .toLowerCase()
                       .includes("operdeal")
                 );
+
+                const odStage =
+                  qual.operdeal_substage ||
+                  qual.operdeal_status ||
+                  (deal.status === "Closed Deals" ? "Closed" : "Under Contract");
+
+                const sentList: string[] = Array.isArray(
+                  qual.operdeal_congrats_sent
+                )
+                  ? qual.operdeal_congrats_sent
+                      .map(String)
+                      .filter((s: string) => !s.endsWith(":historical"))
+                  : [];
+                const queuedList: any[] = Array.isArray(
+                  qual.operdeal_queued_sms
+                )
+                  ? qual.operdeal_queued_sms
+                  : [];
+
+                const lastSentLabel = sentList.some((s) =>
+                  s.startsWith("closed:")
+                )
+                  ? "Closing Congrats Sent"
+                  : sentList.some((s) => s.startsWith("clear_to_close:"))
+                  ? "Clear-to-Close SMS Sent"
+                  : sentList.some((s) => s.startsWith("under_contract:"))
+                  ? "Under Contract SMS Sent"
+                  : "";
+
+                const sideBadgeColor =
+                  side === "Seller"
+                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35"
+                    : side === "Dual"
+                    ? "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                    : "bg-sky-500/15 text-sky-300 border-sky-500/35";
 
                 return (
                   <tr
@@ -442,22 +682,91 @@ export default function DealsClient({
                       <div className={`text-xs mt-0.5 ${mutedText}`}>
                         {propAddr}
                       </div>
+                      {(qual.operdeal_financing || qual.co_broke_agent) && (
+                        <div className="text-[11px] text-gray-400 mt-1 flex flex-wrap gap-2">
+                          {qual.operdeal_financing && (
+                            <span className="px-1.5 py-0.5 rounded bg-gray-700/50 text-gray-300">
+                              {qual.operdeal_financing}
+                            </span>
+                          )}
+                          {qual.co_broke_agent && (
+                            <span>
+                              Co-Broke: {qual.co_broke_agent}
+                              {qual.co_broke_brokerage
+                                ? ` (${qual.co_broke_brokerage})`
+                                : ""}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
+
                     <td className="py-4 px-4 text-emerald-500 font-semibold">
                       ${Number(deal.estimated_value || 0).toLocaleString()}
                     </td>
+
                     <td className="py-4 px-4 text-xs">
-                      <div className="font-medium">{side} Side</div>
                       <span
-                        className={`inline-block mt-0.5 text-[10px] px-2 py-0.5 rounded-full ${
+                        className={`inline-block font-semibold px-2.5 py-0.5 rounded-full border ${sideBadgeColor}`}
+                      >
+                        {side} Side
+                      </span>
+                      {roleBadge && (
+                        <div className={`text-[11px] mt-1 ${mutedText}`}>
+                          {roleBadge}
+                        </div>
+                      )}
+                      <span
+                        className={`inline-block mt-1 text-[10px] px-2 py-0.5 rounded-full ${
                           isSynced
                             ? "bg-purple-500/15 text-purple-300 border border-purple-500/30"
                             : "bg-gray-500/15 text-gray-400"
                         }`}
                       >
-                        {isSynced ? "OperDeal Auto-Sync" : "Manual Entry"}
+                        {isSynced ? "OperDeal Synced" : "Manual Entry"}
                       </span>
                     </td>
+
+                    <td className="py-4 px-4 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`px-2 py-0.5 rounded-md font-semibold text-[11px] ${
+                            odStage === "Closed"
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : odStage === "Awaiting Acceptance"
+                              ? "bg-slate-500/20 text-slate-300"
+                              : odStage === "Clear to Close"
+                              ? "bg-sky-500/20 text-sky-300"
+                              : "bg-amber-500/20 text-amber-300"
+                          }`}
+                        >
+                          {odStage}
+                        </span>
+                        {Number(qual.operdeal_milestones_total || 0) > 0 && (
+                          <span className={`text-[11px] ${mutedText}`}>
+                            {qual.operdeal_milestones_done || 0}/
+                            {qual.operdeal_milestones_total} milestones
+                          </span>
+                        )}
+                      </div>
+
+                      {lastSentLabel ? (
+                        <div className="text-[11px] text-emerald-400 flex items-center gap-1">
+                          <CheckCircle2 size={12} />
+                          <span>{lastSentLabel}</span>
+                        </div>
+                      ) : queuedList.length > 0 ? (
+                        <div className="text-[11px] text-amber-300 flex items-center gap-1">
+                          <Clock size={12} />
+                          <span>Congrats Queued (9 AM)</span>
+                        </div>
+                      ) : odStage === "Awaiting Acceptance" ? (
+                        <div className={`text-[11px] ${mutedText}`}>
+                          Waiting on offer acceptance
+                        </div>
+                      ) : null}
+                    </td>
+
                     <td className={`py-4 px-4 text-xs ${mutedText}`}>
                       {closingDate ? (
                         <span className="inline-flex items-center gap-1">
@@ -467,12 +776,13 @@ export default function DealsClient({
                       ) : (
                         "—"
                       )}
+                      {deal.assigned_agent_email && (
+                        <div className="text-[11px] mt-0.5">
+                          Agent: {deal.assigned_agent_email.split("@")[0]}
+                        </div>
+                      )}
                     </td>
-                    <td className={`py-4 px-4 text-xs ${mutedText}`}>
-                      {deal.assigned_agent_email
-                        ? deal.assigned_agent_email.split("@")[0]
-                        : "Unassigned"}
-                    </td>
+
                     <td className="py-4 px-4">
                       <select
                         value={
@@ -503,15 +813,31 @@ export default function DealsClient({
                         </option>
                       </select>
                     </td>
+
                     <td className="py-4 px-6 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteDeal(deal.id)}
-                        title="Remove deal"
-                        className="text-gray-400 hover:text-red-400 p-1.5 rounded-lg cursor-pointer"
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        {odStage !== "Awaiting Acceptance" && (
+                          <button
+                            type="button"
+                            disabled={sendingCongratsId === deal.id}
+                            onClick={() => handleSendCongratsManual(deal)}
+                            title={`Send ${side}-side congratulation text via Twilio`}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {sendingCongratsId === deal.id
+                              ? "Sending..."
+                              : "Send Congrats"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDeal(deal.id)}
+                          title="Remove deal"
+                          className="text-gray-400 hover:text-red-400 p-1.5 rounded-lg cursor-pointer"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -544,26 +870,7 @@ export default function DealsClient({
               </button>
             </div>
 
-            {!hasOperDealSubscription && (
-              <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl p-3 text-xs text-amber-200 flex items-start gap-2.5">
-                <Lock size={15} className="text-amber-400 shrink-0 mt-0.5" />
-                <div>
-                  <strong>Manual Deal Entry Mode:</strong> Automated contract
-                  ingestion, escrow/inspection deadline reminders, and live
-                  closing sync require{" "}
-                  <Link
-                    href="/settings"
-                    className="underline font-semibold text-amber-300"
-                  >
-                    OperDeal
-                  </Link>
-                  .
-                </div>
-              </div>
-            )}
-
             <form onSubmit={handleAddManualDeal} className="space-y-3.5 text-xs">
-              {/* Auto-Populate from Workspace Listings */}
               <div className={`p-3 rounded-xl border ${subSurface}`}>
                 <label className="block font-semibold mb-1.5 flex items-center gap-1.5">
                   <Building2 size={13} className="text-emerald-400" />

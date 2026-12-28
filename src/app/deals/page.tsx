@@ -66,8 +66,13 @@ export default async function DealsPage() {
   ]);
 
   const hasOperDealSubscription = Boolean(
-    tenant?.has_clearclose_ai || tenant?.has_operdeal
+    tenant?.has_clearclose_ai ||
+      tenant?.has_operdeal ||
+      tenant?.is_unlimited ||
+      (leadDeals || []).some((d: any) => d?.qualification_data?.operdeal_synced)
   );
+  const initialAutoCongratsSms =
+    tenant?.mainline_config?.operdeal_auto_congrats_sms !== false;
 
   const normalizedDeals = (leadDeals || []).map((d) => ({
     ...d,
@@ -81,6 +86,7 @@ export default async function DealsPage() {
       themeMode={tenant?.theme_mode || "dark"}
       brandColor={tenant?.brand_color || "#16a34a"}
       hasOperDealSubscription={hasOperDealSubscription}
+      initialAutoCongratsSms={initialAutoCongratsSms}
       initialDeals={normalizedDeals}
       listings={listings || []}
       teamEmails={(teamUsers || [])
