@@ -17,6 +17,7 @@ const LEAD_ACTION_TYPES = new Set([
   "lead",
   "onsite_conversion.lead_grouped",
   "offsite_conversion.fb_pixel_lead",
+  "leadgen_grouped",
 ]);
 
 async function fetchWithTimeout(
@@ -122,37 +123,15 @@ function resolveCampaignAccessToken(campaign: any, tenant: any): string | null {
   );
 }
 
-async function fetchMetaCampaignLiveSnapshot(
-  metaCampaignId: string,
-  accessToken: string
-) {
-  const fields =
-    "status,effective_status,stop_time,insights.date_preset(maximum){spend,impressions,reach,clicks,actions}";
-  const url = `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
-    metaCampaignId
-  )}?fields=${encodeURIComponent(fields)}&access_token=${encodeURIComponent(
-    accessToken
-  )}`;
-
-  const res = await fetchWithTimeout(url, { cache: "no-store" });
-  const json = await res.json();
-  if (!res.ok || json?.error) {
-    throw new Error(
-      json?.error?.error_user_msg ||
-        json?.error?.message ||
-        "Unable to fetch Meta campaign insights."
-    );
-  }
-
-  const insightRow = json?.insights?.data?.[0] || {};
-  const spendDollars = Number(insightRow.spend || 0);
+function parseInsightMetrics(insightRow: any) {
+  const spendDollars = Number(insightRow?.spend || 0);
   const spendCents = Math.round(spendDollars * 100);
-  const impressions = Number(insightRow.impressions || 0);
-  const reach = Number(insightRow.reach || 0);
-  const clicks = Number(insightRow.clicks || 0);
+  const impressions = Number(insightRow?.impressions || 0);
+  const reach = Number(insightRow?.reach || 0);
+  const clicks = Number(insightRow?.clicks || 0);
 
   let leads = 0;
-  if (Array.isArray(insightRow.actions)) {
+  if (Array.isArray(insightRow?.actions)) {
     const primaryLead = insightRow.actions.find(
       (a: any) => a?.action_type === "lead"
     );
@@ -167,25 +146,192 @@ async function fetchMetaCampaignLiveSnapshot(
     }
   }
 
-  const cplDollars = leads > 0 ? Number((spendDollars / leads).toFixed(2)) : 0;
-  const rawEffective = String(
+  return { spendDollars, spendCents, impressions, reach, clicks, leads };
+}
+
+function sumInsightRows(rows: any[]) {
+  return rows.reduce(
+    (acc, row) => {
+      const m = parseInsightMetrics(row);
+      return {
+        spendDollars: Number((acc.spendDollars + m.spendDollars).toFixed(2)),
+        spendCents: acc.spendCents + m.spendCents,
+        impressions: acc.impressions + m.impressions,
+        reach: acc.reach + m.reach,
+        clicks: acc.clicks + m.clicks,
+        leads: acc.leads + m.leads,
+      };
+    },
+    { spendDollars: 0, spendCents: 0, impressions: 0, reach: 0, clicks: 0, leads: 0 }
+  );
+}
+
+function pickHigherMetrics(
+  a: ReturnType<typeof parseInsightMetrics>,
+  b: ReturnType<typeof parseInsightMetrics>
+) {
+  const spendDollars = Math.max(a.spendDollars, b.spendDollars);
+  return {
+    spendDollars,
+    spendCents: Math.max(a.spendCents, b.spendCents),
+    impressions: Math.max(a.impressions, b.impressions),
+    reach: Math.max(a.reach, b.reach),
+    clicks: Math.max(a.clicks, b.clicks),
+    leads: Math.max(a.leads, b.leads),
+  };
+}
+
+async function fetchEntityInsightsEdge(
+  entityId: string,
+  accessToken: string,
+  datePreset: "maximum" | "today"
+) {
+  try {
+    const url = `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+      entityId
+    )}/insights?date_preset=${datePreset}&fields=spend,impressions,reach,clicks,actions&access_token=${encodeURIComponent(
+      accessToken
+    )}`;
+    const res = await fetchWithTimeout(url, { cache: "no-store" }, 8000);
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && Array.isArray(json?.data) && json.data.length > 0) {
+      return sumInsightRows(json.data);
+    }
+  } catch {}
+  return null;
+}
+
+async function fetchMetaCampaignLiveSnapshot(
+  metaCampaignId: string,
+  accessToken: string,
+  metaAdSetId?: string | null,
+  metaAdId?: string | null
+) {
+  const richFields =
+    "status,effective_status,stop_time,insights.date_preset(maximum){spend,impressions,reach,clicks,actions},adsets.limit(10){id,status,effective_status,insights.date_preset(maximum){spend,impressions,reach,clicks,actions}},ads.limit(10){id,status,effective_status,insights.date_preset(maximum){spend,impressions,reach,clicks,actions}}";
+  const basicFields =
+    "status,effective_status,stop_time,insights.date_preset(maximum){spend,impressions,reach,clicks,actions}";
+
+  const requestNode = async (fields: string) => {
+    const url = `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+      metaCampaignId
+    )}?fields=${encodeURIComponent(fields)}&access_token=${encodeURIComponent(
+      accessToken
+    )}`;
+    const res = await fetchWithTimeout(url, { cache: "no-store" });
+    const json = await res.json().catch(() => ({}));
+    return { ok: res.ok && !json?.error, json };
+  };
+
+  let attempt = await requestNode(richFields);
+  if (!attempt.ok) {
+    attempt = await requestNode(basicFields);
+  }
+  if (!attempt.ok) {
+    throw new Error(
+      attempt.json?.error?.error_user_msg ||
+        attempt.json?.error?.message ||
+        "Unable to fetch Meta campaign insights."
+    );
+  }
+
+  const json = attempt.json;
+  let metrics = parseInsightMetrics(json?.insights?.data?.[0] || {});
+
+  const adSetRows = (json?.adsets?.data || [])
+    .map((s: any) => s?.insights?.data?.[0])
+    .filter(Boolean);
+  if (adSetRows.length > 0) {
+    metrics = pickHigherMetrics(metrics, sumInsightRows(adSetRows));
+  }
+
+  const adRows = (json?.ads?.data || [])
+    .map((a: any) => a?.insights?.data?.[0])
+    .filter(Boolean);
+  if (adRows.length > 0) {
+    metrics = pickHigherMetrics(metrics, sumInsightRows(adRows));
+  }
+
+  // Brand-new same-day campaigns often return empty on campaign maximum rollup; check today & child edges
+  if (metrics.impressions === 0 && metrics.spendCents === 0) {
+    const fallbacks = await Promise.all([
+      fetchEntityInsightsEdge(metaCampaignId, accessToken, "today"),
+      metaAdSetId
+        ? fetchEntityInsightsEdge(metaAdSetId, accessToken, "maximum")
+        : Promise.resolve(null),
+      metaAdId
+        ? fetchEntityInsightsEdge(metaAdId, accessToken, "maximum")
+        : Promise.resolve(null),
+    ]);
+    for (const fb of fallbacks) {
+      if (fb) metrics = pickHigherMetrics(metrics, fb);
+    }
+  }
+
+  const adStatuses: string[] = (json?.ads?.data || []).map((a: any) =>
+    String(a?.effective_status || a?.status || "").toUpperCase()
+  );
+  const adSetStatuses: string[] = (json?.adsets?.data || []).map((s: any) =>
+    String(s?.effective_status || s?.status || "").toUpperCase()
+  );
+  const campEffective = String(
     json?.effective_status || json?.status || "UNKNOWN"
   ).toUpperCase();
+
+  let rawEffective = campEffective;
+  if (
+    campEffective !== "PAUSED" &&
+    campEffective !== "ARCHIVED" &&
+    campEffective !== "DELETED" &&
+    campEffective !== "COMPLETED"
+  ) {
+    if (
+      adStatuses.includes("DISAPPROVED") ||
+      adSetStatuses.includes("DISAPPROVED")
+    ) {
+      rawEffective = "DISAPPROVED";
+    } else if (
+      adStatuses.some(
+        (s) => s.includes("REVIEW") || s === "IN_PROCESS" || s === "PREAPPROVED"
+      ) ||
+      adSetStatuses.some((s) => s.includes("REVIEW") || s === "IN_PROCESS")
+    ) {
+      rawEffective = "PENDING_REVIEW";
+    } else if (
+      adStatuses.some((s) => s === "WITH_ISSUES" || s === "PENDING_BILLING_INFO") ||
+      adSetStatuses.some((s) => s === "WITH_ISSUES" || s === "PENDING_BILLING_INFO")
+    ) {
+      rawEffective = "WITH_ISSUES";
+    } else if (
+      adStatuses.length > 0 &&
+      adStatuses.every(
+        (s) => s === "PAUSED" || s === "CAMPAIGN_PAUSED" || s === "ADSET_PAUSED"
+      )
+    ) {
+      rawEffective = "PAUSED";
+    }
+  }
+
+  const cplDollars =
+    metrics.leads > 0
+      ? Number((metrics.spendDollars / metrics.leads).toFixed(2))
+      : 0;
 
   return {
     metaStatus: String(json?.status || "").toUpperCase(),
     effectiveStatus: rawEffective,
-    spendCents,
-    spendDollars,
-    impressions,
-    reach,
-    clicks,
-    leads,
+    campaignEffectiveStatus: campEffective,
+    adEffectiveStatuses: adStatuses,
+    spendCents: metrics.spendCents,
+    spendDollars: metrics.spendDollars,
+    impressions: metrics.impressions,
+    reach: metrics.reach,
+    clicks: metrics.clicks,
+    leads: metrics.leads,
     cplDollars,
     syncedAt: new Date().toISOString(),
   };
 }
-
 async function resolveCoordinates(
   db: any,
   listingId: string | null,
@@ -755,7 +901,9 @@ export async function GET(req: NextRequest) {
       try {
         const live = await fetchMetaCampaignLiveSnapshot(
           String(camp.meta_campaign_id),
-          token
+          token,
+          camp.meta_adset_id ? String(camp.meta_adset_id) : null,
+          camp.meta_ad_id ? String(camp.meta_ad_id) : null
         );
 
         let nextStatus = camp.status;
@@ -765,7 +913,8 @@ export async function GET(req: NextRequest) {
           nextStatus = "ACTIVE";
         } else if (
           live.effectiveStatus.includes("REVIEW") ||
-          live.effectiveStatus === "PENDING_REVIEW"
+          live.effectiveStatus === "PENDING_REVIEW" ||
+          live.effectiveStatus === "WITH_ISSUES"
         ) {
           nextStatus = "IN_REVIEW";
         } else if (
@@ -793,17 +942,65 @@ export async function GET(req: NextRequest) {
           nextStatus = "COMPLETED";
         }
 
-        if (nextStatus && nextStatus !== camp.status) {
-          await db
+        const nextImpressions = Math.max(
+          Number(camp.impressions_count || 0),
+          live.impressions
+        );
+        const nextReach = Math.max(Number(camp.reach_count || 0), live.reach);
+        const nextClicks = Math.max(
+          Number(camp.clicks_count || 0),
+          live.clicks
+        );
+        const nextLeads = Math.max(Number(camp.leads_count || 0), live.leads);
+
+        const metricsChanged =
+          nextStatus !== camp.status ||
+          nextImpressions !== Number(camp.impressions_count || 0) ||
+          nextReach !== Number(camp.reach_count || 0) ||
+          nextClicks !== Number(camp.clicks_count || 0) ||
+          nextLeads !== Number(camp.leads_count || 0);
+
+        if (metricsChanged) {
+          const { error: fullUpdErr } = await db
             .from("ad_campaigns")
-            .update({ status: nextStatus })
+            .update({
+              status: nextStatus,
+              impressions_count: nextImpressions,
+              reach_count: nextReach,
+              clicks_count: nextClicks,
+              leads_count: nextLeads,
+            })
             .eq("id", camp.id)
             .eq("tenant_id", tenantId);
+
+          if (fullUpdErr) {
+            const { error: minUpdErr } = await db
+              .from("ad_campaigns")
+              .update({
+                status: nextStatus,
+                impressions_count: nextImpressions,
+                leads_count: nextLeads,
+              })
+              .eq("id", camp.id)
+              .eq("tenant_id", tenantId);
+
+            if (minUpdErr && nextStatus && nextStatus !== camp.status) {
+              await db
+                .from("ad_campaigns")
+                .update({ status: nextStatus })
+                .eq("id", camp.id)
+                .eq("tenant_id", tenantId);
+            }
+          }
         }
 
         return {
           ...camp,
           status: nextStatus,
+          impressions_count: nextImpressions,
+          reach_count: nextReach,
+          clicks_count: nextClicks,
+          leads_count: nextLeads,
           live_metrics: live,
         };
       } catch (syncErr: any) {

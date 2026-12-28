@@ -109,7 +109,7 @@ export async function GET() {
       db
         .from("ad_campaigns")
         .select(
-          "id, listing_id, name, meta_campaign_id, meta_form_id, impressions_count, leads_count"
+          "id, listing_id, name, billing_mode, meta_campaign_id, meta_adset_id, meta_form_id, impressions_count, leads_count"
         )
         .eq("tenant_id", tenantId),
       db
@@ -119,41 +119,78 @@ export async function GET() {
         .maybeSingle(),
     ]);
 
-    const metaToken =
-      tenant?.meta_access_token || process.env.META_SYSTEM_USER_TOKEN || "";
-
     // Pull live Meta impressions & leads for any campaign linked to a listing
     const campaignMetrics: Record<
       string,
       { impressions: number; leads: number; formId?: string | null }
     > = {};
 
+    const extractRowStats = (row: any) => {
+      const rImp = Number(row?.impressions || 0);
+      let rLeads = 0;
+      if (Array.isArray(row?.actions)) {
+        const leadAct = row.actions.find(
+          (a: any) =>
+            a?.action_type === "lead" ||
+            a?.action_type === "onsite_conversion.lead_grouped" ||
+            a?.action_type === "leadgen_grouped"
+        );
+        if (leadAct) rLeads = Number(leadAct.value || 0);
+      }
+      return { rImp, rLeads };
+    };
+
     await Promise.all(
       (campaigns || []).map(async (camp: any) => {
         let imp = Number(camp.impressions_count || 0);
         let lds = Number(camp.leads_count || 0);
+        const campToken =
+          camp.billing_mode === "ad_bank"
+            ? process.env.META_SYSTEM_USER_TOKEN || tenant?.meta_access_token || ""
+            : tenant?.meta_access_token || process.env.META_SYSTEM_USER_TOKEN || "";
 
-        if (camp.meta_campaign_id && metaToken) {
+        if (camp.meta_campaign_id && campToken) {
           try {
             const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(
               String(camp.meta_campaign_id)
             )}?fields=${encodeURIComponent(
-              "insights.date_preset(maximum){impressions,actions}"
-            )}&access_token=${encodeURIComponent(metaToken)}`;
+              "insights.date_preset(maximum){impressions,actions},adsets.limit(10){insights.date_preset(maximum){impressions,actions}}"
+            )}&access_token=${encodeURIComponent(campToken)}`;
             const r = await fetch(url, { cache: "no-store" });
             const j = await r.json().catch(() => ({}));
             const row = j?.insights?.data?.[0];
             if (row) {
-              imp = Math.max(imp, Number(row.impressions || 0));
-              if (Array.isArray(row.actions)) {
-                const leadAct = row.actions.find(
-                  (a: any) =>
-                    a?.action_type === "lead" ||
-                    a?.action_type === "onsite_conversion.lead_grouped"
-                );
-                if (leadAct) {
-                  lds = Math.max(lds, Number(leadAct.value || 0));
-                }
+              const s = extractRowStats(row);
+              imp = Math.max(imp, s.rImp);
+              lds = Math.max(lds, s.rLeads);
+            }
+            const adSetRows = (j?.adsets?.data || [])
+              .map((s: any) => s?.insights?.data?.[0])
+              .filter(Boolean);
+            if (adSetRows.length > 0) {
+              let setImp = 0;
+              let setLeads = 0;
+              for (const sr of adSetRows) {
+                const s = extractRowStats(sr);
+                setImp += s.rImp;
+                setLeads += s.rLeads;
+              }
+              imp = Math.max(imp, setImp);
+              lds = Math.max(lds, setLeads);
+            }
+            if (imp === 0) {
+              const todayUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(
+                String(camp.meta_campaign_id)
+              )}/insights?date_preset=today&fields=impressions,actions&access_token=${encodeURIComponent(
+                campToken
+              )}`;
+              const tr = await fetch(todayUrl, { cache: "no-store" });
+              const tj = await tr.json().catch(() => ({}));
+              const trow = tj?.data?.[0];
+              if (trow) {
+                const s = extractRowStats(trow);
+                imp = Math.max(imp, s.rImp);
+                lds = Math.max(lds, s.rLeads);
               }
             }
           } catch {}
@@ -227,7 +264,7 @@ export async function GET() {
       }
 
       const pageViews = Number(item.views_count || 0);
-      const totalViews = Math.max(pageViews, adImpressions);
+      const totalViews = pageViews + adImpressions;
       const totalLeads = Math.max(
         crmLeadMatches,
         adLeads,
