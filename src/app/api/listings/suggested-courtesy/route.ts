@@ -428,7 +428,7 @@ async function fetchStingrayCsv(
     const res = await fetch(url, {
       signal: ctrl.signal,
       headers: {
-        "User-Agent": DESKTOP_UA,
+        "User-Agent": MOBILE_SAFARI_UA,
         Accept: "text/csv,text/plain,*/*",
         Referer: "https://www.redfin.com/",
       },
@@ -1948,6 +1948,42 @@ export async function GET(req: NextRequest) {
     const others = interleaved.filter((i) => !i.isSameOffice);
     finalResults = [...officeMatches, ...others];
   }
+
+  // Verify/heal guessed cover thumbnails for top 30 results lacking photoKeys (fixes broken office/CSV thumbnails)
+  const needsThumbCheck = finalResults
+    .slice(0, 30)
+    .filter((it: CourtesySuggestion) => it.mlsNumber && (!it.photoKeys || it.photoKeys.length === 0));
+
+  await Promise.all(
+    needsThumbCheck.map(async (item: CourtesySuggestion) => {
+      const ds = item.dataSourceId || 149;
+      const mls = String(item.mlsNumber || "").trim();
+      if (!mls || mls.length < 3) return;
+      const subDir = mls.slice(-3);
+      const candidates = [
+        `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${mls}_0.jpg`,
+        `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${mls}_0_0.jpg`,
+        `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${mls}_1_0.jpg`,
+        `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${mls}_1.jpg`,
+      ];
+      for (const url of candidates) {
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 1600);
+          const r = await fetch(url, {
+            method: "HEAD",
+            signal: ctrl.signal,
+            headers: { "User-Agent": MOBILE_SAFARI_UA },
+          });
+          clearTimeout(t);
+          if (r.ok) {
+            item.imageUrl = url;
+            return;
+          }
+        } catch {}
+      }
+    })
+  );
 
   return NextResponse.json({
     engineVersion: "2026-12-21-courtesy-uncapped-v10",
