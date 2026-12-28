@@ -21,7 +21,7 @@ export async function GET() {
   return NextResponse.json(
     {
       ok: true,
-      endpoint: "OperReach <- OperDeal Live Deal & Milestone Sync Webhook",
+      endpoint: "OperReach <- OperDeal Active Deal & Party Sync Webhook",
       requires: "Active paid subscriptions to both OperReach and OperDeal",
     },
     { headers: CORS_HEADERS }
@@ -31,19 +31,16 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}));
-    const { cards, deletedDealIds } = extractCardsFromWebhookPayload(body);
+    const { cards } = extractCardsFromWebhookPayload(body);
 
-    if (cards.length === 0 && deletedDealIds.length === 0) {
+    if (cards.length === 0) {
       return NextResponse.json(
-        { ok: true, skipped: true, reason: "No actionable deal cards in payload" },
+        { ok: true, skipped: true, reason: "No active deal cards in payload" },
         { headers: CORS_HEADERS }
       );
     }
 
-    const result = await ingestOperDealCards({
-      cards,
-      deletedDealIds,
-    });
+    const result = await ingestOperDealCards({ cards });
 
     if (result.processed === 0 && result.unauthorizedSkipped > 0) {
       return NextResponse.json(

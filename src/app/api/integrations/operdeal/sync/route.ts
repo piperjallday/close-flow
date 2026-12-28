@@ -4,9 +4,12 @@ import {
   buildCongratsSmsText,
   checkDualAppSubscriptionEntitlement,
   CongratsMilestoneKey,
+  deliverAgentOutboundMessageReceipt,
+  dispatchTwilioSmsDirect,
   formatPhoneE164,
   getOperReachAdminDb,
   isFounderWorkspace,
+  OutboundSmsReceiptRecord,
   pullDealsFromOperDeal,
 } from "@/lib/operdealSync";
 
@@ -59,7 +62,6 @@ async function resolveAuthWorkspace() {
     )
   );
 
-  // Ensure founder tenant always persists is_unlimited = true
   if (isFounderWorkspace(tenant, teamEmails) && tenant && !tenant.is_unlimited) {
     await adminDb
       .from("tenants")
@@ -95,11 +97,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: ctx.error }, { status: ctx.status });
   }
 
-  const { tenantId, tenant, teamEmails, adminDb } = ctx;
+  const { user, tenantId, tenant, teamEmails, adminDb } = ctx;
   const body = await req.json().catch(() => ({}));
   const action = String(body?.action || "pull").trim();
 
-  // 1. Toggle Auto-Congrats SMS setting (requires both apps subscribed)
+  // 1. Toggle Auto-Congrats SMS setting
   if (action === "toggle_auto_sms") {
     const gate = checkDualAppSubscriptionEntitlement({
       tenant,
@@ -125,7 +127,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, autoCongratsSms: enabled });
   }
 
-  // 2. Manual or Stage-Change Congrats SMS Dispatch (requires both apps subscribed)
+  // 2. Manual or Stage-Change Congrats SMS Dispatch + Instant Agent Receipt Copy
   if (action === "send_congrats") {
     const gate = checkDualAppSubscriptionEntitlement({
       tenant,
@@ -164,15 +166,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const sid = (process.env.TWILIO_ACCOUNT_SID || "").trim();
-    const token = (process.env.TWILIO_AUTH_TOKEN || "").trim();
     const fromPhone = formatPhoneE164(
       tenant?.twilio_phone_number ||
         tenant?.mainline_phone_number ||
         tenant?.retell_from_number ||
         process.env.TWILIO_PHONE_NUMBER
     );
-    if (!sid || !token || !fromPhone) {
+    if (!fromPhone) {
       return NextResponse.json(
         { error: "Twilio sender phone is not configured on this workspace." },
         { status: 400 }
@@ -186,40 +186,43 @@ export async function POST(req: NextRequest) {
     const street = String(qual.property_address || lead.location || "your property")
       .split(",")[0]
       .trim();
+    const clientName = String(lead.full_name || lead.name || "Client").trim();
 
     const smsBody = buildCongratsSmsText({
       milestone,
       recipientSide,
-      clientFullName: lead.full_name || lead.name || "there",
+      clientFullName: clientName,
       street,
       closingDate: qual.closing_date || "",
       agentName: String(tenant?.agent_name || "").trim(),
       workspaceName: String(tenant?.brokerage || tenant?.name || "our team").trim(),
     });
 
-    const twilioRes = await fetch(
-      `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: new URLSearchParams({
-          To: toPhone,
-          From: fromPhone,
-          Body: smsBody,
-        }),
-      }
-    );
+    const sentOk = await dispatchTwilioSmsDirect({
+      to: toPhone,
+      from: fromPhone,
+      body: smsBody,
+    });
 
-    if (!twilioRes.ok) {
-      const errTxt = await twilioRes.text();
+    if (!sentOk) {
       return NextResponse.json(
-        { error: `Twilio error: ${errTxt.slice(0, 180)}` },
+        { error: "Twilio could not deliver SMS to that client phone number." },
         { status: 502 }
       );
     }
+
+    // Deliver instant SMS + Email Receipt Copy to the Agent!
+    const receiptRecord = await deliverAgentOutboundMessageReceipt({
+      tenant,
+      fromPhone,
+      milestone,
+      recipientSide,
+      clientName,
+      clientPhone: toPhone,
+      propertyAddress: street,
+      smsBody,
+      preferredAgentEmail: lead.assigned_agent_email || user.email || null,
+    });
 
     const sentSet = new Set<string>(
       Array.isArray(qual.operdeal_congrats_sent)
@@ -228,10 +231,17 @@ export async function POST(req: NextRequest) {
     );
     sentSet.add(`${milestone}:${recipientSide}`);
 
+    const prevReceipts: OutboundSmsReceiptRecord[] = Array.isArray(
+      qual.operdeal_sms_receipts
+    )
+      ? qual.operdeal_sms_receipts
+      : [];
+
     const updatedQual = {
       ...qual,
       operdeal_congrats_sent: Array.from(sentSet),
-      last_congrats_at: new Date().toISOString(),
+      operdeal_sms_receipts: [receiptRecord, ...prevReceipts].slice(0, 20),
+      last_congrats_at: receiptRecord.sentAt,
     };
 
     await Promise.all([
@@ -239,13 +249,13 @@ export async function POST(req: NextRequest) {
         {
           lead_id: lead.id,
           direction: "OUTBOUND",
-          body: `[OperDeal ${recipientSide} Congrats • ${milestone.replace(/_/g, " ")}] ${smsBody}`,
+          body: `[OperDeal ${recipientSide} Congrats • ${receiptRecord.milestoneLabel}] ${smsBody}`,
         },
       ]),
       adminDb
         .from("leads")
         .update({
-          last_contacted_at: new Date().toISOString(),
+          last_contacted_at: receiptRecord.sentAt,
           qualification_data: updatedQual,
         })
         .eq("id", lead.id),
@@ -256,11 +266,12 @@ export async function POST(req: NextRequest) {
       sentTo: toPhone,
       recipientSide,
       milestone,
+      receipt: receiptRecord,
       qualification_data: updatedQual,
     });
   }
 
-  // 3. Default: Pull live Web, iOS & Android deals (enforces 2-app paid subscription gate!)
+  // 3. Default: Pull active & awaiting deals from OperDeal
   const syncResult = await pullDealsFromOperDeal({
     targetTenantId: tenantId,
     filterEmails: teamEmails,
