@@ -267,6 +267,90 @@ async function resolveDigitalTwinAndVoice(
 
 export async function POST(req: NextRequest) {
   try {
+    const body = await req.json();
+
+    // Zero-cost Step 1 -> Step 2 Prompt-to-Spoken-Script generator (does not consume HeyGen credits)
+    if (body?.action === "generate_script") {
+      const lang: VideoLanguage = body?.language === "es" ? "es" : "en";
+      const tplId: VideoTemplateId = body?.templateId || "prompt_market_update";
+      const rawPrompt = String(body?.promptText || "").trim();
+      const vars: VideoTemplateVariables = body?.variables || {};
+
+      if (body?.tenantId) {
+        try {
+          const sb = getAdminSupabase();
+          const { data: tRow } = await sb
+            .from("tenants")
+            .select("agent_name, brokerage, name, mainline_phone_number, twilio_phone_number")
+            .eq("id", body.tenantId)
+            .maybeSingle();
+          if (tRow) {
+            vars.agentName = vars.agentName || tRow.agent_name || "";
+            vars.brokerageName = vars.brokerageName || tRow.brokerage || tRow.name || "";
+            vars.agentPhone =
+              vars.agentPhone || tRow.mainline_phone_number || tRow.twilio_phone_number || "";
+          }
+        } catch {}
+      }
+
+      const fallbackBuilt = buildTemplateScript(tplId, lang, {
+        ...vars,
+        customPrompt: rawPrompt,
+        approvedScript: "",
+      });
+
+      let generatedScript = fallbackBuilt.script;
+      const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
+
+      if (openAiKey && rawPrompt) {
+        try {
+          const targetSeconds = /15[- ]second/i.test(rawPrompt) ? "15 seconds (35-42 words)" : "22-25 seconds (52-65 words)";
+          const langLabel = lang === "es" ? "Spanish" : "English";
+          const aiRes = await fetch("https://api.openai.com/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${openAiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              model: "gpt-4o-mini",
+              temperature: 0.55,
+              messages: [
+                {
+                  role: "system",
+                  content: `You write natural, friendly, zero-hype spoken camera scripts in ${langLabel} for real estate agents using HeyGen avatars. Convert the user's video prompt into ONLY the exact words the avatar will speak out loud (${targetSeconds}). Rules: 1) Output ONLY spoken sentences — NO scene labels, NO [B-roll] tags, NO hashtags, NO URLs, and NO quotation marks. 2) Weave in every real number, room feature, neighborhood, open-house time, or bio detail provided in the prompt. 3) If the prompt specifies an exact ending sentence (such as "reply to this message and I'll call you today"), end with that exact line.`,
+                },
+                {
+                  role: "user",
+                  content: `Agent: ${vars.agentName || "Local Agent"}${vars.brokerageName ? ` (${vars.brokerageName})` : ""}\nArea: ${vars.area || "Local Market"}\nSelected Listing: ${vars.address || "None"} ${vars.price ? `(${vars.price})` : ""}\n\nHeyGen Video Prompt:\n${rawPrompt}`,
+                },
+              ],
+            }),
+          });
+          if (aiRes.ok) {
+            const aiJson = await aiRes.json().catch(() => ({}));
+            const candidate = String(aiJson?.choices?.[0]?.message?.content || "")
+              .replace(/^["\u201C]+|["\u201D]+$/g, "")
+              .trim();
+            if (candidate.length >= 25) {
+              generatedScript = candidate;
+            }
+          }
+        } catch {}
+      }
+
+      const words = generatedScript.split(/\s+/).filter(Boolean).length;
+      const estimatedSeconds = Math.max(10, Math.round(words / 2.5));
+      return NextResponse.json({
+        ok: true,
+        script: generatedScript,
+        hookText: fallbackBuilt.hookText,
+        ctaText: fallbackBuilt.ctaText,
+        wordCount: words,
+        estimatedSeconds,
+      });
+    }
+
     const apiKey = (process.env.HEYGEN_API_KEY || "").trim();
     if (!apiKey) {
       return NextResponse.json(
@@ -277,8 +361,6 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-
-    const body = await req.json();
     const {
       tenantId,
       leadId = null,
@@ -385,7 +467,7 @@ export async function POST(req: NextRequest) {
       .filter((u) => /^https?:\/\//i.test(u))
       .slice(0, 12);
 
-    if (resolvedTemplate.startsWith("listing_") && validPhotos.length === 0) {
+    if ((resolvedTemplate.startsWith("listing_") || resolvedTemplate === "prompt_listing_tour") && validPhotos.length === 0) {
       return NextResponse.json(
         {
           error:
@@ -409,10 +491,12 @@ export async function POST(req: NextRequest) {
       .filter((line) => !/^https?:\/\//i.test(line.trim()) && !/^Marketed by /i.test(line.trim()))
       .join(" ")
       .trim();
-    const preferredRawScript =
-      resolvedTemplate === "custom_prompt"
-        ? extractSpokenDialogueFromPrompt(String(mergedVars.customPrompt || rawUserScript || built.script))
-        : built.script || extractSpokenDialogueFromPrompt(rawUserScript);
+    const explicitApproved = String(mergedVars.approvedScript || "").trim();
+    const preferredRawScript = explicitApproved
+      ? explicitApproved
+      : resolvedTemplate === "custom_prompt"
+      ? extractSpokenDialogueFromPrompt(String(mergedVars.customPrompt || rawUserScript || built.script))
+      : built.script || extractSpokenDialogueFromPrompt(rawUserScript);
     const spokenScript = cleanScriptForSpeech(preferredRawScript);
     const resolvedTitle =
       title && title !== "OperReach Multi-Scene Social Video"

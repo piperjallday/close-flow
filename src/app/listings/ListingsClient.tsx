@@ -181,16 +181,19 @@ function composeFullAddress(
   state?: string,
   zip?: string
 ): string {
-  const s = String(street || "").trim();
+  let s = String(street || "").trim();
   const c = String(city || "").trim();
   const st = String(state || "").trim().toUpperCase();
   const z = String(zip || "").trim();
   if (!c && !st && !z) return s;
-  const tail = [c, [st, z].filter(Boolean).join(" ")].filter(Boolean).join(", ");
-  if (z && s.includes(z)) return s;
-  if (c && s.toLowerCase().includes(c.toLowerCase())) {
-    return z ? `${s} ${z}`.trim() : s;
+
+  // If street accidentally already includes ", City, ST ZIP" at the end, strip the old tail before rebuilding
+  if (s.includes(",")) {
+    s = s.replace(/,\s*[^,]+,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?\s*$/i, "").trim();
+    s = s.replace(/,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?\s*$/i, "").trim();
   }
+
+  const tail = [c, [st, z].filter(Boolean).join(" ")].filter(Boolean).join(", ");
   return [s, tail].filter(Boolean).join(", ");
 }
 
@@ -201,19 +204,38 @@ function splitFullAddress(full: string): {
   zip: string;
 } {
   const clean = String(full || "").trim();
-  const zipMatch = clean.match(/\b(\d{5})\b/);
-  const parts = clean.split(",").map((p) => p.trim());
+  const parts = clean.split(",").map((p) => p.trim()).filter(Boolean);
   const street = parts[0] || clean;
-  const city = parts[1]?.replace(/\b[A-Z]{2}\b|\d{5}/g, "").trim() || "";
-  const stateMatch = clean.match(/,\s*([A-Z]{2})\b/i);
+  const afterStreet = parts.length > 1 ? parts.slice(1).join(", ") : "";
+
+  // Match State + ZIP strictly from the tail after the street address (so 5-digit house numbers like 12301 are ignored)
+  const stateZipMatch =
+    afterStreet.match(/\b([A-Z]{2})\s+(\d{5}(?:-\d{4})?)\s*$/i) ||
+    clean.match(/,\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)\s*$/i);
+
+  const tailZipMatches = afterStreet ? Array.from(afterStreet.matchAll(/\b(\d{5}(?:-\d{4})?)\b/g)) : [];
+  const lastTailZip = tailZipMatches.length > 0 ? tailZipMatches[tailZipMatches.length - 1][1] : "";
+
+  const stateMatch =
+    stateZipMatch?.[1] ||
+    afterStreet.match(/\b([A-Z]{2})\b/i)?.[1] ||
+    clean.match(/,\s*([A-Z]{2})\b/i)?.[1] ||
+    "FL";
+
+  const rawCityPart = parts.length >= 2 ? parts[1] : "";
+  const city = rawCityPart
+    .replace(/\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\s*$/i, "")
+    .replace(/^\d{5}(?:-\d{4})?$/g, "")
+    .replace(/\b[A-Z]{2}$/g, "")
+    .trim();
+
   return {
     street,
     city,
-    state: stateMatch?.[1]?.toUpperCase() || "FL",
-    zip: zipMatch?.[1] || "",
+    state: stateMatch.toUpperCase(),
+    zip: stateZipMatch?.[2] || lastTailZip || "",
   };
 }
-
 async function geocodeAddress(
   fullAddress: string
 ): Promise<{ lat: number; lng: number } | null> {
@@ -2121,7 +2143,7 @@ export default function ListingsClient({
       street: split.street,
       city: split.city,
       state: split.state || "FL",
-      zipCode: split.zip,
+      zipCode: String(item.zip_code || item.zip || split.zip || "").trim(),
       slug: item.slug || slugifyListingPath(item.address || ""),
       expires_at: item.expires_at ? String(item.expires_at).slice(0, 10) : "",
       mls_number: item.mls_number || "",
@@ -2221,6 +2243,18 @@ export default function ListingsClient({
         .eq("id", editingListing.id)
         .select()
         .single();
+
+      if (error && error.message?.includes("photos")) {
+        const { photos: _ignoredPhotos, ...withoutPhotos } = updates;
+        const retryNoPhotos = await supabase
+          .from("listings")
+          .update(withoutPhotos)
+          .eq("id", editingListing.id)
+          .select()
+          .single();
+        data = retryNoPhotos.data;
+        error = retryNoPhotos.error;
+      }
 
       if (error && error.message?.includes("video_walkthrough_url")) {
         const { video_walkthrough_url: _vw, ...fallbackUpdates } = updates;
@@ -4572,12 +4606,23 @@ export default function ListingsClient({
                     required
                     maxLength={10}
                     value={editingListing.zipCode}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextZip = e.target.value;
                       setEditingListing((prev: any) => ({
                         ...prev,
-                        zipCode: e.target.value,
-                      }))
-                    }
+                        zipCode: nextZip,
+                        slug: editSlugManuallyChanged
+                          ? prev.slug
+                          : slugifyListingPath(
+                              composeFullAddress(
+                                prev.street,
+                                prev.city,
+                                prev.state,
+                                nextZip
+                              )
+                            ),
+                      }));
+                    }}
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                   />
                 </div>

@@ -2,6 +2,7 @@
 import {
   PHASE1_VIDEO_TEMPLATES,
   buildTemplateScript,
+  buildDefaultHeyGenPrompt,
   type VideoAspectRatio,
   type VideoLanguage,
   type VideoTemplateId,
@@ -42,15 +43,21 @@ type SocialPostTheme =
   | "Under Contract"
   | "Price Reduced"
   | "Open House"
+  | "For Sale"
+  | "Pending"
+  | "Non-MLS Listing"
   | "Home Valuation"
   | "Custom Update";
 
 const POST_THEMES: SocialPostTheme[] = [
   "Just Listed",
-  "Just Sold",
-  "Under Contract",
-  "Price Reduced",
+  "For Sale",
+  "Non-MLS Listing",
   "Open House",
+  "Price Reduced",
+  "Pending",
+  "Under Contract",
+  "Just Sold",
   "Home Valuation",
   "Custom Update",
 ];
@@ -931,20 +938,72 @@ export default function SocialMediaClient({
     );
   };
 
+  const buildExtendedThemeCaption = (targetTheme: SocialPostTheme, listingObj: any) => {
+    if (
+      targetTheme === "For Sale" ||
+      targetTheme === "Pending" ||
+      targetTheme === "Non-MLS Listing"
+    ) {
+      const addr = String(listingObj?.address || localCity || "Jacksonville, FL").trim();
+      const priceTxt = listingObj?.price ? `$${Number(listingObj.price).toLocaleString()}` : "";
+      const specsTxt = [
+        listingObj?.beds ? `\uD83D\uDECF\uFE0F ${listingObj.beds} Beds` : "",
+        listingObj?.baths ? `\uD83D\uDEC1 ${listingObj.baths} Baths` : "",
+        listingObj?.sqft ? `\uD83D\uDCD0 ${Number(listingObj.sqft).toLocaleString()} SqFt` : "",
+      ]
+        .filter(Boolean)
+        .join("  \u2022  ");
+      const linkUrl = listingObj
+        ? `${origin}/p/${listingObj.slug || listingObj.id}`
+        : valuationLink;
+      const courtesyExtra = listingObj ? extractListingCourtesyLine(listingObj, brokerage) : null;
+      const footer = [
+        formatAgentBrandFooter({ agentName, brokerageName: brokerage, phone }),
+        courtesyExtra,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const headerLine =
+        targetTheme === "For Sale"
+          ? `\uD83C\uDFE1 FOR SALE: ${addr}${priceTxt ? ` \u2014 ${priceTxt}` : ""}`
+          : targetTheme === "Pending"
+          ? `\u23F3 PENDING SALE: ${addr}${priceTxt ? ` (${priceTxt})` : ""}`
+          : `\uD83D\uDD11 NON-MLS EXCLUSIVE: ${addr}${priceTxt ? ` \u2014 ${priceTxt}` : ""}`;
+
+      const bodyLine =
+        targetTheme === "For Sale"
+          ? "Bright, move-in-ready layout in a sought-after location. Reach out for full details or to schedule a private tour!"
+          : targetTheme === "Pending"
+          ? "Officially Pending! Qualified buyers are still actively looking in this neighborhood \u2014 message me if you're curious what your home could sell for right now."
+          : "Private off-market / Non-MLS opportunity you won't see on the public portals yet. Call or message me directly for private details and showing access!";
+
+      const ctaLabel =
+        targetTheme === "Pending"
+          ? "\uD83D\uDC49 Check your home's updated neighborhood value or see property details:"
+          : "\uD83D\uDC49 View photos, specs & request private tour info:";
+
+      return [headerLine, specsTxt, "", bodyLine, "", ctaLabel, linkUrl, "", footer]
+        .filter((line, idx, arr) => line !== "" || (arr[idx - 1] !== "" && idx > 0))
+        .join("\n")
+        .trim();
+    }
+
+    return buildSocialCaption({
+      theme: targetTheme,
+      listing: listingObj,
+      agentName,
+      brokerage,
+      phone,
+      tenantId,
+      origin,
+    });
+  };
+
   const handleThemeSelect = (nextTheme: SocialPostTheme) => {
     setPostTheme(nextTheme);
     setActiveTipId(null);
-    setCaption(
-      buildSocialCaption({
-        theme: nextTheme,
-        listing: selectedListing,
-        agentName,
-        brokerage,
-        phone,
-        tenantId,
-        origin,
-      })
-    );
+    setCaption(buildExtendedThemeCaption(nextTheme, selectedListing));
   };
 
   const handleLoadLibraryPost = (item: {
@@ -1228,7 +1287,87 @@ export default function SocialMediaClient({
     mythTopic: videoMythTopic,
     ctaKeyword: videoCtaKeyword,
     customPrompt: customVideoPrompt,
+    approvedScript: approvedVideoScript,
   });
+
+  const [approvedVideoScript, setApprovedVideoScript] = useState<string>("");
+  const [isVideoScriptApproved, setIsVideoScriptApproved] = useState<boolean>(true);
+  const [generatingScriptPreview, setGeneratingScriptPreview] = useState<boolean>(false);
+
+  // Auto-populate Step 1 HeyGen Prompt & Step 2 Spoken Script whenever template, listing, or language changes
+  useEffect(() => {
+    const baseVars = {
+      agentName,
+      brokerageName: brokerage,
+      agentPhone: phone,
+      area: localCity || "Jacksonville, FL",
+      address: selectedListing?.address || "",
+      price: selectedListing?.price
+        ? `$${Number(selectedListing.price).toLocaleString()}`
+        : videoPrice,
+      monthlyPayment: videoMonthlyPayment,
+      beds: selectedListing?.beds ? String(selectedListing.beds) : "",
+      baths: selectedListing?.baths ? String(selectedListing.baths) : "",
+      sqft: selectedListing?.sqft
+        ? Number(selectedListing.sqft).toLocaleString()
+        : "",
+      openHouseDate: videoOpenHouseDate,
+      mythTopic: videoMythTopic,
+      ctaKeyword: videoCtaKeyword,
+    };
+    const nextPrompt = buildDefaultHeyGenPrompt(videoTemplateId, baseVars);
+    setCustomVideoPrompt(nextPrompt);
+
+    const built = buildTemplateScript(videoTemplateId, videoLanguage, {
+      ...baseVars,
+      customPrompt: nextPrompt,
+      approvedScript: "",
+    });
+    setApprovedVideoScript(built.script);
+    setIsVideoScriptApproved(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoTemplateId, selectedListingId, videoLanguage]);
+
+  const handleGenerateSpokenScriptPreview = async () => {
+    setGeneratingScriptPreview(true);
+    setErrorBanner("");
+    try {
+      const vars = { ...getVideoTemplateVars(), approvedScript: "" };
+      const res = await fetch("/api/social/heygen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "generate_script",
+          tenantId,
+          templateId: videoTemplateId,
+          language: videoLanguage,
+          promptText: customVideoPrompt,
+          variables: vars,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.script) {
+        setApprovedVideoScript(data.script);
+        setIsVideoScriptApproved(true);
+        setStatusBanner(
+          `Generated spoken script (~${data.estimatedSeconds || 20}s • ${data.wordCount || 48} words). Review & edit on the right, then click Render Video!`
+        );
+      } else {
+        const fallback = buildTemplateScript(videoTemplateId, videoLanguage, vars);
+        setApprovedVideoScript(fallback.script);
+        setIsVideoScriptApproved(true);
+      }
+    } catch {
+      const fallback = buildTemplateScript(videoTemplateId, videoLanguage, {
+        ...getVideoTemplateVars(),
+        approvedScript: "",
+      });
+      setApprovedVideoScript(fallback.script);
+      setIsVideoScriptApproved(true);
+    } finally {
+      setGeneratingScriptPreview(false);
+    }
+  };
 
   const handleLoadVideoTemplateScript = () => {
     const built = buildTemplateScript(
@@ -1263,7 +1402,15 @@ export default function SocialMediaClient({
     }
     // Lock matching script + link into the Post Caption box BEFORE rendering so video and caption never mismatch!
     const activeTemplateId = useTemplate ? videoTemplateId : "listing_just_listed";
-    const isListingTpl = activeTemplateId.startsWith("listing_");
+    if (/\[[^\]]{3,}\]/.test(approvedVideoScript)) {
+      setErrorBanner(
+        "Fill in the [bracketed] details in Step 1 and click 'Generate Spoken Script' (or replace the [brackets] in Step 2) before rendering your video."
+      );
+      return;
+    }
+    const isListingTpl =
+      activeTemplateId.startsWith("listing_") ||
+      activeTemplateId === "prompt_listing_tour";
     const preBuilt = buildTemplateScript(activeTemplateId, videoLanguage, getVideoTemplateVars());
     const matchedTopic =
       activeTemplateId === "myth_busting"
@@ -1761,24 +1908,30 @@ export default function SocialMediaClient({
 
           <div>
             <label className="block text-gray-400 mb-1.5">
-              Post Template (Auto-writes caption &amp; full details & tour link)
+              Post Template (Auto-writes caption, full details &amp; tour link)
             </label>
-            <div className="flex flex-wrap gap-2">
-              {POST_THEMES.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => handleThemeSelect(t)}
-                  className={`px-3 py-1.5 rounded-lg font-semibold border cursor-pointer transition ${
-                    postTheme === t
-                      ? "bg-emerald-600 border-emerald-500 text-white"
-                      : "bg-[#111315] border-gray-700 text-gray-300 hover:border-gray-500"
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
+            <select
+              value={postTheme}
+              onChange={(e) => handleThemeSelect(e.target.value as SocialPostTheme)}
+              className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2.5 text-white font-semibold outline-none focus:border-emerald-500 cursor-pointer"
+            >
+              <optgroup label="Active &amp; Off-Market Listings">
+                <option value="Just Listed">Just Listed</option>
+                <option value="For Sale">For Sale</option>
+                <option value="Non-MLS Listing">Non-MLS Listing (Off-Market / Exclusive)</option>
+                <option value="Open House">Open House</option>
+                <option value="Price Reduced">Price Reduced</option>
+              </optgroup>
+              <optgroup label="Pending, Contract &amp; Sold">
+                <option value="Pending">Pending</option>
+                <option value="Under Contract">Under Contract</option>
+                <option value="Just Sold">Just Sold</option>
+              </optgroup>
+              <optgroup label="Lead Generation &amp; General">
+                <option value="Home Valuation">Home Valuation (Seller Lead Hook)</option>
+                <option value="Custom Update">Custom Update</option>
+              </optgroup>
+            </select>
           </div>
 
           <div className="bg-[#111315] border border-gray-800 rounded-xl p-3.5 space-y-2.5">
@@ -1997,40 +2150,112 @@ export default function SocialMediaClient({
                   </div>
                 )}
 
-                <div className="flex flex-wrap gap-1.5">
-                  {PHASE1_VIDEO_TEMPLATES.filter((t) => t.category === "social").map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => {
-                        setVideoTemplateId(tpl.id);
-                        if (tpl.defaultCtaKeyword) setVideoCtaKeyword(tpl.defaultCtaKeyword);
-                      }}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer transition ${
-                        videoTemplateId === tpl.id
-                          ? "bg-purple-600 border-purple-400 text-white"
-                          : "bg-[#111315] border-gray-700 text-gray-300 hover:border-gray-500"
-                      }`}
-                    >
-                      {tpl.name}
-                    </button>
-                  ))}
+                <div>
+                  <label className="block text-[11px] font-semibold text-purple-200 mb-1">
+                    Choose Video Topic &amp; HeyGen Prompt
+                  </label>
+                  <select
+                    value={videoTemplateId}
+                    onChange={(e) => {
+                      const nextId = e.target.value as any;
+                      setVideoTemplateId(nextId);
+                      const found = PHASE1_VIDEO_TEMPLATES.find((t) => t.id === nextId);
+                      if (found?.defaultCtaKeyword) setVideoCtaKeyword(found.defaultCtaKeyword);
+                    }}
+                    className="w-full bg-[#111315] border border-purple-500/40 focus:border-purple-400 rounded-lg px-3 py-2 text-xs font-semibold text-white outline-none cursor-pointer"
+                  >
+                    {Array.from(
+                      new Set(
+                        PHASE1_VIDEO_TEMPLATES.filter((t) => t.category === "social").map(
+                          (t) => t.group || "Video Templates"
+                        )
+                      )
+                    ).map((grp) => (
+                      <optgroup key={grp} label={grp}>
+                        {PHASE1_VIDEO_TEMPLATES.filter(
+                          (t) => t.category === "social" && (t.group || "Video Templates") === grp
+                        ).map((tpl) => (
+                          <option key={tpl.id} value={tpl.id}>
+                            {tpl.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
                 </div>
 
-                {videoTemplateId === "custom_prompt" && (
-                  <div className="space-y-1.5">
-                    <label className="block text-[11px] font-semibold text-purple-300">
-                      Custom Video Script or Instructions (25–35s spoken length recommended)
-                    </label>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                  {/* LEFT: Step 1 HeyGen Prompt */}
+                  <div className="bg-[#111315] border border-purple-500/30 rounded-lg p-2.5 space-y-1.5 flex flex-col">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-semibold text-purple-300">
+                        Step 1: HeyGen Prompt (Fill in any [brackets])
+                      </label>
+                      <button
+                        type="button"
+                        disabled={generatingScriptPreview}
+                        onClick={handleGenerateSpokenScriptPreview}
+                        className="px-2.5 py-1 rounded bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-[10px] font-semibold cursor-pointer shrink-0"
+                      >
+                        {generatingScriptPreview ? "Writing Script..." : "Generate Spoken Script \u2192"}
+                      </button>
+                    </div>
                     <textarea
-                      rows={3}
+                      rows={5}
                       value={customVideoPrompt}
-                      onChange={(e) => setCustomVideoPrompt(e.target.value)}
-                      placeholder='Type exact script lines or instructions — e.g. "Share 3 reasons buyers are moving to St. Johns County this winter, show bright home B-roll, and tell viewers to comment MOVE for our relocation list."'
-                      className="w-full bg-[#111315] border border-purple-500/40 focus:border-purple-400 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-500 outline-none resize-y"
+                      onChange={(e) => {
+                        setCustomVideoPrompt(e.target.value);
+                        setIsVideoScriptApproved(false);
+                      }}
+                      placeholder="Choose a prompt above or type instructions (numbers, rooms, bio), then click Generate Spoken Script..."
+                      className="w-full flex-1 bg-[#181B1E] border border-gray-700 focus:border-purple-400 rounded-lg px-2.5 py-2 text-xs text-gray-100 placeholder-gray-500 outline-none resize-y"
                     />
+                    <div className="text-[10px] text-gray-400">
+                      Tip: Replace any <span className="text-amber-300">[bracketed]</span> details, then click{" "}
+                      <span className="text-purple-300 font-semibold">Generate Spoken Script</span> to see what your avatar will say.
+                    </div>
                   </div>
-                )}
+
+                  {/* RIGHT: Step 2 Spoken Script Edit & Approval */}
+                  <div className="bg-[#111315] border border-emerald-500/30 rounded-lg p-2.5 space-y-1.5 flex flex-col">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-semibold text-emerald-300">
+                        Step 2: Spoken Avatar Script (Edit &amp; Approve)
+                      </label>
+                      <span className="text-[10px] text-gray-400">
+                        ~{Math.max(8, Math.round(approvedVideoScript.split(/\s+/).filter(Boolean).length / 2.5))}s spoken
+                      </span>
+                    </div>
+                    <textarea
+                      rows={5}
+                      value={approvedVideoScript}
+                      onChange={(e) => setApprovedVideoScript(e.target.value)}
+                      placeholder="Your avatar's exact word-for-word spoken script appears here so you can review or tweak any word before rendering."
+                      className="w-full flex-1 bg-[#181B1E] border border-gray-700 focus:border-emerald-400 rounded-lg px-2.5 py-2 text-xs text-white placeholder-gray-500 outline-none resize-y"
+                    />
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={isVideoScriptApproved}
+                          onChange={(e) => setIsVideoScriptApproved(e.target.checked)}
+                        />
+                        <span>
+                          {isVideoScriptApproved
+                            ? "Script Approved for HeyGen Render"
+                            : "Check to Approve Script"}
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleLoadVideoTemplateScript}
+                        className="text-[10px] text-sky-300 hover:text-white underline cursor-pointer"
+                      >
+                        Copy Script to Post Caption
+                      </button>
+                    </div>
+                  </div>
+                </div>
 
                 <div className="bg-[#111315] border border-gray-800 rounded-lg p-2.5 space-y-1.5">
                   <div className="flex items-center justify-between text-[11px]">
@@ -2177,7 +2402,7 @@ export default function SocialMediaClient({
                       />
                     </>
                   )}
-                  {videoTemplateId === "listing_open_house" && (
+                  {(videoTemplateId === "listing_open_house" || videoTemplateId === "prompt_listing_tour") && (
                     <input
                       type="text"
                       value={videoOpenHouseDate}
@@ -2186,7 +2411,7 @@ export default function SocialMediaClient({
                       className="bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-white outline-none sm:col-span-2"
                     />
                   )}
-                  {videoTemplateId === "myth_busting" && (
+                  {false && videoTemplateId === "myth_busting" && (
                     <select
                       value={videoMythTopic}
                       onChange={(e) => setVideoMythTopic(e.target.value as any)}
@@ -2210,14 +2435,15 @@ export default function SocialMediaClient({
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={handleLoadVideoTemplateScript}
-                    className="px-3 py-1.5 rounded-lg bg-[#24282B] hover:bg-gray-800 border border-gray-600 text-white text-xs font-semibold cursor-pointer"
+                    disabled={generatingScriptPreview}
+                    onClick={handleGenerateSpokenScriptPreview}
+                    className="px-3 py-1.5 rounded-lg bg-[#24282B] hover:bg-gray-800 border border-gray-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
-                    1. Load Script Preview
+                    {generatingScriptPreview ? "Generating Script..." : "1. Generate Spoken Script"}
                   </button>
                   <button
                     type="button"
-                    disabled={generatingHeyGen}
+                    disabled={generatingHeyGen || !isVideoScriptApproved}
                     onClick={() => handleGenerateHeyGenVideo(true)}
                     className="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
