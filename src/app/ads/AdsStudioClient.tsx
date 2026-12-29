@@ -47,6 +47,7 @@ interface AdsStudioClientProps {
 
 type ListingTransition =
   | "Just Listed"
+  | "General / Custom Ad"
   | "Under Contract"
   | "Just Sold"
   | "Price Reduced"
@@ -117,6 +118,7 @@ const LISTING_TRANSITIONS: ListingTransition[] = [
   "Price Reduced",
   "Open House",
   "Coming Soon",
+  "General / Custom Ad",
 ];
 
 const RADIUS_OPTIONS = [15, 20, 25, 30, 35, 40, 45, 50];

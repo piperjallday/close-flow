@@ -130,6 +130,16 @@ export default function CallCenterClient({
   // Modals
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [isMainlineModalOpen, setIsMainlineModalOpen] = useState(false);
+  const [isTeamLeadCc, setIsTeamLeadCc] = useState(true);
+  useEffect(() => {
+    supabase.auth.getUser().then(async ({ data }) => {
+      if (!data?.user?.id) return;
+      const { data: prof } = await supabase.from("users").select("role").eq("id", data.user.id).maybeSingle();
+      if (prof?.role) {
+        setIsTeamLeadCc(["admin", "owner", "team_lead"].includes(String(prof.role).toLowerCase()));
+      }
+    });
+  }, [supabase]);
   const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [showAdvancedKeys, setShowAdvancedKeys] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
@@ -522,6 +532,7 @@ export default function CallCenterClient({
   };
 
   const handleLaunchDialer = async (simulateOverride = false) => {
+    if (!isTeamLeadCc) return;
     if (selectedLeadIds.length === 0 || isLaunching) return;
     setIsLaunching(true);
     setErrorBanner("");
@@ -925,7 +936,7 @@ export default function CallCenterClient({
       {/* 1-Click AI Number Provisioning & Minutes/Wallet Card */}
       {tenantId && (
         <div className="mb-6">
-          <ProvisionAiNumberCard
+          {isTeamLeadCc && <ProvisionAiNumberCard
             tenantId={tenantId}
             currentNumber={activeVoiceLine}
             includedMinutes={tenantState?.included_voice_minutes ?? 150}
@@ -944,7 +955,7 @@ export default function CallCenterClient({
                 retell_from_number: newNumber,
               }));
             }}
-          />
+          />}
         </div>
       )}
 

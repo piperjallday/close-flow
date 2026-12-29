@@ -222,7 +222,7 @@ export default function SettingsClient({
 }) {
   const router = useRouter();
   const supabase = createClient();
-  const isAdmin = currentUserRole === "admin" || isUnlimited;
+  const isAdmin = ["admin", "owner", "team_lead"].includes(String(currentUserRole || "").toLowerCase());
 
   const [paywallReason, setPaywallReason] = useState<string | null>(null);
 
@@ -310,6 +310,9 @@ export default function SettingsClient({
     phone: "",
   });
   const [isAddingLender, setIsAddingLender] = useState(false);
+  const [editingLenderId, setEditingLenderId] = useState<string | null>(null);
+  const [editLenderForm, setEditLenderForm] = useState({ full_name: "", company: "", phone: "", email: "" });
+  const [isSavingLenderEdit, setIsSavingLenderEdit] = useState(false);
 
   // Team Members & Invites State
   const [members, setMembers] = useState(initialMembers);
@@ -924,6 +927,55 @@ export default function SettingsClient({
   const handleDeleteLender = async (lenderId: string) => {
     setLenders((prev) => prev.filter((l) => l.id !== lenderId));
     await supabase.from("partner_lenders").delete().eq("id", lenderId);
+  };
+
+  const handleStartEditLender = (lender: any) => {
+    setEditingLenderId(lender.id);
+    setEditLenderForm({
+      full_name: lender.full_name || "",
+      company: lender.company || "",
+      phone: lender.phone || "",
+      email: lender.email || "",
+    });
+  };
+
+  const handleSaveEditLender = async (lenderId: string) => {
+    if (!editLenderForm.full_name.trim() || !editLenderForm.phone.trim()) return;
+    const formattedPhone = formatE164(editLenderForm.phone);
+    if (!formattedPhone) {
+      alert("Please enter a valid 10-digit phone number for the lender.");
+      return;
+    }
+    setIsSavingLenderEdit(true);
+    const updates = {
+      full_name: editLenderForm.full_name.trim(),
+      company: editLenderForm.company.trim() || "Partner Lending",
+      phone: formattedPhone,
+      email: editLenderForm.email.trim(),
+    };
+    const { error } = await supabase
+      .from("partner_lenders")
+      .update(updates)
+      .eq("id", lenderId);
+    setIsSavingLenderEdit(false);
+    if (!error) {
+      setLenders((prev) =>
+        prev.map((l) => (l.id === lenderId ? { ...l, ...updates } : l))
+      );
+      setEditingLenderId(null);
+      router.refresh();
+    }
+  };
+
+  const handleRemoveMember = async (memberId: string) => {
+    if (!isAdmin || memberId === currentUserId) return;
+    if (!confirm("Remove this team member from your workspace?")) return;
+    setMembers((prev) => prev.filter((m) => m.id !== memberId));
+    await fetch("/api/team/invite", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ memberId }),
+    });
   };
 
   const handleInviteMember = async (e: React.FormEvent) => {
@@ -2100,49 +2152,120 @@ export default function SettingsClient({
               {lenders.map((lender) => (
                 <div
                   key={lender.id}
-                  className={`flex flex-wrap items-center justify-between gap-2 p-3.5 text-xs ${subSurface}`}
+                  className={`p-3.5 text-xs ${subSurface}`}
                 >
-                  <div>
-                    <div className="font-semibold">
-                      {lender.full_name}{" "}
-                      <span className="text-gray-400 font-normal">
-                        ({lender.company})
-                      </span>
+                  {editingLenderId === lender.id ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-center">
+                      <input
+                        type="text"
+                        value={editLenderForm.full_name}
+                        onChange={(e) =>
+                          setEditLenderForm({ ...editLenderForm, full_name: e.target.value })
+                        }
+                        placeholder="Lender Name *"
+                        className={`border rounded-lg px-2.5 py-1.5 text-xs outline-none ${inputSurface}`}
+                      />
+                      <input
+                        type="text"
+                        value={editLenderForm.company}
+                        onChange={(e) =>
+                          setEditLenderForm({ ...editLenderForm, company: e.target.value })
+                        }
+                        placeholder="Company"
+                        className={`border rounded-lg px-2.5 py-1.5 text-xs outline-none ${inputSurface}`}
+                      />
+                      <input
+                        type="tel"
+                        value={editLenderForm.phone}
+                        onChange={(e) =>
+                          setEditLenderForm({ ...editLenderForm, phone: e.target.value })
+                        }
+                        placeholder="Phone *"
+                        className={`border rounded-lg px-2.5 py-1.5 text-xs outline-none ${inputSurface}`}
+                      />
+                      <input
+                        type="email"
+                        value={editLenderForm.email}
+                        onChange={(e) =>
+                          setEditLenderForm({ ...editLenderForm, email: e.target.value })
+                        }
+                        placeholder="Email"
+                        className={`border rounded-lg px-2.5 py-1.5 text-xs outline-none ${inputSurface}`}
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isSavingLenderEdit}
+                          onClick={() => handleSaveEditLender(lender.id)}
+                          style={{ backgroundColor: brandColor }}
+                          className="text-white px-3 py-1.5 rounded-lg font-semibold cursor-pointer"
+                        >
+                          {isSavingLenderEdit ? "Saving..." : "Save"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingLenderId(null)}
+                          className="px-2.5 py-1.5 rounded-lg bg-gray-500/20 text-gray-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </div>
-                    <div className="text-gray-400 mt-0.5">
-                      {lender.phone} {lender.email ? `• ${lender.email}` : ""} •{" "}
-                      <span className="text-emerald-500 font-semibold">
-                        {Number(lender.referrals_count || 0)}{" "}
-                        {Number(lender.referrals_count || 0) === 1
-                          ? "referral"
-                          : "referrals"}
-                      </span>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold">
+                          {lender.full_name}{" "}
+                          <span className="text-gray-400 font-normal">
+                            ({lender.company})
+                          </span>
+                        </div>
+                        <div className="text-gray-400 mt-0.5">
+                          {lender.phone} {lender.email ? `• ${lender.email}` : ""} •{" "}
+                          <span className="text-emerald-500 font-semibold">
+                            {Number(lender.referrals_count || 0)}{" "}
+                            {Number(lender.referrals_count || 0) === 1
+                              ? "referral"
+                              : "referrals"}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={!isAdmin}
+                          onClick={() =>
+                            handleToggleLender(lender.id, lender.is_active)
+                          }
+                          className={`px-2.5 py-1 rounded-full font-medium cursor-pointer disabled:opacity-50 ${
+                            lender.is_active
+                              ? "bg-emerald-500/20 text-emerald-500"
+                              : "bg-gray-500/20 text-gray-400"
+                          }`}
+                        >
+                          {lender.is_active ? "Active Rotation" : "Paused"}
+                        </button>
+                        {isAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditLender(lender)}
+                              className="px-2.5 py-1 rounded-full bg-blue-500/15 text-blue-400 hover:bg-blue-500/25 font-medium cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteLender(lender.id)}
+                              className="text-gray-400 hover:text-red-500 p-1 cursor-pointer"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleToggleLender(lender.id, lender.is_active)
-                      }
-                      className={`px-2.5 py-1 rounded-full font-medium cursor-pointer ${
-                        lender.is_active
-                          ? "bg-emerald-500/20 text-emerald-500"
-                          : "bg-gray-500/20 text-gray-400"
-                      }`}
-                    >
-                      {lender.is_active ? "Active Rotation" : "Paused"}
-                    </button>
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteLender(lender.id)}
-                        className="text-gray-400 hover:text-red-500 p-1 cursor-pointer"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -2209,7 +2332,9 @@ export default function SettingsClient({
                   className={`border rounded-lg px-3 py-2 text-sm outline-none cursor-pointer ${inputSurface}`}
                 >
                   <option value="agent">Agent</option>
-                  <option value="admin">Admin</option>
+                  <option value="tc">Transaction Coordinator</option>
+                  <option value="assistant">Assistant</option>
+                  <option value="admin">Team Lead / Admin</option>
                 </select>
                 <button
                   type="submit"
@@ -2251,6 +2376,7 @@ export default function SettingsClient({
                   </div>
 
                   {isAdmin && !isSelf ? (
+                    <div className="flex items-center gap-1">
                     <select
                       value={member.role}
                       onChange={(e) =>
@@ -2259,8 +2385,19 @@ export default function SettingsClient({
                       className={`border rounded-lg px-2.5 py-1 text-xs outline-none cursor-pointer ${inputSurface}`}
                     >
                       <option value="agent">Agent</option>
-                      <option value="admin">Admin</option>
+                      <option value="tc">Transaction Coordinator</option>
+                      <option value="assistant">Assistant</option>
+                      <option value="admin">Team Lead / Admin</option>
                     </select>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveMember(member.id)}
+                      title={`Remove ${member.email}`}
+                      className="text-gray-400 hover:text-red-500 p-1 ml-1 cursor-pointer"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                    </div>
                   ) : (
                     <span
                       className={`inline-flex items-center gap-1 text-xs border px-2.5 py-1 rounded capitalize ${inputSurface}`}
