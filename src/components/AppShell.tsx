@@ -636,7 +636,7 @@ export default function AppShell({
             {headerActions}
 
             <Link
-              href="/logs"
+              href="/vendors"
               style={
                 pathname === "/logs"
                   ? {
@@ -654,8 +654,8 @@ export default function AppShell({
                   : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
               }`}
             >
-              <ScrollText size={16} />
-              <span>Activity Logs</span>
+              <Briefcase size={16} />
+              <span>Vendor List</span>
             </Link>
 
 
