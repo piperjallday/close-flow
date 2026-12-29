@@ -1,3 +1,4 @@
+import { cleanHumanAreaName } from "@/lib/cleanArea";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
@@ -315,8 +316,10 @@ export async function POST(request: Request) {
                 full_name: lead.full_name || lead.name || "Prospect",
                 agent_name: agentName,
                 brokerage_name: brokerageName.replace(/RE\/MAX/gi, "Remax"),
-                known_location:
+                known_location: cleanHumanAreaName(
                   lead.qualification_data?.location || lead.location || "",
+                  "Northeast Florida"
+                ),
                 known_budget:
                   lead.qualification_data?.budget ||
                   (lead.estimated_value ? `$${lead.estimated_value}` : ""),

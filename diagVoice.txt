@@ -1,0 +1,318 @@
+=== src\app\api\call-center\webhook\route.ts (15..59 of 1893) ===
+import {
+  resolveLeadDripTrack,
+  buildNextTrackStep,
+  DRIP_TRACK_LABELS,
+  type DripTrackId,
+} from "@/lib/dripTracks";
+
+const ROBOCALL_OR_SPAM_REGEX =
+  /\b(robocall|automated\s+(?:message|recording|call|system|voice)|pre-?recorded|student\s+loan|loan\s+forgiveness|loan\s+default|auto\s+warranty|vehicle\s+service\s+contract|extended\s+warranty|medicare\s+advantage|final\s+expense|tax\s+relief|irs\s+debt|back\s+taxes|credit\s+card\s+debt|lower\s+your\s+interest\s+rate|press\s+1\s+to|press\s+2\s+to|press\s+9\s+to\s+be\s+removed|google\s+business\s+listing\s+verification|duct\s+cleaning|solar\s+incentive|telemarket|spam\s+call|scam\s+call)\b/i;
+
+const WRONG_NUMBER_NON_LEAD_REGEX =
+  /\b(informed\s+the\s+user\s+they\s+had\s+the\s+wrong\s+number|caller\s+had\s+the\s+wrong\s+number|dialed\s+the\s+wrong\s+number)\b/i;
+
+const BAD_NUMBER_OR_FAX_REGEX =
+  /\b(fax\s+machine|fax\s+tone|modem\s+tone|number\s+(?:is\s+)?(?:disconnected|no\s+longer\s+in\s+service|not\s+in\s+service|unassigned|invalid)|cannot\s+be\s+completed\s+as\s+dialed|fast\s+busy)\b/i;
+
+const VOICE_DNC_REGEX =
+  /\b(do\s+not\s+call|don'?t\s+call\s+me|take\s+me\s+off|remove\s+(?:me|my\s+number)|stop\s+calling|put\s+me\s+on\s+(?:the\s+)?dnc|never\s+call\s+again|not\s+interested|no\s+longer\s+interested|we\s+already\s+bought|already\s+sold\s+it|wrong\s+number|quit\s+calling|leave\s+me\s+alone)\b/i;
+
+const KNOWN_BROKERAGE_REGEX =
+  /\b(berkshire\s+hathaway|bhhs|homeservices|re\s*\/?\s*max|keller\s+williams|coldwell\s+banker|century\s*21|compass|exp\s+realty|sotheby'?s|douglas\s+elliman|weichert|watson\s+realty|florida\s+homes\s+realty|exit\s+realty|fathom\s+realty|real\s+broker|lpt\s+realty|dalton\s+wade|charles\s+rutenberg|united\s+real\s+estate|better\s+homes\s+and\s+gardens|engel\s*(?:&|and)\s*v[oö]lkers|christie'?s\s+international|premier\s+sotheby|[a-z0-9&'-]+\s+(?:realty|real\s+estate|brokerage|properties|realtors))\b/i;
+
+const AGENT_SELF_ID_REGEX =
+  /\b(i'?m\s+a\s+(?:realtor|real\s+estate\s+agent|broker|listing\s+agent|buyer'?s?\s+agent|selling\s+agent|transaction\s+coordinator)|i\s+am\s+a\s+(?:realtor|real\s+estate\s+agent|broker|transaction\s+coordinator)|^\s*(?:a\s+)?(?:real\s+estate\s+agent|realtor|broker|buyer'?s?\s+agent|listing\s+agent)\b|buyer'?s?\s+agent|co-?broke(?:\s+agent)?|co-?op\s+agent|transaction\s+coordinator|calling\s+(?:for|on\s+behalf\s+of)\s+(?:a|my)\s+(?:client|buyer|seller)|my\s+(?:buyer|client|seller)\s+(?:is|wants|would|submitted|signed))\b/im;
+
+const AGENT_TRANSACTION_TOPIC_REGEX =
+  /\b(discuss\s+a\s+contract|purchase\s+contract|under\s+contract|contract\s+(?:potentially\s+)?for|repair\s+request|repair\s+addendum|inspection\s+response|binsr|earnest\s+money|escrow\s+deposit|binder\s+deposit|closing\s+disclosure|clear\s+to\s+close|lockbox\s+code|cbs\s+code|supra\s+(?:box|key|lockbox)|showingtime|showing\s+instructions|co-?op\s+commission|commission\s+split|submitted\s+an?\s+offer|sent\s+over\s+an?\s+offer|counter\s*offer)\b/i;
+
+function detectCobrokeAgentFromCall(params: {
+  custom: any;
+  transcript: string;
+  summary: string;
+  extractedBrokerage: string;
+}): boolean {
+  const { custom, transcript, summary, extractedBrokerage } = params;
+  const roleField = String(custom?.caller_role || custom?.lead_role || "");
+  const userSpeech = transcript
+    .split("\n")
+    .filter((l) => /^User:/i.test(l.trim()))
+    .map((l) => l.replace(/^User:\s*/i, "").trim())
+    .join(" ");
+  const combined = `${roleField}\n${userSpeech}\n${summary}`;
+
+  if (
+    /\b(not\s+an?\s+(?:agent|realtor)|don'?t\s+have\s+an?\s+(?:agent|realtor)|not\s+working\s+with\s+an?\s+(?:agent|realtor))\b/i.test(
+
+=== src\app\api\call-center\webhook\route.ts (345..419 of 1893) ===
+        (isHardDialFailureOrFax
+          ? `Undeliverable / Bad Number (${disconnectReason.replace(/_/g, " ")})`
+          : inVoicemail
+          ? "Reached voicemail — queued SMS follow-up."
+          : isInbound
+          ? "Inbound AI receptionist call completed."
+          : "AI qualification call completed.");
+
+      const combinedSummaryTranscript = `${summary}\n${transcript}`;
+
+      const isBadNumberOrFax =
+        isHardDialFailureOrFax ||
+        BAD_NUMBER_OR_FAX_REGEX.test(combinedSummaryTranscript) ||
+        (!isInbound &&
+          WRONG_NUMBER_NON_LEAD_REGEX.test(combinedSummaryTranscript));
+
+      const isRobocallOrSpam =
+        !isBadNumberOrFax &&
+        (Boolean(custom.is_spam || custom.is_robocall) ||
+          /spam|robocall|telemarket/i.test(
+            String(custom.call_outcome || custom.outcome || "")
+          ) ||
+          ROBOCALL_OR_SPAM_REGEX.test(combinedSummaryTranscript) ||
+          (isInbound &&
+            WRONG_NUMBER_NON_LEAD_REGEX.test(combinedSummaryTranscript) &&
+            !/\b(house|home|property|listing|buying|selling|realtor|real estate|repair)\b/i.test(
+              combinedSummaryTranscript
+            )));
+
+      const callerAskedToStop =
+        !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
+        VOICE_DNC_REGEX.test(combinedSummaryTranscript);
+
+      const parsedIdentity = isRobocallOrSpam
+        ? { callerName: "", brokerage: "" }
+        : extractCallerAndBrokerage(
+            cleanName(custom.caller_name || custom.full_name || custom.name),
+            String(custom.brokerage || ""),
+            transcript,
+            summary
+          );
+
+      const extractedCallerName = parsedIdentity.callerName;
+      const extractedBrokerage = parsedIdentity.brokerage;
+
+      const callerIsAgent =
+        !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
+        detectCobrokeAgentFromCall({
+          custom,
+          transcript,
+          summary,
+          extractedBrokerage,
+        });
+
+      const wasTransferredToTeam =
+        !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
+        /transfer/i.test(disconnectReason) &&
+        !/lender|pre-approv|loan|financing/i.test(combinedSummaryTranscript);
+
+      const wasTransferredToLender =
+        !isRobocallOrSpam &&
+        !isBadNumberOrFax &&
+        !callerIsAgent &&
+        (custom.call_outcome === "Lender Transfer" ||
+          custom.outcome === "Lender Transfer" ||
+          (/transfer/i.test(disconnectReason) &&
+            /lender|pre-approv|loan|financing/i.test(
+              combinedSummaryTranscript
+            )) ||
+          (/lender|pre-approv/i.test(summary) &&
+            /transfer|connect|routed/i.test(summary)));
+
+
+=== MATCHES src\app\api\call-center\dial\route.ts (446 lines) ===
+L313: retell_llm_dynamic_variables: {
+
+=== src\app\api\call-center\dial\route.ts (1..190 of 446) ===
+import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
+import { formatE164 } from "@/lib/formatE164";
+
+const MAX_IMMEDIATE_WAVE = 25;
+
+export async function POST(request: Request) {
+  try {
+    const body = await request.json();
+    const {
+      tenantId,
+      leadIds = [],
+      sessionName = "Outbound AI ISA Session",
+      scheduledFor = null,
+      existingSessionId = null,
+      userEmail = "",
+      simulate = false,
+    } = body;
+
+    if (!tenantId || !Array.isArray(leadIds) || leadIds.length === 0) {
+      return NextResponse.json(
+        { error: "tenantId and at least one leadId are required." },
+        { status: 400 }
+      );
+    }
+
+    const supabase = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    );
+
+    const [{ data: tenant }, { data: leads }, { data: lenders }] =
+      await Promise.all([
+        supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
+        supabase.from("leads").select("*").in("id", leadIds),
+        supabase
+          .from("partner_lenders")
+          .select("id, full_name, company, phone, referrals_count")
+          .eq("tenant_id", tenantId)
+          .eq("is_active", true)
+          .order("referrals_count", { ascending: true })
+          .limit(1),
+      ]);
+
+    if (!leads || leads.length === 0) {
+      return NextResponse.json(
+        { error: "No matching leads found." },
+        { status: 404 }
+      );
+    }
+
+    const retellKey = tenant?.retell_api_key || process.env.RETELL_API_KEY || "";
+    const retellAgentId =
+      tenant?.retell_agent_id ||
+      process.env.RETELL_MASTER_AGENT_ID ||
+      process.env.RETELL_AGENT_ID ||
+      "";
+    const rawFromNumber =
+      tenant?.mainline_phone_number ||
+      tenant?.retell_from_number ||
+      tenant?.twilio_phone_number ||
+      process.env.TWILIO_PHONE_NUMBER ||
+      "";
+    const fromNumber = formatE164(rawFromNumber) || "";
+
+    const agentName =
+      tenant?.agent_name?.trim() ||
+      userEmail?.split("@")[0]?.replace(/[._]/g, " ") ||
+      "our lead agent";
+    const brokerageName =
+      tenant?.brokerage?.trim() ||
+      tenant?.name?.trim() ||
+      "our real estate team";
+
+    const partnerLender = lenders?.[0] || null;
+    const formattedLenderPhone = formatE164(partnerLender?.phone) || "";
+    const formattedAgentTransferPhone =
+      formatE164(tenant?.agent_transfer_phone) || "";
+
+    const useSimulation =
+      simulate || !retellKey || !retellAgentId || !fromNumber;
+    const origin = new URL(request.url).origin;
+
+    // Enforce Plan Minutes & Prepaid Wallet Gate (Master Account users only)
+    const isUsingCustomKey = Boolean(tenant?.retell_api_key);
+    const remainingIncluded =
+      (tenant?.included_voice_minutes ?? 150) -
+      (tenant?.used_voice_minutes ?? 0);
+    const creditsCents = tenant?.voice_credits_cents ?? 0;
+
+    if (
+      !useSimulation &&
+      !isUsingCustomKey &&
+      remainingIncluded <= 0 &&
+      creditsCents < 30
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            "You have used all included plan minutes. Please top up your prepaid voice wallet to continue dialing.",
+          code: "INSUFFICIENT_VOICE_CREDITS",
+        },
+        { status: 402 }
+      );
+    }
+
+    // Check if this Morning Blitz is scheduled for a future time (> 2 mins from now)
+    const parsedScheduleMs = scheduledFor ? new Date(scheduledFor).getTime() : 0;
+    const isFutureSchedule =
+      !existingSessionId &&
+      Boolean(parsedScheduleMs) &&
+      !Number.isNaN(parsedScheduleMs) &&
+      parsedScheduleMs > Date.now() + 2 * 60 * 1000;
+
+    if (isFutureSchedule) {
+      const scheduledIso = new Date(parsedScheduleMs).toISOString();
+      const baseInsert: Record<string, any> = {
+        tenant_id: tenantId,
+        created_by_email: userEmail || null,
+        name: sessionName,
+        status: "scheduled",
+        total_leads: leads.length,
+        completed_calls: 0,
+        connected_count: 0,
+        voicemail_count: 0,
+        hot_handoffs_count: 0,
+        mode: useSimulation ? "simulated" : "live",
+        scheduled_for: scheduledIso,
+        lead_ids: leads.map((l) => l.id),
+      };
+
+      let { data: scheduledSession, error: schedErr } = await supabase
+        .from("call_sessions")
+        .insert([baseInsert])
+        .select()
+        .single();
+
+      if (schedErr && !scheduledSession) {
+        return NextResponse.json(
+          {
+            error:
+              "Please run the 1-line SQL migration to add scheduled_for and lead_ids to call_sessions: " +
+              schedErr.message,
+          },
+          { status: 400 }
+        );
+      }
+
+      // Stamp selected leads so the UI queue shows they are queued for the Morning Blitz
+      await Promise.all(
+        leads.map((l) =>
+          supabase
+            .from("leads")
+            .update({
+              last_call_status: "Scheduled Blitz",
+              qualification_data: {
+                ...(l.qualification_data || {}),
+                next_step: {
+                  label: `Scheduled: ${sessionName}`,
+                  channel: "Call",
+                  scheduled_at: scheduledIso,
+                  status: "scheduled",
+                },
+              },
+            })
+            .eq("id", l.id)
+        )
+      );
+
+      return NextResponse.json({
+        success: true,
+        scheduled: true,
+        scheduledFor: scheduledIso,
+        mode: useSimulation ? "simulated" : "live",
+        sessionId: scheduledSession.id,
+        queuedCount: leads.length,
+      });
+    }
+
+    // Immediate Execution (or Cron-Triggered Wave): slice large lists so serverless never times out
+    const waveLeads = leads.slice(0, MAX_IMMEDIATE_WAVE);
+    const remainingLeadIds = leads.slice(MAX_IMMEDIATE_WAVE).map((l) => l.id);
+
+    let session: any = null;
+    if (existingSessionId) {
+      const { data: updated } = await supabase
+        .from("call_sessions")
+        .update({
+          status: "running",

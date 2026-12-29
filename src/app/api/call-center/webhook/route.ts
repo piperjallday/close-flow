@@ -29,7 +29,7 @@ const BAD_NUMBER_OR_FAX_REGEX =
   /\b(fax\s+machine|fax\s+tone|modem\s+tone|number\s+(?:is\s+)?(?:disconnected|no\s+longer\s+in\s+service|not\s+in\s+service|unassigned|invalid)|cannot\s+be\s+completed\s+as\s+dialed|fast\s+busy)\b/i;
 
 const VOICE_DNC_REGEX =
-  /\b(do\s+not\s+call|don'?t\s+call\s+me|take\s+me\s+off|remove\s+(?:me|my\s+number)|stop\s+calling|put\s+me\s+on\s+(?:the\s+)?dnc|never\s+call\s+again|not\s+interested|no\s+longer\s+interested|we\s+already\s+bought|already\s+sold\s+it|wrong\s+number|quit\s+calling|leave\s+me\s+alone)\b/i;
+  /\b(do\s+not\s+call|don'?t\s+call\s+me|take\s+me\s+off|remove\s+(?:me|my\s+number)|stop\s+calling|put\s+me\s+on\s+(?:the\s+)?dnc|never\s+call\s+again|not\s+interested\s+(?:at\s+all\s+)?(?:stop|don'?t\s+call|take\s+me\s+off)|we\s+already\s+bought|already\s+sold\s+it|wrong\s+number|quit\s+calling|leave\s+me\s+alone)\b/i;
 
 const KNOWN_BROKERAGE_REGEX =
   /\b(berkshire\s+hathaway|bhhs|homeservices|re\s*\/?\s*max|keller\s+williams|coldwell\s+banker|century\s*21|compass|exp\s+realty|sotheby'?s|douglas\s+elliman|weichert|watson\s+realty|florida\s+homes\s+realty|exit\s+realty|fathom\s+realty|real\s+broker|lpt\s+realty|dalton\s+wade|charles\s+rutenberg|united\s+real\s+estate|better\s+homes\s+and\s+gardens|engel\s*(?:&|and)\s*v[oö]lkers|christie'?s\s+international|premier\s+sotheby|[a-z0-9&'-]+\s+(?:realty|real\s+estate|brokerage|properties|realtors))\b/i;
@@ -371,10 +371,17 @@ export async function POST(request: Request) {
               combinedSummaryTranscript
             )));
 
+      const userOnlyTranscript = transcript
+        .split("\n")
+        .filter((l) => /^User:/i.test(l.trim()))
+        .map((l) => l.replace(/^User:\s*/i, "").trim())
+        .join(" ");
+      const dncCheckText = userOnlyTranscript || transcript;
+
       const callerAskedToStop =
         !isRobocallOrSpam &&
         !isBadNumberOrFax &&
-        VOICE_DNC_REGEX.test(combinedSummaryTranscript);
+        VOICE_DNC_REGEX.test(dncCheckText);
 
       const parsedIdentity = isRobocallOrSpam
         ? { callerName: "", brokerage: "" }

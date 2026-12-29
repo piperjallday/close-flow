@@ -1,0 +1,255 @@
+=== src\app\api\call-center\dial\route.ts (260..446 of 446) ===
+            session_id: session.id,
+            tenant_id: tenantId,
+            lead_id: lead.id,
+            phone_dialed: formattedPhone || rawPhone || "No phone",
+            status: formattedPhone || useSimulation ? "ringing" : "failed",
+            summary:
+              formattedPhone || useSimulation
+                ? `Dialing ${lead.full_name || "lead"} on behalf of ${agentName}...`
+                : rawPhone
+                ? `Skipped — invalid phone format (${rawPhone}).`
+                : "Skipped — missing phone number on lead.",
+          },
+        ])
+        .select()
+        .single();
+
+      if (callLog) createdLogs.push(callLog);
+
+      await supabase
+        .from("leads")
+        .update({
+          last_call_status:
+            formattedPhone || useSimulation
+              ? "Ringing..."
+              : rawPhone
+              ? "Failed (Invalid Phone)"
+              : "Failed (No Phone)",
+          last_called_at: new Date().toISOString(),
+        })
+        .eq("id", lead.id);
+
+      // A) LIVE OUTBOUND CALL
+      if (!useSimulation && formattedPhone && callLog) {
+        const retellRes = await fetch(
+          "https://api.retellai.com/v2/create-phone-call",
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${retellKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              from_number: fromNumber,
+              to_number: formattedPhone,
+              override_agent_id: retellAgentId,
+              metadata: {
+                tenantId,
+                sessionId: session.id,
+                callLogId: callLog.id,
+                leadId: lead.id,
+                userEmail,
+                partnerLenderId: partnerLender?.id || null,
+              },
+              retell_llm_dynamic_variables: {
+                first_name: firstName,
+                full_name: lead.full_name || lead.name || "Prospect",
+                agent_name: agentName,
+                brokerage_name: brokerageName.replace(/RE\/MAX/gi, "Remax"),
+                known_location:
+                  lead.qualification_data?.location || lead.location || "",
+                known_budget:
+                  lead.qualification_data?.budget ||
+                  (lead.estimated_value ? `$${lead.estimated_value}` : ""),
+                partner_lender_name:
+                  partnerLender?.full_name || "our local lender",
+                partner_lender_phone: formattedLenderPhone,
+                agent_transfer_phone: formattedAgentTransferPhone,
+              },
+            }),
+          }
+        ).catch(() => null);
+
+        if (retellRes?.ok) {
+          const retellData = await retellRes.json();
+          await supabase
+            .from("call_logs")
+            .update({
+              retell_call_id: retellData.call_id,
+              status: "ringing",
+            })
+            .eq("id", callLog.id);
+        } else {
+          await supabase
+            .from("call_logs")
+            .update({
+              status: "failed",
+              summary: "Voice dial failed — check Voice Settings & active line.",
+            })
+            .eq("id", callLog.id);
+        }
+      }
+
+      // B) BUILT-IN SIMULATOR
+      if (useSimulation && callLog) {
+        const outcomes = [
+          {
+            status: "completed",
+            outcome: "Hot Appointment",
+            duration: 118,
+            location: lead.location || "Jacksonville",
+            budget: "$425,000",
+            financing: "Pre-Approved",
+            timeline: "Within 30 days",
+            transcript: `AI (for ${agentName} • ${brokerageName}): Hi ${firstName}, this is Alex calling on a recorded line on behalf of ${agentName} with ${brokerageName}—caught you at an okay moment?\n${firstName}: Yeah, actually we're pre-approved up to $425k and hoping to tour this Saturday morning.\nAI: Love it—Saturday morning works great. I'm flagging ${agentName} right now with your $425k pre-approval notes to lock in your tour route!`,
+            summary: `${firstName} answered live — Pre-approved up to $425k, moving within 30 days, requested Saturday morning tour with ${agentName}.`,
+          },
+          {
+            status: "voicemail",
+            outcome: "Voicemail + SMS",
+            duration: 29,
+            location: lead.location || "Jacksonville",
+            budget: "",
+            financing: "",
+            timeline: "",
+            transcript: `[Voicemail Detected] Left friendly 20-second voicemail on behalf of ${agentName} with ${brokerageName} and triggered instant SMS follow-up.`,
+            summary: `Reached voicemail — dropped message for ${agentName} & auto-texted ${firstName}.`,
+          },
+          {
+            status: "transferred",
+            outcome: "Lender Transfer",
+            duration: 94,
+            location: lead.location || "Jacksonville",
+            budget: "$360,000",
+            financing: "Needs Pre-Approval",
+            timeline: "60 days",
+            transcript: `AI (for ${agentName} • ${brokerageName}): Got it, around $360k over the next couple months. Have you spoken with a lender for pre-approval yet, or paying cash?\n${firstName}: Not yet, I need to get pre-approved.\nAI: No problem—let me connect you with ${partnerLender?.full_name || "our preferred local lender"} right now so you know your exact numbers.`,
+            summary: `${firstName} is targeting $360k in 60 days and needs pre-approval — warm-routed to ${partnerLender?.full_name || "partner lender"}.`,
+          },
+        ];
+        const picked = outcomes[i % outcomes.length];
+
+        await supabase
+          .from("call_logs")
+          .update({
+            status: "in_progress",
+            summary: `Live on call with ${lead.full_name || firstName}...`,
+          })
+          .eq("id", callLog.id);
+
+        await fetch(`${origin}/api/call-center/webhook`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            event: "call_analyzed",
+            simulated: true,
+            call: {
+              call_id: `sim_${callLog.id}`,
+              duration_ms: picked.duration * 1000,
+              transcript: picked.transcript,
+              metadata: {
+                tenantId,
+                sessionId: session.id,
+                callLogId: callLog.id,
+                leadId: lead.id,
+                userEmail,
+                partnerLenderId: partnerLender?.id || null,
+              },
+              call_analysis: {
+                call_summary: picked.summary,
+                in_voicemail: picked.status === "voicemail",
+                custom_analysis_data: {
+                  outcome: picked.outcome,
+                  status: picked.status,
+                  location: picked.location,
+                  budget: picked.budget,
+                  financing_status: picked.financing,
+                  timeline: picked.timeline,
+                },
+              },
+            },
+          }),
+        }).catch(() => {});
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      mode: useSimulation ? "simulated" : "live",
+      sessionId: session.id,
+      queuedCount: createdLogs.length,
+      remainingInQueue: remainingLeadIds.length,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Dialer launch failed";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
+
+=== src\app\api\call-center\webhook\route.ts (585..649 of 1893) ===
+        callAttempts: nextCallAttempts,
+        overrideDelayMs:
+          outcome === "Property Inquiry" ? 2 * 60 * 60 * 1000 : undefined,
+        overrideLabel:
+          outcome === "Lender Transfer"
+            ? "Follow Up on Pre-Approval (Active Track)"
+            : outcome === "Property Inquiry"
+            ? "Property Inquiry Fast Follow-Up SMS"
+            : undefined,
+      });
+
+      const nextStep =
+        outcome === "Do Not Call (Opt-Out)"
+          ? {
+              label: "Archived / Do Not Call (Requested Removal)",
+              channel: "None",
+              scheduled_at: null,
+              status: "stopped",
+            }
+          : outcome === "Bad Number / Fax"
+          ? {
+              label: "Archived / DNC (Undeliverable / Fax / Disconnected)",
+              channel: "None",
+              scheduled_at: null,
+              status: "stopped",
+            }
+          : outcome === "Spam / Robocall"
+          ? {
+              label: "Blocked — Robocall / Spam (No Follow-Up)",
+              channel: "None",
+              scheduled_at: null,
+              status: "stopped",
+            }
+          : outcome === "Co-Broke / Agent Call"
+          ? callerDeclinedCallback
+            ? {
+                label: "Co-Broke Agent — Answered on Call (AI Outreach Paused)",
+                channel: "None",
+                scheduled_at: null,
+                status: "completed",
+              }
+            : {
+                label: "Co-Broke Agent — Team Callback Task Created (AI Drips Off)",
+                channel: "Agent",
+                scheduled_at: null,
+                status: "completed",
+              }
+          : outcome === "Warm Transfer"
+          ? {
+              label: "Transferred Live to Client Concierge",
+              channel: "Call",
+              scheduled_at: null,
+              status: "completed",
+            }
+          : outcome === "Tour Requested" || outcome === "Hot Appointment"
+          ? {
+              label: "Confirm Showing Slot with Lead",
+              channel: "Agent",
+              scheduled_at: safeScheduleIn(15 * 60 * 1000),
+              status: "scheduled",
+            }
+          : outcome === "Offer Ready"
+          ? {
+              label: "Send OperDeal Offer Package",
+              channel: "Agent",
