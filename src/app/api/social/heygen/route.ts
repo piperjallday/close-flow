@@ -540,6 +540,34 @@ export async function POST(req: NextRequest) {
       avatarLookId
     );
 
+    const MAX_HEYGEN_IMAGE_BYTES = 30 * 1024 * 1024;
+    const safePhotoUrls: string[] = [];
+
+    for (const rawUrl of validPhotos) {
+      try {
+        const headRes = await fetch(rawUrl, { method: "HEAD" });
+        const len = Number(headRes.headers.get("content-length") || 0);
+        if (len > MAX_HEYGEN_IMAGE_BYTES) {
+          if (rawUrl.includes("/storage/v1/object/public/")) {
+            const transformed = `${rawUrl.replace(
+              "/storage/v1/object/public/",
+              "/storage/v1/render/image/public/"
+            )}?width=1920&quality=82`;
+            const tHead = await fetch(transformed, { method: "HEAD" }).catch(() => null);
+            if (tHead?.ok) {
+              safePhotoUrls.push(transformed);
+              continue;
+            }
+          }
+          // Skip >30MB image so HeyGen does not reject the entire render
+          continue;
+        }
+        safePhotoUrls.push(rawUrl);
+      } catch {
+        safePhotoUrls.push(rawUrl);
+      }
+    }
+
     const agentPayload: Record<string, any> = {
       prompt: directorPrompt,
       mode: "generate",
@@ -547,9 +575,9 @@ export async function POST(req: NextRequest) {
       ...(identity.avatarId ? { avatar_id: identity.avatarId } : {}),
       ...(identity.voiceId ? { voice_id: identity.voiceId } : {}),
       ...(brandKitId ? { brand_kit_id: brandKitId } : {}),
-      ...(validPhotos.length > 0
+      ...(safePhotoUrls.length > 0
         ? {
-            files: validPhotos.map((url) => ({
+            files: safePhotoUrls.map((url) => ({
               type: "url",
               url,
             })),
@@ -582,6 +610,24 @@ export async function POST(req: NextRequest) {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(cleanPayload),
+      });
+      json = await res.json().catch(() => ({}));
+    }
+
+    if (
+      !res.ok &&
+      (res.status === 400 || res.status === 422) &&
+      agentPayload.files &&
+      /too large|maximum size/i.test(JSON.stringify(json || {}))
+    ) {
+      const { files: _droppedFiles, ...noFilesPayload } = agentPayload;
+      res = await fetch(`${HEYGEN_BASE}/video-agents`, {
+        method: "POST",
+        headers: {
+          "x-api-key": apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(noFilesPayload),
       });
       json = await res.json().catch(() => ({}));
     }

@@ -1,0 +1,112 @@
+=== src\app\api\social\heygen\route.ts (505..615 of 1057) ===
+
+    const directorPrompt = buildMultiSceneVideoAgentPrompt({
+      templateId: resolvedTemplate,
+      language: lang,
+      aspectRatio: ratio,
+      spokenScript,
+      hookText: built.hookText,
+      ctaText: built.ctaText,
+      vars: mergedVars,
+    });
+
+    const preferredAvatarId = String(
+      tenant?.heygen_avatar_id ||
+        tenant?.mainline_config?.heygen_avatar_id ||
+        process.env.HEYGEN_AVATAR_ID ||
+        ""
+    ).trim();
+    const preferredVoiceId = String(
+      tenant?.heygen_voice_id ||
+        tenant?.mainline_config?.heygen_voice_id ||
+        process.env.HEYGEN_VOICE_ID ||
+        ""
+    ).trim();
+    const brandKitId = String(
+      tenant?.heygen_brand_kit_id ||
+        tenant?.mainline_config?.heygen_brand_kit_id ||
+        process.env.HEYGEN_BRAND_KIT_ID ||
+        ""
+    ).trim();
+
+    const identity = await resolveDigitalTwinAndVoice(
+      apiKey,
+      lang,
+      preferredAvatarId || undefined,
+      preferredVoiceId || undefined,
+      avatarLookId
+    );
+
+    const agentPayload: Record<string, any> = {
+      prompt: directorPrompt,
+      mode: "generate",
+      orientation: ratio === "16:9" ? "landscape" : "portrait",
+      ...(identity.avatarId ? { avatar_id: identity.avatarId } : {}),
+      ...(identity.voiceId ? { voice_id: identity.voiceId } : {}),
+      ...(brandKitId ? { brand_kit_id: brandKitId } : {}),
+      ...(validPhotos.length > 0
+        ? {
+            files: validPhotos.map((url) => ({
+              type: "url",
+              url,
+            })),
+          }
+        : {}),
+    };
+
+    let res = await fetch(`${HEYGEN_BASE}/video-agents`, {
+      method: "POST",
+      headers: {
+        "x-api-key": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(agentPayload),
+    });
+
+    let json = await res.json().catch(() => ({}));
+
+    // If an optional avatar_id/voice_id/brand_kit_id was rejected, retry once without optional IDs (keeping valid files objects)
+    if (
+      !res.ok &&
+      (res.status === 400 || res.status === 422) &&
+      (agentPayload.avatar_id || agentPayload.voice_id || agentPayload.brand_kit_id)
+    ) {
+      const { avatar_id, voice_id, brand_kit_id, ...cleanPayload } = agentPayload;
+      res = await fetch(`${HEYGEN_BASE}/video-agents`, {
+        method: "POST",
+        headers: {
+          "x-api-key": apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(cleanPayload),
+      });
+      json = await res.json().catch(() => ({}));
+    }
+
+    const sessionId =
+      json?.data?.session_id || json?.session_id || json?.data?.id || "";
+    const immediateVideoId =
+      json?.data?.video_id || json?.video_id || "";
+
+    if (!res.ok || (!sessionId && !immediateVideoId)) {
+      const detailStr = Array.isArray(json?.detail)
+        ? json.detail
+            .map((d: any) => `${(d?.loc || []).join(".")}: ${d?.msg || ""}`)
+            .join("; ")
+        : typeof json?.detail === "string"
+        ? json.detail
+        : "";
+      const errMsg =
+        json?.error?.message ||
+        (typeof json?.error === "string" ? json.error : "") ||
+        detailStr ||
+        json?.message ||
+        `HeyGen Video Agent failed (HTTP ${res.status}).`;
+      return NextResponse.json(
+        { error: errMsg },
+        { status: res.status >= 400 ? res.status : 500 }
+      );
+    }
+
+    if (tenant?.id) {
+      await supabase
