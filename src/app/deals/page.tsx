@@ -56,7 +56,7 @@ export default async function DealsPage() {
       ? supabase
           .from("listings")
           .select(
-            "id, address, price, status, mls_number, beds, baths, sqft, is_borrowed"
+            "*"
           )
           .eq("tenant_id", tenantId)
           .order("created_at", { ascending: false })

@@ -53,6 +53,7 @@ const LISTING_STATUSES = [
   "Coming Soon",
   "New Listing",
   "For Sale",
+  "Price Reduced",
   "Non-MLS Listing",
   "Pending",
   "Under Contract",
@@ -2178,7 +2179,93 @@ export default function ListingsClient({
       hoa_cdd_notes: item.hoa_cdd_notes || "",
       showing_instructions: item.showing_instructions || "",
       video_walkthrough_url: item.video_walkthrough_url || "",
+      originalPrice: Number(item.price) || 0,
+      seller_name: item.seller_contacts?.primary?.name || "",
+      seller_email: item.seller_contacts?.primary?.email || "",
+      seller_phone: item.seller_contacts?.primary?.phone || "",
+      has_second_seller: Boolean(item.seller_contacts?.has_second_seller || item.seller_contacts?.secondary?.name),
+      seller2_name: item.seller_contacts?.secondary?.name || "",
+      seller2_email: item.seller_contacts?.secondary?.email || "",
+      seller2_phone: item.seller_contacts?.secondary?.phone || "",
+      sellers_married: Boolean(item.seller_contacts?.married),
     });
+  };
+
+  const syncListingToDealsPipeline = async (listingRow: any, nextStatus: string) => {
+    if (!listingRow || listingRow.is_borrowed) return;
+    if (nextStatus !== "Under Contract" && nextStatus !== "Pending") return;
+    try {
+      const sc = listingRow.seller_contacts || {};
+      const primary = sc.primary || {};
+      const secondary = sc.has_second_seller ? sc.secondary || {} : null;
+      const clientFullName =
+        secondary?.name && primary?.name
+          ? `${primary.name} & ${secondary.name}`
+          : primary?.name || `Seller — ${listingRow.address || "Listing"}`;
+
+      const { data: existingDeals } = await supabase
+        .from("leads")
+        .select("id, qualification_data")
+        .in("status", ["Active Offers", "Fav Offers", "Closed Deals"])
+        .ilike("location", `%${String(listingRow.address || "").split(",")[0].trim()}%`)
+        .limit(1);
+
+      const nowIso = new Date().toISOString();
+      const dealQual = {
+        operdeal_synced: true,
+        operdeal_status: "Under Contract",
+        listing_id: listingRow.id,
+        property_address: listingRow.address,
+        mls_number: listingRow.mls_number || null,
+        deal_side: "Seller",
+        co_client: secondary?.name || secondary?.email || secondary?.phone
+          ? {
+              name: secondary.name || "",
+              email: secondary.email || "",
+              phone: secondary.phone || "",
+              married: Boolean(sc.married),
+            }
+          : null,
+      };
+
+      if (existingDeals && existingDeals.length > 0) {
+        const existing = existingDeals[0];
+        await supabase
+          .from("leads")
+          .update({
+            full_name: clientFullName,
+            ...(primary?.email ? { email: primary.email } : {}),
+            ...(primary?.phone ? { phone: primary.phone } : {}),
+            estimated_value: Number(listingRow.price) || 0,
+            qualification_data: { ...(existing.qualification_data || {}), ...dealQual },
+            last_activity_label: `Synced from Listing (${nextStatus})`,
+            last_activity_at: nowIso,
+          })
+          .eq("id", existing.id);
+      } else {
+        await supabase.from("leads").insert([
+          {
+            ...(listingRow.tenant_id ? { tenant_id: listingRow.tenant_id } : {}),
+            full_name: clientFullName,
+            email: primary?.email || null,
+            phone: primary?.phone || null,
+            location: listingRow.address,
+            estimated_value: Number(listingRow.price) || 0,
+            lead_role: "Seller",
+            status: "Active Offers",
+            tag: `Seller Deal${listingRow.mls_number ? ` • MLS #${listingRow.mls_number}` : ""}`,
+            source: "Listing Under Contract Sync",
+            added_via: "Listings Auto-Sync",
+            assigned_agent_email: userEmail || null,
+            qualification_data: dealQual,
+            last_activity_label: `Auto-created from Listing (${nextStatus})`,
+            last_activity_at: nowIso,
+          },
+        ]);
+      }
+    } catch (syncErr) {
+      console.error("Under Contract -> Deals sync error:", syncErr);
+    }
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -2197,7 +2284,33 @@ export default function ListingsClient({
       const cleanSlug = slugifyListingPath(editingListing.slug || fullAddress);
       const coords = await geocodeAddress(fullAddress);
 
+      const prevPriceNum = Number(editingListing.originalPrice) || 0;
+      const nextPriceNum = Number(editingListing.price) || 0;
+      const isPriceDrop = prevPriceNum > 0 && nextPriceNum > 0 && nextPriceNum < prevPriceNum;
+      const resolvedStatus = isPriceDrop ? "Price Reduced" : editingListing.status;
+      const resolvedTag = isPriceDrop
+        ? "Price Reduced"
+        : editingListing.tag.trim() || editingListing.status;
+
+      const sellerContactsPayload = {
+        primary: {
+          name: String(editingListing.seller_name || "").trim(),
+          email: String(editingListing.seller_email || "").trim(),
+          phone: String(editingListing.seller_phone || "").trim(),
+        },
+        has_second_seller: Boolean(editingListing.has_second_seller),
+        married: Boolean(editingListing.sellers_married),
+        secondary: editingListing.has_second_seller
+          ? {
+              name: String(editingListing.seller2_name || "").trim(),
+              email: String(editingListing.seller2_email || "").trim(),
+              phone: String(editingListing.seller2_phone || "").trim(),
+            }
+          : null,
+      };
+
       const updates: Record<string, any> = {
+        seller_contacts: sellerContactsPayload,
         address: fullAddress,
         slug: cleanSlug || null,
         expires_at: editingListing.expires_at || null,
@@ -2211,8 +2324,8 @@ export default function ListingsClient({
         year_built: editingListing.year_built
           ? Number(editingListing.year_built)
           : null,
-        status: editingListing.status,
-        tag: editingListing.tag.trim() || editingListing.status,
+        status: resolvedStatus,
+        tag: resolvedTag,
         is_borrowed: Boolean(editingListing.is_borrowed),
         courtesy_of: editingListing.is_borrowed
           ? sanitizeCourtesyText(editingListing.courtesy_of) || null
@@ -2243,6 +2356,18 @@ export default function ListingsClient({
         .eq("id", editingListing.id)
         .select()
         .single();
+
+      if (error && error.message?.includes("seller_contacts")) {
+        const { seller_contacts: _sc, ...withoutSc } = updates;
+        const retryNoSc = await supabase
+          .from("listings")
+          .update(withoutSc)
+          .eq("id", editingListing.id)
+          .select()
+          .single();
+        data = retryNoSc.data;
+        error = retryNoSc.error;
+      }
 
       if (error && error.message?.includes("photos")) {
         const { photos: _ignoredPhotos, ...withoutPhotos } = updates;
@@ -2291,11 +2416,42 @@ export default function ListingsClient({
             : item
         )
       );
+      const savedRow = { ...(data || updates), id: editingListing.id, seller_contacts: sellerContactsPayload };
+      if (resolvedStatus === "Under Contract" || resolvedStatus === "Pending") {
+        void syncListingToDealsPipeline(savedRow, resolvedStatus);
+      }
+      if (isPriceDrop) {
+        const dropAmt = prevPriceNum - nextPriceNum;
+        const descSnippet = String(editingListing.description || "").trim().slice(0, 220);
+        const dropCaption = `📉 PRICE REDUCED by $${dropAmt.toLocaleString()}! ${fullAddress} — Now $${nextPriceNum.toLocaleString()}${
+          descSnippet ? `\n\n✨ ${descSnippet}` : ""
+        }\n\n👉 View full photos & book a private tour:\n${siteOrigin}/p/${cleanSlug || editingListing.id}\n\n#PriceReduced #PriceImprovement #HomesForSale #RealEstate`;
+        void fetch("/api/social/post", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId: savedRow.tenant_id || undefined,
+            listingId: editingListing.id,
+            caption: dropCaption,
+            imageUrl: savedRow.image_url || null,
+            videoUrl: savedRow.video_walkthrough_url || null,
+            mediaType: savedRow.video_walkthrough_url ? "video" : "image",
+            platforms: ["facebook", "instagram", "linkedin"],
+            transition: "Price Reduced",
+            autoFormatPerPlatform: true,
+          }),
+        }).catch(() => {});
+      }
+
       setEditingListing(null);
       setToast(
-        `Listing saved! Exact map pin updated & Custom Property Link is ${siteOrigin}/p/${
-          cleanSlug || editingListing.id
-        }`
+        isPriceDrop
+          ? `Price reduced to $${nextPriceNum.toLocaleString()}! Status flipped to Price Reduced & auto-post triggered.`
+          : resolvedStatus === "Under Contract" || resolvedStatus === "Pending"
+          ? `Listing marked ${resolvedStatus} & automatically synced to Deals Pipeline!`
+          : `Listing saved! Exact map pin updated & Custom Property Link is ${siteOrigin}/p/${
+              cleanSlug || editingListing.id
+            }`
       );
       setTimeout(() => setToast(""), 4500);
     } catch (err: any) {
@@ -2330,6 +2486,11 @@ export default function ListingsClient({
       prev.map((item) => (item.id === id ? { ...item, status, tag } : item))
     );
     await supabase.from("listings").update({ status, tag }).eq("id", id);
+    if (target && (status === "Under Contract" || status === "Pending")) {
+      void syncListingToDealsPipeline({ ...target, status, tag }, status);
+      setToast(`"${target.address}" marked ${status} & synced to Deals Pipeline!`);
+      setTimeout(() => setToast(""), 4500);
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -5112,6 +5273,111 @@ export default function ListingsClient({
                   }
                   className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-sky-500"
                 />
+              </div>
+
+              <div className="bg-[#111315] border border-sky-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sky-400 font-semibold">
+                    Seller Contact Information (Syncs to Deals &amp; OperDeal Alerts)
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-gray-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(editingListing.has_second_seller)}
+                      onChange={(e) =>
+                        setEditingListing({
+                          ...editingListing,
+                          has_second_seller: e.target.checked,
+                        })
+                      }
+                      className="accent-sky-500"
+                    />
+                    <span>Multiple Sellers (2nd Seller / Co-Owner)</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input
+                    type="text"
+                    placeholder="Primary Seller Name"
+                    value={editingListing.seller_name || ""}
+                    onChange={(e) =>
+                      setEditingListing({ ...editingListing, seller_name: e.target.value })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                  <input
+                    type="email"
+                    placeholder="Primary Seller Email"
+                    value={editingListing.seller_email || ""}
+                    onChange={(e) =>
+                      setEditingListing({ ...editingListing, seller_email: e.target.value })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                  <input
+                    type="tel"
+                    placeholder="Primary Seller Phone"
+                    value={editingListing.seller_phone || ""}
+                    onChange={(e) =>
+                      setEditingListing({ ...editingListing, seller_phone: e.target.value })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                </div>
+
+                {editingListing.has_second_seller && (
+                  <div className="pt-2 border-t border-gray-800 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-gray-300">
+                        2nd Seller / Co-Owner (Both receive milestone alerts)
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-gray-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingListing.sellers_married)}
+                          onChange={(e) =>
+                            setEditingListing({
+                              ...editingListing,
+                              sellers_married: e.target.checked,
+                            })
+                          }
+                          className="accent-emerald-500"
+                        />
+                        <span>Married / Joint Household (uncheck if divorced or separate)</span>
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <input
+                        type="text"
+                        placeholder="2nd Seller Full Name"
+                        value={editingListing.seller2_name || ""}
+                        onChange={(e) =>
+                          setEditingListing({ ...editingListing, seller2_name: e.target.value })
+                        }
+                        className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                      />
+                      <input
+                        type="email"
+                        placeholder="2nd Seller Email"
+                        value={editingListing.seller2_email || ""}
+                        onChange={(e) =>
+                          setEditingListing({ ...editingListing, seller2_email: e.target.value })
+                        }
+                        className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                      />
+                      <input
+                        type="tel"
+                        placeholder="2nd Seller Phone"
+                        value={editingListing.seller2_phone || ""}
+                        onChange={(e) =>
+                          setEditingListing({ ...editingListing, seller2_phone: e.target.value })
+                        }
+                        className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div>

@@ -1341,9 +1341,19 @@ export async function ingestOperDealCards(params: {
         }
       }
 
+      const coClientObj = (prevQual as any)?.co_client || (nextQualData as any)?.co_client;
+      const coClientPhone = safeFormatCallablePhone(coClientObj?.phone);
+      if (coClientPhone && !recipients.some((r) => r.phone === coClientPhone)) {
+        recipients.push({
+          recipientSide: side === "Seller" ? "Seller" : "Buyer",
+          name: cleanPersonName(coClientObj?.name) || (side === "Seller" ? "Co-Seller" : "Co-Buyer"),
+          phone: coClientPhone,
+        });
+      }
+
       for (const milestone of candidateMilestones) {
         for (const rec of recipients) {
-          const dedupeKey = `${milestone}:${rec.recipientSide}`;
+          const dedupeKey = `${milestone}:${rec.recipientSide}:${rec.phone}`;
           const alreadyQueued = queuedCongratsList.some((q) => q?.key === dedupeKey);
           const alreadySent =
             sentCongratsSet.has(dedupeKey) ||

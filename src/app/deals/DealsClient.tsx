@@ -72,6 +72,11 @@ export default function DealsClient({
     clientName: "",
     clientEmail: "",
     clientPhone: "",
+    hasSecondClient: false,
+    secondClientName: "",
+    secondClientEmail: "",
+    secondClientPhone: "",
+    clientsMarried: false,
     propertyAddress: "",
     dealValue: "",
     mlsNumber: "",
@@ -305,6 +310,14 @@ export default function DealsClient({
       mlsNumber: found.mls_number || prev.mlsNumber,
       dealSide: found.is_borrowed ? "Buyer" : "Seller",
       stage: found.status === "Sold" ? "Closed Deals" : "Active Offers",
+      clientName: found.seller_contacts?.primary?.name || prev.clientName,
+      clientEmail: found.seller_contacts?.primary?.email || prev.clientEmail,
+      clientPhone: found.seller_contacts?.primary?.phone || prev.clientPhone,
+      hasSecondClient: Boolean(found.seller_contacts?.has_second_seller || found.seller_contacts?.secondary?.name),
+      secondClientName: found.seller_contacts?.secondary?.name || prev.secondClientName,
+      secondClientEmail: found.seller_contacts?.secondary?.email || prev.secondClientEmail,
+      secondClientPhone: found.seller_contacts?.secondary?.phone || prev.secondClientPhone,
+      clientsMarried: Boolean(found.seller_contacts?.married),
     }));
   };
 
@@ -352,6 +365,14 @@ export default function DealsClient({
           mls_number: form.mlsNumber.trim() || null,
           deal_side: form.dealSide,
           closing_date: form.closingDate || null,
+          co_client: form.hasSecondClient && (form.secondClientName.trim() || form.secondClientEmail.trim() || form.secondClientPhone.trim())
+            ? {
+                name: form.secondClientName.trim(),
+                email: form.secondClientEmail.trim(),
+                phone: form.secondClientPhone.trim(),
+                married: Boolean(form.clientsMarried),
+              }
+            : null,
         },
         last_activity_label:
           form.stage === "Closed Deals" ? "Deal Closed" : "Active Offer Added",
@@ -383,6 +404,11 @@ export default function DealsClient({
         clientName: "",
         clientEmail: "",
         clientPhone: "",
+    hasSecondClient: false,
+    secondClientName: "",
+    secondClientEmail: "",
+    secondClientPhone: "",
+    clientsMarried: false,
         propertyAddress: "",
         dealValue: "",
         mlsNumber: "",
