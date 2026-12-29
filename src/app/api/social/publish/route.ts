@@ -256,6 +256,7 @@ export async function POST(request: Request) {
       youtubeAccessToken,
       contentAngle,
       scheduledFor,
+      tiktokSettings,
     } = await request.json();
 
     if (!tenantId || !platform || !caption) {
@@ -522,9 +523,13 @@ export async function POST(request: Request) {
       }
       const privacyOptions: string[] =
         creatorData?.data?.privacy_level_options || [];
-      const privacyLevel = privacyOptions.includes("PUBLIC_TO_EVERYONE")
-        ? "PUBLIC_TO_EVERYONE"
-        : privacyOptions[0] || "SELF_ONLY";
+      const requestedPrivacy = String(tiktokSettings?.privacyLevel || "").trim();
+      const privacyLevel =
+        requestedPrivacy && (privacyOptions.length === 0 || privacyOptions.includes(requestedPrivacy))
+          ? requestedPrivacy
+          : privacyOptions.includes("PUBLIC_TO_EVERYONE")
+          ? "PUBLIC_TO_EVERYONE"
+          : privacyOptions[0] || "SELF_ONLY";
 
       const tiktokSafeCaption = compliantCaption
         .replace(/https?:\/\/\S+/gi, "(Link in bio)")
@@ -564,9 +569,15 @@ export async function POST(request: Request) {
                 post_info: {
                   title: tiktokSafeCaption,
                   privacy_level: targetPrivacy,
-                  disable_duet: false,
-                  disable_comment: false,
-                  disable_stitch: false,
+                  disable_duet: tiktokSettings ? !Boolean(tiktokSettings.allowDuet) : false,
+                  disable_comment: tiktokSettings ? !Boolean(tiktokSettings.allowComment) : false,
+                  disable_stitch: tiktokSettings ? !Boolean(tiktokSettings.allowStitch) : false,
+                  ...(tiktokSettings?.commercialContent
+                    ? {
+                        brand_organic_toggle: Boolean(tiktokSettings.brandOrganic),
+                        brand_content_toggle: Boolean(tiktokSettings.brandedContent),
+                      }
+                    : {}),
                 },
                 source_info: {
                   source: "FILE_UPLOAD",
