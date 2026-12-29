@@ -811,6 +811,23 @@ export default function DashboardClient({
     mode: "organic_and_matched_buyers" | "buyer_blast_only" | "fb_ig_ad_kit",
     repostCount = 3
   ) => {
+    const localBlastPref =
+      typeof window !== "undefined" && tenantId
+        ? localStorage.getItem(`operreach_buyerblast_${tenantId}`)
+        : null;
+    const isBuyerBlastOff = localBlastPref === "false";
+
+    if (
+      (mode === "buyer_blast_only" || mode === "organic_and_matched_buyers") &&
+      isBuyerBlastOff
+    ) {
+      setMlsDripToast(
+        "Blocked: 'Text Buyers' is currently turned OFF in Listings. Turn 'Text Buyers: ON' in Listings first."
+      );
+      setTimeout(() => setMlsDripToast(""), 5500);
+      return;
+    }
+
     setBlastingMapListingId(listingObj.id);
     try {
       const res = await fetch("/api/listings/prospect", {
@@ -821,9 +838,19 @@ export default function DashboardClient({
           listingId: listingObj.id,
           repostCount,
           campaignMode: mode,
+          buyerBlastEnabled: !isBuyerBlastOff,
         }),
       });
       const data = await res.json();
+      if (!res.ok || data.error || data.skippedReason) {
+        setMlsDripToast(
+          data.error ||
+            data.skippedReason ||
+            "Text Matched Buyers is turned OFF in Listings."
+        );
+        setTimeout(() => setMlsDripToast(""), 5500);
+        return;
+      }
       if (mode === "fb_ig_ad_kit" && data.adKit) {
         setAdKitModal({ listing: listingObj, adKit: data.adKit });
       } else if (data.success) {
@@ -987,9 +1014,22 @@ export default function DashboardClient({
     );
   });
 
-  const activeLeadsCount = leads.filter(
-    (l) => l.status !== "Closed Deals"
-  ).length;
+  const activeLeadsCount = leads.filter((l: any) => {
+    const st = String(l?.status || "").toLowerCase();
+    const tg = String(l?.tag || "").toLowerCase();
+    return !(
+      l?.opted_out ||
+      l?.sms_opted_out ||
+      l?.qualification_data?.dnc ||
+      l?.qualification_data?.is_cobroke_agent ||
+      st.includes("archived") ||
+      st.includes("dnc") ||
+      st.includes("do not call") ||
+      st.includes("co-broke") ||
+      st.includes("closed") ||
+      tg === "do not call"
+    );
+  }).length;
   const newListingsCount = listings.filter(
     (item) => item.status !== "Sold"
   ).length;

@@ -1,3 +1,4 @@
+import { cleanHumanAreaName } from "@/lib/cleanArea";
 import { getNextAllowedOutreachIso } from "@/lib/complianceSchedule";
 
 export type DripTrackId =
@@ -292,7 +293,7 @@ export function renderTrackSmsMessage(params: {
     template = "mid_checkin",
     lead,
     firstName,
-    area,
+    area: rawAreaInput,
     assistantName,
     agentName,
     workspaceName,
@@ -301,6 +302,8 @@ export function renderTrackSmsMessage(params: {
     tenantId = "",
   } = params;
 
+  const cleanArea = cleanHumanAreaName(rawAreaInput, "Northeast Florida");
+  const area = cleanArea;
   const teamPhrase = agentName
     ? `${agentName}'s team at ${workspaceName}`
     : workspaceName;

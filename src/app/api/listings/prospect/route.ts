@@ -184,14 +184,30 @@ export async function POST(request: Request) {
       });
     }
 
+    const socialConfig = tenant?.mainline_config?.social_auto_post || {};
+    const buyerBlastAllowed =
+      socialConfig.buyer_blast_enabled !== false &&
+      body.buyerBlastEnabled !== false;
+
+    if (campaignMode === "buyer_blast_only" && !buyerBlastAllowed) {
+      return NextResponse.json(
+        {
+          error:
+            "Text Matched Buyers is turned OFF. Turn 'Text Buyers: ON' in Listings before texting buyers.",
+          skippedReason:
+            "Blocked: 'Text Buyers' is turned OFF in Listings. Turn it ON first to text matched buyers.",
+        },
+        { status: 400 }
+      );
+    }
+
     const shouldRunSocial =
       campaignMode === "organic_and_matched_buyers" ||
       campaignMode === "organic_only";
     const shouldRunBuyerBlast =
-      campaignMode === "organic_and_matched_buyers" ||
-      campaignMode === "buyer_blast_only";
-
-    const socialConfig = tenant?.mainline_config?.social_auto_post || {};
+      buyerBlastAllowed &&
+      (campaignMode === "organic_and_matched_buyers" ||
+        campaignMode === "buyer_blast_only");
     const masterAutoPostEnabled =
       socialConfig.auto_post_new_listings !== false &&
       tenant?.automation_enabled !== false;
@@ -359,7 +375,7 @@ export async function POST(request: Request) {
         .select("*")
         .eq("tenant_id", activeTenantId)
         .neq("status", "Closed Deals")
-        .neq("status", "Co-Broke / Agent")
+        .neq("status", "Co-Broke / Agent").neq("status", "Archived / DNC")
         .limit(100);
 
       const zipMatch = String(listing.address || "").match(/\b(\d{5})\b/)?.[1];
@@ -370,7 +386,7 @@ export async function POST(request: Request) {
           lead.lead_role || lead.tag || ""
         ).toLowerCase();
         if (
-          lead.sms_opted_out ||
+          lead.sms_opted_out || lead.opted_out || lead.qualification_data?.dnc ||
           !lead.phone ||
           lead.qualification_data?.ai_paused ||
           lead.qualification_data?.is_cobroke_agent ||

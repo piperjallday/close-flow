@@ -1699,16 +1699,35 @@ export default function ListingsClient({
     setTimeout(() => setToast(""), 3500);
   };
 
-  const handleToggleBuyerBlast = () => {
+  const handleToggleBuyerBlast = async () => {
     const next = !buyerBlastEnabled;
     setBuyerBlastEnabled(next);
     if (tenantId) {
       localStorage.setItem(`operreach_buyerblast_${tenantId}`, String(next));
+      try {
+        const { data: tRow } = await supabase
+          .from("tenants")
+          .select("mainline_config")
+          .eq("id", tenantId)
+          .maybeSingle();
+        const prevCfg = (tRow?.mainline_config || {}) as Record<string, any>;
+        const nextCfg = {
+          ...prevCfg,
+          social_auto_post: {
+            ...(prevCfg.social_auto_post || {}),
+            buyer_blast_enabled: next,
+          },
+        };
+        await supabase
+          .from("tenants")
+          .update({ mainline_config: nextCfg })
+          .eq("id", tenantId);
+      } catch {}
     }
     setToast(
       next
-        ? "Text Matched Buyers: ON — Matched buyers will be texted automatically."
-        : "Text Matched Buyers: OFF — Buyer match texts are paused."
+        ? "Text Matched Buyers: ON — Matched buyers can now be texted."
+        : "Text Matched Buyers: OFF — All matched buyer texts are blocked."
     );
     setTimeout(() => setToast(""), 3500);
   };
@@ -1893,6 +1912,16 @@ export default function ListingsClient({
       | "fb_ig_ad_kit",
     reposts = 3
   ) => {
+    if (mode === "buyer_blast_only" && !buyerBlastEnabled) {
+      setToast("Blocked: 'Text Buyers' is currently OFF. Turn 'Text Buyers: ON' at the top right first.");
+      setTimeout(() => setToast(""), 5000);
+      return;
+    }
+    const effectiveMode =
+      mode === "organic_and_matched_buyers" && !buyerBlastEnabled
+        ? "organic_only"
+        : mode;
+
     setProspectingId(listingObj.id);
     try {
       const res = await fetch("/api/listings/prospect", {
@@ -1902,7 +1931,8 @@ export default function ListingsClient({
           tenantId: listingObj.tenant_id || tenantId,
           listingId: listingObj.id,
           repostCount: reposts,
-          campaignMode: mode,
+          campaignMode: effectiveMode,
+          buyerBlastEnabled,
         }),
       });
       const data = await res.json();

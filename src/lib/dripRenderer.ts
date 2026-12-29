@@ -1,3 +1,4 @@
+import { cleanHumanAreaName } from "@/lib/cleanArea";
 export interface DripRenderContext {
   lead: any;
   tenant: any;
@@ -27,9 +28,10 @@ export function buildLeadVariables(ctx: DripRenderContext): Record<string, strin
   const agentName = String(
     tenant?.agent_name || tenant?.brokerage || tenant?.name || "your agent"
   ).trim();
-  const area = String(
-    qd.location || lead?.location || qd.saved_search?.city || "your area"
+  const rawArea = String(
+    qd.location || lead?.location || qd.saved_search?.city || ""
   ).trim();
+  const area = cleanHumanAreaName(rawArea, "Northeast Florida");
   const propertyAddress = String(
     qd.property_address || lead?.location || qd.location || "your home"
   ).trim();

@@ -1,3 +1,6 @@
+import { cleanHumanAreaName } from "@/lib/cleanArea";
+import { sendConnectedEmail } from "@/lib/connectedEmail";
+import { recordActivityLog } from "@/lib/activityLogger";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
@@ -218,8 +221,8 @@ export async function POST(req: NextRequest) {
 
         const leadRole =
           matchedCampaign?.lead_target_type === "Seller" ? "Seller" : "Buyer";
-        const locationLabel =
-          formAddress || matchedCampaign?.location_label || null;
+        const rawLocLabel = formAddress || matchedCampaign?.location_label || null;
+        const locationLabel = rawLocLabel ? cleanHumanAreaName(rawLocLabel, "Northeast Florida") : null;
         const parsedBudget =
           Number(String(formBudget || "").replace(/[^0-9]/g, "")) || 0;
         const tz = tenant.timezone || "America/New_York";
@@ -476,18 +479,21 @@ export async function POST(req: NextRequest) {
             tenant.brokerage || tenant.name || ""
           ).trim();
 
+          const cleanArea = cleanHumanAreaName(locationLabel, "Northeast Florida");
+          const bookingUrl = String(
+            tenant.booking_url || tenant.mainline_config?.booking_url || ""
+          ).trim();
+          const bookHint = bookingUrl
+            ? ` Or grab a quick 5-min call on ${agentName}'s calendar: ${bookingUrl}`
+            : "";
           const welcomeSms =
             leadRole === "Seller"
-              ? `Hi ${firstName}! This is ${assistantName} with ${agentName}${
+              ? `Hey ${firstName}, it's ${assistantName} on ${agentName}'s team${
                   brokerage ? ` at ${brokerage}` : ""
-                }. We just received your home valuation inquiry${
-                  locationLabel ? ` around ${locationLabel}` : ""
-                }! Are you thinking about selling soon, or mainly checking your updated equity? (Reply STOP to opt out)`
-              : `Hi ${firstName}! This is ${assistantName} with ${agentName}${
+                }. Just saw your ${cleanArea} home value request! Want me to text over the 3 closest sold comps near you, or are you thinking of selling in the next few months?${bookHint} (Reply STOP to opt out)`
+              : `Hey ${firstName}, it's ${assistantName} on ${agentName}'s team${
                   brokerage ? ` at ${brokerage}` : ""
-                }. Thanks for checking out our homes${
-                  locationLabel ? ` in ${locationLabel}` : ""
-                } on Facebook! Would you like the full details or to set up a time to tour? (Reply STOP to opt out)`;
+                }. Thanks for checking out our ${cleanArea} homes! Are you casually browsing for now, or hoping to make a move in the next few months? Text me back right here.${bookHint} (Reply STOP to opt out)`;
 
           welcomeSmsSent = await sendTwilioSms({
             to: toLeadPhone,
@@ -513,7 +519,75 @@ export async function POST(req: NextRequest) {
                   body: `[Meta Ad Speed-to-Lead SMS] ${welcomeSms}`,
                 },
               ]),
+              recordActivityLog({
+                tenantId: tenant.id,
+                leadId: savedLeadId,
+                leadName: displayFullName,
+                leadPhone: toLeadPhone,
+                category: "sms_outbound",
+                title: `Ad Speed-to-Lead SMS Sent to ${displayFullName}`,
+                detail: welcomeSms,
+                href: "/leads",
+              }),
             ]);
+          }
+
+          // Also fire immediate Connected Gmail if lead has email & Gmail is attached
+          if (email && tenant.mainline_config?.connected_email?.access_token) {
+            const cleanAreaForEmail = cleanHumanAreaName(locationLabel, "Northeast Florida");
+            const bookingUrlForEmail = String(
+              tenant.booking_url || tenant.mainline_config?.booking_url || ""
+            ).trim();
+            const emailSubj =
+              leadRole === "Seller"
+                ? `Your ${cleanAreaForEmail} Home Value & Sold Comps — ${agentName}`
+                : `${cleanAreaForEmail} Homes & Off-Market Matches — ${agentName}`;
+            const emailBody = [
+              `Hi ${firstName},`,
+              "",
+              leadRole === "Seller"
+                ? `Thanks for requesting an updated look at home values in ${cleanAreaForEmail}! I'm pulling together the closest recent neighborhood sales so you have an accurate pricing baseline.`
+                : `Thanks for checking out our ${cleanAreaForEmail} listings! Whether you're actively house-hunting or just keeping an eye on prices, we'd love to send you only the homes that actually fit what you want.`,
+              "",
+              leadRole === "Seller"
+                ? "Reply directly to this email with any upgrades you've made recently, or let me know your ideal timeline."
+                : "Reply to this email with your ideal price range, bedroom count, or must-haves and I'll narrow your shortlist right away.",
+              bookingUrlForEmail
+                ? `\nWant to hop on a quick 10-minute strategy call with ${agentName}? Pick any open time on the calendar here:\n${bookingUrlForEmail}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join("\n");
+
+            const emRes = await sendConnectedEmail({
+              supabase,
+              tenant,
+              toEmail: email,
+              toName: displayFullName,
+              subject: emailSubj,
+              textBody: emailBody,
+            });
+            if (emRes.ok) {
+              await Promise.all([
+                supabase.from("lead_messages").insert([
+                  {
+                    lead_id: savedLeadId,
+                    direction: "OUTBOUND",
+                    body: `[Connected Gmail Sent • Speed-to-Lead] To ${email}: ${emailBody}`,
+                  },
+                ]),
+                recordActivityLog({
+                  tenantId: tenant.id,
+                  leadId: savedLeadId,
+                  leadName: displayFullName,
+                  leadPhone: email,
+                  category: "email_outbound",
+                  title: `Connected Gmail Sent to ${displayFullName}`,
+                  detail: `Subject: ${emailSubj}\n\n${emailBody}`,
+                  href: "/leads",
+                }),
+              ]);
+            }
           }
         }
 
@@ -544,6 +618,7 @@ export async function POST(req: NextRequest) {
               tenantId: tenant.id,
               leadIds: [savedLeadId],
               sessionName: `Auto Speed-to-Lead (Meta Ad: ${formName.slice(0, 32)})`,
+              scheduledFor: new Date(Date.now() + 4 * 60 * 1000).toISOString(),
               simulate: false,
             }),
           }).catch(() => null);

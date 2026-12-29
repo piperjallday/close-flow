@@ -261,6 +261,34 @@ export async function GET(request: NextRequest) {
       const waveIds = pendingLeadIds.slice(0, 25);
       const leftoverIds = pendingLeadIds.slice(25);
 
+      // If this is a 4-minute delayed Speed-to-Lead call, skip any lead who ALREADY replied via SMS!
+      let filteredWaveIds = waveIds;
+      if (/speed-to-lead/i.test(String(session.name || "")) && waveIds.length > 0) {
+        const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+        const { data: recentReplies } = await supabase
+          .from("lead_messages")
+          .select("lead_id")
+          .in("lead_id", waveIds)
+          .eq("direction", "INBOUND")
+          .gte("created_at", twoHoursAgo);
+        const repliedIds = new Set((recentReplies || []).map((r: any) => String(r.lead_id)));
+        if (repliedIds.size > 0) {
+          filteredWaveIds = waveIds.filter((id) => !repliedIds.has(String(id)));
+        }
+      }
+
+      if (filteredWaveIds.length === 0) {
+        await supabase
+          .from("call_sessions")
+          .update({
+            status: leftoverIds.length > 0 ? "running" : "completed",
+            lead_ids: leftoverIds,
+            completed_at: leftoverIds.length > 0 ? null : nowIso,
+          })
+          .eq("id", session.id);
+        continue;
+      }
+
       await supabase
         .from("call_sessions")
         .update({
@@ -275,7 +303,7 @@ export async function GET(request: NextRequest) {
 
       const dialResult = await invokeDialInProcess({
         tenantId: session.tenant_id,
-        leadIds: waveIds,
+        leadIds: filteredWaveIds,
         sessionName: session.name,
         existingSessionId: session.id,
         userEmail: session.created_by_email || "",

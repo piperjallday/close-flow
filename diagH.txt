@@ -1,0 +1,615 @@
+=== src\lib\call-center\triggerAutoDial.ts (1..35 of 35) ===
+export async function triggerAutoDial({
+  origin,
+  tenantId,
+  leadIds,
+  sessionName,
+  userEmail = "",
+  simulate = false,
+}: {
+  origin: string;
+  tenantId: string;
+  leadIds: string[];
+  sessionName: string;
+  userEmail?: string;
+  simulate?: boolean;
+}) {
+  if (!tenantId || !leadIds.length) return null;
+
+  try {
+    const res = await fetch(`${origin}/api/call-center/dial`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tenantId,
+        leadIds,
+        sessionName,
+        userEmail,
+        simulate,
+      }),
+    });
+    return await res.json();
+  } catch (err) {
+    console.error("Auto-dial trigger failed:", err);
+    return null;
+  }
+}
+
+=== src\lib\connectedEmail.ts (1..136 of 136) ===
+import { type SupabaseClient } from "@supabase/supabase-js";
+
+function encodeMimeSubject(subject: string): string {
+  if (/^[\x20-\x7E]*$/.test(subject)) return subject;
+  return `=?UTF-8?B?${Buffer.from(subject, "utf8").toString("base64")}?=`;
+}
+
+function toBase64Url(input: string): string {
+  return Buffer.from(input, "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+export async function sendConnectedEmail(params: {
+  supabase: SupabaseClient;
+  tenant: any;
+  toEmail: string;
+  toName?: string;
+  subject: string;
+  textBody: string;
+}): Promise<{ ok: boolean; provider?: string; error?: string }> {
+  const { supabase, tenant, toEmail, subject, textBody } = params;
+  const cleanTo = String(toEmail || "").trim();
+  if (!tenant?.id || !cleanTo || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) {
+    return { ok: false, error: "Invalid recipient email" };
+  }
+
+  const cfg = (tenant.mainline_config || {}) as Record<string, any>;
+  const conn = cfg.connected_email;
+  if (!conn?.provider || !conn?.access_token) {
+    return { ok: false, error: "No connected email configured" };
+  }
+
+  if (conn.provider === "google") {
+    let accessToken = String(conn.access_token).trim();
+    const refreshToken = String(conn.refresh_token || "").trim();
+    const expiresAt = Number(conn.expires_at || 0);
+
+    // Auto-refresh Google access token if expired or within 3 minutes of expiry
+    if (refreshToken && (!expiresAt || Date.now() >= expiresAt - 3 * 60 * 1000)) {
+      const clientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
+      const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || "").trim();
+      if (clientId && clientSecret) {
+        const refRes = await fetch("https://oauth2.googleapis.com/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            client_id: clientId,
+            client_secret: clientSecret,
+            refresh_token: refreshToken,
+            grant_type: "refresh_token",
+          }),
+        }).catch(() => null);
+
+        const refJson = refRes ? await refRes.json().catch(() => ({})) : {};
+        if (refRes?.ok && refJson?.access_token) {
+          accessToken = String(refJson.access_token).trim();
+          const nextExpires = Date.now() + Number(refJson.expires_in || 3500) * 1000;
+          const updatedConn = {
+            ...conn,
+            access_token: accessToken,
+            expires_at: nextExpires,
+          };
+          tenant.mainline_config = { ...cfg, connected_email: updatedConn };
+          await supabase
+            .from("tenants")
+            .update({ mainline_config: tenant.mainline_config })
+            .eq("id", tenant.id);
+        }
+      }
+    }
+
+    const fromEmail = String(conn.email || "").trim();
+    const displayFromName = String(
+      tenant.agent_name || conn.from_name || tenant.brokerage || "Real Estate Team"
+    )
+      .replace(/["<>]/g, "")
+      .trim();
+
+    const fromHeader = fromEmail
+      ? `"${displayFromName}" <${fromEmail}>`
+      : displayFromName;
+
+    const cleanBody = textBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "").trim();
+    const phone =
+      tenant.mainline_phone_number ||
+      tenant.business_phone ||
+      tenant.twilio_phone_number ||
+      "";
+    const signature = [
+      "",
+      "--",
+      displayFromName,
+      tenant.brokerage || tenant.name || "",
+      phone ? `Direct: ${phone}` : "",
+    ]
+      .filter((line, idx) => idx < 2 || Boolean(line))
+      .join("\r\n");
+
+    const mimeMessage = [
+      `From: ${fromHeader}`,
+      `To: ${cleanTo}`,
+      `Subject: ${encodeMimeSubject(subject)}`,
+      "MIME-Version: 1.0",
+      'Content-Type: text/plain; charset="UTF-8"',
+      "",
+      `${cleanBody}\r\n${signature}`,
+    ].join("\r\n");
+
+    const sendRes = await fetch(
+      "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ raw: toBase64Url(mimeMessage) }),
+      }
+    ).catch(() => null);
+
+    if (sendRes?.ok) {
+      return { ok: true, provider: "google" };
+    }
+    const errJson = sendRes ? await sendRes.json().catch(() => ({})) : {};
+    return {
+      ok: false,
+      provider: "google",
+      error: errJson?.error?.message || `Gmail send HTTP ${sendRes?.status || 0}`,
+    };
+  }
+
+  return { ok: false, error: `Unsupported provider: ${conn.provider}` };
+}
+
+=== src\lib\dripRenderer.ts (1..200 of 240) ===
+export interface DripRenderContext {
+  lead: any;
+  tenant: any;
+  partnerLenderName?: string | null;
+  siteUrl?: string;
+}
+
+export interface RenderedDripResult {
+  ok: boolean;
+  blockedReason?: string;
+  subject: string;
+  body: string;
+}
+
+export function buildLeadVariables(ctx: DripRenderContext): Record<string, string> {
+  const { lead, tenant, partnerLenderName } = ctx;
+  const siteUrl = (ctx.siteUrl || process.env.NEXT_PUBLIC_SITE_URL || "https://operreach.com").replace(/\/$/, "");
+  const qd = lead?.qualification_data || {};
+
+  const rawName = String(lead?.full_name || lead?.name || "").trim();
+  const rawFirst = rawName.split(/\s+/)[0] || "";
+  const isPlaceholderName =
+    !rawFirst ||
+    /^(there|imported|unnamed|lead|prospect|inbound|sms|caller|unknown)$/i.test(rawFirst);
+  const firstName = isPlaceholderName ? "" : rawFirst;
+
+  const agentName = String(
+    tenant?.agent_name || tenant?.brokerage || tenant?.name || "your agent"
+  ).trim();
+  const area = String(
+    qd.location || lead?.location || qd.saved_search?.city || "your area"
+  ).trim();
+  const propertyAddress = String(
+    qd.property_address || lead?.location || qd.location || "your home"
+  ).trim();
+  const listingAddress = String(
+    qd.listing_address || qd.property_address || lead?.location || "that home"
+  ).trim();
+
+  const roleLower = String(lead?.lead_role || qd.asset_type || "").toLowerCase();
+  const isSeller = roleLower.includes("sell") || /valuation|home\s*value/i.test(String(lead?.source || ""));
+  const defaultCaptureLink = tenant?.id
+    ? isSeller
+      ? `${siteUrl}/valuation/${tenant.id}`
+      : `${siteUrl}/guide/${tenant.id}`
+    : `${siteUrl}`;
+
+  const captureLink = String(
+    qd.capture_url || tenant?.capture_url || defaultCaptureLink
+  ).trim();
+  const bookingLink = String(
+    tenant?.booking_url || tenant?.mainline_config?.booking_url || captureLink
+  ).trim();
+  const lenderName = String(
+    partnerLenderName || tenant?.mainline_config?.preferred_lender_name || "a local lender"
+  ).trim();
+  const leadSource = String(lead?.source || lead?.added_via || "reaching out").trim();
+  const sourceDetail = String(
+    qd.cta_keyword || qd.source_detail || qd.listing_address || ""
+  ).trim();
+
+  return {
+    first_name: firstName,
+    agent_name: agentName || "your agent",
+    workspace_name: String(tenant?.brokerage || tenant?.name || agentName || "our team").trim(),
+    area: area || "your area",
+    property_address: propertyAddress || "your home",
+    listing_address: listingAddress || "that home",
+    capture_link: captureLink,
+    booking_link: bookingLink,
+    booking_url: bookingLink,
+    lender_name: lenderName || "a local lender",
+    lead_source: leadSource,
+    source_detail: sourceDetail,
+  };
+}
+
+export function renderSafeDripTemplate(params: {
+  rawBody: string;
+  rawSubject?: string;
+  ctx: DripRenderContext;
+  requireBookingLink?: boolean;
+}): RenderedDripResult {
+  const vars = buildLeadVariables(params.ctx);
+
+  if (params.requireBookingLink && !vars.booking_link) {
+    return {
+      ok: false,
+      blockedReason: "Missing calendar booking link in Settings (booking_url).",
+      subject: "",
+      body: "",
+    };
+  }
+  if (/\{\{\s*capture_link\s*\}\}/i.test(params.rawBody) && !vars.capture_link) {
+    return {
+      ok: false,
+      blockedReason: "Missing lead capture link (capture_link).",
+      subject: "",
+      body: "",
+    };
+  }
+
+  const replaceTokens = (input: string): string => {
+    let out = String(input || "");
+
+    // Natural greeting fallback when {{first_name}} is empty
+    if (!vars.first_name) {
+      out = out
+        .replace(/\b(Hi|Hey|Hello)\s+\{\{\s*first_name\s*\}\},?/gi, "$1 there,")
+        .replace(/^\s*\{\{\s*first_name\s*\}\},\s*/gim, "Hi there — ");
+    }
+
+    // Natural fallback if {{source_detail}} is empty
+    if (!vars.source_detail) {
+      out = out
+        .replace(/thanks for commenting\s+\{\{\s*source_detail\s*\}\}\./gi, "thanks for reaching out.")
+        .replace(/\{\{\s*source_detail\s*\}\}\s+mentioned/gi, "Someone mentioned");
+    }
+
+    out = out.replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi, (_, key: string) => {
+      const k = key.toLowerCase();
+      return vars[k] !== undefined && vars[k] !== "" ? vars[k] : "";
+    });
+
+    // Clean up double spaces or stray punctuation
+    return out
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/\s+([,.;!?])/g, "$1")
+      .trim();
+  };
+
+  const renderedBody = replaceTokens(params.rawBody);
+  const renderedSubject = replaceTokens(params.rawSubject || "Quick real estate follow-up");
+
+  // Hard safety gate: block if any raw {{variable}} survived
+  if (/\{\{[^}]*\}\}/.test(renderedBody) || /\{\{[^}]*\}\}/.test(renderedSubject)) {
+    return {
+      ok: false,
+      blockedReason: "Blocked unreplaced {{variable}} token in template.",
+      subject: renderedSubject,
+      body: renderedBody,
+    };
+  }
+
+  return {
+    ok: true,
+    subject: renderedSubject,
+    body: renderedBody,
+  };
+}
+
+export function appendEmailUnsubscribeFooter(params: {
+  textBody: string;
+  tenant: any;
+  leadId?: string;
+  siteUrl?: string;
+}): string {
+  const site = (params.siteUrl || process.env.NEXT_PUBLIC_SITE_URL || "https://operreach.com").replace(/\/$/, "");
+  const office = String(params.tenant?.brokerage || params.tenant?.name || "Real Estate Office").trim();
+  const unsubNote = params.leadId
+    ? `To stop receiving email updates, reply UNSUBSCRIBE anytime or visit ${site}/unsubscribe?lead=${encodeURIComponent(params.leadId)}`
+    : `To stop receiving email updates, reply UNSUBSCRIBE anytime.`;
+
+  if (/unsubscribe/i.test(params.textBody)) return params.textBody;
+  return `${params.textBody.trim()}\n\n---\n${office}\n${unsubNote}`;
+}
+
+export async function canSendMarketingSmsUnderCap(params: {
+  supabase: any;
+  leadId: string;
+  nowMs?: number;
+}): Promise<{ allowed: boolean; reason?: string }> {
+  const { supabase, leadId, nowMs = Date.now() } = params;
+  if (!leadId) return { allowed: true };
+
+  const sevenDaysAgoIso = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const twentyHoursAgoMs = nowMs - 20 * 60 * 60 * 1000;
+
+  const { data: recentOutbound } = await supabase
+    .from("lead_messages")
+    .select("body, created_at")
+    .eq("lead_id", leadId)
+    .eq("direction", "OUTBOUND")
+    .gte("created_at", sevenDaysAgoIso)
+    .order("created_at", { ascending: false })
+    .limit(20);
+
+  // Exclude Connected Gmail log rows so email sends never consume the SMS cap
+  const smsOnly = (recentOutbound || []).filter(
+    (m: any) => !/\[Connected Gmail Sent/i.test(String(m.body || ""))
+  );
+
+  const sentToday = smsOnly.some(
+    (m: any) => new Date(m.created_at).getTime() >= twentyHoursAgoMs
+  );
+  if (sentToday) {
+    return { allowed: false, reason: "daily_1_sms_cap_reached" };
+  }
+
+  if (smsOnly.length >= 3) {
+
+=== src\lib\dripTracks.ts (1..200 of 371) ===
+import { getNextAllowedOutreachIso } from "@/lib/complianceSchedule";
+
+export type DripTrackId =
+  | "ad_speed"
+  | "hot_active"
+  | "warm_midterm"
+  | "long_term";
+
+export const DRIP_TRACK_LABELS: Record<DripTrackId, string> = {
+  ad_speed: "Paid Ad Speed-to-Lead",
+  hot_active: "Active Mover (0-90 Days)",
+  warm_midterm: "Mid-Term Pipeline (3-6 Months)",
+  long_term: "KW 36-Touch (30-Day Smart Check-In)",
+};
+
+interface TrackStepDef {
+  delayMs: number;
+  channel: "Call" | "SMS";
+  label: string;
+  template: string;
+}
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+const TRACK_SEQUENCES: Record<
+  DripTrackId,
+  { steps: TrackStepDef[]; loopDelayMs: number; loopLabel: string; loopTemplate: string }
+> = {
+  ad_speed: {
+    steps: [
+      { delayMs: 4 * HOUR, channel: "Call", label: "Ad Speed-to-Lead Retry Call #2", template: "ad_day1" },
+      { delayMs: 20 * HOUR, channel: "SMS", label: "Ad 24-Hr Quick Check-In SMS", template: "ad_day1" },
+      { delayMs: 2 * DAY, channel: "Call", label: "Ad Day-3 AI Follow-Up Call", template: "ad_day5" },
+      { delayMs: 2 * DAY, channel: "SMS", label: "Ad Day-5 Local Matches & Value SMS", template: "ad_day5" },
+      { delayMs: 3 * DAY, channel: "Call", label: "Ad Day-8 Voice Check-In", template: "ad_day14" },
+      { delayMs: 6 * DAY, channel: "SMS", label: "Ad 2-Week Market Snapshot SMS", template: "ad_day14" },
+      { delayMs: 10 * DAY, channel: "SMS", label: "Ad 3-Week Price-Drop & Comps SMS", template: "ad_day24" },
+      { delayMs: 14 * DAY, channel: "SMS", label: "Ad 5-Week Check-In SMS", template: "mid_checkin" },
+      { delayMs: 22 * DAY, channel: "SMS", label: "Ad 60-Day Pipeline Check-In SMS", template: "mid_value" },
+      { delayMs: 30 * DAY, channel: "SMS", label: "Ad 90-Day Market Refresh SMS", template: "long_soft" },
+    ],
+    loopDelayMs: 45 * DAY,
+    loopLabel: "45-Day Ad Pipeline Check-In SMS",
+    loopTemplate: "mid_value",
+  },
+  hot_active: {
+    steps: [
+      { delayMs: 1 * DAY, channel: "SMS", label: "Active Mover 24-Hr Follow-Up SMS", template: "hot_day1" },
+      { delayMs: 3 * DAY, channel: "SMS", label: "Active Mover Day-4 Listings & Comps SMS", template: "hot_day4" },
+      { delayMs: 4 * DAY, channel: "Call", label: "Active Mover Week-1 AI Voice Check-In", template: "hot_day14" },
+      { delayMs: 6 * DAY, channel: "SMS", label: "Active Mover 2-Week Inventory SMS", template: "hot_day14" },
+      { delayMs: 7 * DAY, channel: "SMS", label: "Active Mover 3-Week Strategy SMS", template: "hot_day21" },
+      { delayMs: 10 * DAY, channel: "Call", label: "Active Mover 30-Day AI Voice Check-In", template: "mid_checkin" },
+      { delayMs: 14 * DAY, channel: "SMS", label: "Active Mover 45-Day Market Check SMS", template: "mid_checkin" },
+      { delayMs: 15 * DAY, channel: "SMS", label: "Active Mover 60-Day Check-In SMS", template: "mid_value" },
+    ],
+    loopDelayMs: 21 * DAY,
+    loopLabel: "3-Week Active Mover Check-In SMS",
+    loopTemplate: "hot_day14",
+  },
+  warm_midterm: {
+    steps: [
+      { delayMs: 2 * DAY, channel: "SMS", label: "48-Hr Check-In SMS Follow-Up", template: "mid_day2" },
+      { delayMs: 5 * DAY, channel: "Call", label: "Day-7 AI Follow-Up Call", template: "mid_value" },
+      { delayMs: 7 * DAY, channel: "SMS", label: "2-Week Local Comps & Prep SMS", template: "mid_value" },
+      { delayMs: 14 * DAY, channel: "SMS", label: "30-Day Market & Rate Update SMS", template: "mid_checkin" },
+      { delayMs: 17 * DAY, channel: "Call", label: "45-Day AI Pipeline Check-In Call", template: "mid_value" },
+      { delayMs: 15 * DAY, channel: "SMS", label: "60-Day Neighborhood Update SMS", template: "mid_value" },
+      { delayMs: 21 * DAY, channel: "SMS", label: "90-Day Pre-Move Gameplan SMS", template: "hot_day14" },
+      { delayMs: 21 * DAY, channel: "Call", label: "100-Day Readiness AI Voice Check-In", template: "mid_checkin" },
+    ],
+    loopDelayMs: 21 * DAY,
+    loopLabel: "3-Week Pipeline Nurture SMS",
+    loopTemplate: "mid_checkin",
+  },
+  long_term: {
+    steps: [
+      { delayMs: 30 * DAY, channel: "SMS", label: "30-Day KW 36-Touch Check-In (SMS + Gmail)", template: "long_soft" },
+      { delayMs: 30 * DAY, channel: "SMS", label: "60-Day Local Market & Value Pulse", template: "mid_value" },
+      { delayMs: 30 * DAY, channel: "Call", label: "90-Day Alex Quarterly Check-In Call", template: "mid_checkin" },
+      { delayMs: 30 * DAY, channel: "SMS", label: "120-Day Neighborhood Equity & Deals Update", template: "long_soft" },
+      { delayMs: 30 * DAY, channel: "SMS", label: "150-Day Monthly Market Check-In", template: "mid_value" },
+      { delayMs: 30 * DAY, channel: "Call", label: "6-Month Alex Re-Qualification Call", template: "long_soft" },
+    ],
+    loopDelayMs: 30 * DAY,
+    loopLabel: "30-Day KW 36-Touch Check-In",
+    loopTemplate: "long_soft",
+  },
+};
+
+export function isPaidAdOrFastFunnelLead(lead: any): boolean {
+  if (!lead) return false;
+  const qd = lead.qualification_data || {};
+  if (qd.leadgen_id || qd.ad_id || qd.form_id || qd.campaign_id) {
+    return true;
+  }
+  const haystack = [
+    lead.source,
+    lead.added_via,
+    lead.tag,
+    qd.source,
+    qd.utm_source,
+    qd.utm_medium,
+    qd.campaign_name,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return /\b(meta|facebook|fb\s*ad|instagram|ig\s*ad|tiktok|google\s*ad|youtube\s*ad|paid|lead\s*ad|leadgen|instant\s*form|ad\s*campaign|ppc|cpc|speed-to-lead|valuation|property\s*capture|home\s*value)\b/i.test(
+    haystack
+  );
+}
+
+export function resolveLeadDripTrack(
+  lead: any,
+  context?: {
+    timeline?: string;
+    outcome?: string;
+    score?: number;
+    hasLiveConversation?: boolean;
+    isInbound?: boolean;
+    transcriptAndSummary?: string;
+  }
+): DripTrackId {
+  const qd = lead?.qualification_data || {};
+  const rawTimeline = String(
+    context?.timeline || qd.timeline || lead?.timeline || ""
+  ).trim();
+  const outcome = String(
+    context?.outcome || lead?.last_call_status || ""
+  ).trim();
+  const score = Number(
+    context?.score ?? lead?.qualification_score ?? lead?.intent_score ?? 0
+  );
+
+  const isShortTimeline =
+    /\b(asap|immediately|right\s*away|urgent|now|this\s*week|this\s*month|next\s*month|30\s*days?|45\s*days?|60\s*days?|90\s*days?|1\s*-\s*3\s*months?|1\s*to\s*3\s*months?|[123]\s*months?|within\s*(?:a|1|2|3)\s*months?|pre-?approved)\b/i.test(
+      rawTimeline
+    );
+
+  const isLongTimeline =
+    !isShortTimeline &&
+    /\b(6\s*-\s*12\s*months?|6\s*to\s*12\s*months?|9\s*months?|10\s*months?|12\s*months?|1\s*\+?\s*years?|a\s*year|next\s*year|two\s*years|just\s*(?:looking|browsing|curious)|not\s*ready|staying\s*put|on\s*hold|no\s*rush|someday)\b/i.test(
+      rawTimeline
+    );
+
+  const isMidTimeline =
+    !isShortTimeline &&
+    !isLongTimeline &&
+    /\b(3\s*-\s*6\s*months?|3\s*to\s*6\s*months?|[456]\s*months?|few\s*months|couple\s*(?:of\s*)?months|this\s*(?:spring|summer|fall|autumn|winter)|next\s*(?:spring|summer|fall|winter)|lease\s*(?:ends|up|expir)|after\s*(?:school|holidays|summer))\b/i.test(
+      rawTimeline
+    );
+
+  const callText = String(context?.transcriptAndSummary || qd.summary || lead?.last_call_summary || "");
+  const saidJustLookingOrNotNow =
+    /\b(just\s+(?:looking|browsing|window\s+shopping|curious|checking)|not\s+(?:interested|ready|looking\s+to\s+buy|looking\s+to\s+sell)|no\s*,?\s*no\s*,?\s*(?:no\s*,?\s*)?thanks|staying\s+put|happy\s+where\s+(?:i\s+am|we\s+are)|maybe\s+next\s+year|not\s+in\s+the\s+market)\b/i.test(
+      `${rawTimeline}\n${outcome}\n${callText}`
+    );
+
+  if (isLongTimeline || saidJustLookingOrNotNow || outcome === "30-Day Nurture (Just Looking)") {
+    return "long_term";
+  }
+  if (isMidTimeline) return "warm_midterm";
+
+  const isPaidOrFunnel = isPaidAdOrFastFunnelLead(lead);
+
+  if (
+    outcome === "Lender Transfer" ||
+    outcome === "Property Inquiry" ||
+    isShortTimeline
+  ) {
+    if (
+      isPaidOrFunnel &&
+      context?.hasLiveConversation === false &&
+      Number(qd.call_attempts || 0) < 2
+    ) {
+      return "ad_speed";
+    }
+    return "hot_active";
+  }
+
+  if (isPaidOrFunnel) {
+    if (context?.hasLiveConversation) {
+      return score >= 70 ? "hot_active" : "warm_midterm";
+    }
+    return "ad_speed";
+  }
+
+  if (score >= 75) return "hot_active";
+
+  const sourceHaystack = [lead?.source, lead?.added_via, lead?.tag]
+    .filter(Boolean)
+    .join(" ");
+  if (/\b(csv|cold|import|revival|bulk)\b/i.test(sourceHaystack)) {
+    return "long_term";
+  }
+
+  const savedTrack = qd.drip_track as DripTrackId | undefined;
+  if (
+
+=== MATCHES src\app\api\webhooks\meta-leads\route.ts (593 lines) ===
+L4: import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+L221: const locationLabel =
+L222: formAddress || matchedCampaign?.location_label || null;
+L292: locationLabel ? ` (${locationLabel})` : ""
+L341: ...(locationLabel && !existingLead.location
+L342: ? { location: locationLabel }
+L392: location: locationLabel,
+L484: locationLabel ? ` around ${locationLabel}` : ""
+L489: locationLabel ? ` in ${locationLabel}` : ""
+L492: welcomeSmsSent = await sendTwilioSms({
+L559: await sendTwilioSms({
+
+=== MATCHES src\app\api\capture\route.ts (715 lines) ===
+L8: sendTwilioSms,
+L549: smsSent = await sendTwilioSms({
+
+=== MATCHES src\components\TourAndAlertSettings.tsx (161 lines) ===
+L4: import { Calendar, FileSignature, Bell, Check, Loader2 } from "lucide-react";
+L15: const [bookingUrl, setBookingUrl] = useState("");
+L16: const [agreementUrl, setAgreementUrl] = useState("");
+L29: setBookingUrl(data.settings.booking_url || "");
+L30: setAgreementUrl(data.settings.touring_agreement_url || "");
+L49: booking_url: bookingUrl,
+L50: touring_agreement_url: agreementUrl,
+L80: Booking, Tour Prep &amp; HOT Lead Alerts
+L83: Plug in your Google Calendar / Calendly link, brokerage Touring Agreement link, and where to alert you when a HOT lead (80+) arrives.
+L90: <Calendar size={14} style={{ color: brandColor }} />
+L91: Google Calendar / Booking Link
+L94: type="url"
+L95: placeholder="https://calendar.app.google/..."
+L96: value={bookingUrl}
+L97: onChange={(e) => setBookingUrl(e.target.value)}
+L108: type="url"
+L110: value={agreementUrl}
+L111: onChange={(e) => setAgreementUrl(e.target.value)}

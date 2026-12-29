@@ -1,0 +1,472 @@
+=== src\app\DashboardClient.tsx (805..859 of 2672) ===
+      setIsWorkflowModalOpen(false);
+    }
+  };
+
+  const launchListingProspecting = async (
+    listingObj: any,
+    mode: "organic_and_matched_buyers" | "buyer_blast_only" | "fb_ig_ad_kit",
+    repostCount = 3
+  ) => {
+    setBlastingMapListingId(listingObj.id);
+    try {
+      const res = await fetch("/api/listings/prospect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          listingId: listingObj.id,
+          repostCount,
+          campaignMode: mode,
+        }),
+      });
+      const data = await res.json();
+      if (mode === "fb_ig_ad_kit" && data.adKit) {
+        setAdKitModal({ listing: listingObj, adKit: data.adKit });
+      } else if (data.success) {
+        setMlsDripToast(
+          `Auto-Prospecting live for ${listingObj.address}: ${
+            data.socialPublished || 0
+          } social channel(s) queued (${repostCount}x rotation) & ${
+            data.buyersNotified || 0
+          } matched buyer(s) texted!`
+        );
+        setTimeout(() => setMlsDripToast(""), 5500);
+      }
+    } finally {
+      setBlastingMapListingId(null);
+    }
+  };
+
+  const handleAddListing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newListing.address.trim()) return;
+
+    setIsSavingListing(true);
+    setListingError("");
+
+    const offset = (listings.length + 1) * 0.012;
+    const { data, error } = await supabase
+      .from("listings")
+      .insert([
+        {
+          tenant_id: tenantId,
+          address: newListing.address.trim(),
+          price: Number(newListing.price) || 0,
+          beds: Number(newListing.beds) || 0,
+
+=== src\app\DashboardClient.tsx (1045..1159 of 2672) ===
+        return <Users size={16} />;
+      case "star":
+        return <Star size={16} />;
+      default:
+        return <Mail size={16} />;
+    }
+  };
+
+  return (
+    <AppShell
+      userEmail={userEmail}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      searchPlaceholder="Search leads by name, Buyer/Seller/Investor, or tag..."
+      headerActions={
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleMasterAutomation}
+            title="Master switch for all automated AI SMS, Voice Calls, and Listing Auto-Posts"
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors cursor-pointer ${
+              automationEnabled
+                ? "bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-400 border-emerald-500/30"
+                : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border-amber-500/30"
+            }`}
+          >
+            <Power size={13} />
+            <span>
+              {automationEnabled ? "Auto-Pilot: ON" : "Auto-Pilot: PAUSED"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const mostRecentLead = leads[0] || null;
+              if (mostRecentLead) {
+                openConciergeForLead(mostRecentLead);
+              } else {
+                setActiveConciergeLead(null);
+                setIsConciergeOpen(true);
+              }
+            }}
+            title="Open live 2-way SMS & AI Qualification feed"
+            className="bg-green-600/15 hover:bg-green-600/25 text-green-400 border border-green-500/30 px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <span className="w-2 h-2 rounded-full bg-green-600 animate-pulse" />
+            Live SMS &amp; AI Feed
+          </button>
+        </div>
+      }
+    >
+      <div className="pb-8">
+        <h1
+          className={`text-2xl font-semibold mb-1 ${
+            hasCustomAgentName ? "" : "capitalize"
+          }`}
+        >
+          Dashboard: Welcome back, {displayName}!
+        </h1>
+        <div className="flex flex-wrap items-center gap-3 mb-8">
+          <p className="text-gray-400 text-sm">
+            {today ? `${today} | ` : ""}Live OperReach Workspace Overview
+          </p>
+          <span className="bg-green-500/15 border border-green-500/30 text-green-400 text-[11px] px-2.5 py-0.5 rounded-full">
+            Live Team Sync
+          </span>
+        </div>
+
+        {/* Top Row: Metrics & Kanban */}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 mb-6 items-start">
+          {/* Key Metrics Overview Card */}
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 flex flex-col text-white">
+            <div className="flex justify-between items-center mb-6">
+              <div>
+                <h2 className="text-lg font-medium text-gray-200">
+                  Key Metrics Overview
+                </h2>
+                <p className="text-[11px] text-gray-400">
+                  Monthly Quota Goal: ${monthlyQuota.toLocaleString()} (
+                  {quotaPct}% met from Closed Deals)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuotaError("");
+                  setQuotaInput(String(monthlyQuota));
+                  setIsEditingQuota(true);
+                }}
+                className="text-xs text-green-400 hover:underline cursor-pointer"
+              >
+                Edit Quota
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+              <Metric
+                label="Active Leads"
+                value={activeLeadsCount.toString()}
+                trend="Live DB"
+              />
+              <Metric
+                label="Active Listings"
+                value={newListingsCount.toString()}
+                trend="Live DB"
+              />
+              <Metric
+                label="Deals Closed"
+                value={dealsClosedCount.toString()}
+                trend="Live DB"
+              />
+              <Metric
+                label="Closed Volume"
+                value={formattedRevenue}
+
+=== src\app\api\listings\prospect\route.ts (181..320 of 472) ===
+        adKit,
+        captureUrl,
+        valuationUrl,
+      });
+    }
+
+    const shouldRunSocial =
+      campaignMode === "organic_and_matched_buyers" ||
+      campaignMode === "organic_only";
+    const shouldRunBuyerBlast =
+      campaignMode === "organic_and_matched_buyers" ||
+      campaignMode === "buyer_blast_only";
+
+    const socialConfig = tenant?.mainline_config?.social_auto_post || {};
+    const masterAutoPostEnabled =
+      socialConfig.auto_post_new_listings !== false &&
+      tenant?.automation_enabled !== false;
+
+    if (shouldRunSocial && !shouldRunBuyerBlast && !masterAutoPostEnabled) {
+      return NextResponse.json({
+        success: true,
+        skippedReason:
+          "Auto-Post New Listings is currently toggled OFF in Settings.",
+        adKit,
+      });
+    }
+
+    let socialPublished = 0;
+    const origin = new URL(request.url).origin;
+
+    // 1. Auto-generate & publish social posts (including YouTube Shorts)
+    if (shouldRunSocial && masterAutoPostEnabled) {
+      const enabledPlatforms = (
+        [
+          "facebook",
+          "instagram",
+          "linkedin",
+          "tiktok",
+          "x",
+          "google_business",
+        ] as const
+      ).filter(
+        (p) =>
+          socialConfig[p] !== false &&
+          ((p !== "x" && p !== "google_business") || socialConfig[p] === true)
+      );
+
+      let generatedPosts: Record<string, string> = {};
+      if (enabledPlatforms.length > 0 || socialConfig.youtube_shorts) {
+        const genRes = await fetch(`${origin}/api/social/generate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            address: listing.address,
+            price: listing.price,
+            beds: listing.beds,
+            baths: listing.baths,
+            sqft: listing.sqft,
+            tag: listing.status || listing.tag,
+            description: listing.description,
+            captureUrl,
+          }),
+        }).catch(() => null);
+
+        if (genRes?.ok) {
+          const genData = await genRes.json();
+          generatedPosts = genData.posts || {};
+        }
+      }
+
+      for (const platform of enabledPlatforms) {
+        const baseCaption =
+          generatedPosts[platform] ||
+          generatedPosts.facebook ||
+          adKit.primaryText;
+        const caption =
+          courtesySuffix && !baseCaption.toLowerCase().includes("courtesy of")
+            ? `${baseCaption}${courtesySuffix}`
+            : baseCaption;
+
+        const pubRes = await fetch(`${origin}/api/social/publish`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tenantId: activeTenantId,
+            listingId: listing.id,
+            platform,
+            caption,
+            captureUrl,
+            mediaUrl: listing.image_url || null,
+            repostCount: Number(repostCount) || 3,
+          }),
+        }).catch(() => null);
+        if (pubRes?.ok) socialPublished++;
+      }
+
+      const ytOauth = tenant?.mainline_config?.youtube_oauth;
+      const listingVideoUrl =
+        listing.video_walkthrough_url ||
+        listing.video_url ||
+        listing.short_video_url ||
+        listing.reel_url ||
+        null;
+
+      if (socialConfig.youtube_shorts && ytOauth?.connected) {
+        const ytToken = await refreshYouTubeAccessToken(ytOauth);
+        if (ytToken && listingVideoUrl) {
+          const ytOk = await publishYouTubeShort({
+            accessToken: ytToken,
+            videoUrl: listingVideoUrl,
+            title: `${priceStr} • ${listing.address}`,
+            description: `${adKit.primaryText}\n\nPhotos & Tour Info: ${captureUrl}`,
+          });
+          if (ytOk) socialPublished++;
+        } else if (ytToken && !listingVideoUrl) {
+          const ytPubRes = await fetch(`${origin}/api/social/publish`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId: activeTenantId,
+              listingId: listing.id,
+              platform: "youtube_shorts",
+              caption: `${adKit.primaryText}\n\nPhotos & Tour Info: ${captureUrl}`,
+              captureUrl,
+              mediaUrl: listing.image_url || null,
+              imageUrls: listing.image_urls || [],
+              youtubeAccessToken: ytToken,
+            }),
+          }).catch(() => null);
+          if (ytPubRes?.ok) socialPublished++;
+        }
+      }
+
+      // System alert email to the agent/admin whenever auto-posts publish
+      if (socialPublished > 0 && process.env.RESEND_API_KEY) {
+        const alertTo =
+          tenant?.alert_email ||
+          tenant?.owner_email ||
+          process.env.ALERT_EMAIL ||
+          "";
+
+=== src\app\listings\ListingsClient.tsx (1885..1939 of 6024) ===
+  };
+
+  const runListingProspecting = async (
+    listingObj: any,
+    mode:
+      | "organic_and_matched_buyers"
+      | "organic_only"
+      | "buyer_blast_only"
+      | "fb_ig_ad_kit",
+    reposts = 3
+  ) => {
+    setProspectingId(listingObj.id);
+    try {
+      const res = await fetch("/api/listings/prospect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId: listingObj.tenant_id || tenantId,
+          listingId: listingObj.id,
+          repostCount: reposts,
+          campaignMode: mode,
+        }),
+      });
+      const data = await res.json();
+      if (mode === "fb_ig_ad_kit" && data.adKit) {
+        setAdKitModal({ listing: listingObj, adKit: data.adKit });
+      } else if (data.skippedReason) {
+        setToast(data.skippedReason);
+        setTimeout(() => setToast(""), 4500);
+      } else if (data.success) {
+        setToast(
+          mode === "buyer_blast_only"
+            ? `Texted ${data.buyersNotified || 0} matched buyer(s) for ${
+                listingObj.address
+              }!`
+            : mode === "organic_only"
+            ? `Auto-posted ${listingObj.address} (${reposts}x schedule) to ${
+                data.socialPublished || 0
+              } social channel(s)!`
+            : `Auto-posted ${listingObj.address} (${reposts}x schedule): ${
+                data.socialPublished || 0
+              } social channel(s) + ${
+                data.buyersNotified || 0
+              } matched buyer(s) texted!`
+        );
+        setTimeout(() => setToast(""), 5500);
+      }
+    } finally {
+      setProspectingId(null);
+    }
+  };
+
+  const handleCopyListingLink = (item: any) => {
+    const url = getListingUrl(item);
+    navigator.clipboard.writeText(url);
+
+=== src\app\listings\ListingsClient.tsx (2595..2624 of 6024) ===
+                  {opt.fullLabel}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleBuyerBlast}
+            className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+              buyerBlastEnabled
+                ? "bg-emerald-600/15 border-emerald-500/30 text-emerald-400"
+                : "bg-[#24282B] border-gray-700 text-gray-400"
+            }`}
+          >
+            <Send size={13} />
+            <span>Text Buyers: {buyerBlastEnabled ? "ON" : "OFF"}</span>
+          </button>
+
+          <span
+            className={`text-xs border rounded-lg px-2.5 py-2 font-medium ${
+              isAtListingLimit
+                ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                : "bg-[#24282B] border-gray-800 text-gray-300"
+            }`}
+          >
+            {Number.isFinite(maxListings)
+              ? `${listings.length} / ${maxListings} Listings`
+              : `${listings.length} Listings (Unlimited)`}
+          </span>
+
+=== src\app\api\call-center\webhook\route.ts (1480..1524 of 1883) ===
+        // B1) Outbound Voicemail Auto-SMS Fallback (Business Hours & Non-Holiday Only)
+        if (
+          !alreadyProcessed &&
+          !shouldArchiveToDnc &&
+          canTextRightNow &&
+          !isInbound &&
+          inVoicemail &&
+          !payload.simulated &&
+          tenant?.automation_enabled !== false &&
+          !lead.sms_opted_out &&
+          !lead.opted_out &&
+          toLeadPhone &&
+          fromPhone
+        ) {
+          const areaHint = resolvedLocation ? ` around ${resolvedLocation}` : "";
+          const followUpSms = `Hi ${firstName}! ${
+            humanIntro.charAt(0).toUpperCase() + humanIntro.slice(1)
+          }. I just left you a quick voicemail${
+            agentName ? ` for ${agentName}` : ""
+          } — are you thinking about buying, selling, or staying put${areaHint} this year? (Reply STOP to opt out)`;
+
+          const voicemailSmsSent = await sendTwilioSms({
+            to: toLeadPhone,
+            from: fromPhone,
+            body: followUpSms,
+          });
+
+          if (voicemailSmsSent) {
+            await supabase.from("lead_messages").insert([
+              {
+                lead_id: leadId,
+                direction: "OUTBOUND",
+                body: `[Voicemail Auto-SMS] ${followUpSms}`,
+              },
+            ]);
+          }
+        }
+
+        // B2) Inbound Silent / Missed Call Instant Conversion SMS (Business Hours Only)
+        if (
+          !alreadyProcessed &&
+          !shouldArchiveToDnc &&
+          canTextRightNow &&
+          isInbound &&
+          isDeadAir &&
+
+=== src\app\api\call-center\webhook\route.ts (1865..1883 of 1883) ===
+  return { callerName, brokerage };
+}
+
+function extractAddressFromTranscript(
+  transcript: string,
+  summary: string
+): string {
+  const combined = `${transcript}\n${summary}`;
+  const addrMatch = combined.match(
+    /\b(\d{1,6}\s+[A-Za-z0-9.\s]{2,35}?\s+(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Lane|Ln|Court|Ct|Boulevard|Blvd|Way|Circle|Cir|Place|Pl|Trail|Trl|Parkway|Pkwy))\b/i
+  );
+  return addrMatch?.[1]?.trim() || "";
+}
+
+function cleanLocation(val: unknown): string {
+  const s = typeof val === "string" ? val.trim() : "";
+  if (!s) return "";
+  return s.split(/[.\n]/)[0].trim().slice(0, 80);
+}

@@ -1,3 +1,4 @@
+import { cleanHumanAreaName } from "@/lib/cleanArea";
 import { recordActivityLog } from "@/lib/activityLogger";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
@@ -1491,12 +1492,21 @@ export async function POST(request: Request) {
           toLeadPhone &&
           fromPhone
         ) {
-          const areaHint = resolvedLocation ? ` around ${resolvedLocation}` : "";
-          const followUpSms = `Hi ${firstName}! ${
-            humanIntro.charAt(0).toUpperCase() + humanIntro.slice(1)
-          }. I just left you a quick voicemail${
-            agentName ? ` for ${agentName}` : ""
-          } — are you thinking about buying, selling, or staying put${areaHint} this year? (Reply STOP to opt out)`;
+          const cleanArea = cleanHumanAreaName(resolvedLocation);
+          const areaHint = cleanArea ? ` in ${cleanArea}` : "";
+          const vmBookingUrl = String(
+            tenant?.booking_url || tenant?.mainline_config?.booking_url || ""
+          ).trim();
+          const bookCta = vmBookingUrl
+            ? ` Or grab a quick call slot on ${agentName || "our"}'s calendar: ${vmBookingUrl}`
+            : "";
+          const followUpSms = `Hey ${firstName}, it's ${
+            tenant?.ai_assistant_name || "Alex"
+          } with ${
+            agentName ? `${agentName}'s team` : "our team"
+          }${
+            tenant?.brokerage ? ` at ${tenant.brokerage}` : ""
+          }. Just left you a quick voicemail — are you still thinking about making a move${areaHint}, or just browsing for now? You can text me right here.${bookCta} (Reply STOP to opt out)`;
 
           const voicemailSmsSent = await sendTwilioSms({
             to: toLeadPhone,
@@ -1879,5 +1889,5 @@ function extractAddressFromTranscript(
 function cleanLocation(val: unknown): string {
   const s = typeof val === "string" ? val.trim() : "";
   if (!s) return "";
-  return s.split(/[.\n]/)[0].trim().slice(0, 80);
+  return cleanHumanAreaName(s.split(/[.\n]/)[0].trim());
 }

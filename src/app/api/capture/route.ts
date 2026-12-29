@@ -1,3 +1,5 @@
+import { sendConnectedEmail } from "@/lib/connectedEmail";
+import { recordActivityLog } from "@/lib/activityLogger";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { runAiConcierge, ConciergeMessage } from "../../../lib/concierge";
@@ -553,12 +555,84 @@ export async function POST(request: Request) {
       });
 
       if (smsSent && createdLead?.id) {
-        await supabase.from("lead_messages").insert([
-          {
-            lead_id: createdLead.id,
-            direction: "OUTBOUND",
-            body: smsText,
-          },
+        await Promise.all([
+          supabase.from("lead_messages").insert([
+            {
+              lead_id: createdLead.id,
+              direction: "OUTBOUND",
+              body: smsText,
+            },
+          ]),
+          recordActivityLog({
+            tenantId: targetTenantId,
+            leadId: createdLead.id,
+            leadName: fullName.trim(),
+            leadPhone: cleanPhone,
+            category: "sms_outbound",
+            title: `Welcome SMS Sent to ${fullName.trim()}`,
+            detail: smsText,
+            href: "/leads",
+          }),
+        ]);
+      }
+    }
+
+    // 1B. Immediate Connected Gmail to Lead (with Attached Calendar Booking Link)
+    if (
+      cleanEmail &&
+      createdLead?.id &&
+      tenant?.mainline_config?.connected_email?.access_token
+    ) {
+      const capBookingUrl = String(
+        tenant?.booking_url || tenant?.mainline_config?.booking_url || ""
+      ).trim();
+      const capAgent = String(tenant?.agent_name || workspaceName || "Our Team").trim();
+      const capSubj = isValuation
+        ? `Your Home Value Report${propertyAddress ? ` for ${propertyAddress}` : ""} — ${capAgent}`
+        : `Details & Next Steps — ${capAgent}`;
+      const capEmailBody = [
+        `Hi ${firstName},`,
+        "",
+        isValuation && lowEst > 0 && highEst > 0
+          ? `Your preliminary valuation range${propertyAddress ? ` for ${propertyAddress}` : ""} came in at $${lowEst.toLocaleString()} - $${highEst.toLocaleString()}.\n\nFull interactive report: ${resolvedReportUrl}`
+          : finalReply,
+        "",
+        "Feel free to reply directly to this email with any questions.",
+        capBookingUrl
+          ? `\nWant to pick a quick time on ${capAgent}'s calendar? Book directly here:\n${capBookingUrl}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const capEmRes = await sendConnectedEmail({
+        supabase,
+        tenant,
+        toEmail: cleanEmail,
+        toName: fullName.trim(),
+        subject: capSubj,
+        textBody: capEmailBody,
+      });
+
+      if (capEmRes.ok) {
+        await Promise.all([
+          supabase.from("lead_messages").insert([
+            {
+              lead_id: createdLead.id,
+              direction: "OUTBOUND",
+              body: `[Connected Gmail Sent • Welcome] To ${cleanEmail}: ${capEmailBody}`,
+            },
+          ]),
+          recordActivityLog({
+            tenantId: targetTenantId,
+            leadId: createdLead.id,
+            leadName: fullName.trim(),
+            leadPhone: cleanEmail,
+            category: "email_outbound",
+            title: `Connected Gmail Sent to ${fullName.trim()}`,
+            detail: `Subject: ${capSubj}\n\n${capEmailBody}`,
+            href: "/leads",
+          }),
         ]);
       }
     }
@@ -627,7 +701,7 @@ export async function POST(request: Request) {
           tenantId: targetTenantId,
           leadIds: [createdLead.id],
           sessionName: `Auto Speed-to-Lead (${sourceType})`,
-          scheduledFor: isAllowedRightNow ? null : nextBusinessWindowIso,
+          scheduledFor: isAllowedRightNow ? (fulfillment.escalationReason ? null : new Date(Date.now() + 4 * 60 * 1000).toISOString()) : nextBusinessWindowIso,
           simulate: false,
         }),
       }).catch(() => null);

@@ -1,0 +1,410 @@
+=== MATCHES src\app\DashboardClient.tsx (2672 lines) ===
+L990: const activeLeadsCount = leads.filter(
+L997: const dealsClosedCount = closedDeals.length;
+L1144: value={activeLeadsCount.toString()}
+L1154: value={dealsClosedCount.toString()}
+
+=== src\app\DashboardClient.tsx (450..524 of 2672) ===
+    address: "",
+    price: "",
+    beds: "3",
+    baths: "2",
+    sqft: "",
+    status: "For Sale",
+    tag: "New",
+    image_url: "",
+    description: "",
+    autoLaunchMarketing: true,
+    repostCount: "3",
+  });
+
+  useEffect(() => {
+    setToday(
+      new Date().toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      })
+    );
+  }, []);
+
+  const copyPublicLink = (key: string, path: string) => {
+    const fullUrl = `${window.location.origin}${path}`;
+    navigator.clipboard.writeText(fullUrl);
+    setCopiedLinkKey(key);
+    setTimeout(() => setCopiedLinkKey(null), 2000);
+  };
+
+  const handleCopyMlsDripEmail = (lead: any) => {
+    const inboundDomain =
+      process.env.NEXT_PUBLIC_INBOUND_DRIP_DOMAIN || "inbound.operreach.com";
+    const uniqueMlsEmail = `drip+${lead.id}@${inboundDomain}`;
+
+    navigator.clipboard.writeText(uniqueMlsEmail);
+    setCopiedLinkKey(`mls_${lead.id}`);
+    setMlsDripToast(
+      `Copied ${uniqueMlsEmail}! Paste into your MLS drip CC/Forward field for ${
+        lead.full_name || lead.name
+      }.`
+    );
+    setTimeout(() => setCopiedLinkKey(null), 2500);
+    setTimeout(() => setMlsDripToast(""), 6000);
+  };
+
+  const openConciergeForLead = (lead: any) => {
+    setActiveConciergeLead({
+      id: lead.id,
+      name: lead.full_name || lead.name || "Prospect",
+      email: lead.email,
+      phone: lead.phone,
+      status: lead.status,
+      source: lead.lead_source || lead.source,
+      notes: lead.notes,
+      qualification_score: lead.qualification_score ?? lead.intent_score ?? 0,
+      qualification_data: lead.qualification_data || lead.lpmama_data || {},
+      conversation_history: lead.conversation_history || [],
+    });
+    setIsConciergeOpen(true);
+  };
+
+  const handleAddLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newLead.full_name.trim()) return;
+
+    const rawPhone = newLead.phone.trim();
+    const formattedPhone = rawPhone ? formatE164(rawPhone) : null;
+    if (rawPhone && !formattedPhone) {
+      setFormError("Please enter a valid 10-digit phone number.");
+      return;
+    }
+
+    setIsSaving(true);
+    setFormError("");
+
+=== src\app\listings\ListingsClient.tsx (1690..1734 of 6024) ===
+    setNewListing((prev) => ({ ...prev, repostCount: nextCount }));
+    setCourtesyForm((prev) => ({ ...prev, repostCount: nextCount }));
+    if (tenantId) {
+      localStorage.setItem(`operreach_reposts_${tenantId}`, nextCount);
+    }
+    const label =
+      AUTOPOST_FREQUENCY_OPTIONS.find((o) => o.value === nextCount)
+        ?.fullLabel || `${nextCount}x`;
+    setToast(`Auto-Post Frequency updated to ${label}.`);
+    setTimeout(() => setToast(""), 3500);
+  };
+
+  const handleToggleBuyerBlast = () => {
+    const next = !buyerBlastEnabled;
+    setBuyerBlastEnabled(next);
+    if (tenantId) {
+      localStorage.setItem(`operreach_buyerblast_${tenantId}`, String(next));
+    }
+    setToast(
+      next
+        ? "Text Matched Buyers: ON — Matched buyers will be texted automatically."
+        : "Text Matched Buyers: OFF — Buyer match texts are paused."
+    );
+    setTimeout(() => setToast(""), 3500);
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    setIsUploading(true);
+    const uploadedUrls: string[] = [];
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const fileExt = file.name.split(".").pop();
+        const fileName = `${Math.random()
+          .toString(36)
+          .substring(2, 15)}_${Date.now()}.${fileExt}`;
+        const filePath = `uploads/${fileName}`;
+
+        const { error } = await supabase.storage
+          .from("property-photos")
+          .upload(filePath, file);
+
+=== src\app\api\listings\prospect\route.ts (321..472 of 472) ===
+        if (alertTo) {
+          try {
+            await fetch("https://api.resend.com/emails", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from:
+                  process.env.RESEND_FROM_EMAIL ||
+                  "OperReach Alerts <alerts@operreach.com>",
+                to: [alertTo],
+                subject: `Auto-Posted to Social: ${listing.address}`,
+                html: `<div style="font-family:Arial,sans-serif;line-height:1.5;color:#111827;">
+                  <p>OperReach automatically published <strong>${listing.address}</strong> (${priceStr}) to <strong>${socialPublished}</strong> social channel(s) (${Number(repostCount) || 3}x schedule).</p>
+                  <p>Property page: <a href="${captureUrl}">${captureUrl}</a></p>
+                  <p style="font-size:12px;color:#6b7280;">To pause or adjust auto-posting, open Settings &rarr; Social Media or Social Media Studio in OperReach.</p>
+                </div>`,
+              }),
+            });
+          } catch {}
+        }
+      }
+    }
+
+    // 2. Auto-text active matched buyers (excludes paused leads & agents)
+    let buyersNotified = 0;
+    const fromPhone =
+      formatE164(
+        tenant?.twilio_phone_number ||
+          process.env.TWILIO_FROM_PHONE ||
+          process.env.TWILIO_PHONE_NUMBER
+      ) || "";
+
+    if (shouldRunBuyerBlast && activeTenantId && fromPhone) {
+      const { data: candidateLeads } = await supabase
+        .from("leads")
+        .select("*")
+        .eq("tenant_id", activeTenantId)
+        .neq("status", "Closed Deals")
+        .neq("status", "Co-Broke / Agent")
+        .limit(100);
+
+      const zipMatch = String(listing.address || "").match(/\b(\d{5})\b/)?.[1];
+      const listingPrice = Number(listing.price || 0);
+
+      for (const lead of candidateLeads || []) {
+        const roleLower = String(
+          lead.lead_role || lead.tag || ""
+        ).toLowerCase();
+        if (
+          lead.sms_opted_out ||
+          !lead.phone ||
+          lead.qualification_data?.ai_paused ||
+          lead.qualification_data?.is_cobroke_agent ||
+          roleLower.includes("agent")
+        ) {
+          continue;
+        }
+        if (roleLower.includes("seller") && !roleLower.includes("buyer")) {
+          continue;
+        }
+
+        const leadBudget = Number(lead.estimated_value || 0);
+        const budgetFits =
+          !leadBudget ||
+          !listingPrice ||
+          (listingPrice <= leadBudget * 1.15 &&
+            listingPrice >= leadBudget * 0.6);
+
+        const savedZip = lead.qualification_data?.saved_search?.zipCode;
+        const zipFits = !savedZip || !zipMatch || savedZip === zipMatch;
+
+        if (!budgetFits || !zipFits) continue;
+
+        const rawName = String(lead.full_name || "").trim();
+        const firstName =
+          !rawName || /^(sms lead|inbound caller)/i.test(rawName)
+            ? "there"
+            : rawName.split(" ")[0];
+
+        const courtesySms =
+          listing.is_borrowed && listing.courtesy_of
+            ? ` (Courtesy of ${listing.courtesy_of})`
+            : "";
+
+        const alertMsg = `Hi ${firstName}! A ${
+          listing.status === "Sold" ? "neighborhood sale" : "new property"
+        } just posted at ${listing.address} (${priceStr}${
+          specs ? ` • ${specs}` : ""
+        }) with ${brokerageName}${courtesySms}. Unlock all photos & private tour times here: ${captureUrl} (Reply STOP to opt out)`;
+
+        const sent = await sendTwilioSms({
+          to: lead.phone,
+          from: fromPhone,
+          body: alertMsg,
+        });
+
+        if (sent) {
+          buyersNotified++;
+          await Promise.all([
+            supabase.from("lead_messages").insert([
+              {
+                lead_id: lead.id,
+                direction: "OUTBOUND",
+                body: `[Listing Match Alert] ${alertMsg}`,
+              },
+            ]),
+            supabase
+              .from("leads")
+              .update({ last_contacted_at: new Date().toISOString() })
+              .eq("id", lead.id),
+          ]);
+        }
+      }
+
+      if (buyersNotified > 0) {
+        const { data: propWf } = await supabase
+          .from("workflows")
+          .select("id, triggers_count")
+          .eq("tenant_id", activeTenantId)
+          .ilike("title", "%Property Alert%")
+          .limit(1)
+          .maybeSingle();
+
+        if (propWf?.id) {
+          await supabase
+            .from("workflows")
+            .update({
+              triggers_count:
+                Number(propWf.triggers_count || 0) + buyersNotified,
+            })
+            .eq("id", propWf.id);
+        }
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      socialPublished,
+      buyersNotified,
+      adKit,
+      captureUrl,
+    });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err.message || "Listing prospecting failed" },
+      { status: 500 }
+    );
+  }
+}
+
+=== src\app\api\cron\run-scheduled-blitz\route.ts (171..295 of 459) ===
+    reason: isCallKeyword ? "call_keyword" : "handled_by_sms_drip",
+    hasPastSchedule: true,
+  };
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    if (!(await isAuthorizedCronOrUser(request))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    const nowMs = nowDate.getTime();
+
+    const supabase = createAdminClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    );
+
+    const { data: tenants } = await supabase
+      .from("tenants")
+      .select("id, timezone, mainline_config")
+      .order("created_at", { ascending: true })
+      .limit(50);
+
+    const tenantWindowMap = new Map<string, { allowed: boolean; reason?: string }>();
+    for (const t of tenants || []) {
+      const hrs = t?.mainline_config?.outreach_hours || {};
+      const tz = hrs.timeZone || t?.timezone || "America/New_York";
+      tenantWindowMap.set(t.id, canContactLeadNow(nowDate, tz, hrs));
+    }
+    const anyTenantOpen =
+      tenantWindowMap.size === 0
+        ? canContactLeadNow(nowDate).allowed
+        : Array.from(tenantWindowMap.values()).some((w) => w.allowed);
+
+    if (!anyTenantOpen) {
+      const firstReason =
+        Array.from(tenantWindowMap.values())[0]?.reason || "Outside calling hours";
+      return NextResponse.json({
+        ok: true,
+        paused: true,
+        reason: firstReason,
+        checkedAt: nowIso,
+      });
+    }
+    const fallbackTenantId = tenants?.[0]?.id || "";
+
+    const launched: Array<{
+      source: "session" | "lead_queue";
+      sessionId: string | null;
+      tenantId: string;
+      dialedWave: number;
+      leadNames?: string[];
+      remaining: number;
+    }> = [];
+    const errors: string[] = [];
+    const skippedPastDueSample: Array<Record<string, any>> = [];
+
+    // PART A: Due call_sessions
+    const { data: dueSessions, error: sessErr } = await supabase
+      .from("call_sessions")
+      .select("*")
+      .in("status", ["scheduled", "running"])
+      .lte("scheduled_for", nowIso)
+      .order("scheduled_for", { ascending: true })
+      .limit(5);
+
+    if (sessErr) {
+      return NextResponse.json({ error: sessErr.message }, { status: 500 });
+    }
+
+    for (const session of dueSessions || []) {
+      if (session.tenant_id && tenantWindowMap.get(session.tenant_id)?.allowed === false) continue;
+      const pendingLeadIds: string[] = Array.isArray(session.lead_ids)
+        ? session.lead_ids
+        : [];
+
+      if (pendingLeadIds.length === 0) {
+        if (session.status === "scheduled") {
+          await supabase
+            .from("call_sessions")
+            .update({ status: "completed", completed_at: nowIso })
+            .eq("id", session.id);
+        }
+        continue;
+      }
+
+      const waveIds = pendingLeadIds.slice(0, 25);
+      const leftoverIds = pendingLeadIds.slice(25);
+
+      await supabase
+        .from("call_sessions")
+        .update({
+          status: "running",
+          lead_ids: leftoverIds,
+          scheduled_for:
+            leftoverIds.length > 0
+              ? new Date(Date.now() + 3 * 60 * 1000).toISOString()
+              : null,
+        })
+        .eq("id", session.id);
+
+      const dialResult = await invokeDialInProcess({
+        tenantId: session.tenant_id,
+        leadIds: waveIds,
+        sessionName: session.name,
+        existingSessionId: session.id,
+        userEmail: session.created_by_email || "",
+        simulate: session.mode === "simulated",
+      }).catch((e: any) => ({
+        ok: false,
+        status: 500,
+        data: { error: e?.message || "In-process dial exception" },
+      }));
+
+      if (!dialResult.ok) {
+        await supabase
+          .from("call_sessions")
+          .update({
+            status: session.status,
+            lead_ids: pendingLeadIds,
+            scheduled_for: session.scheduled_for,

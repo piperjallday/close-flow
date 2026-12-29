@@ -1,0 +1,431 @@
+=== src\app\dashboard\page.tsx (1..79 of 79) ===
+import { redirect } from "next/navigation";
+import { createClient } from "../../lib/supabase/server";
+import DashboardClient from "../DashboardClient";
+
+const ADMIN_EMAILS = ["frankieguerridoworks@gmail.com", "frankieguerridworks@gmail.com"];
+
+export default async function DashboardPage() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    redirect("/login");
+  }
+
+  const email = (user.email || "").trim().toLowerCase();
+
+  const { data: profile } = await supabase
+    .from("users")
+    .select("tenant_id, role")
+    .eq("id", user.id)
+    .single();
+
+  const tenantId = profile?.tenant_id || "";
+  const userRole = profile?.role || "agent";
+
+  const [
+    { data: tenant },
+    { data: leads },
+    { data: listings },
+    { data: workflows },
+    { data: partnerLenders },
+  ] = await Promise.all([
+    supabase
+      .from("tenants")
+      .select("theme_mode, brand_color, has_clearclose_ai")
+      .eq("id", tenantId)
+      .single(),
+    supabase
+      .from("leads")
+      .select("*")
+      .eq("tenant_id", tenantId)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("listings")
+      .select("*")
+      .eq("tenant_id", tenantId)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("workflows")
+      .select("*")
+      .eq("tenant_id", tenantId)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("partner_lenders")
+      .select("*")
+      .eq("tenant_id", tenantId)
+      .order("created_at", { ascending: true }),
+  ]);
+
+  const isAdmin = ADMIN_EMAILS.includes(email);
+  const hasOperDealSubscription = isAdmin || Boolean(tenant?.has_clearclose_ai);
+
+  return (
+    <DashboardClient
+      userEmail={user.email || ""}
+      userRole={userRole}
+      tenantId={tenantId}
+      themeMode={tenant?.theme_mode || "dark"}
+      brandColor={tenant?.brand_color || "#22c55e"}
+      leads={leads || []}
+      listings={listings || []}
+      workflows={workflows || []}
+      partnerLenders={partnerLenders || []}
+      hasOperDealSubscription={hasOperDealSubscription}
+    />
+  );
+}
+
+=== MATCHES src\app\DashboardClient.tsx (2672 lines) ===
+L29: { name: "Jan", "Active Leads": 100 },
+L30: { name: "Feb", "Active Leads": 150 },
+L31: { name: "Mar", "Active Leads": 200 },
+L32: { name: "Apr", "Active Leads": 300 },
+L33: { name: "May", "Active Leads": 250 },
+L34: { name: "Jun", "Active Leads": 280 },
+L136: workflows: any[];
+L147: workflows: initialWorkflows,
+L157: const [workflows, setWorkflows] = useState<any[]>(initialWorkflows);
+L169: const [workflowToast, setWorkflowToast] = useState<string>("");
+L170: const [runningWorkflowId, setRunningWorkflowId] = useState<string | null>(
+L289: // Real-time Team Sync + immediate mount & focus refresh across Leads, Listings & Workflows
+L294: const [{ data: freshLeads }, { data: freshWorkflows }, { data: freshListings }] =
+L302: .from("workflows")
+L314: if (freshWorkflows) setWorkflows(freshWorkflows);
+L388: table: "workflows",
+L433: // Add Workflow Modal State
+L434: const [isWorkflowModalOpen, setIsWorkflowModalOpen] = useState(false);
+L435: const [isSavingWorkflow, setIsSavingWorkflow] = useState(false);
+L436: const [workflowError, setWorkflowError] = useState("");
+L437: const [newWorkflow, setNewWorkflow] = useState({
+L499: name: lead.full_name || lead.name || "Prospect",
+L621: fetch("/api/workflows/trigger", {
+L634: setWorkflows((prev) =>
+L660: const handleToggleWorkflow = async (
+L661: workflowId: string,
+L665: const previousWorkflows = [...workflows];
+L667: setWorkflows((prev) =>
+L669: wf.id === workflowId ? { ...wf, status: nextStatus } : wf
+L674: .from("workflows")
+L676: .eq("id", workflowId);
+L679: setWorkflows(previousWorkflows);
+L683: const handleCleanDuplicateWorkflows = async () => {
+L687: for (const wf of workflows) {
+L697: setWorkflowToast("No duplicate workflows found.");
+L698: setTimeout(() => setWorkflowToast(""), 3000);
+L702: setWorkflows((prev) => prev.filter((wf) => !duplicateIds.includes(wf.id)));
+L703: await supabase.from("workflows").delete().in("id", duplicateIds);
+L704: setWorkflowToast(
+L705: `Cleaned up ${duplicateIds.length} duplicate seeded workflows!`
+L707: setTimeout(() => setWorkflowToast(""), 4000);
+L710: const handleRunWorkflow = async (wf: any) => {
+L711: setRunningWorkflowId(wf.id);
+L712: setWorkflowToast("");
+L714: const res = await fetch("/api/workflows/trigger", {
+L719: workflowId: wf.id,
+L727: setWorkflowToast(`Error: ${data.error || "Could not run workflow"}`);
+L735: .from("workflows")
+L739: setWorkflows((prev) =>
+L745: setWorkflowToast(
+L750: setTimeout(() => setWorkflowToast(""), 4000);
+L752: setRunningWorkflowId(null);
+L756: const handleAddWorkflow = async (e: React.FormEvent) => {
+L758: if (!newWorkflow.title.trim()) return;
+L760: setIsSavingWorkflow(true);
+L761: setWorkflowError("");
+L764: .from("workflows")
+L768: title: newWorkflow.title.trim(),
+L769: icon_name: newWorkflow.icon_name,
+L770: status: newWorkflow.status,
+L771: trigger_stage: newWorkflow.trigger_stage,
+L774: newWorkflow.subtext.trim() || `On "${newWorkflow.trigger_stage}"`,
+L789: setIsSavingWorkflow(false);
+L792: setWorkflowError(error.message);
+L797: setWorkflows((prev) => [...prev, data]);
+L798: setNewWorkflow({
+L805: setIsWorkflowModalOpen(false);
+L809: const launchListingProspecting = async (
+L816: const res = await fetch("/api/listings/prospect", {
+L831: `Auto-Prospecting live for ${listingObj.address}: ${
+L885: launchListingProspecting(
+L1029: const duplicateWorkflowCount = (() => {
+L1032: for (const wf of workflows) {
+L1040: const getWorkflowIcon = (iconName: string) => {
+L1143: label="Active Leads"
+L1169: (d["Active Leads"] / 300) * 100
+L1179: title={`${d.name}: ${d["Active Leads"]} leads`}
+L1338: {/* Bottom Row: Workflows & Listings */}
+L1344: Automated Stage &amp; Drip Workflows
+L1351: {duplicateWorkflowCount > 0 && (
+L1354: onClick={handleCleanDuplicateWorkflows}
+L1357: Clean {duplicateWorkflowCount} Duplicates
+L1361: onClick={() => setIsWorkflowModalOpen(true)}
+L1365: <span>Workflow</span>
+L1370: {workflowToast && (
+L1372: {workflowToast}
+L1377: {workflows.map((wf) => (
+L1378: <WorkflowCard
+L1381: icon={getWorkflowIcon(wf.icon_name)}
+L1399: isRunning={runningWorkflowId === wf.id}
+L1400: onToggle={() => handleToggleWorkflow(wf.id, wf.status)}
+L1401: onRun={() => handleRunWorkflow(wf)}
+L1414: Click any map pin to launch neighborhood seller/buyer prospecting or FB/IG ads
+L1439: launchListingProspecting(
+L1448: : "Text Matched Buyers"}
+L1453: launchListingProspecting(selectedListing, "fb_ig_ad_kit")
+L1507: launchListingProspecting(item, "fb_ig_ad_kit")
+L1682: <strong>{instantLeadToast.full_name || "Prospect"}</strong> •{" "}
+L1916: {/* Add Workflow Modal */}
+L1917: {isWorkflowModalOpen && (
+L1922: Create Automated Workflow
+L1925: onClick={() => setIsWorkflowModalOpen(false)}
+L1932: {workflowError && (
+L1934: {workflowError}
+L1938: <form onSubmit={handleAddWorkflow} className="space-y-4">
+L1941: Workflow Name *
+L1946: value={newWorkflow.title}
+L1948: setNewWorkflow({ ...newWorkflow, title: e.target.value })
+L1961: value={newWorkflow.trigger_stage}
+L1963: setNewWorkflow({
+L1964: ...newWorkflow,
+L1982: value={newWorkflow.status}
+L1984: setNewWorkflow({ ...newWorkflow, status: e.target.value })
+L2000: value={newWorkflow.icon_name}
+L2002: setNewWorkflow({
+L2003: ...newWorkflow,
+L2021: value={newWorkflow.subtext}
+L2023: setNewWorkflow({
+L2024: ...newWorkflow,
+L2037: onClick={() => setIsWorkflowModalOpen(false)}
+L2044: disabled={isSavingWorkflow}
+L2047: {isSavingWorkflow ? "Saving..." : "Create Workflow"}
+L2221: {isSavingListing ? "Launching..." : "Save & Start Prospecting"}
+L2473: function WorkflowCard({
+
+=== src\app\api\listings\prospect\route.ts (1..180 of 472) ===
+import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
+import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+import { formatE164 } from "@/lib/formatE164";
+
+const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://operreach.com";
+
+async function refreshYouTubeAccessToken(ytOauth: any): Promise<string | null> {
+  if (!ytOauth) return null;
+  if (
+    ytOauth.access_token &&
+    Number(ytOauth.expires_at || 0) > Date.now() + 60_000
+  ) {
+    return ytOauth.access_token;
+  }
+
+  const clientId =
+    process.env.YOUTUBE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
+  const clientSecret =
+    process.env.YOUTUBE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
+  if (!clientId || !clientSecret || !ytOauth.refresh_token) {
+    return ytOauth.access_token || null;
+  }
+
+  try {
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: ytOauth.refresh_token,
+        grant_type: "refresh_token",
+      }),
+    });
+    const json = await res.json();
+    return res.ok && json.access_token ? json.access_token : null;
+  } catch {
+    return null;
+  }
+}
+
+async function publishYouTubeShort(params: {
+  accessToken: string;
+  videoUrl: string;
+  title: string;
+  description: string;
+}): Promise<boolean> {
+  try {
+    const vidRes = await fetch(params.videoUrl);
+    if (!vidRes.ok) return false;
+    const videoBuffer = Buffer.from(await vidRes.arrayBuffer());
+    const contentType = vidRes.headers.get("content-type") || "video/mp4";
+
+    const shortTitle = `${params.title.slice(0, 88)} #Shorts`;
+    const shortDesc = `${params.description}\n\n#Shorts #RealEstate #HomesForSale`;
+
+    const initRes = await fetch(
+      "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+          "Content-Type": "application/json; charset=UTF-8",
+          "X-Upload-Content-Length": String(videoBuffer.byteLength),
+          "X-Upload-Content-Type": contentType,
+        },
+        body: JSON.stringify({
+          snippet: {
+            title: shortTitle,
+            description: shortDesc,
+            categoryId: "22",
+          },
+          status: {
+            privacyStatus: "public",
+            selfDeclaredMadeForKids: false,
+          },
+        }),
+      }
+    );
+
+    const uploadUrl = initRes.headers.get("location");
+    if (!initRes.ok || !uploadUrl) return false;
+
+    const putRes = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "Content-Length": String(videoBuffer.byteLength),
+        "Content-Type": contentType,
+      },
+      body: videoBuffer,
+    });
+
+    return putRes.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const body = await request.json();
+    const {
+      tenantId,
+      listingId,
+      repostCount = 3,
+      campaignMode = "organic_and_matched_buyers", // "organic_and_matched_buyers" | "organic_only" | "buyer_blast_only" | "fb_ig_ad_kit"
+    } = body;
+
+    if (!listingId) {
+      return NextResponse.json({ error: "Missing listingId" }, { status: 400 });
+    }
+
+    const supabase = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    );
+
+    const { data: listing } = await supabase
+      .from("listings")
+      .select("*")
+      .eq("id", listingId)
+      .maybeSingle();
+
+    if (!listing) {
+      return NextResponse.json({ error: "Listing not found" }, { status: 404 });
+    }
+
+    const activeTenantId = tenantId || listing.tenant_id;
+    const { data: tenant } = activeTenantId
+      ? await supabase
+          .from("tenants")
+          .select("*")
+          .eq("id", activeTenantId)
+          .maybeSingle()
+      : { data: null };
+
+    const brokerageName =
+      tenant?.brokerage || tenant?.name || "Our Real Estate Team";
+    const listingPathKey = listing.slug || listing.id;
+    const captureUrl = `${SITE_URL}/p/${listingPathKey}`;
+    const valuationUrl = `${SITE_URL}/valuation/${activeTenantId}`;
+    const priceStr = listing.price
+      ? `$${Number(listing.price).toLocaleString()}`
+      : "Just Listed";
+    const specs = [
+      listing.beds ? `${listing.beds} Beds` : "",
+      listing.baths ? `${listing.baths} Baths` : "",
+      listing.sqft ? `${Number(listing.sqft).toLocaleString()} SqFt` : "",
+    ]
+      .filter(Boolean)
+      .join(" • ");
+
+    const courtesySuffix =
+      listing.is_borrowed && String(listing.courtesy_of || "").trim()
+        ? `\n\nListing courtesy of ${String(listing.courtesy_of).trim()}.`
+        : "";
+
+    const adKit = {
+      headline: `${listing.status || "Just Listed"}: ${listing.address} (${priceStr})`,
+      primaryText: `${listing.status || listing.tag || "New Listing"} Alert! ${
+        listing.address
+      } — ${priceStr}${specs ? ` (${specs})` : ""}. ${
+        listing.description ||
+        "Tap below to unlock all property photos, floorplan details, and private tour times in under 60 seconds."
+      }${courtesySuffix}`,
+      callToAction: "Learn More",
+      destinationUrl: captureUrl,
+      sellerNeighborHook: `Live near ${listing.address}? We just launched a new listing in your neighborhood at ${priceStr}. Check what this means for your home's current value here: ${valuationUrl}`,
+      suggestedRadius:
+        "15-mile Special Ad Category (Housing) radius around property",
+      repostScheduleCount: Number(repostCount) || 3,
+    };
+
+    if (campaignMode === "fb_ig_ad_kit") {
+      return NextResponse.json({
+        success: true,
+
+=== MATCHES src\app\listings\ListingsClient.tsx (6024 lines) ===
+L453: const [prospectingId, setProspectingId] = useState<string | null>(null);
+L1618: await runListingProspecting(
+L1624: await runListingProspecting(saved, "organic_only", cycles);
+L1626: await runListingProspecting(saved, "buyer_blast_only", 1);
+L1710: ? "Text Matched Buyers: ON — Matched buyers will be texted automatically."
+L1711: : "Text Matched Buyers: OFF — Buyer match texts are paused."
+L1887: const runListingProspecting = async (
+L1896: setProspectingId(listingObj.id);
+L1898: const res = await fetch("/api/listings/prospect", {
+L1933: setProspectingId(null);
+L2086: await runListingProspecting(
+L2092: await runListingProspecting(savedListing, "organic_only", cycles);
+L2094: await runListingProspecting(savedListing, "buyer_blast_only", 1);
+L2531: Property Listings &amp; Auto-Prospecting
+L2611: <span>Text Buyers: {buyerBlastEnabled ? "ON" : "OFF"}</span>
+L2843: disabled={prospectingId === selectedListing.id}
+L2845: runListingProspecting(
+L2853: {prospectingId === selectedListing.id
+L2863: disabled={prospectingId === selectedListing.id}
+L2865: runListingProspecting(selectedListing, "buyer_blast_only", 1)
+L2870: <span>Text Matched Buyers</span>
+L4566: <span>Text Matched Buyers</span>
+L5996: Text Matched Buyers
+
+=== MATCHES src\app\api\call-center\webhook\route.ts (1883 lines) ===
+L666: : cleanLocation(
+L668: custom.location ||
+L800: location: extractedAddress || null,
+L909: ...(extractedAddress ? { location: extractedAddress } : {}),
+L936: location: extractedAddress || null,
+L1227: ...(extractedAddress ? { location: extractedAddress } : {}),
+L1380: const resolvedLocation =
+L1382: cleanLocation(
+L1387: lead.location;
+L1429: location: resolvedLocation,
+L1468: location: resolvedLocation,
+L1480: // B1) Outbound Voicemail Auto-SMS Fallback (Business Hours & Non-Holiday Only)
+L1494: const areaHint = resolvedLocation ? ` around ${resolvedLocation}` : "";
+L1499: } — are you thinking about buying, selling, or staying put${areaHint} this year? (Reply STOP to opt out)`;
+L1512: body: `[Voicemail Auto-SMS] ${followUpSms}`,
+L1879: function cleanLocation(val: unknown): string {

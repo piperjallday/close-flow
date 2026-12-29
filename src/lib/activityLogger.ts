@@ -2,6 +2,7 @@ import { createClient } from "@supabase/supabase-js";
 
 export type ActivityLogCategory =
   | "sms_outbound"
+  | "email_outbound"
   | "sms_inbound"
   | "ai_call"
   | "deal_congrats"

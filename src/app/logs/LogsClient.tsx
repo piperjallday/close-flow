@@ -7,6 +7,7 @@ import {
   ScrollText,
   RefreshCw,
   MessageSquare,
+  Mail,
   PhoneCall,
   CheckCircle2,
   Ban,
@@ -30,6 +31,7 @@ interface ActivityLogRow {
 const FILTERS = [
   { key: "all", label: "All Activity" },
   { key: "sms", label: "SMS Sent & Replies" },
+  { key: "email_outbound", label: "Emails Sent" },
   { key: "ai_call", label: "AI Voice Calls" },
   { key: "deal_congrats", label: "Deal Milestones" },
   { key: "dnc_optout", label: "Opt-Outs & DNC" },
@@ -90,6 +92,7 @@ export default function LogsClient({ userEmail }: { userEmail: string }) {
         Icon: MessageSquare,
       };
     }
+    if (cat === "email_outbound") { return { label: "Email Sent", cls: "bg-indigo-500/15 text-indigo-300 border-indigo-500/30", Icon: Mail }; }
     if (cat === "deal_congrats") {
       return {
         label: "Deal SMS",
