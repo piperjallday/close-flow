@@ -23,6 +23,7 @@ import {
   Bell,
   Sparkles,
   BookOpen,
+  Briefcase,
   ScrollText,
   X,
 } from "lucide-react";
@@ -31,6 +32,7 @@ import { createClient } from "../lib/supabase/client";
 const TEAM_LEAD_ONLY_HREFS = new Set(["/ads", "/social-media", "/landing-pages"]);
 
 const NAV_ITEMS = [
+  { label: "Vendor List", href: "/vendors", icon: Briefcase },
   { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { label: "Leads", href: "/leads", icon: Users },
   { label: "AI Call Center", href: "/call-center", icon: PhoneCall },
@@ -656,17 +658,7 @@ export default function AppShell({
               <ScrollText size={16} />
               <span>Activity Logs</span>
             </Link>
-            <Link
-              href="/guide"
-              className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
-                isLight
-                  ? "bg-slate-100 border-slate-200 text-slate-700 hover:text-slate-900"
-                  : "bg-[#111315] border-gray-800 text-gray-300 hover:text-white"
-              }`}
-            >
-              <BookOpen size={14} style={{ color: brandColor }} />
-              <span>How-To Guide</span>
-            </Link>
+
 
             {/* Global Synced Notification Bell */}
             <div className="relative">

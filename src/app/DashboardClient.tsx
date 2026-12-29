@@ -493,8 +493,8 @@ export default function DashboardClient({
     setTimeout(() => setMlsDripToast(""), 6000);
   };
 
-  const openConciergeForLead = (lead: any) => {
-    setActiveConciergeLead({
+  const openConciergeForLead = async (lead: any) => {
+    const baseLead = {
       id: lead.id,
       name: lead.full_name || lead.name || "Prospect",
       email: lead.email,
@@ -505,8 +505,28 @@ export default function DashboardClient({
       qualification_score: lead.qualification_score ?? lead.intent_score ?? 0,
       qualification_data: lead.qualification_data || lead.lpmama_data || {},
       conversation_history: lead.conversation_history || [],
-    });
+    };
+    setActiveConciergeLead(baseLead);
     setIsConciergeOpen(true);
+
+    try {
+      const res = await fetch(`/api/leads/messages?leadId=${encodeURIComponent(lead.id)}`, {
+        cache: "no-store",
+      });
+      const json = await res.json();
+      if (Array.isArray(json.messages) && json.messages.length > 0) {
+        const mapped = json.messages.map((m: any) => ({
+          role: String(m.direction || "").toUpperCase() === "INBOUND" ? "lead" : "ai",
+          sender: String(m.direction || "").toUpperCase() === "INBOUND" ? "lead" : "ai",
+          text: m.body,
+          message: m.body,
+          timestamp: m.created_at,
+        }));
+        setActiveConciergeLead((prev: any) =>
+          prev?.id === lead.id ? { ...prev, conversation_history: mapped } : prev
+        );
+      }
+    } catch {}
   };
 
   const handleAddLead = async (e: React.FormEvent) => {
