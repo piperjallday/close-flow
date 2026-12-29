@@ -32,8 +32,7 @@ import { createClient } from "../lib/supabase/client";
 const TEAM_LEAD_ONLY_HREFS = new Set(["/ads", "/social-media", "/landing-pages"]);
 
 const NAV_ITEMS = [
-  { label: "Vendor List", href: "/vendors", icon: Briefcase },
-  { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+{ label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { label: "Leads", href: "/leads", icon: Users },
   { label: "AI Call Center", href: "/call-center", icon: PhoneCall },
   { label: "Listings", href: "/listings", icon: Building2 },
@@ -756,7 +755,7 @@ export default function AppShell({
                     )}
                   </div>
                   <Link
-                    href="/logs"
+                    href="/vendors"
                     onClick={() => setBellOpen(false)}
                     style={{ color: brandColor }}
                     className={`block px-4 py-2.5 text-center text-xs font-semibold border-t transition-colors ${
@@ -765,7 +764,7 @@ export default function AppShell({
                         : "border-gray-800 bg-[#1A1D1F] hover:bg-white/5"
                     }`}
                   >
-                    View All Activity Logs →
+                    View All Vendor List →
                   </Link>
                 </div>
               )}
