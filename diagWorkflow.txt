@@ -1,0 +1,348 @@
+=== vercel.json ===
+{
+  "crons": [
+    {
+      "path": "/api/cron/drip",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/run-scheduled-blitz",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/social-autopost",
+      "schedule": "*/15 * * * *"
+    }
+  ]
+}
+
+=== cron/drip/route.ts (lines 1..160 of 1289) ===
+import { recordActivityLog } from "@/lib/activityLogger";
+import { runScheduledOperDealSyncAndQueueDrain } from "@/lib/operdealSync";
+import { NextRequest, NextResponse } from "next/server";
+import { GET as runSocialAutopostGet } from "@/app/api/cron/social-autopost/route";
+import { createClient as createAdminClient } from "@supabase/supabase-js";
+import { createClient as createServerSupabase } from "@/lib/supabase/server";
+import { formatE164 } from "@/lib/formatE164";
+import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+import { sendConnectedEmail } from "@/lib/connectedEmail";
+import { ensureOperReachDripPackInstalled } from "@/lib/operreachDripPack";
+import { renderSafeDripTemplate, appendEmailUnsubscribeFooter, canSendMarketingSmsUnderCap, buildSourceBasedEntrySms } from "@/lib/dripRenderer";
+import {
+  canContactLeadNow,
+  getMajorUsHolidayName,
+  getNextAllowedOutreachIso,
+} from "@/lib/complianceSchedule";
+import {
+  resolveLeadDripTrack,
+  buildNextTrackStep,
+  renderTrackSmsMessage,
+  DRIP_TRACK_LABELS,
+} from "@/lib/dripTracks";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+  "https://operreach.com";
+
+const DAILY_QUEUED_SMS_BATCH_PER_TENANT = 60;
+
+async function isAuthorizedCronOrUser(request: Request): Promise<boolean> {
+  const rawSecret = process.env.CRON_SECRET;
+  if (!rawSecret) return true;
+
+  const trimmed = rawSecret.trim().replace(/^["']|["']$/g, "");
+  const authHeader = (request.headers.get("authorization") || "").trim();
+  const url = new URL(request.url);
+  const querySecret = (url.searchParams.get("secret") || "").trim();
+
+  if (
+    authHeader === `Bearer ${rawSecret}` ||
+    authHeader === `Bearer ${trimmed}` ||
+    querySecret === trimmed
+  ) {
+    return true;
+  }
+
+  try {
+    const serverSupabase = await createServerSupabase();
+    const {
+      data: { user },
+    } = await serverSupabase.auth.getUser();
+    if (user) return true;
+  } catch {}
+
+  return false;
+}
+
+function isCobrokeAgent(lead: any): boolean {
+  if (!lead) return false;
+  if (lead.qualification_data?.is_cobroke_agent) return true;
+  if (lead.outreach_track === "paused") return true;
+  const roleStr = String(lead.lead_role || "").toLowerCase();
+  const tagStr = String(lead.tag || "").toLowerCase();
+  return (
+    roleStr.includes("agent") ||
+    tagStr.includes("co-broke") ||
+    tagStr.includes("agent")
+  );
+}
+
+function isDncOrOptedOut(lead: any): boolean {
+  if (!lead) return true;
+  const statusStr = String(lead.status || "").toLowerCase();
+  const tagStr = String(lead.tag || "").toLowerCase();
+  return Boolean(
+    lead.sms_opted_out ||
+      lead.opted_out ||
+      statusStr.includes("dnc") ||
+      statusStr.includes("archived") ||
+      statusStr.includes("do not call") ||
+      tagStr.includes("dnc") ||
+      lead.qualification_data?.dnc
+  );
+}
+
+export async function GET(request: Request) {
+  try {
+    if (!(await isAuthorizedCronOrUser(request))) {
+      return NextResponse.json(
+        { error: "Unauthorized cron call" },
+        { status: 401 }
+      );
+    }
+
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    const nowMs = nowDate.getTime();
+
+    const holidayName = getMajorUsHolidayName(nowDate);
+    if (holidayName) {
+      return NextResponse.json({
+        success: true,
+        paused: true,
+        reason: `Outreach paused for ${holidayName}`,
+        checkedAt: nowIso,
+      });
+    }
+
+    const contactWindow = canContactLeadNow(nowDate);
+    const globalCanSendSmsNow = contactWindow.allowed;
+
+    await runScheduledOperDealSyncAndQueueDrain(nowDate).catch((err) =>
+      console.warn("OperDeal background sync note:", err)
+    );
+
+    if (nowDate.getUTCMinutes() % 15 < 5) {
+      const socialReq = new NextRequest(`${SITE_URL}/api/cron/social-autopost`, {
+        headers: process.env.CRON_SECRET
+          ? { authorization: `Bearer ${process.env.CRON_SECRET}` }
+          : {},
+      });
+      await runSocialAutopostGet(socialReq).catch((err) =>
+        console.warn("Social autopost background sync note:", err)
+      );
+    }
+
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const supabaseKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+    if (!supabaseUrl || !supabaseKey) {
+      return NextResponse.json(
+        { error: "Missing Supabase credentials" },
+        { status: 500 }
+      );
+    }
+
+    const supabase = createAdminClient(supabaseUrl, supabaseKey);
+
+    const [
+      { data: tenants },
+      { data: leads, error: leadsErr },
+      { data: allListings },
+    ] = await Promise.all([
+      supabase.from("tenants").select("*"),
+      supabase
+        .from("leads")
+        .select("*")
+        .neq("status", "Archived / DNC")
+        .order("created_at", { ascending: false })
+        .limit(1000),
+      supabase
+        .from("listings")
+        .select(
+          "id, slug, tenant_id, address, price, beds, baths, sqft, status, created_at"
+        )
+
+=== cron/drip/route.ts CALL/REPLY MATCHES ===
+L83: statusStr.includes("do not call") ||
+L93: { error: "Unauthorized cron call" },
+L119: if (nowDate.getUTCMinutes() % 15 < 5) {
+L210: /just looking/i.test(String(l.last_call_status || ""));
+L249: // Auto-heal any misclassified Realtor/Co-Broke calls (e.g., Middleton Realty) or "just looking" brush-offs before sending drips
+L251: const hay = `${l.full_name || ""} ${l.tag || ""} ${l.last_call_summary || ""} ${l.notes || ""}`;
+L264: label: "Co-Broke Agent Inquiry — Team Callback Only (AI Drips Off)",
+L276: last_call_status: "Co-Broke / Agent Call",
+L281: .from("call_logs")
+L282: .update({ outcome: "Co-Broke / Agent Call" })
+L307: last_call_status: "30-Day Nurture (Just Looking)",
+L357: tenant?.retell_from_number ||
+L366: !rawFirst || /^(imported|unnamed|lead|prospect|inbound)$/i.test(rawFirst)
+L376: const callAttempts = Number(lead.qualification_data?.call_attempts || 0);
+L415: const nextStepAfterRevival = !lead.last_called_at
+L419: ? "Ad Speed-to-Lead Outbound Call"
+L420: : "Queued AI Outbound Call",
+L421: channel: "Call",
+L433: callAttempts,
+L527: : "Call for price";
+L610: callAttempts,
+L637: stepChannel.includes("call") ||
+L639: /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+L691: callAttempts,
+L813: callAttempts,
+
+=== workflows/trigger/route.ts (lines 1..140 of 366) ===
+import { NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
+import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+import {
+  canContactLeadNow,
+  getNextAllowedOutreachIso,
+} from "@/lib/complianceSchedule";
+
+export interface DripStep {
+  day: number;
+  channel: "SMS" | "Email";
+  delay_label: string;
+  message: string;
+}
+
+function isCobrokeAgent(lead: any): boolean {
+  if (!lead) return false;
+  if (lead.qualification_data?.is_cobroke_agent) return true;
+  if (lead.outreach_track === "paused") return true;
+  const roleStr = String(lead.lead_role || "").toLowerCase();
+  const tagStr = String(lead.tag || "").toLowerCase();
+  return (
+    roleStr.includes("agent") ||
+    tagStr.includes("co-broke") ||
+    tagStr.includes("agent")
+  );
+}
+
+function isDncOrPaused(lead: any): boolean {
+  if (!lead) return true;
+  const st = String(lead.status || "").toLowerCase();
+  return Boolean(
+    lead.opted_out ||
+      lead.sms_opted_out ||
+      lead.qualification_data?.dnc ||
+      lead.qualification_data?.ai_paused ||
+      lead.outreach_track === "paused" ||
+      st === "archived / dnc" ||
+      st.includes("dnc") ||
+      isCobrokeAgent(lead)
+  );
+}
+
+export async function POST(request: Request) {
+  try {
+    const { tenantId, leadId, stage, workflowId, enrollExisting } =
+      await request.json();
+
+    if (!tenantId) {
+      return NextResponse.json(
+        { error: "tenantId is required" },
+        { status: 400 }
+      );
+    }
+
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+    const supabaseKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+    const supabase = createClient(supabaseUrl, supabaseKey);
+
+    const { data: tenant } = await supabase
+      .from("tenants")
+      .select("id, name, brokerage, twilio_phone_number, booking_url, mainline_config")
+      .eq("id", tenantId)
+      .single();
+
+    const workspaceName =
+      tenant?.brokerage || tenant?.name || "OperReach Real Estate";
+    const fromPhone =
+      tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
+    const connectedMailbox =
+      tenant?.mainline_config?.connected_email?.email || "";
+
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    const contactWindow = canContactLeadNow(nowDate);
+    const isManualSingleTest = Boolean(workflowId && !enrollExisting);
+
+    let wfQuery = supabase
+      .from("workflows")
+      .select("*")
+      .eq("tenant_id", tenantId);
+
+    if (workflowId) {
+      wfQuery = wfQuery.eq("id", workflowId);
+    } else {
+      wfQuery = wfQuery.eq("status", "Active");
+      if (stage) {
+        wfQuery = wfQuery.eq("trigger_stage", stage);
+      }
+    }
+
+    const { data: matchingWorkflows } = await wfQuery;
+
+    if (!matchingWorkflows || matchingWorkflows.length === 0) {
+      return NextResponse.json({ triggered: 0, enrolled: 0, logs: [] });
+    }
+
+    // Build target lead list (either single lead or bulk enrollExisting for matching stage)
+    let targetLeads: any[] = [];
+    if (enrollExisting && matchingWorkflows[0]) {
+      const triggerStage = matchingWorkflows[0].trigger_stage || "New Leads";
+      const { data: stageLeads } = await supabase
+        .from("leads")
+        .select("*")
+        .eq("tenant_id", tenantId)
+        .eq("status", triggerStage)
+        .neq("status", "Archived / DNC")
+        .order("created_at", { ascending: false })
+        .limit(100);
+      targetLeads = (stageLeads || []).filter((l) => !isDncOrPaused(l));
+    } else if (leadId) {
+      const { data: leadRow } = await supabase
+        .from("leads")
+        .select("*")
+        .eq("id", leadId)
+        .single();
+      if (leadRow) targetLeads = [leadRow];
+    } else if (isManualSingleTest) {
+      // Simulated prospect test
+      targetLeads = [null];
+    }
+
+    if (targetLeads.length === 0) {
+      return NextResponse.json({
+        triggered: 0,
+        enrolled: 0,
+        queuedForBusinessHours: 0,
+        skippedReason: "No eligible active leads found in this stage.",
+        logs: [],
+      });
+    }
+
+    const createdLogs: any[] = [];
+    let enrolledCount = 0;
+    let queuedForBusinessHours = 0;
+
+    for (const wf of matchingWorkflows) {
+      const steps: DripStep[] =

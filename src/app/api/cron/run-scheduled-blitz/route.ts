@@ -375,7 +375,49 @@ export async function GET(request: NextRequest) {
       }
 
       for (const [tenantId, tenantLeads] of Array.from(dueLeadMap.entries())) {
-        const wave = tenantLeads.slice(0, 25);
+        const rawWave = tenantLeads.slice(0, 25);
+        const rawWaveIds = rawWave.map((l) => l.id);
+
+        // Skip any lead who ALREADY replied via SMS in the last 2 hours
+        const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+        const { data: recentInbound } = await supabase
+          .from("lead_messages")
+          .select("lead_id")
+          .in("lead_id", rawWaveIds)
+          .eq("direction", "INBOUND")
+          .gte("created_at", twoHoursAgo);
+
+        const repliedSet = new Set(
+          (recentInbound || []).map((r: any) => String(r.lead_id))
+        );
+
+        const repliedLeads = rawWave.filter((l) => repliedSet.has(String(l.id)));
+        if (repliedLeads.length > 0) {
+          await Promise.all(
+            repliedLeads.map((l) => {
+              const oldQd = l.qualification_data || {};
+              return supabase
+                .from("leads")
+                .update({
+                  last_activity_label: "Skipped AI Call — Lead Replied via SMS",
+                  last_activity_at: nowIso,
+                  qualification_data: {
+                    ...oldQd,
+                    next_step: {
+                      ...(oldQd.next_step || {}),
+                      label: "Skipped AI Call — Lead Replied via SMS",
+                      status: "completed",
+                      completed_at: nowIso,
+                    },
+                  },
+                })
+                .eq("id", l.id);
+            })
+          );
+        }
+
+        const wave = rawWave.filter((l) => !repliedSet.has(String(l.id)));
+        if (wave.length === 0) continue;
         const waveIds = wave.map((l) => l.id);
 
         const prevSnapshots = new Map<string, any>();

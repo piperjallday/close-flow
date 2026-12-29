@@ -1,0 +1,220 @@
+=== run-scheduled-blitz/route.ts (1..220 of 487) ===
+import { NextRequest, NextResponse } from "next/server";
+import { createClient as createAdminClient } from "@supabase/supabase-js";
+import { createClient as createServerSupabase } from "@/lib/supabase/server";
+import { canContactLeadNow } from "@/lib/complianceSchedule";
+import {
+  resolveLeadDripTrack,
+  buildNextTrackStep,
+  DRIP_TRACK_LABELS,
+} from "@/lib/dripTracks";
+import { POST as dialLeadsPost } from "@/app/api/call-center/dial/route";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+async function isAuthorizedCronOrUser(request: NextRequest): Promise<boolean> {
+  const rawSecret = process.env.CRON_SECRET;
+  if (!rawSecret) return true;
+
+  const trimmed = rawSecret.trim().replace(/^["']|["']$/g, "");
+  const authHeader = (request.headers.get("authorization") || "").trim();
+  const querySecret = (request.nextUrl.searchParams.get("secret") || "").trim();
+
+  if (
+    authHeader === `Bearer ${rawSecret}` ||
+    authHeader === `Bearer ${trimmed}` ||
+    querySecret === trimmed
+  ) {
+    return true;
+  }
+
+  try {
+    const serverSupabase = await createServerSupabase();
+    const {
+      data: { user },
+    } = await serverSupabase.auth.getUser();
+    if (user) return true;
+  } catch {}
+
+  return false;
+}
+
+async function invokeDialInProcess(payload: Record<string, any>) {
+  const req = new Request("https://operreach.com/api/call-center/dial", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const res = await dialLeadsPost(req);
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+function isDncOrPaused(lead: any): boolean {
+  if (!lead) return true;
+  const statusStr = String(lead.status || "").toLowerCase();
+  const tagStr = String(lead.tag || "").toLowerCase();
+  const roleStr = String(lead.lead_role || "").toLowerCase();
+  return Boolean(
+    lead.opted_out ||
+      lead.sms_opted_out ||
+      lead.qualification_data?.dnc ||
+      lead.qualification_data?.ai_paused ||
+      lead.qualification_data?.is_cobroke_agent ||
+      lead.outreach_track === "paused" ||
+      statusStr.includes("dnc") ||
+      statusStr.includes("archived") ||
+      statusStr.includes("do not call") ||
+      tagStr.includes("dnc") ||
+      tagStr.includes("co-broke") ||
+      roleStr.includes("agent")
+  );
+}
+
+function evaluateLeadCallEligibility(
+  lead: any,
+  nowMs: number
+): { due: boolean; reason: string; hasPastSchedule: boolean } {
+  const qd = lead?.qualification_data || {};
+  const nextStep = qd.next_step;
+  const schedMs = nextStep?.scheduled_at
+    ? new Date(nextStep.scheduled_at).getTime()
+    : NaN;
+  const hasPastSchedule = !Number.isNaN(schedMs) && schedMs <= nowMs;
+
+  if (isDncOrPaused(lead)) {
+    return { due: false, reason: "dnc_or_paused", hasPastSchedule };
+  }
+  if (!String(lead?.phone || "").trim()) {
+    return { due: false, reason: "missing_phone", hasPastSchedule };
+  }
+
+  if (lead.last_called_at) {
+    const lastCallMs = new Date(lead.last_called_at).getTime();
+    if (!Number.isNaN(lastCallMs) && nowMs - lastCallMs < 45 * 60 * 1000) {
+      return { due: false, reason: "called_within_45m", hasPastSchedule };
+    }
+  }
+
+  const revival = qd.revival_queue || {};
+  if (revival.call_status === "queued") {
+    if (!revival.scheduled_at) {
+      return { due: true, reason: "revival_call_queued", hasPastSchedule: true };
+    }
+    const rMs = new Date(revival.scheduled_at).getTime();
+    if (!Number.isNaN(rMs) && rMs <= nowMs) {
+      return { due: true, reason: "revival_call_due", hasPastSchedule: true };
+    }
+  }
+
+  if (!nextStep || !nextStep.scheduled_at) {
+    return { due: false, reason: "no_scheduled_next_step", hasPastSchedule: false };
+  }
+
+  const stepStatus = String(nextStep.status || "").toLowerCase();
+  if (
+    stepStatus === "completed" ||
+    stepStatus === "dialed" ||
+    stepStatus === "sent" ||
+    stepStatus === "cancelled" ||
+    stepStatus === "stopped" ||
+    stepStatus === "paused" ||
+    stepStatus === "failed"
+  ) {
+    return { due: false, reason: `status_${stepStatus}`, hasPastSchedule };
+  }
+
+  if (Number.isNaN(schedMs) || schedMs > nowMs) {
+    return { due: false, reason: "scheduled_in_future", hasPastSchedule: false };
+  }
+
+  const channel = String(nextStep.channel || "").toLowerCase();
+  const label = String(nextStep.label || "").toLowerCase();
+
+  if (
+    channel === "agent" ||
+    channel === "manual" ||
+    channel === "none" ||
+    /confirm showing|operdeal|co-broke|archived|blocked|paused|transferred live/i.test(
+      label
+    )
+  ) {
+    return { due: false, reason: "agent_or_manual_task", hasPastSchedule: true };
+  }
+
+  if (channel.includes("call") || channel.includes("voice")) {
+    return { due: true, reason: "explicit_call_channel", hasPastSchedule: true };
+  }
+
+  if (
+    /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+      label
+    )
+  ) {
+    return {
+      due: true,
+      reason: "matched_call_or_wakeup_label",
+      hasPastSchedule: true,
+    };
+  }
+
+  if (channel === "sms" || channel === "email") {
+    return { due: false, reason: `handled_by_${channel}_drip`, hasPastSchedule: true };
+  }
+
+  const isCallKeyword =
+    /(call|dial|blitz|callback|voice)/i.test(label) &&
+    !/(sms|text|email|auto-drip)/i.test(label);
+
+  return {
+    due: isCallKeyword,
+    reason: isCallKeyword ? "call_keyword" : "handled_by_sms_drip",
+    hasPastSchedule: true,
+  };
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    if (!(await isAuthorizedCronOrUser(request))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    const nowMs = nowDate.getTime();
+
+    const supabase = createAdminClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    );
+
+    const { data: tenants } = await supabase
+      .from("tenants")
+      .select("id, timezone, mainline_config")
+      .order("created_at", { ascending: true })
+      .limit(50);
+
+    const tenantWindowMap = new Map<string, { allowed: boolean; reason?: string }>();
+    for (const t of tenants || []) {
+      const hrs = t?.mainline_config?.outreach_hours || {};
+      const tz = hrs.timeZone || t?.timezone || "America/New_York";
+      tenantWindowMap.set(t.id, canContactLeadNow(nowDate, tz, hrs));
+    }
+    const anyTenantOpen =
+      tenantWindowMap.size === 0
+        ? canContactLeadNow(nowDate).allowed
+        : Array.from(tenantWindowMap.values()).some((w) => w.allowed);
+
+    if (!anyTenantOpen) {
+      const firstReason =
+        Array.from(tenantWindowMap.values())[0]?.reason || "Outside calling hours";
+      return NextResponse.json({
+        ok: true,
+        paused: true,
+        reason: firstReason,
+        checkedAt: nowIso,
+      });
+    }
+    const fallbackTenantId = tenants?.[0]?.id || "";

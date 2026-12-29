@@ -1,0 +1,107 @@
+=== cron/drip/route.ts (625..730 of 1289) ===
+          continue;
+        }
+
+        const isAgentOrManual =
+          stepChannel === "agent" ||
+          stepChannel === "manual" ||
+          stepChannel === "none" ||
+          /confirm showing|operdeal|co-broke|archived|blocked|paused|transferred live/i.test(
+            stepLabel
+          );
+
+        const isHandledByVoiceBlitz =
+          stepChannel.includes("call") ||
+          stepChannel.includes("voice") ||
+          /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+            stepLabel
+          );
+
+        if (Number.isNaN(schedMs) || schedMs > nowMs) {
+          continue;
+        }
+
+        if (isAgentOrManual || isHandledByVoiceBlitz) {
+          if (skippedPastDueSample.length < 15) {
+            skippedPastDueSample.push({
+              name: lead.full_name || lead.name || lead.id,
+              reason: isAgentOrManual ? "agent_task" : "delegated_to_voice_blitz",
+              label: stepLabel,
+              channel: stepChannel,
+            });
+          }
+          continue;
+        }
+
+        if (!toPhone || !fromPhone) {
+          if (!toPhone && lead.email && canSendSmsNow && tenant?.mainline_config?.connected_email?.access_token) {
+            const emailOnlyBody = renderTrackSmsMessage({
+              template: nextStep.template,
+              track,
+              lead,
+              firstName,
+              area,
+              assistantName,
+              agentName,
+              workspaceName,
+              bookingUrl,
+              siteUrl: SITE_URL,
+              tenantId: tenant?.id || "",
+            });
+            const emOnlyRes = await sendConnectedEmail({
+              supabase,
+              tenant,
+              toEmail: lead.email,
+              toName: lead.full_name || lead.name || "",
+              subject: `${agentName || workspaceName} — ${area} Home Follow-Up`,
+              textBody: emailOnlyBody,
+            });
+            if (emOnlyRes.ok) {
+              connectedEmailsSent++;
+              const currentIdx = typeof nextStep.step_index === "number" ? nextStep.step_index : 0;
+              const advancedStep = buildNextTrackStep({
+                lead,
+                track,
+                stepIndex: currentIdx + 1,
+                nowMs,
+                timeZone: tz,
+                callAttempts,
+              });
+              await Promise.all([
+                supabase.from("lead_messages").insert([
+                  {
+                    lead_id: lead.id,
+                    direction: "OUTBOUND",
+                    body: `[Connected Gmail Sent • ${stepLabel}] To ${lead.email}: ${emailOnlyBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "")}`,
+                  },
+                ]),
+                supabase
+                  .from("leads")
+                  .update({
+                    last_contacted_at: nowIso,
+                    last_activity_label: `Gmail Follow-Up Sent (${stepLabel})`,
+                    last_activity_at: nowIso,
+                    qualification_data: {
+                      ...currentQual,
+                      next_step: advancedStep,
+                    },
+                  })
+                  .eq("id", lead.id),
+              ]);
+              continue;
+            }
+          }
+          if (!toPhone) {
+            await supabase
+              .from("leads")
+              .update({
+                qualification_data: {
+                  ...currentQual,
+                  next_step: {
+                    label: "Email Lead (No Phone on File)",
+                    channel: "Email",
+                    scheduled_at: null,
+                    status: "completed",
+                  },
+                },
+              })
