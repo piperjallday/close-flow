@@ -173,7 +173,9 @@ async function dispatchInProcess(payload: Record<string, any>) {
 function getNextAutoPostWindowIso(
   now: Date,
   lastPostedIso?: string | null,
-  minHours = 20
+  minHours = 20,
+  startHour = 9,
+  endHour = 19
 ): string {
   const cooldownTarget = lastPostedIso
     ? new Date(new Date(lastPostedIso).getTime() + minHours * 60 * 60 * 1000)
@@ -189,7 +191,7 @@ function getNextAutoPostWindowIso(
         hour12: false,
       }).format(cand)
     );
-    if (estHour >= 9 && estHour < 22) {
+    if (estHour >= startHour && estHour < endHour) {
       return cand.toISOString();
     }
   }
@@ -301,6 +303,9 @@ export async function GET(request: NextRequest) {
       const studioAutoCfg = (cfg.social_autopost || {}) as Record<string, any>;
 
       if (studioAutoCfg.enabled === false && !forceNow) continue;
+      const tenantStartHour = Number.isFinite(Number(studioAutoCfg.start_hour)) ? Number(studioAutoCfg.start_hour) : 9;
+      const tenantEndHour = Number.isFinite(Number(studioAutoCfg.end_hour)) ? Number(studioAutoCfg.end_hour) : 19;
+      const tenantInWindow = estHour >= tenantStartHour && estHour < tenantEndHour;
 
       const enabledPlatforms = (
         ["facebook", "instagram", "youtube_shorts", "tiktok", "linkedin"] as const
@@ -538,7 +543,7 @@ export async function GET(request: NextRequest) {
           continue;
         }
 
-        if (!forceNow && !inPostingWindow) continue;
+        if (!forceNow && !tenantInWindow) continue;
 
         const postedRecently =
           !forceNow &&

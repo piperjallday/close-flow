@@ -1,4 +1,5 @@
 "use client";
+import { extractEngagingListingSnippet } from "@/lib/socialFormatting";
 import {
   PHASE1_VIDEO_TEMPLATES,
   buildTemplateScript,
@@ -343,13 +344,17 @@ function buildSocialCaption(params: {
         phone ? ` • ${phone}` : ""
       }\n#UnderContract #PendingSale #RealEstateMarket`;
       break;
-    case "Price Reduced":
-      caption = `NEW PRICE ALERT! ${address}${
+    case "Price Reduced": {
+      const descSnippet = listing ? extractEngagingListingSnippet(listing, 240) : "";
+      caption = `📉 PRICE IMPROVEMENT ALERT! ${address}${
         priceStr ? ` — Now ${priceStr}` : ""
-      }${specs ? `\n${specs}` : ""}\n\nSee all interior photos and request a private showing here: ${propertyLink}\n\n${agentName} • ${brokerage}${
-        phone ? ` • ${phone}` : ""
-      }\n#PriceImproved #HomesForSale #HouseHunting`;
+      }${specs ? `\n🏡 ${specs}` : ""}${
+        descSnippet ? `\n\n✨ ${descSnippet}` : ""
+      }\n\n👉 See all photos & request a private showing here:\n${propertyLink}\n\n${agentName} • ${brokerage}${
+        phone ? ` • 📞 ${phone}` : ""
+      }\n#PriceImproved #PriceReduced #HomesForSale #RealEstate`;
       break;
+    }
     case "Open House":
       caption = `OPEN HOUSE THIS WEEKEND! ${address}${
         specs ? `\n${specs}` : ""
@@ -367,13 +372,15 @@ function buildSocialCaption(params: {
         phone ? ` at ${phone}` : ""
       } or check your home's updated estimate here: ${valuationLink}`;
       break;
-    default:
-      caption = `JUST LISTED! ${address}${priceStr ? ` — ${priceStr}` : ""}${
-        specs ? `\n${specs}` : ""
-      }\n\nExplore the full photo gallery and schedule your private tour here: ${propertyLink}\n\n${agentName} • ${brokerage}${
-        phone ? ` • ${phone}` : ""
-      }\n#JustListed #NewListing #HomesForSale`;
+    default: {
+      const descSnippet = listing ? extractEngagingListingSnippet(listing, 240) : "";
+      caption = `🏡 JUST LISTED! ${address}${priceStr ? ` — ${priceStr}` : ""}${
+        specs ? `\n✨ ${specs}` : ""
+      }${descSnippet ? `\n\n${descSnippet}` : ""}\n\n👉 Explore the full photo gallery & schedule your private tour here:\n${propertyLink}\n\n${agentName} • ${brokerage}${
+        phone ? ` • 📞 ${phone}` : ""
+      }\n#JustListed #NewListing #HomesForSale #RealEstate`;
       break;
+    }
   }
 
   return appendCourtesyIfBorrowed(caption, listing);
@@ -868,6 +875,8 @@ export default function SocialMediaClient({
   const canUseHeyGen = isUnlimited || aiVideoCredits > 0;
 
   const [savingAutoRules, setSavingAutoRules] = useState(false);
+  const [autoPostStartHour, setAutoPostStartHour] = useState<number>(Number(initialTenant?.mainline_config?.social_autopost?.start_hour ?? 9));
+  const [autoPostEndHour, setAutoPostEndHour] = useState<number>(Number(initialTenant?.mainline_config?.social_autopost?.end_hour ?? 19));
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [tiktokCreatorInfo, setTiktokCreatorInfo] = useState<{
@@ -1030,6 +1039,19 @@ export default function SocialMediaClient({
     setPostTheme(nextTheme);
     setActiveTipId(null);
     setCaption(buildExtendedThemeCaption(nextTheme, selectedListing));
+    const themeToVideoMap: Partial<Record<SocialPostTheme, VideoTemplateId>> = {
+      "Just Listed": "listing_just_listed",
+      "For Sale": "listing_for_sale",
+      "Non-MLS Listing": "listing_non_mls",
+      "Open House": "listing_open_house",
+      "Price Reduced": "listing_price_drop",
+      "Pending": "listing_pending",
+      "Under Contract": "listing_under_contract",
+      "Just Sold": "listing_just_sold",
+      "Home Valuation": "seller_home_valuation",
+    };
+    const mappedVid = themeToVideoMap[nextTheme];
+    if (mappedVid) setVideoTemplateId(mappedVid);
   };
 
   const handleLoadLibraryPost = (item: {
@@ -1309,6 +1331,7 @@ export default function SocialMediaClient({
     monthlyPayment: videoMonthlyPayment,
     beds: selectedListing?.beds ? String(selectedListing.beds) : "",
     baths: selectedListing?.baths ? String(selectedListing.baths) : "",
+    description: selectedListing?.description || "",
     openHouseDate: videoOpenHouseDate,
     mythTopic: videoMythTopic,
     ctaKeyword: videoCtaKeyword,
@@ -1334,6 +1357,7 @@ export default function SocialMediaClient({
       monthlyPayment: videoMonthlyPayment,
       beds: selectedListing?.beds ? String(selectedListing.beds) : "",
       baths: selectedListing?.baths ? String(selectedListing.baths) : "",
+    description: selectedListing?.description || "",
       sqft: selectedListing?.sqft
         ? Number(selectedListing.sqft).toLocaleString()
         : "",
@@ -1613,6 +1637,8 @@ export default function SocialMediaClient({
   const handleSaveAutoPostRules = async (overrides?: {
     enabled?: boolean;
     repost_frequency?: string;
+    start_hour?: number;
+    end_hour?: number;
     enabled_holidays?: string[];
     enabled_tips?: string[];
     posted_tip_ids?: string[];
@@ -1629,6 +1655,8 @@ export default function SocialMediaClient({
           ...(initialTenant?.mainline_config?.social_autopost || {}),
           enabled: overrides?.enabled ?? autoPostMasterOn,
           repost_frequency: overrides?.repost_frequency ?? repostFrequency,
+          start_hour: overrides?.start_hour ?? autoPostStartHour,
+          end_hour: overrides?.end_hour ?? autoPostEndHour,
           auto_post_new_listings: autoPostNewListings,
           auto_post_price_drops: autoPostPriceDrops,
           auto_post_just_sold: autoPostJustSold,
@@ -2569,14 +2597,39 @@ export default function SocialMediaClient({
                                 type="button"
                                 onClick={() => {
                                   setMediaUrl(job.video_url);
-                                  const savedCaption = [
+                                  const matchedJobListing =
+                                    initialListings.find((l) => l.id === job.listing_id) ||
+                                    initialListings.find((l) =>
+                                      l.address &&
+                                      `${job.title || ""} ${job.script || ""}`
+                                        .toLowerCase()
+                                        .includes(String(l.address).split(",")[0].toLowerCase().trim())
+                                    ) ||
+                                    selectedListing;
+                                  if (matchedJobListing?.id) setSelectedListingId(matchedJobListing.id);
+                                  const brandLine = formatAgentBrandFooter({
+                                    agentName,
+                                    brokerageName: brokerage,
+                                    phone,
+                                  });
+                                  const courtesyLine = matchedJobListing
+                                    ? extractListingCourtesyLine(matchedJobListing, brokerage)
+                                    : null;
+                                  const rawSaved = [
                                     String(job.script || "").trim(),
                                     String(job.cta_text || "").trim(),
                                   ]
                                     .filter(Boolean)
                                     .join("\n\n");
-                                  if (savedCaption) {
-                                    setCaption(savedCaption);
+                                  const withFooter = [
+                                    rawSaved,
+                                    brandLine && !rawSaved.toLowerCase().includes(agentName.toLowerCase()) ? brandLine : "",
+                                    courtesyLine && !/listing courtesy of/i.test(rawSaved) ? courtesyLine : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join("\n\n");
+                                  if (withFooter) {
+                                    setCaption(withFooter);
                                   }
                                   setStatusBanner(
                                     `Loaded "${job.title}" + its matching script & link into your post preview!`
@@ -3277,14 +3330,44 @@ export default function SocialMediaClient({
                     : "bg-amber-500/15 text-amber-300 border-amber-500/30"
                 }`}
               >
-                {autoPostMasterOn ? "Auto-Rotation Active (10 AM – 7 PM ET)" : "Master Auto-Post Paused"}
+                {autoPostMasterOn ? `Auto-Rotation Active (${autoPostStartHour > 12 ? `${autoPostStartHour - 12} PM` : `${autoPostStartHour} AM`} – ${autoPostEndHour > 12 ? `${autoPostEndHour - 12} PM` : `${autoPostEndHour} AM`} ET)` : "Master Auto-Post Paused"}
               </span>
             </h3>
             <p className="text-xs text-gray-400 mt-0.5">
               Rotates checked AI Videos, Active Listings, and &ldquo;In Auto-Queue&rdquo; Tip cards across your enabled channels once every 24h.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#181B1D] border border-gray-700 text-[11px] text-gray-300">
+              <span className="text-gray-400">Hours (ET):</span>
+              <select
+                value={autoPostStartHour}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setAutoPostStartHour(v);
+                  handleSaveAutoPostRules({ start_hour: v });
+                }}
+                className="bg-transparent text-white font-semibold outline-none cursor-pointer"
+              >
+                {[6,7,8,9,10,11,12].map((h) => (
+                  <option key={h} value={h} className="bg-[#181B1D]">{h === 12 ? "12 PM" : `${h} AM`}</option>
+                ))}
+              </select>
+              <span>–</span>
+              <select
+                value={autoPostEndHour}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setAutoPostEndHour(v);
+                  handleSaveAutoPostRules({ end_hour: v });
+                }}
+                className="bg-transparent text-white font-semibold outline-none cursor-pointer"
+              >
+                {[15,16,17,18,19,20,21,22,23].map((h) => (
+                  <option key={h} value={h} className="bg-[#181B1D]">{h - 12} PM</option>
+                ))}
+              </select>
+            </div>
             <button
               type="button"
               disabled={loadingAutoQueue}

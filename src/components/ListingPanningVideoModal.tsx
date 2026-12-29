@@ -80,6 +80,7 @@ export default function ListingPanningVideoModal({
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
   const [panStyle, setPanStyle] = useState<"cinema_sweep" | "framed_showcase">("cinema_sweep");
+  const [selectedPhotoUrls, setSelectedPhotoUrls] = useState<string[]>([]);
 
   useEffect(() => {
     if (logoUrl) setResolvedLogoUrl(logoUrl);
@@ -138,6 +139,22 @@ export default function ListingPanningVideoModal({
       ])
     );
   }, [serverPhotos, fullListing, listing]);
+
+  useEffect(() => {
+    if (allPhotos.length > 0) {
+      setSelectedPhotoUrls((prev) => {
+        const validPrev = prev.filter((u) => allPhotos.includes(u));
+        return validPrev.length > 0 ? validPrev : allPhotos.slice(0, 15);
+      });
+    } else {
+      setSelectedPhotoUrls([]);
+    }
+  }, [allPhotos]);
+
+  const activePhotos = useMemo(() => {
+    const picked = allPhotos.filter((u) => selectedPhotoUrls.includes(u));
+    return picked.length > 0 ? picked : allPhotos.slice(0, 15);
+  }, [allPhotos, selectedPhotoUrls]);
 
   if (!open) return null;
 
@@ -293,7 +310,7 @@ export default function ListingPanningVideoModal({
 
     try {
       const [loaded, loadedLogo] = await Promise.all([
-        Promise.all(allPhotos.map((p) => loadImgViaProxy(p).catch(() => null))),
+        Promise.all(activePhotos.map((p) => loadImgViaProxy(p).catch(() => null))),
         resolvedLogoUrl ? loadImgViaProxy(resolvedLogoUrl).catch(() => null) : Promise.resolve(null),
       ]);
 
@@ -366,9 +383,14 @@ export default function ListingPanningVideoModal({
         }
       } catch {}
 
+      const durationSecSafe = Math.max(8, totalDurationMs / 1000);
+      const targetBitsPerSec = Math.max(
+        850_000,
+        Math.min(3_200_000, Math.floor((22 * 8 * 1024 * 1024) / durationSecSafe))
+      );
       const recorder = new MediaRecorder(stream, {
         mimeType,
-        videoBitsPerSecond: 4_000_000,
+        videoBitsPerSecond: targetBitsPerSec,
       });
 
       const chunks: BlobPart[] = [];
@@ -562,7 +584,71 @@ export default function ListingPanningVideoModal({
           )}
         </p>
 
-        {error && (
+                  {allPhotos.length > 1 && (
+            <div className="bg-[#111315] border border-gray-800 rounded-xl p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-gray-200">
+                  Select Photos for Walkthrough ({activePhotos.length} of {allPhotos.length} selected)
+                </span>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPhotoUrls(allPhotos.slice(0, 12))}
+                    className="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-gray-200 cursor-pointer"
+                  >
+                    Top 12
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPhotoUrls(allPhotos)}
+                    className="px-2 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 cursor-pointer"
+                  >
+                    Select All ({allPhotos.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPhotoUrls(allPhotos.slice(0, 1))}
+                    className="px-2 py-0.5 rounded bg-gray-800 hover:bg-gray-700 text-gray-400 cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-5 sm:grid-cols-6 gap-1.5 max-h-36 overflow-y-auto pr-1">
+                {allPhotos.map((url, idx) => {
+                  const checked = selectedPhotoUrls.includes(url);
+                  return (
+                    <button
+                      key={`${url}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedPhotoUrls((prev) =>
+                          prev.includes(url)
+                            ? prev.length > 1
+                              ? prev.filter((u) => u !== url)
+                              : prev
+                            : [...prev, url]
+                        );
+                      }}
+                      className={`relative aspect-square rounded-lg overflow-hidden border-2 cursor-pointer transition ${
+                        checked ? "border-emerald-400 opacity-100" : "border-gray-800 opacity-45 hover:opacity-80"
+                      }`}
+                    >
+                      <img src={url} alt={`Photo ${idx + 1}`} className="w-full h-full object-cover" />
+                      <span
+                        className={`absolute top-1 right-1 w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center ${
+                          checked ? "bg-emerald-500 text-white" : "bg-black/70 text-gray-300"
+                        }`}
+                      >
+                        {checked ? "✓" : idx + 1}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {error && (
           <div className="bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-3 py-2 rounded-lg">
             {error}
           </div>

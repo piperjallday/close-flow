@@ -592,15 +592,42 @@ export async function POST(request: Request) {
           return { res: r, data: j, errCode: String(j?.error?.code || "") };
         };
 
-        let attempt = await initDirectUpload(privacyLevel);
+        const initInboxUpload = async () => {
+          const r = await fetch(
+            "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json; charset=UTF-8",
+              },
+              body: JSON.stringify({
+                source_info: {
+                  source: "FILE_UPLOAD",
+                  video_size: videoSize,
+                  chunk_size: chunkSize,
+                  total_chunk_count: totalChunks,
+                },
+              }),
+            }
+          );
+          const j = await r.json().catch(() => ({}));
+          return { res: r, data: j, errCode: String(j?.error?.code || "") };
+        };
+
+        const directPostApproved = process.env.TIKTOK_DIRECT_POST_APPROVED === "true";
+        let usedInbox = !directPostApproved;
         let usedPrivacy = privacyLevel;
+        let attempt = usedInbox
+          ? await initInboxUpload()
+          : await initDirectUpload(privacyLevel);
 
         if (
-          attempt.errCode === "unaudited_client_can_only_post_to_private_accounts" &&
-          privacyLevel !== "SELF_ONLY"
+          !usedInbox &&
+          attempt.errCode === "unaudited_client_can_only_post_to_private_accounts"
         ) {
-          usedPrivacy = "SELF_ONLY";
-          attempt = await initDirectUpload("SELF_ONLY");
+          usedInbox = true;
+          attempt = await initInboxUpload();
         }
 
         const uploadUrl = String(attempt.data?.data?.upload_url || "").trim();
@@ -622,11 +649,11 @@ export async function POST(request: Request) {
           }).catch(() => null);
 
           if (putRes && (putRes.ok || putRes.status === 201 || putRes.status === 206)) {
-            deliveryMode = "published_tiktok_direct";
+            deliveryMode = usedInbox ? "published_tiktok_inbox" : "published_tiktok_direct";
             externalPostId = publishId || null;
             apiDetail =
-              usedPrivacy === "SELF_ONLY"
-                ? "Video uploaded & auto-posted directly to your TikTok profile (Private / Lock-tab visibility until TikTok app audit is approved)."
+              usedInbox
+                ? "Video sent to your TikTok Inbox (Drafts)! Open TikTok -> Inbox -> System Notifications to tap Post."
                 : "Video uploaded & auto-posted directly to your public TikTok profile!";
           } else {
             apiDetail = `TikTok binary PUT failed (HTTP ${putRes?.status || 0}).`;

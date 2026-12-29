@@ -35,6 +35,7 @@ export interface VideoTemplateVariables {
   beds?: string;
   baths?: string;
   sqft?: string;
+  description?: string;
   openHouseDate?: string;
   mythTopic?: "down_payment" | "credit_score" | "seller_mistakes" | "after_offer";
   ctaKeyword?: string;
@@ -402,6 +403,14 @@ export function buildTemplateScript(
     vars.beds && vars.baths
       ? `${vars.beds} beds, ${vars.baths} baths${vars.sqft ? `, ${vars.sqft} sq ft` : ""}`
       : "a bright layout and modern finishes";
+  const rawDesc = String(vars.description || "")
+    .replace(/Listing courtesy of[^\n]+/gi, "")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const descHighlight = rawDesc.length > 20
+    ? (rawDesc.length <= 165 ? rawDesc : rawDesc.slice(0, 165).replace(/\s+\S*$/, "") + ".")
+    : "";
   const openDate = vars.openHouseDate?.trim() || "this weekend";
   const kw = (vars.ctaKeyword || "TOUR").trim().toUpperCase();
   const clientName = vars.clientFirstName?.trim() || "there";
@@ -594,14 +603,14 @@ export function buildTemplateScript(
         title: `Just Listed - ${address}`,
         hookText: `${vars.beds ? `${vars.beds} Beds` : "Just Listed"} at ${price} in ${area}`,
         ctaText: `Comment "${kw}" or tap the details link`,
-        script: `Just listed in ${area}! Take a look inside ${address}, giving you ${specs} for ${price}. From the bright main living room and kitchen to the comfortable private bedrooms, this home is ready from day one. Comment "${kw}" or tap the link for all photos and private showing times.`,
+        script: `Just listed in ${area}! Take a look at ${address}, offered at ${price} with ${specs}. ${descHighlight || "From the bright main living areas to the thoughtful layout, this property is ready from day one."} Comment "${kw}" or tap the link for full details and showing times.`,
       });
     case "listing_for_sale":
       return finalize({
         title: `For Sale - ${address}`,
         hookText: `For Sale: ${price} in ${area}`,
         ctaText: `Comment "${kw}" or message me for a private tour`,
-        script: `Now for sale in ${area}: ${address} offers ${specs} at ${price}. Look at the natural light, practical layout, and clean finishes throughout every room. Comment "${kw}" or message me directly and I will send the full photo gallery and available tour times.`,
+        script: `Now for sale in ${area}: ${address} offers ${specs} at ${price}. ${descHighlight || "Look at the natural light, practical layout, and standout value throughout."} Comment "${kw}" or message me directly for the full details and tour times.`,
       });
     case "listing_non_mls":
       return finalize({
@@ -636,7 +645,7 @@ export function buildTemplateScript(
         title: `Price Reduced - ${address}`,
         hookText: `New Price: ${price} in ${area}`,
         ctaText: `Comment "${kw}" for the updated breakdown`,
-        script: `New price improvement in ${area}! ${address} is now offered at ${price} with ${specs}. Take a look at the space and value you get at this updated price. Comment "${kw}" or message me for the full details and a private tour.`,
+        script: `New price improvement in ${area}! ${address} is now offered at ${price} with ${specs}. ${descHighlight || "Take a look at the space and value you get at this updated price."} Comment "${kw}" or message me for the full details and a private tour.`,
       });
     case "listing_just_sold":
       return finalize({
