@@ -1,0 +1,1112 @@
+=== src\app\api\cron\drip\route.ts (1..260 of 1268) ===
+import { runScheduledOperDealSyncAndQueueDrain } from "@/lib/operdealSync";
+import { NextRequest, NextResponse } from "next/server";
+import { GET as runSocialAutopostGet } from "@/app/api/cron/social-autopost/route";
+import { createClient as createAdminClient } from "@supabase/supabase-js";
+import { createClient as createServerSupabase } from "@/lib/supabase/server";
+import { formatE164 } from "@/lib/formatE164";
+import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+import { sendConnectedEmail } from "@/lib/connectedEmail";
+import { ensureOperReachDripPackInstalled } from "@/lib/operreachDripPack";
+import { renderSafeDripTemplate, appendEmailUnsubscribeFooter, canSendMarketingSmsUnderCap, buildSourceBasedEntrySms } from "@/lib/dripRenderer";
+import {
+  canContactLeadNow,
+  getMajorUsHolidayName,
+  getNextAllowedOutreachIso,
+} from "@/lib/complianceSchedule";
+import {
+  resolveLeadDripTrack,
+  buildNextTrackStep,
+  renderTrackSmsMessage,
+  DRIP_TRACK_LABELS,
+} from "@/lib/dripTracks";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+  "https://operreach.com";
+
+const DAILY_QUEUED_SMS_BATCH_PER_TENANT = 60;
+
+async function isAuthorizedCronOrUser(request: Request): Promise<boolean> {
+  const rawSecret = process.env.CRON_SECRET;
+  if (!rawSecret) return true;
+
+  const trimmed = rawSecret.trim().replace(/^["']|["']$/g, "");
+  const authHeader = (request.headers.get("authorization") || "").trim();
+  const url = new URL(request.url);
+  const querySecret = (url.searchParams.get("secret") || "").trim();
+
+  if (
+    authHeader === `Bearer ${rawSecret}` ||
+    authHeader === `Bearer ${trimmed}` ||
+    querySecret === trimmed
+  ) {
+    return true;
+  }
+
+  try {
+    const serverSupabase = await createServerSupabase();
+    const {
+      data: { user },
+    } = await serverSupabase.auth.getUser();
+    if (user) return true;
+  } catch {}
+
+  return false;
+}
+
+function isCobrokeAgent(lead: any): boolean {
+  if (!lead) return false;
+  if (lead.qualification_data?.is_cobroke_agent) return true;
+  if (lead.outreach_track === "paused") return true;
+  const roleStr = String(lead.lead_role || "").toLowerCase();
+  const tagStr = String(lead.tag || "").toLowerCase();
+  return (
+    roleStr.includes("agent") ||
+    tagStr.includes("co-broke") ||
+    tagStr.includes("agent")
+  );
+}
+
+function isDncOrOptedOut(lead: any): boolean {
+  if (!lead) return true;
+  const statusStr = String(lead.status || "").toLowerCase();
+  const tagStr = String(lead.tag || "").toLowerCase();
+  return Boolean(
+    lead.sms_opted_out ||
+      lead.opted_out ||
+      statusStr.includes("dnc") ||
+      statusStr.includes("archived") ||
+      statusStr.includes("do not call") ||
+      tagStr.includes("dnc") ||
+      lead.qualification_data?.dnc
+  );
+}
+
+export async function GET(request: Request) {
+  try {
+    if (!(await isAuthorizedCronOrUser(request))) {
+      return NextResponse.json(
+        { error: "Unauthorized cron call" },
+        { status: 401 }
+      );
+    }
+
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    const nowMs = nowDate.getTime();
+
+    const holidayName = getMajorUsHolidayName(nowDate);
+    if (holidayName) {
+      return NextResponse.json({
+        success: true,
+        paused: true,
+        reason: `Outreach paused for ${holidayName}`,
+        checkedAt: nowIso,
+      });
+    }
+
+    const contactWindow = canContactLeadNow(nowDate);
+    const globalCanSendSmsNow = contactWindow.allowed;
+
+    await runScheduledOperDealSyncAndQueueDrain(nowDate).catch((err) =>
+      console.warn("OperDeal background sync note:", err)
+    );
+
+    if (nowDate.getUTCMinutes() % 15 < 5) {
+      const socialReq = new NextRequest(`${SITE_URL}/api/cron/social-autopost`, {
+        headers: process.env.CRON_SECRET
+          ? { authorization: `Bearer ${process.env.CRON_SECRET}` }
+          : {},
+      });
+      await runSocialAutopostGet(socialReq).catch((err) =>
+        console.warn("Social autopost background sync note:", err)
+      );
+    }
+
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const supabaseKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+    if (!supabaseUrl || !supabaseKey) {
+      return NextResponse.json(
+        { error: "Missing Supabase credentials" },
+        { status: 500 }
+      );
+    }
+
+    const supabase = createAdminClient(supabaseUrl, supabaseKey);
+
+    const [
+      { data: tenants },
+      { data: leads, error: leadsErr },
+      { data: allListings },
+    ] = await Promise.all([
+      supabase.from("tenants").select("*"),
+      supabase
+        .from("leads")
+        .select("*")
+        .neq("status", "Archived / DNC")
+        .order("created_at", { ascending: false })
+        .limit(1000),
+      supabase
+        .from("listings")
+        .select(
+          "id, slug, tenant_id, address, price, beds, baths, sqft, status, created_at"
+        )
+        .order("created_at", { ascending: false })
+        .limit(300),
+    ]);
+
+    if (leadsErr || !leads) {
+      return NextResponse.json(
+        { error: leadsErr?.message || "Could not load leads" },
+        { status: 500 }
+      );
+    }
+
+    const tenantMap = new Map((tenants || []).map((t) => [t.id, t]));
+    for (const t of tenants || []) {
+      await ensureOperReachDripPackInstalled({ supabase, tenant: t }).catch(() => null);
+    }
+
+    // AUTO-ENROLL ELIGIBLE LEADS INTO PRE-BUILT WORKFLOWS (so Active workflows don't sit at 0 Run)
+    try {
+      const [{ data: activeWfs }, { data: existingEnrolls }] = await Promise.all([
+        supabase.from("workflows").select("id, tenant_id, title, trigger_stage, status").eq("status", "Active"),
+        supabase.from("workflow_enrollments").select("lead_id, workflow_id"),
+      ]);
+      const enrolledPairs = new Set(
+        (existingEnrolls || []).map((e: any) => `${e.lead_id}:${e.workflow_id}`)
+      );
+      const newEnrollRows: any[] = [];
+
+      for (const l of leads || []) {
+        if (
+          !l.tenant_id ||
+          l.opted_out ||
+          l.sms_opted_out ||
+          l.qualification_data?.is_cobroke_agent ||
+          l.qualification_data?.dnc ||
+          l.status === "Co-Broke / Agent" ||
+          l.status === "Archived / DNC" ||
+          l.status === "Property Tours" ||
+          l.status === "Active Offers"
+        ) {
+          continue;
+        }
+
+        const tenantWfs = (activeWfs || []).filter((w: any) => w.tenant_id === l.tenant_id);
+        if (tenantWfs.length === 0) continue;
+
+        const roleLow = String(l.lead_role || l.qualification_data?.asset_type || "").toLowerCase();
+        const isLongTerm =
+          l.qualification_data?.drip_track === "long_term" ||
+          l.status === "Long-Term Nurture" ||
+          /just looking/i.test(String(l.last_call_status || ""));
+
+        let targetWf: any = null;
+        if (isLongTerm) {
+          targetWf = tenantWfs.find((w: any) => /36-touch/i.test(String(w.title || "")));
+        } else if (l.status === "New Leads" || l.status === "Contacted") {
+          if (roleLow.includes("invest")) {
+            targetWf = tenantWfs.find((w: any) => /investor/i.test(String(w.title || "")));
+          } else if (roleLow.includes("sell")) {
+            targetWf = tenantWfs.find((w: any) => /seller 14-day/i.test(String(w.title || "")));
+          } else {
+            targetWf = tenantWfs.find((w: any) => /buyer 14-day/i.test(String(w.title || "")));
+          }
+        } else if (l.status === "Closed Deals") {
+          targetWf = roleLow.includes("sell")
+            ? tenantWfs.find((w: any) => /past-seller/i.test(String(w.title || "")))
+            : tenantWfs.find((w: any) => /past-buyer/i.test(String(w.title || "")));
+        }
+
+        if (targetWf && !enrolledPairs.has(`${l.id}:${targetWf.id}`)) {
+          enrolledPairs.add(`${l.id}:${targetWf.id}`);
+          newEnrollRows.push({
+            tenant_id: l.tenant_id,
+            workflow_id: targetWf.id,
+            lead_id: l.id,
+            status: "active",
+            current_step_index: 0,
+            next_run_at: isLongTerm
+              ? getNextAllowedOutreachIso(new Date(nowMs + 30 * 24 * 60 * 60 * 1000))
+              : getNextAllowedOutreachIso(new Date(nowMs + 10 * 60 * 1000)),
+          });
+        }
+      }
+
+      if (newEnrollRows.length > 0) {
+        await supabase.from("workflow_enrollments").insert(newEnrollRows.slice(0, 50));
+      }
+    } catch {}
+
+    // Auto-heal any misclassified Realtor/Co-Broke calls (e.g., Middleton Realty) or "just looking" brush-offs before sending drips
+    for (const l of leads || []) {
+      const hay = `${l.full_name || ""} ${l.tag || ""} ${l.last_call_summary || ""} ${l.notes || ""}`;
+      if (
+        !l.qualification_data?.is_cobroke_agent &&
+        /\b(middleton\s+realty|real\s+estate\s+agent|co-?broke\s+agent|discuss\s+a\s+contract)\b/i.test(hay)
+      ) {
+        l.lead_role = "Co-Broke Agent";
+        l.status = "Co-Broke / Agent";
+        l.qualification_data = {
+          ...(l.qualification_data || {}),
+          is_cobroke_agent: true,
+          ai_paused: true,
+
+=== src\app\api\sms\send\route.ts (1..118 of 118) ===
+import { NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
+
+export async function POST(request: Request) {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const { leadId, to, body } = await request.json();
+
+    if (!leadId || !to?.trim() || !body?.trim()) {
+      return NextResponse.json(
+        { error: "Lead ID, phone number, and message are required." },
+        { status: 400 }
+      );
+    }
+
+    const sid = process.env.TWILIO_ACCOUNT_SID;
+    const token = process.env.TWILIO_AUTH_TOKEN;
+
+    // Look up tenant Twilio number, falling back to env var
+    const { data: leadRow } = await supabase
+      .from("leads")
+      .select("tenant_id")
+      .eq("id", leadId)
+      .maybeSingle();
+
+    let fromNumber = process.env.TWILIO_PHONE_NUMBER || "";
+    if (leadRow?.tenant_id) {
+      const { data: tenant } = await supabase
+        .from("tenants")
+        .select("twilio_phone_number")
+        .eq("id", leadRow.tenant_id)
+        .maybeSingle();
+      if (tenant?.twilio_phone_number) {
+        fromNumber = tenant.twilio_phone_number;
+      }
+    }
+
+    if (!sid || !token || !fromNumber) {
+      return NextResponse.json(
+        { error: "Twilio credentials or sender number not configured." },
+        { status: 500 }
+      );
+    }
+
+    // 1. Send SMS via Twilio
+    const twilioRes = await fetch(
+      `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          To: to.trim(),
+          From: fromNumber,
+          Body: body.trim(),
+        }),
+      }
+    );
+
+    if (!twilioRes.ok) {
+      const errText = await twilioRes.text();
+      return NextResponse.json(
+        { error: `Twilio error: ${errText}` },
+        { status: 502 }
+      );
+    }
+
+    // 2. Log outbound message in lead_messages & update last_contacted_at
+    const now = new Date().toISOString();
+    const { data: savedMessage, error: insertError } = await supabase
+      .from("lead_messages")
+      .insert([
+        {
+          lead_id: leadId,
+          direction: "OUTBOUND",
+          body: body.trim(),
+        },
+      ])
+      .select()
+      .single();
+
+    await supabase
+      .from("leads")
+      .update({ last_contacted_at: now })
+      .eq("id", leadId);
+
+    if (insertError) {
+      return NextResponse.json(
+        {
+          success: true,
+          message: {
+            id: crypto.randomUUID(),
+            created_at: now,
+            lead_id: leadId,
+            direction: "OUTBOUND",
+            body: body.trim(),
+          },
+        },
+        { status: 200 }
+      );
+    }
+
+    return NextResponse.json({ success: true, message: savedMessage });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Failed to send SMS";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
+
+=== src\app\api\team\invite\route.ts (1..142 of 142) ===
+import { NextResponse } from "next/server";
+import { createClient } from "../../../../lib/supabase/server";
+import { createClient as createAdminClient } from "@supabase/supabase-js";
+
+export async function POST(request: Request) {
+  try {
+    const { email, role = "agent" } = await request.json();
+    const cleanEmail = String(email || "").toLowerCase().trim();
+
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      return NextResponse.json({ error: "Valid email address is required" }, { status: 400 });
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const adminSupabase = createAdminClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!
+    );
+
+    const { data: currentProfile } = await adminSupabase
+      .from("users")
+      .select("tenant_id, role")
+      .eq("id", user.id)
+      .single();
+
+    if (!currentProfile?.tenant_id) {
+      return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+    }
+
+    // Check if user already exists in auth/users and link immediately if so
+    const { data: existingUser } = await adminSupabase
+      .from("users")
+      .select("id, tenant_id")
+      .eq("email", cleanEmail)
+      .single();
+
+    if (existingUser) {
+      if (existingUser.tenant_id === currentProfile.tenant_id) {
+        return NextResponse.json({ error: "User is already in your workspace" }, { status: 400 });
+      }
+      // Move existing account into this unlimited team workspace
+      await adminSupabase
+        .from("users")
+        .update({ tenant_id: currentProfile.tenant_id, role })
+        .eq("id", existingUser.id);
+
+      return NextResponse.json({
+        status: "linked",
+        message: `${cleanEmail} has been added to your workspace with full access.`,
+      });
+    }
+
+    // Create pending invite so they join automatically on first Google/Email login
+    const { data: invite, error } = await adminSupabase
+      .from("workspace_invites")
+      .upsert(
+        [
+          {
+            tenant_id: currentProfile.tenant_id,
+            email: cleanEmail,
+            role,
+            invited_by: user.email,
+            status: "pending",
+          },
+        ],
+        { onConflict: "tenant_id,email" }
+      )
+      .select()
+      .single();
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+
+    return NextResponse.json({
+      status: "invited",
+      invite,
+      message: `Invite created for ${cleanEmail}. They will automatically join your unlimited workspace when they log in.`,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Failed to invite team member";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const { inviteId, memberId } = await request.json();
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const adminSupabase = createAdminClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!
+    );
+
+    const { data: currentProfile } = await adminSupabase
+      .from("users")
+      .select("tenant_id")
+      .eq("id", user.id)
+      .single();
+
+    if (!currentProfile?.tenant_id) {
+      return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+    }
+
+    if (inviteId) {
+      await adminSupabase
+        .from("workspace_invites")
+        .delete()
+        .eq("id", inviteId)
+        .eq("tenant_id", currentProfile.tenant_id);
+    }
+
+    if (memberId && memberId !== user.id) {
+      await adminSupabase
+        .from("users")
+        .delete()
+        .eq("id", memberId)
+        .eq("tenant_id", currentProfile.tenant_id);
+    }
+
+    return NextResponse.json({ success: true });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Failed to remove member";
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
+
+=== src\components\TeamManagementCard.tsx (1..241 of 241) ===
+"use client";
+
+import { useState } from "react";
+import { UserPlus, Trash2, ShieldCheck, Clock, Copy, Check } from "lucide-react";
+
+export interface TeamMember {
+  id: string;
+  email: string;
+  role: string;
+}
+
+export interface PendingInvite {
+  id: string;
+  email: string;
+  role: string;
+  status: string;
+}
+
+interface TeamManagementProps {
+  currentUserId: string;
+  isUnlimited: boolean;
+  initialMembers: TeamMember[];
+  initialInvites: PendingInvite[];
+}
+
+export default function TeamManagementCard({
+  currentUserId,
+  isUnlimited,
+  initialMembers,
+  initialInvites,
+}: TeamManagementProps) {
+  const [members, setMembers] = useState<TeamMember[]>(initialMembers);
+  const [invites, setInvites] = useState<PendingInvite[]>(initialInvites);
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState("agent");
+  const [loading, setLoading] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [copiedLogin, setCopiedLogin] = useState(false);
+
+  const handleInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || loading) return;
+
+    setLoading(true);
+    setFeedback(null);
+
+    try {
+      const res = await fetch("/api/team/invite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim(), role }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Could not send invite");
+      }
+
+      if (data.invite) {
+        setInvites((prev) => [
+          data.invite,
+          ...prev.filter((i) => i.email !== data.invite.email),
+        ]);
+      }
+
+      setFeedback({ type: "success", text: data.message });
+      setEmail("");
+    } catch (err: unknown) {
+      setFeedback({
+        type: "error",
+        text: err instanceof Error ? err.message : "Invite failed",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleRevokeInvite = async (inviteId: string) => {
+    setInvites((prev) => prev.filter((i) => i.id !== inviteId));
+    await fetch("/api/team/invite", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ inviteId }),
+    });
+  };
+
+  const handleRemoveMember = async (memberId: string) => {
+    setMembers((prev) => prev.filter((m) => m.id !== memberId));
+    await fetch("/api/team/invite", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ memberId }),
+    });
+  };
+
+  const copyInviteLink = () => {
+    navigator.clipboard.writeText(`${window.location.origin}/login`);
+    setCopiedLogin(true);
+    setTimeout(() => setCopiedLogin(false), 2000);
+  };
+
+  return (
+    <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 pb-4">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-lg font-semibold text-white">Team & Workspace Access</h2>
+            {isUnlimited && (
+              <span className="inline-flex items-center gap-1 bg-green-500/15 border border-green-500/30 text-green-400 text-[11px] font-semibold px-2.5 py-0.5 rounded-full">
+                <ShieldCheck size={12} />
+                Unlimited Enterprise Seats
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-gray-400 mt-1">
+            Add brokers, associates, or VAs by email. Invited members share your live pipeline and inherit unlimited access.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={copyInviteLink}
+          className="inline-flex items-center gap-1.5 bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3 py-2 rounded-lg transition-colors cursor-pointer"
+        >
+          {copiedLogin ? <Check size={14} className="text-green-400" /> : <Copy size={14} />}
+          <span>{copiedLogin ? "Login Link Copied!" : "Copy Team Login Link"}</span>
+        </button>
+      </div>
+
+      {/* Invite Form */}
+      <form onSubmit={handleInvite} className="flex flex-col sm:flex-row gap-3">
+        <input
+          type="email"
+          required
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="teammate@brokerage.com"
+          className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3.5 py-2 text-sm text-white outline-none focus:border-green-500"
+        />
+        <select
+          value={role}
+          onChange={(e) => setRole(e.target.value)}
+          aria-label="Member Role"
+          className="bg-[#111315] border border-gray-700 rounded-lg px-3.5 py-2 text-sm text-gray-200 outline-none focus:border-green-500 cursor-pointer"
+        >
+          <option value="agent">Broker / Agent</option>
+          <option value="admin">Admin</option>
+          <option value="assistant">Transaction Coordinator / VA</option>
+        </select>
+        <button
+          type="submit"
+          disabled={loading}
+          className="inline-flex items-center justify-center gap-2 bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors cursor-pointer shrink-0"
+        >
+          <UserPlus size={16} />
+          <span>{loading ? "Adding..." : "Add Teammate"}</span>
+        </button>
+      </form>
+
+      {feedback && (
+        <div
+          className={`text-xs px-3.5 py-2.5 rounded-lg border ${
+            feedback.type === "success"
+              ? "bg-green-500/10 border-green-500/30 text-green-400"
+              : "bg-red-500/10 border-red-500/30 text-red-400"
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Active Members List */}
+      <div className="space-y-2.5">
+        <div className="text-xs font-semibold uppercase tracking-wider text-gray-400">
+          Active Team Members ({members.length})
+        </div>
+        <div className="divide-y divide-gray-800 bg-[#1A1D1F] rounded-lg border border-gray-800">
+          {members.map((member) => (
+            <div key={member.id} className="px-4 py-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-full bg-green-600/20 border border-green-500/40 flex items-center justify-center text-green-400 text-xs font-bold uppercase shrink-0">
+                  {member.email.charAt(0)}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-gray-100 truncate">
+                    {member.email}
+                    {member.id === currentUserId && (
+                      <span className="ml-2 text-[10px] text-gray-500">(You)</span>
+                    )}
+                  </div>
+                  <div className="text-xs text-gray-400 capitalize">{member.role}</div>
+                </div>
+              </div>
+              {member.id !== currentUserId && (
+                <button
+                  type="button"
+                  onClick={() => handleRemoveMember(member.id)}
+                  title={`Remove ${member.email}`}
+                  className="text-gray-500 hover:text-red-400 p-1.5 rounded transition-colors cursor-pointer"
+                >
+                  <Trash2 size={15} />
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Pending Invites */}
+      {invites.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="text-xs font-semibold uppercase tracking-wider text-gray-400">
+            Pending Invites ({invites.length})
+          </div>
+          <div className="divide-y divide-gray-800 bg-[#1A1D1F] rounded-lg border border-gray-800">
+            {invites.map((invite) => (
+              <div key={invite.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Clock size={15} className="text-amber-400 shrink-0" />
+                  <span className="text-sm text-gray-200 truncate">{invite.email}</span>
+                  <span className="text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded capitalize">
+                    {invite.role} • Pending Login
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleRevokeInvite(invite.id)}
+                  title="Revoke invite"
+                  className="text-gray-500 hover:text-red-400 p-1.5 rounded transition-colors cursor-pointer"
+                >
+                  <Trash2 size={15} />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+=== src\components\AppShell.tsx (420..761 of 761) ===
+        >
+          <Link href="/dashboard" className="truncate">
+            <OperReachLogo size="sm" showSubtext={false} />
+          </Link>
+        </div>
+
+        <nav className="p-2.5 space-y-0.5">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive =
+              pathname === item.href || pathname.startsWith(`${item.href}/`);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                style={
+                  isActive
+                    ? {
+                        backgroundColor: `${brandColor}1f`,
+                        color: brandColor,
+                        borderColor: `${brandColor}4d`,
+                      }
+                    : undefined
+                }
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                  isActive
+                    ? "border-current"
+                    : isLight
+                    ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                    : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+                }`}
+              >
+                <Icon size={16} />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+
+          <div
+            className={`pt-2.5 mt-2.5 border-t space-y-0.5 ${
+              isLight ? "border-slate-200" : "border-gray-800"
+            }`}
+          >
+            <Link
+              href="/guide"
+              style={
+                pathname === "/guide"
+                  ? {
+                      backgroundColor: `${brandColor}1f`,
+                      color: brandColor,
+                      borderColor: `${brandColor}4d`,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                pathname === "/guide"
+                  ? "border-current"
+                  : isLight
+                  ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <BookOpen size={16} />
+              <span>How-To Guide</span>
+            </Link>
+            <Link
+              href="/support"
+              style={
+                pathname === "/support"
+                  ? {
+                      backgroundColor: `${brandColor}1f`,
+                      color: brandColor,
+                      borderColor: `${brandColor}4d`,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                pathname === "/support"
+                  ? "border-current"
+                  : isLight
+                  ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <Sparkles size={16} />
+              <span>Support</span>
+            </Link>
+            <Link
+              href="/settings"
+              style={
+                pathname === "/settings"
+                  ? {
+                      backgroundColor: `${brandColor}1f`,
+                      color: brandColor,
+                      borderColor: `${brandColor}4d`,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                pathname === "/settings"
+                  ? "border-current"
+                  : isLight
+                  ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <Settings size={16} />
+              <span>Settings</span>
+            </Link>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                isLight
+                  ? "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <LogOut size={16} />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </nav>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Global Top Header */}
+        <header
+          className={`h-14 border-b px-6 flex items-center justify-between gap-4 relative z-30 transition-colors ${
+            isLight
+              ? "bg-white border-slate-200"
+              : "bg-[#14171A] border-gray-800"
+          }`}
+        >
+          <div className="relative w-full max-w-sm">
+            <Search
+              size={15}
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400"
+            />
+            <input
+              type="text"
+              value={searchValue ?? searchQuery ?? ""}
+              onChange={(e) => onSearchChange?.(e.target.value)}
+              placeholder={searchPlaceholder}
+              className={`w-full border rounded-xl pl-9 pr-3.5 py-1.5 text-xs outline-none transition-colors ${
+                isLight
+                  ? "bg-slate-100 border-slate-200 text-slate-900 placeholder-slate-400 focus:border-emerald-500"
+                  : "bg-[#111315] border-gray-800 text-white placeholder-gray-500 focus:border-green-500"
+              }`}
+            />
+          </div>
+
+          <div className="flex items-center gap-3">
+            {headerActions}
+
+            <Link
+              href="/guide"
+              className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                isLight
+                  ? "bg-slate-100 border-slate-200 text-slate-700 hover:text-slate-900"
+                  : "bg-[#111315] border-gray-800 text-gray-300 hover:text-white"
+              }`}
+            >
+              <BookOpen size={14} style={{ color: brandColor }} />
+              <span>How-To Guide</span>
+            </Link>
+
+            {/* Global Synced Notification Bell */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={handleOpenBell}
+                className={`relative p-2 rounded-xl border cursor-pointer transition-colors ${
+                  isLight
+                    ? "bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900"
+                    : "bg-[#111315] border-gray-800 text-gray-300 hover:text-white"
+                }`}
+                aria-label="Notifications"
+              >
+                <Bell size={17} />
+                {unreadCount > 0 && (
+                  <span
+                    style={{ backgroundColor: brandColor }}
+                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center"
+                  >
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {bellOpen && (
+                <div
+                  className={`absolute right-0 mt-2 w-80 border rounded-2xl shadow-2xl overflow-hidden z-50 ${
+                    isLight
+                      ? "bg-white border-slate-200 text-slate-900"
+                      : "bg-[#24282B] border-gray-700 text-white"
+                  }`}
+                >
+                  <div
+                    className={`px-4 py-3 border-b flex items-center justify-between ${
+                      isLight ? "border-slate-200" : "border-gray-800"
+                    }`}
+                  >
+                    <span className="text-xs font-semibold">
+                      Live Lead &amp; Call Center Alerts
+                    </span>
+                    <div className="flex items-center gap-3">
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleClearAllAlerts}
+                          style={{ color: brandColor }}
+                          className="text-[11px] hover:underline cursor-pointer font-medium"
+                        >
+                          Clear all
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setBellOpen(false)}
+                        className="text-gray-400 hover:opacity-80 cursor-pointer"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    className={`max-h-72 overflow-y-auto divide-y ${
+                      isLight ? "divide-slate-100" : "divide-gray-800"
+                    }`}
+                  >
+                    {notifications.length === 0 ? (
+                      <p className="p-4 text-xs text-gray-400">
+                        No recent alerts.
+                      </p>
+                    ) : (
+                      notifications.map((n) => (
+                        <Link
+                          key={n.id}
+                          href={n.href || "/leads"}
+                          onClick={() => setBellOpen(false)}
+                          className={`block p-3.5 transition-colors ${
+                            isLight ? "hover:bg-slate-50" : "hover:bg-white/5"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-xs font-semibold">
+                            <span>{n.title}</span>
+                            <span className="text-[10px] text-gray-400">
+                              {n.time}
+                            </span>
+                          </div>
+                          <p
+                            className={`text-[11px] mt-0.5 line-clamp-2 ${
+                              isLight ? "text-slate-500" : "text-gray-400"
+                            }`}
+                          >
+                            {n.detail}
+                          </p>
+                        </Link>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div
+              className={`flex items-center gap-2.5 pl-2 border-l ${
+                isLight ? "border-slate-200" : "border-gray-800"
+              }`}
+            >
+              <div
+                style={{
+                  backgroundColor: `${brandColor}22`,
+                  borderColor: `${brandColor}55`,
+                  color: brandColor,
+                }}
+                className="w-8 h-8 rounded-full border flex items-center justify-center text-xs font-bold uppercase"
+              >
+                {avatarInitial}
+              </div>
+              <div className="hidden sm:block text-left">
+                <div className="text-xs font-medium truncate max-w-[140px]">
+                  {headerDisplayName}
+                </div>
+                <div className="text-[10px] text-gray-400">{userRoleLabel}</div>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        {/* Global Instant Toast Banner */}
+        {instantAlert && (
+          <div
+            className={`fixed bottom-5 right-5 z-50 border rounded-2xl p-4 shadow-2xl max-w-sm flex items-start gap-3 ${
+              isLight
+                ? "bg-white border-emerald-500 text-slate-900"
+                : "bg-[#24282B] border-green-500 text-white"
+            }`}
+          >
+            <div
+              style={{ backgroundColor: brandColor }}
+              className="w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0"
+            >
+              <Sparkles size={18} />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="text-xs font-bold">{instantAlert.heading}</div>
+              <p
+                className={`text-xs mt-0.5 line-clamp-2 ${
+                  isLight ? "text-slate-600" : "text-gray-300"
+                }`}
+              >
+                <strong>{instantAlert.name}</strong> — {instantAlert.detail}
+              </p>
+              <div className="mt-2 flex items-center gap-2">
+                <Link
+                  href={instantAlert.href}
+                  onClick={() => setInstantAlert(null)}
+                  style={{ backgroundColor: brandColor }}
+                  className="text-white text-[11px] font-semibold px-3 py-1 rounded-lg"
+                >
+                  {instantAlert.ctaLabel}
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setInstantAlert(null)}
+                  className="text-[11px] text-gray-400 hover:opacity-80 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <main className="flex-1 p-6 overflow-y-auto">{children}</main>
+      </div>
+    </div>
+  );
+}

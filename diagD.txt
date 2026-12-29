@@ -1,0 +1,321 @@
+=== MATCHES src\app\leads\LeadsClient.tsx (2561 lines) ===
+L104: function isAiPaused(lead: any): boolean {
+L106: lead?.qualification_data?.ai_paused || lead?.outreach_track === "paused"
+L236: const [pausedAlertBanner, setPausedAlertBanner] = useState<string>("");
+L309: const blockIfPaused = (lead: any, serviceName: string): boolean => {
+L310: if (isAiPaused(lead)) {
+L312: setPausedAlertBanner(
+L313: `${name} is currently paused. Click "Resume" (unpause) first to use ${serviceName}.`
+L315: setTimeout(() => setPausedAlertBanner(""), 6500);
+L397: .from("lead_messages")
+L417: { event: "INSERT", schema: "public", table: "lead_messages" },
+L447: const nextPaused = !isAiPaused(lead);
+L450: ai_paused: nextPaused,
+L452: const nextTrack = nextPaused ? "paused" : "active";
+L470: ai_paused: nextPaused,
+L526: if (blockIfPaused(lead, "AI Call")) return;
+L701: if (blockIfPaused(lead, "SMS")) return;
+L708: .from("lead_messages")
+L718: if (blockIfPaused(smsLead, "AI SMS Draft")) return;
+L741: if (blockIfPaused(smsLead, "SMS")) return;
+L798: if (blockIfPaused(lead, "Call Notes & AI Memory")) return;
+L955: if (blockIfPaused(lead, "Buyer's Agreement")) return;
+L1104: ? { opted_out: true, sms_opted_out: true, outreach_track: "paused" }
+L1127: !isAiPaused(targetLead)
+L1338: {pausedAlertBanner && (
+L1342: <span>{pausedAlertBanner}</span>
+L1346: onClick={() => setPausedAlertBanner("")}
+L1469: const paused = isAiPaused(lead);
+L1496: {paused && !isDnc && (
+L1498: Paused
+L1622: paused
+L1684: paused
+L1685: ? "All services paused for this lead — click to resume"
+L1689: paused
+L1694: {paused ? (
+L1711: paused
+L1716: paused
+L1717: ? "Lead is paused — click Resume first"
+L1728: paused
+L1733: paused
+L1734: ? "Lead is paused — click Resume first"
+L1762: if (blockIfPaused(lead, "OperDeal")) return;
+L1766: paused
+L1788: if (blockIfPaused(lead, "Buyer's Agreement"))
+L1793: paused
+L1794: ? "Lead is paused — click Resume first"
+L1798: paused
+L2304: No SMS messages logged yet for this lead. Click &ldquo;AI Draft
+
+=== MATCHES src\app\settings\SettingsClient.tsx (2500 lines) ===
+L76: "Real-time multi-user pipeline sync, automated lender warm-transfer routing, and executive brokerage analytics.",
+L79: "Up to 10 team seats with role permissions",
+L81: "Partner Lender Routing & Warm-Transfer Fallback",
+L96: "Unlimited agent & admin seats",
+L163: currentUserRole,
+L190: initialLenders,
+L194: currentUserRole: string;
+L221: initialLenders: any[];
+L225: const isAdmin = currentUserRole === "admin" || isUnlimited;
+L304: // Partner Lenders State
+L305: const [lenders, setLenders] = useState(initialLenders);
+L306: const [newLender, setNewLender] = useState({
+L312: const [isAddingLender, setIsAddingLender] = useState(false);
+L318: const [inviteRole, setInviteRole] = useState("agent");
+L417: if (!tenantId || !isAdmin) return;
+L445: if (!isAdmin) return;
+L605: isAdmin ||
+L824: if (!isAdmin) return;
+L874: const handleAddLender = async (e: React.FormEvent) => {
+L876: if (!newLender.full_name.trim() || !newLender.phone.trim()) return;
+L877: const formattedPhone = formatE164(newLender.phone);
+L879: alert("Please enter a valid 10-digit phone number for the lender.");
+L883: setIsAddingLender(true);
+L886: .from("partner_lenders")
+L890: full_name: newLender.full_name.trim(),
+L891: company: newLender.company.trim() || "Partner Lending",
+L892: email: newLender.email.trim(),
+L901: setIsAddingLender(false);
+L903: setLenders((prev) => [...prev, data]);
+L904: setNewLender({ full_name: "", company: "", email: "", phone: "" });
+L909: const handleToggleLender = async (
+L910: lenderId: string,
+L913: setLenders((prev) =>
+L915: l.id === lenderId ? { ...l, is_active: !currentActive } : l
+L919: .from("partner_lenders")
+L921: .eq("id", lenderId);
+L924: const handleDeleteLender = async (lenderId: string) => {
+L925: setLenders((prev) => prev.filter((l) => l.id !== lenderId));
+L926: await supabase.from("partner_lenders").delete().eq("id", lenderId);
+L931: if (!inviteEmail.trim() || !isAdmin) return;
+L944: role: inviteRole,
+L963: role: inviteRole,
+L997: const handleRoleChange = async (memberId: string, nextRole: string) => {
+L998: if (!isAdmin || memberId === currentUserId) return;
+L1000: prev.map((m) => (m.id === memberId ? { ...m, role: nextRole } : m))
+L1002: await supabase.from("users").update({ role: nextRole }).eq("id", memberId);
+L1014: disabled={disabled || !isAdmin || savingSocialToggle}
+L1038: <OutreachHoursCard tenantId={tenantId} isAdmin={isAdmin} themeMode={themeMode} brandColor={brandColor} />
+L1047: isAdmin={isAdmin}
+L1053: isAdmin={isAdmin}
+L1251: !isAdmin ||
+L1312: disabled={!isAdmin || billingLoading === "operdeal_bundle"}
+L1357: disabled={!isAdmin}
+L1374: disabled={!isAdmin}
+L1425: disabled={!isAdmin || uploadingHeadshot}
+L1432: disabled={!isAdmin}
+L1476: disabled={!isAdmin || uploadingLogo}
+L1483: disabled={!isAdmin}
+L1951: disabled={!isAdmin}
+L1977: disabled={!isAdmin}
+L2019: {/* Partner Lender Network */}
+L2026: Partner Lender Network
+L2035: Free Partner Access
+L2039: {isAdmin && (
+L2041: onSubmit={handleAddLender}
+L2047: placeholder="Lender Name *"
+L2048: value={newLender.full_name}
+L2050: setNewLender({ ...newLender, full_name: e.target.value })
+L2057: value={newLender.company}
+L2059: setNewLender({ ...newLender, company: e.target.value })
+L2067: value={newLender.phone}
+L2069: setNewLender({ ...newLender, phone: e.target.value })
+L2075: placeholder="Lender Email"
+L2076: value={newLender.email}
+L2078: setNewLender({ ...newLender, email: e.target.value })
+L2084: disabled={isAddingLender}
+L2088: {isAddingLender ? "Adding..." : "+ Add Lender"}
+L2093: {lenders.length === 0 ? (
+L2095: No partner lenders added yet. Add a loan officer above to enable
+L2100: {lenders.map((lender) => (
+L2102: key={lender.id}
+L2107: {lender.full_name}{" "}
+L2109: ({lender.company})
+L2113: {lender.phone} {lender.email ? `• ${lender.email}` : ""} •{" "}
+L2115: {Number(lender.referrals_count || 0)}{" "}
+L2116: {Number(lender.referrals_count || 0) === 1
+L2126: handleToggleLender(lender.id, lender.is_active)
+L2129: lender.is_active
+L2134: {lender.is_active ? "Active Rotation" : "Paused"}
+L2136: {isAdmin && (
+L2139: onClick={() => handleDeleteLender(lender.id)}
+L2175: {isAdmin && (
+L2207: value={inviteRole}
+L2208: onChange={(e) => setInviteRole(e.target.value)}
+L2212: <option value="admin">Admin</option>
+L2253: {isAdmin && !isSelf ? (
+L2255: value={member.role}
+L2257: handleRoleChange(member.id, e.target.value)
+L2262: <option value="admin">Admin</option>
+L2269: {member.role}
+L2291: {inv.role}
+L2319: {isAdmin && (
+
+=== MATCHES src\app\call-center\CallCenterClient.tsx (1795 lines) ===
+L27: import ProvisionAiNumberCard from "../../components/ProvisionAiNumberCard";
+L29: import MainlineTriageSettingsModal from "@/components/MainlineTriageSettingsModal";
+L132: const [isMainlineModalOpen, setIsMainlineModalOpen] = useState(false);
+L145: initialTenant?.mainline_phone_number ||
+L153: const initHrs = initialTenant?.mainline_config?.outreach_hours || {};
+L171: tenantState?.mainline_phone_number ||
+L182: tenantState?.mainline_phone_number || tenantState?.retell_from_number
+L188: const check = canContactLeadNow(now, tenantState?.mainline_config?.outreach_hours?.timeZone || tenantState?.timezone || "America/New_York", tenantState?.mainline_config?.outreach_hours);
+L189: const nextIso = getNextAllowedOutreachIso(now, tenantState?.mainline_config?.outreach_hours?.timeZone || tenantState?.timezone || "America/New_York", tenantState?.mainline_config?.outreach_hours);
+L207: const p10 = String(log.phone_dialed || "")
+L320: phone_dialed: isEmail ? matchedLead.email || matchedLead.phone : matchedLead.phone,
+L524: const handleLaunchDialer = async (simulateOverride = false) => {
+L532: const nowCheck = canContactLeadNow(now, tenantState?.mainline_config?.outreach_hours?.timeZone || tenantState?.timezone || "America/New_York", tenantState?.mainline_config?.outreach_hours);
+L535: : getNextAllowedOutreachIso(now, tenantState?.mainline_config?.outreach_hours?.timeZone || tenantState?.timezone || "America/New_York", tenantState?.mainline_config?.outreach_hours);
+L545: const res = await fetch("/api/call-center/dial", {
+L574: err instanceof Error ? err.message : "Failed to contact dialer API."
+L595: const mergedMainline = {
+L596: ...(tenantState?.mainline_config || {}),
+L606: mainline_config: mergedMainline,
+L683: (/(call|dial|blitz|retry|callback|voice)/i.test(lbl) && !/(sms|text)/i.test(lbl));
+L706: (log.phone_dialed || "").toLowerCase().includes(q) ||
+L880: onClick={() => setIsMainlineModalOpen(true)}
+L888: <span>Mainline Receptionist</span>
+L907: onClick={() => handleLaunchDialer(false)}
+L917: : `${isVoiceConnected ? "Dial" : "Simulate Dial"} (${
+L925: {/* 1-Click AI Number Provisioning & Minutes/Wallet Card */}
+L928: <ProvisionAiNumberCard
+L936: onProvisioned={(newNumber) => {
+L940: mainline_phone_number: prev?.mainline_phone_number || newNumber,
+L992: Dialed <strong>{sessionDoneBanner.total_leads}</strong> leads •{" "}
+L1102: Check leads to dial — hover or click any call outcome pill to
+L1237: (/(call|dial|blitz|retry|callback|voice)/i.test(lbl) && !/(sms|text)/i.test(lbl));
+L1344: <strong>{isVoiceConnected ? "Dial" : "Simulate Dial"}</strong>{" "}
+L1380: ({log.phone_dialed})
+L1468: {/* AI Mainline Receptionist & Team Routing Modal */}
+L1469: <MainlineTriageSettingsModal
+L1470: isOpen={isMainlineModalOpen}
+L1471: onClose={() => setIsMainlineModalOpen(false)}
+
+=== MATCHES src\app\ads\AdsStudioClient.tsx (2849 lines) ===
+L48: type ListingTransition =
+L49: | "Just Listed"
+L113: const LISTING_TRANSITIONS: ListingTransition[] = [
+L114: "Just Listed",
+L180: function appendCourtesyIfBorrowed(text: string, listing?: any | null): string {
+L181: if (listing?.is_borrowed && String(listing?.courtesy_of || "").trim()) {
+L182: return `${text}\n\nListing courtesy of ${String(
+L183: listing.courtesy_of
+L197: function buildTransitionCopy(params: {
+L198: transition: ListingTransition;
+L203: const { transition, leadTarget, listing, fallbackLocation } = params;
+L229: transition === "Under Contract"
+L231: : transition === "Just Sold"
+L236: bannerTitle: `${transition.toUpperCase()} IN ${city.toUpperCase()}!`,
+L240: primaryText: `${transition} in ${city}. 🏡\n\nClick below for instant access to your FREE updated home value estimate and more. 🎯\n\n${sellerHook}`,
+L244: transition === "Open House"
+L246: : transition === "Coming Soon"
+L251: bannerTitle: `${transition.toUpperCase()} IN ${city.toUpperCase()}!`,
+L255: primaryText: `${transition} in ${city}. ${statusEmoji}\n\nClick below for instant access to all photos, details and more. 🎯\n\n${buyerRunoff}`,
+L261: primaryText: appendCourtesyIfBorrowed(result.primaryText, listing),
+L350: instagramId: initialTenant?.meta_instagram_id || "",
+L351: instagramUsername: initialTenant?.meta_instagram_username || "",
+L358: const [transition, setTransition] = useState<ListingTransition>("Just Listed");
+L368: const initialCopy = buildTransitionCopy({
+L369: transition: "Just Listed",
+L788: nextTransition: ListingTransition,
+L793: const generated = buildTransitionCopy({
+L794: transition: nextTransition,
+L824: applyAutoCopy(found, transition, leadTargetType);
+L827: const handleTransitionChange = (nextT: ListingTransition) => {
+L828: setTransition(nextT);
+L839: applyAutoCopy(selectedListing, transition, nextTarget);
+L993: } - ${transition} (${leadTargetType})`;
+L1002: listingStatusBadge: transition,
+L1032: metaInstagramId: metaState.instagramId || null,
+L1131: sp.set("transition", transition);
+L1156: transition,
+L1183: publish Housing-compliant Facebook &amp; Instagram ads
+L1191: className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#24282B] hover:bg-gray-800 border border-gray-700 text-gray-200 cursor-pointer transition disabled:opacity-50"
+L1304: {/* Section 1: Campaign & Transition */}
+L1310: Campaign &amp; Status Transition
+L1332: {l.is_borrowed && l.courtesy_of
+L1333: ? ` (Courtesy of ${l.courtesy_of})`
+L1350: className={`py-2 rounded-lg font-semibold border cursor-pointer transition ${
+L1365: Listing Status Transition (Auto-writes copy &amp; photo banner)
+L1368: {LISTING_TRANSITIONS.map((item) => {
+L1369: const active = transition === item;
+L1374: onClick={() => handleTransitionChange(item)}
+L1375: className={`py-2 px-2.5 rounded-lg font-semibold border text-center cursor-pointer transition ${
+L1433: className={`p-2.5 rounded-lg border text-left cursor-pointer transition ${
+L1616: className={`p-3 rounded-lg border text-left cursor-pointer transition ${
+L1633: className={`p-3 rounded-lg border text-left cursor-pointer transition ${
+L1902: className="w-full py-3 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
+L1914: : `Publish ${transition} (${leadTargetType}) ${
+L1930: Live Facebook &amp; Instagram Ad Preview
+L1968: {metaState.instagramUsername
+L1969: ? ` • IG @${metaState.instagramUsername}`
+L2060: className={`relative w-14 h-9 rounded-md overflow-hidden border-2 shrink-0 cursor-pointer transition ${
+L2155: className="px-3.5 py-2 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-xs font-semibold text-gray-200 inline-flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+L2251: className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase inline-flex items-center gap-1.5 shadow-md cursor-pointer transition disabled:opacity-60 ${
+L2424: className={`h-full transition-all ${
+L2451: className="flex-1 py-1.5 px-3 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 border bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border-blue-500/40 cursor-pointer transition"
+L2466: className={`flex-1 py-1.5 px-3 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 border cursor-pointer transition disabled:opacity-50 ${
+L2787: className={`relative h-28 rounded-xl overflow-hidden border-2 cursor-pointer transition ${
+
+=== MATCHES src\app\api\call-center\webhook\route.ts (1881 lines) ===
+L29: const VOICE_DNC_REGEX =
+L30: /\b(do\s+not\s+call|don'?t\s+call\s+me|take\s+me\s+off|remove\s+(?:me|my\s+number)|stop\s+calling|put\s+me\s+on\s+(?:the\s+)?dnc|never\s+call\s+again|not\s+interested\s+stop|quit\s+calling|leave\s+me\s+alone)\b/i;
+L375: VOICE_DNC_REGEX.test(combinedSummaryTranscript);
+L597: label: "Archived / Do Not Call (Requested Removal)",
+L604: label: "Archived / DNC (Undeliverable / Fax / Disconnected)",
+L698: const spamNote = `[${stamp} • AUTO-BLOCKED ROBOCALL / SPAM] Removed from nurture drip & moved to Archived / DNC. (${summary})`;
+L703: status: "Archived / DNC",
+L711: last_activity_label: "Archived / DNC: Spam / Robocall",
+L715: dnc: true,
+L716: dnc_reason: "Automated robocall / spam detected",
+L720: routing_lane: "ARCHIVED_DNC",
+L785: ? "Archived / DNC"
+L1051: dnc_requested: callerAskedToStop,
+L1080: dnc_requested: callerAskedToStop,
+L1187: const shouldArchiveToDnc = callerAskedToStop || isBadNumberOrFax;
+L1188: const dncReasonText = callerAskedToStop
+L1200: !shouldArchiveToDnc &&
+L1240: ...(shouldArchiveToDnc
+L1242: dnc: true,
+L1243: dnc_reason: dncReasonText,
+L1244: dnc_at: nowIso,
+L1253: routing_lane: shouldArchiveToDnc
+L1254: ? "ARCHIVED_DNC"
+L1265: drip_track: shouldArchiveToDnc ? "long_term" : resolvedTrack,
+L1266: drip_track_label: shouldArchiveToDnc
+L1267: ? "Archived / DNC"
+L1280: let nextScore = shouldArchiveToDnc
+L1283: if (!shouldArchiveToDnc) {
+L1302: if (shouldArchiveToDnc) {
+L1303: nextStage = "Archived / DNC";
+L1331: if (shouldArchiveToDnc) {
+L1341: !shouldArchiveToDnc &&
+L1402: ? `[${stamp} • DO NOT CALL (Voice Opt-Out)] Lead asked not to be contacted — moved to Archived / DNC. (${summary})`
+L1404: ? `[${stamp} • UNDELIVERABLE / BAD NUMBER] Call failed or reached fax/disconnected tone — moved to Archived / DNC. (${summary})`
+L1411: const dncTag = callerAskedToStop
+L1418: ? "Archived / DNC: Voice Opt-Out"
+L1420: ? "Archived / DNC: Bad Number / Fax"
+L1426: tag: dncTag,
+L1439: ...(shouldArchiveToDnc
+L1447: opt_out_reason: dncReasonText,
+L1465: tag: dncTag,
+L1470: ...(shouldArchiveToDnc ? { sms_opted_out: true } : {}),
+L1481: !shouldArchiveToDnc &&
+L1519: !shouldArchiveToDnc &&
+L1552: if (!alreadyProcessed && !shouldArchiveToDnc && tenant) {
+
+=== MATCHES src\app\api\webhooks\twilio\sms\route.ts (587 lines) ===
+L180: sms_opted_out: false,
+L257: // Always log inbound SMS so cron drips stop and Leads SMS inbox stays in sync
+L259: await supabase.from("lead_messages").insert([
+L268: // 2b. Immediate Lead-Requested Opt-Out (DNC) — moves to Archived / DNC, stops workflows & labels Do Not Call
+L285: await supabase.from("lead_messages").insert([
+L291: // Handle explicit START / UNSTOP re-subscription
+L292: if (lead?.id && /^(start|unstop)$/i.test(incomingBody.trim())) {
+L296: opted_out: false,
+L297: sms_opted_out: false,
+L313: !/^(start|unstop)$/i.test(incomingBody.trim()))
+L315: const agentPhone = formatE164(tenant.agent_alert_phone) || "";
+L351: await supabase.from("lead_messages").insert([
+L556: // Log outbound AI reply to lead_messages
+L558: await supabase.from("lead_messages").insert([

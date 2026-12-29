@@ -23,9 +23,12 @@ import {
   Bell,
   Sparkles,
   BookOpen,
+  ScrollText,
   X,
 } from "lucide-react";
 import { createClient } from "../lib/supabase/client";
+
+const TEAM_LEAD_ONLY_HREFS = new Set(["/ads", "/social-media", "/landing-pages"]);
 
 const NAV_ITEMS = [
   { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
@@ -67,7 +70,9 @@ export default function AppShell({
 
   const [activeTenantId, setActiveTenantId] = useState<string>("");
   const [agentName, setAgentName] = useState<string>("");
-  const [userRoleLabel, setUserRoleLabel] = useState<string>("Admin");
+  const [userRoleLabel, setUserRoleLabel] = useState<string>("Team Lead");
+  const [rawUserRole, setRawUserRole] = useState<string>("admin");
+  const isTeamLeadRole = rawUserRole === "admin" || rawUserRole === "owner" || rawUserRole === "team_lead";
   const [themeMode, setThemeMode] = useState<"dark" | "light">("dark");
   const [brandColor, setBrandColor] = useState<string>("#22c55e");
 
@@ -154,9 +159,25 @@ export default function AppShell({
       }
 
       if (role) {
-        setUserRoleLabel(
-          role.charAt(0).toUpperCase() + role.slice(1).toLowerCase()
-        );
+        const cleanR = String(role).toLowerCase().trim();
+        setRawUserRole(cleanR);
+        const prettyRole =
+          cleanR === "admin" || cleanR === "owner" || cleanR === "team_lead"
+            ? "Team Lead"
+            : cleanR === "tc"
+            ? "Transaction Coordinator"
+            : cleanR === "assistant"
+            ? "Assistant"
+            : "Agent";
+        setUserRoleLabel(prettyRole);
+        if (
+          cleanR !== "admin" &&
+          cleanR !== "owner" &&
+          cleanR !== "team_lead" &&
+          TEAM_LEAD_ONLY_HREFS.has(pathname)
+        ) {
+          router.replace("/dashboard");
+        }
       }
 
       if (!tenantId) return;
@@ -183,36 +204,54 @@ export default function AppShell({
       const clearedAt =
         localStorage.getItem(`operreach_alerts_cleared_${tenantId}`) || "";
 
-      const { data: recentLeads } = await supabase
-        .from("leads")
-        .select("id, full_name, source, created_at, last_contacted_at")
-        .eq("tenant_id", tenantId)
-        .order("created_at", { ascending: false })
-        .limit(20);
+      const [{ data: recentLogs }, { data: recentLeads }] = await Promise.all([
+        supabase
+          .from("activity_logs")
+          .select("id, title, detail, href, created_at")
+          .eq("tenant_id", tenantId)
+          .order("created_at", { ascending: false })
+          .limit(20),
+        supabase
+          .from("leads")
+          .select("id, full_name, source, created_at, last_contacted_at")
+          .eq("tenant_id", tenantId)
+          .order("created_at", { ascending: false })
+          .limit(12),
+      ]);
 
-      if (recentLeads) {
-        setNotifications(
-          recentLeads.map((l) => {
-            const itemTime = new Date(
-              l.last_contacted_at || l.created_at || 0
-            ).getTime();
-            const isUnread =
-              !clearedAt || itemTime > new Date(clearedAt).getTime();
+      const combinedBell = [
+        ...(recentLogs || []).map((lg: any) => ({
+          id: `log-${lg.id}`,
+          title: lg.title,
+          detail: lg.detail || "",
+          ts: new Date(lg.created_at || 0).getTime(),
+          time: new Date(lg.created_at).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+          unread: !clearedAt || new Date(lg.created_at || 0).getTime() > new Date(clearedAt).getTime(),
+          href: lg.href || "/logs",
+        })),
+        ...(recentLeads || []).map((l: any) => {
+          const itemTime = new Date(l.last_contacted_at || l.created_at || 0).getTime();
+          return {
+            id: l.id,
+            title: `New Lead: ${l.full_name || "Prospect"}`,
+            detail: `Captured via ${l.source || "Direct"}`,
+            ts: new Date(l.created_at || 0).getTime(),
+            time: new Date(l.created_at).toLocaleTimeString([], {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+            unread: !clearedAt || itemTime > new Date(clearedAt).getTime(),
+            href: "/leads",
+          };
+        }),
+      ]
+        .sort((a, b) => b.ts - a.ts)
+        .slice(0, 25);
 
-            return {
-              id: l.id,
-              title: `New Lead: ${l.full_name || "Prospect"}`,
-              detail: `Captured via ${l.source || "Direct"}`,
-              time: new Date(l.created_at).toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-              }),
-              unread: isUnread,
-              href: "/leads",
-            };
-          })
-        );
-      }
+      setNotifications(combinedBell);
 
       const channelName = `global-alerts-${tenantId}`;
       const existing = supabase
@@ -424,7 +463,7 @@ export default function AppShell({
         </div>
 
         <nav className="p-2.5 space-y-0.5">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter((item) => isTeamLeadRole || !TEAM_LEAD_ONLY_HREFS.has(item.href)).map((item) => {
             const Icon = item.icon;
             const isActive =
               pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -460,6 +499,28 @@ export default function AppShell({
               isLight ? "border-slate-200" : "border-gray-800"
             }`}
           >
+            <Link
+              href="/logs"
+              style={
+                pathname === "/logs"
+                  ? {
+                      backgroundColor: `${brandColor}1f`,
+                      color: brandColor,
+                      borderColor: `${brandColor}4d`,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                pathname === "/logs"
+                  ? "border-current"
+                  : isLight
+                  ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <ScrollText size={16} />
+              <span>Activity Logs</span>
+            </Link>
             <Link
               href="/guide"
               style={
@@ -574,6 +635,28 @@ export default function AppShell({
             {headerActions}
 
             <Link
+              href="/logs"
+              style={
+                pathname === "/logs"
+                  ? {
+                      backgroundColor: `${brandColor}1f`,
+                      color: brandColor,
+                      borderColor: `${brandColor}4d`,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                pathname === "/logs"
+                  ? "border-current"
+                  : isLight
+                  ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <ScrollText size={16} />
+              <span>Activity Logs</span>
+            </Link>
+            <Link
               href="/guide"
               className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
                 isLight
@@ -622,7 +705,7 @@ export default function AppShell({
                     }`}
                   >
                     <span className="text-xs font-semibold">
-                      Live Lead &amp; Call Center Alerts
+                      Live Lead, SMS &amp; Call Alerts
                     </span>
                     <div className="flex items-center gap-3">
                       {unreadCount > 0 && (
@@ -680,6 +763,18 @@ export default function AppShell({
                       ))
                     )}
                   </div>
+                  <Link
+                    href="/logs"
+                    onClick={() => setBellOpen(false)}
+                    style={{ color: brandColor }}
+                    className={`block px-4 py-2.5 text-center text-xs font-semibold border-t transition-colors ${
+                      isLight
+                        ? "border-slate-200 bg-slate-50 hover:bg-slate-100"
+                        : "border-gray-800 bg-[#1A1D1F] hover:bg-white/5"
+                    }`}
+                  >
+                    View All Activity Logs →
+                  </Link>
                 </div>
               )}
             </div>

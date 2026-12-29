@@ -1,0 +1,854 @@
+=== src\app\social-media\SocialMediaClient.tsx (670..754 of 3395) ===
+      setStatusBanner("Saved your workspace HeyGen Avatar ID! All future renders will use it.");
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Failed to save Avatar ID.");
+    } finally {
+      setDtSavingId(false);
+    }
+  };
+
+  const checkDigitalTwinStatus = async () => {
+    if (!tenantId) return;
+    try {
+      const res = await fetch(`/api/social/heygen/digital-twin?tenantId=${encodeURIComponent(tenantId)}`);
+      const data = await res.json();
+      if (data.status) setDtStatus(data.status);
+      if (data.avatarId) setDtAvatarId(data.avatarId);
+      if (data.error) setErrorBanner(data.error);
+    } catch {}
+  };
+
+  const handleUploadDigitalTwinClip = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    kind: "training" | "consent"
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setDtUploading(kind);
+    setErrorBanner("");
+    try {
+      const folder = tenantId || "shared";
+      const ext = file.name.split(".").pop()?.toLowerCase() || "mp4";
+      const path = `${folder}/digital-twin/${kind}-${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage
+        .from("branding")
+        .upload(path, file, {
+          contentType: file.type || "video/mp4",
+          upsert: true,
+        });
+      if (upErr) throw upErr;
+      const { data: pub } = supabase.storage.from("branding").getPublicUrl(path);
+      if (kind === "training") setDtTrainingUrl(pub.publicUrl);
+      else setDtConsentUrl(pub.publicUrl);
+      setStatusBanner(`Uploaded ${kind === "training" ? "training footage" : "consent clip"}!`);
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Video upload failed.");
+    } finally {
+      setDtUploading(null);
+      e.target.value = "";
+    }
+  };
+
+  const handleSubmitDigitalTwin = async () => {
+    if (!dtTrainingUrl || !dtConsentUrl) {
+      setErrorBanner("Upload both your 2-minute training video and 10-second verbal consent video first.");
+      return;
+    }
+    setDtSubmitting(true);
+    setErrorBanner("");
+    try {
+      const res = await fetch("/api/social/heygen/digital-twin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          avatarName: `${agentName || "Agent"} Digital Twin`,
+          trainingVideoUrl: dtTrainingUrl,
+          consentVideoUrl: dtConsentUrl,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Digital Twin submission failed.");
+      setDtAvatarId(data.avatarId);
+      setDtStatus("processing");
+      setStatusBanner("Digital Twin submitted to HeyGen! Training usually takes 5-15 minutes.");
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Failed to create Digital Twin.");
+    } finally {
+      setDtSubmitting(false);
+    }
+  };
+
+  const loadVideoJobs = async (checkProcessing = false) => {
+    if (!tenantId) return;
+    setLoadingVideoJobs(true);
+    try {
+      const res = await fetch(
+
+=== src\app\social-media\SocialMediaClient.tsx (1830..2019 of 3395) ===
+          <Link
+            href="/settings"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#24282B] hover:bg-gray-800 border border-gray-700 text-xs font-semibold text-gray-200"
+          >
+            <Settings size={14} />
+            <span>Manage Connected Social Accounts</span>
+          </Link>
+        </div>
+      </div>
+
+      {errorBanner && (
+        <div className="mb-5 bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-2">
+          <span>{errorBanner}</span>
+          <button
+            type="button"
+            onClick={() => setErrorBanner("")}
+            className="text-red-200 hover:text-white cursor-pointer shrink-0"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+      {statusBanner && (
+        <div className="mb-5 bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={16} className="shrink-0" />
+            <span>{statusBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusBanner("")}
+            className="text-emerald-200 hover:text-white cursor-pointer shrink-0"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
+      <div className="mb-6 bg-[#24282B] border border-gray-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div className="space-y-1">
+          <div className="font-semibold text-white flex items-center gap-1.5 text-sm">
+            <Zap size={15} className="text-amber-400" />
+            <span>Hands-Free Social Auto-Post Triggers</span>
+          </div>
+          <p className="text-gray-400">
+            Automatically publish in each platform&apos;s native format whenever
+            a listing changes status:
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4">
+          <label className="inline-flex items-center gap-2 cursor-pointer text-gray-200">
+            <input
+              type="checkbox"
+              checked={autoPostNewListings}
+              onChange={(e) => setAutoPostNewListings(e.target.checked)}
+              className="accent-emerald-500 rounded"
+            />
+            <span>New Listings</span>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer text-gray-200">
+            <input
+              type="checkbox"
+              checked={autoPostPriceDrops}
+              onChange={(e) => setAutoPostPriceDrops(e.target.checked)}
+              className="accent-emerald-500 rounded"
+            />
+            <span>Price Reductions</span>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer text-gray-200">
+            <input
+              type="checkbox"
+              checked={autoPostJustSold}
+              onChange={(e) => setAutoPostJustSold(e.target.checked)}
+              className="accent-emerald-500 rounded"
+            />
+            <span>Under Contract &amp; Just Sold</span>
+          </label>
+          <button
+            type="button"
+            disabled={savingAutoRules}
+            onClick={() => handleSaveAutoPostRules()}
+            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
+          >
+            {savingAutoRules ? "Saving..." : "Save Auto-Post Rules"}
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-8 items-start">
+        <form
+          onSubmit={handlePublishNow}
+          className="lg:col-span-7 bg-[#24282B] border border-gray-800 rounded-xl p-5 space-y-4 text-xs text-white"
+        >
+          <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+            <h2 className="text-base font-semibold flex items-center gap-2">
+              <Sparkles size={16} className="text-emerald-400" />
+              <span>Create &amp; Publish Social Post / Video</span>
+            </h2>
+            <span className="text-[11px] text-gray-400">
+              {hasFacebook || hasInstagram || hasTikTok
+                ? "Social Accounts Ready"
+                : "Connect Socials in Settings"}
+            </span>
+          </div>
+
+          <div>
+            <label className="block text-gray-400 mb-1">
+              Link to Listing (Optional — or choose Custom Update)
+            </label>
+            <select
+              value={selectedListingId}
+              onChange={(e) => handleListingSelect(e.target.value)}
+              className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none focus:border-emerald-500"
+            >
+              <option value="">General Home Valuation / Brand Post</option>
+              {initialListings.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.address}
+                  {l.price ? ` — $${Number(l.price).toLocaleString()}` : ""}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-gray-400 mb-1.5">
+              Post Template (Auto-writes caption, full details &amp; tour link)
+            </label>
+            <select
+              value={postTheme}
+              onChange={(e) => handleThemeSelect(e.target.value as SocialPostTheme)}
+              className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2.5 text-white font-semibold outline-none focus:border-emerald-500 cursor-pointer"
+            >
+              <optgroup label="Active &amp; Off-Market Listings">
+                <option value="Just Listed">Just Listed</option>
+                <option value="For Sale">For Sale</option>
+                <option value="Non-MLS Listing">Non-MLS Listing (Off-Market / Exclusive)</option>
+                <option value="Open House">Open House</option>
+                <option value="Price Reduced">Price Reduced</option>
+              </optgroup>
+              <optgroup label="Pending, Contract &amp; Sold">
+                <option value="Pending">Pending</option>
+                <option value="Under Contract">Under Contract</option>
+                <option value="Just Sold">Just Sold</option>
+              </optgroup>
+              <optgroup label="Lead Generation &amp; General">
+                <option value="Home Valuation">Home Valuation (Seller Lead Hook)</option>
+                <option value="Custom Update">Custom Update</option>
+              </optgroup>
+            </select>
+          </div>
+
+          <div className="bg-[#111315] border border-gray-800 rounded-xl p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold text-gray-200">
+                  Post Media (HD Photo or MP4 Video)
+                </div>
+                <div className="text-[11px] text-gray-400">
+                  Upload media, generate a free panning listing walkthrough, or
+                  create an AI Talking Headshot video
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => handleUploadMediaFile(e, "image")}
+                  className="hidden"
+                />
+                <input
+                  ref={videoInputRef}
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime"
+                  onChange={(e) => handleUploadMediaFile(e, "video")}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingMedia}
+                  onClick={() => photoInputRef.current?.click()}
+                  className="px-3 py-1.5 rounded-lg bg-[#24282B] hover:bg-gray-800 border border-gray-700 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload size={13} />
+                  <span>Upload Photo</span>
+                </button>
+                <button
+                  type="button"
+
+=== MATCHES src\app\social-media\SocialMediaClient.tsx ===
+L208: "Buying your first home doesn't have to feel overwhelming:\n1. Get a same-day pre-approval (and explore down-payment assistance)\n2. Tour active + off-market homes in your target zip codes\n3. Write a strong offer backed by real sold comps\n4. Complete inspections & insurance review\n5. Final walkthrough & closing day!\n\nMore first-time buyer tips: https://operreach.com",
+L280: id: "short_buyer_walkthrough",
+L420: firstListing?.video_walkthrough_url || firstListing?.image_url || ""
+L952: setMediaUrl(found.video_walkthrough_url || found.image_url || "");
+L1613: const handleSaveAutoPostRules = async (overrides?: {
+L1750: handleSaveAutoPostRules({
+L1803: handleSaveAutoPostRules({ enabled: next });
+L1814: handleSaveAutoPostRules({ repost_frequency: e.target.value });
+L1911: onClick={() => handleSaveAutoPostRules()}
+L1990: Upload media, generate a free panning listing walkthrough, or
+L2037: <span>Panning Walkthrough</span>
+L3043: handleSaveAutoPostRules({ enabled_holidays: next });
+L3117: handleSaveAutoPostRules({ enabled_tips: next });
+L3390: setStatusBanner("Panning Walkthrough generated & loaded!");
+
+=== src\components\SocialAutoposterModal.tsx (760..934 of 1963) ===
+          } else if (audioMode === "ai") {
+            voiceSourceUrl =
+              voiceoverPreviewUrl || (await generateVoiceoverAudio());
+          }
+
+          if (voiceSourceUrl) {
+            audioElement = new Audio(voiceSourceUrl);
+            audioElement.crossOrigin = "anonymous";
+            await Promise.race([
+              new Promise<void>((res) => {
+                audioElement!.onloadedmetadata = () => res();
+                audioElement!.onerror = () => res();
+              }),
+              new Promise<void>((res) => setTimeout(res, 3000)),
+            ]);
+            if (audioElement.duration && isFinite(audioElement.duration)) {
+              durationMs = Math.min(
+                60000,
+                Math.max(9000, Math.ceil(audioElement.duration * 1000) + 600)
+              );
+            }
+            const sourceNode = audioCtx.createMediaElementSource(audioElement);
+            sourceNode.connect(destNode);
+          }
+
+          const shouldPlayBeat =
+            audioMode === "beat" ||
+            (layerBeatUnderVoice &&
+              (audioMode === "record" || audioMode === "ai"));
+          if (shouldPlayBeat) {
+            const beatVol = audioMode === "beat" ? 0.36 : 0.14;
+            scheduleCommercialBeat(
+              audioCtx,
+              destNode,
+              durationMs / 1000,
+              beatVol,
+              beatStyle
+            );
+          }
+
+          audioStreamTrack = destNode.stream.getAudioTracks()[0] || null;
+        }
+      }
+
+      setRenderProgress(38);
+
+      const scenes =
+        videoScenes.length > 0
+          ? videoScenes
+          : [
+              {
+                headline: listing.price
+                  ? `Offered at $${Number(listing.price).toLocaleString()}`
+                  : "Private Residence",
+                subtext: listing.address,
+              },
+              {
+                headline: `${listing.beds || 3} Beds • ${listing.baths || 2} Baths`,
+                subtext: listing.description || "Architectural elegance, move-in ready.",
+              },
+              {
+                headline: "Schedule a Private Tour",
+                subtext: `Presented by ${agentName} • ${brokerageName}`,
+              },
+            ];
+
+      const canvasStream = canvas.captureStream(30);
+      if (audioStreamTrack) canvasStream.addTrack(audioStreamTrack);
+
+      const mimeCandidates = [
+        "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+        "video/mp4",
+        "video/webm;codecs=vp9,opus",
+        "video/webm",
+      ];
+      const selectedMime =
+        typeof MediaRecorder !== "undefined"
+          ? mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ||
+            "video/webm"
+          : "video/webm";
+      const fileExt = selectedMime.includes("mp4") ? "mp4" : "webm";
+
+      const chunks: BlobPart[] = [];
+      let recorder: MediaRecorder | null = null;
+      let recordingFinished = Promise.resolve<Blob | null>(null);
+
+      if (typeof MediaRecorder !== "undefined") {
+        recorder = new MediaRecorder(canvasStream, {
+          mimeType: selectedMime,
+          videoBitsPerSecond: 2_400_000,
+        });
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        recordingFinished = new Promise<Blob | null>((resolve) => {
+          recorder!.onstop = () =>
+            resolve(new Blob(chunks, { type: selectedMime }));
+          recorder!.onerror = () => resolve(null);
+        });
+        recorder.start(200);
+      }
+
+      if (audioElement) {
+        await audioElement.play().catch(() => {});
+      }
+
+      const startTime = performance.now();
+      let settled = false;
+      const gold = "#E5C17B";
+      const priceLabel = listing.price
+        ? `$${Number(listing.price).toLocaleString()}`
+        : "EXCLUSIVE";
+
+      const renderFrame = () => {
+        const elapsed = performance.now() - startTime;
+        const progress = Math.min(1, elapsed / durationMs);
+        setRenderProgress(38 + Math.round(progress * 47));
+
+        const sceneFloat = progress * scenes.length;
+        const sceneIndex = Math.min(scenes.length - 1, Math.floor(sceneFloat));
+        const sceneLocal = sceneFloat - sceneIndex;
+        const activeScene = scenes[sceneIndex];
+
+        ctx.clearRect(0, 0, width, height);
+
+        // 1. Slow Ken Burns Luxury Zoom & Gentle Horizontal Drift
+        if (heroImg) {
+          const slowZoom = 1.04 + progress * 0.12;
+          const imgRatio = heroImg.width / heroImg.height;
+          const canvasRatio = width / height;
+          const drawH = height * slowZoom;
+          const drawW = imgRatio > canvasRatio ? drawH * imgRatio : width * slowZoom;
+          const driftX = (width - drawW) * (0.45 + progress * 0.1);
+          const driftY = (height - drawH) * 0.45;
+          ctx.drawImage(heroImg, driftX, driftY, drawW, drawH);
+        } else {
+          const bgGrad = ctx.createLinearGradient(0, 0, width, height);
+          bgGrad.addColorStop(0, "#0c0f14");
+          bgGrad.addColorStop(1, "#1c2026");
+          ctx.fillStyle = bgGrad;
+          ctx.fillRect(0, 0, width, height);
+        }
+
+        // 2. Editorial Cinematic Vignette
+        const scrim = ctx.createLinearGradient(0, 0, 0, height);
+        scrim.addColorStop(0, "rgba(10, 12, 16, 0.78)");
+        scrim.addColorStop(0.32, "rgba(10, 12, 16, 0.15)");
+        scrim.addColorStop(0.62, "rgba(10, 12, 16, 0.35)");
+        scrim.addColorStop(0.84, "rgba(10, 12, 16, 0.86)");
+        scrim.addColorStop(1, "rgba(10, 12, 16, 0.96)");
+        ctx.fillStyle = scrim;
+        ctx.fillRect(0, 0, width, height);
+
+        // Subtle inner editorial frame line
+        ctx.strokeStyle = "rgba(229, 193, 123, 0.25)";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(24, 24, width - 48, height - 48);
+
+        // 3. Top Frosted-Glass Brokerage Compliance Header
+        ctx.fillStyle = "rgba(12, 15, 20, 0.74)";
+        ctx.beginPath();
+        ctx.roundRect(40, 46, width - 80, 78, 14);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        let textOffsetX = 116;
+        if (logoImg) {
+          const ratio = Math.min(92 / logoImg.width, 46 / logoImg.height);
+          const lw = logoImg.width * ratio;
+          const lh = logoImg.height * ratio;
+          ctx.drawImage(logoImg, 56, 46 + (78 - lh) / 2, lw, lh);
+          textOffsetX = 56 + lw + 16;
+        } else {
+
+=== MATCHES src\components\SocialAutoposterModal.tsx ===
+L21: Upload,
+L80: { key: "tiktok", label: "TikTok", badge: "AI Video + Direct Post", launchUrl: "https://www.tiktok.com/upload" },
+L521: const handleHeadshotUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+L704: // Luxury Editorial 9:16 Video Renderer + Direct-to-Supabase Signed Upload (No 4.5MB Vercel limit!)
+L1125: // Step 1: Request Signed Upload URL from server (tiny JSON payload — bypasses Vercel 4.5MB limit!)
+L1134: // Step 2: Upload video blob directly from browser to Supabase Storage
+L1135: const directUploadRes = await fetch(signData.signedUrl, {
+L1144: if (directUploadRes.ok) {
+L1147: "Luxury Editorial 9:16 Video rendered & uploaded to cloud — ready to Post Now to TikTok!"
+L1152: `Cloud video upload failed (${directUploadRes.status}). Check Supabase Storage bucket permissions.`
+L1161: "Video rendered locally, but could not obtain cloud upload URL."
+L1802: : "Upload headshot to appear in video"}
+L1810: <Upload size={12} />
+L1811: <span>{agentHeadshotUrl ? "Change" : "Upload"}</span>
+L1815: onChange={handleHeadshotUpload}
+
+=== src\app\api\social\publish\route.ts (520..704 of 1048) ===
+          token = rescuedToken;
+          creatorData = await queryCreatorInfo(token);
+        }
+      }
+      const privacyOptions: string[] =
+        creatorData?.data?.privacy_level_options || [];
+      const requestedPrivacy = String(tiktokSettings?.privacyLevel || "").trim();
+      const privacyLevel =
+        requestedPrivacy && (privacyOptions.length === 0 || privacyOptions.includes(requestedPrivacy))
+          ? requestedPrivacy
+          : privacyOptions.includes("PUBLIC_TO_EVERYONE")
+          ? "PUBLIC_TO_EVERYONE"
+          : privacyOptions[0] || "SELF_ONLY";
+
+      const tiktokSafeCaption = compliantCaption
+        .replace(/https?:\/\/\S+/gi, "(Link in bio)")
+        .replace(/\(\s*Link in bio\s*\)\s*\(\s*Link in bio\s*\)/gi, "(Link in bio)")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
+        .slice(0, 2000);
+
+      // Download the MP4 binary once so we push via FILE_UPLOAD (bypasses TikTok PULL_FROM_URL domain-verification drops!)
+      const mp4Fetch = await fetch(resolvedVideoUrl, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        },
+      }).catch(() => null);
+
+      if (!mp4Fetch || !mp4Fetch.ok) {
+        apiDetail = `TikTok upload skipped: could not download video file (HTTP ${mp4Fetch?.status || 0}).`;
+      } else {
+        const videoBuf = Buffer.from(await mp4Fetch.arrayBuffer());
+        const videoSize = videoBuf.byteLength;
+
+        // TikTok FILE_UPLOAD chunk sizing rules: single chunk if <= 64MB
+        const chunkSize = videoSize;
+        const totalChunks = 1;
+
+        const initDirectUpload = async (targetPrivacy: string) => {
+          const r = await fetch(
+            "https://open.tiktokapis.com/v2/post/publish/video/init/",
+            {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json; charset=UTF-8",
+              },
+              body: JSON.stringify({
+                post_info: {
+                  title: tiktokSafeCaption,
+                  privacy_level: targetPrivacy,
+                  disable_duet: tiktokSettings ? !Boolean(tiktokSettings.allowDuet) : false,
+                  disable_comment: tiktokSettings ? !Boolean(tiktokSettings.allowComment) : false,
+                  disable_stitch: tiktokSettings ? !Boolean(tiktokSettings.allowStitch) : false,
+                  ...(tiktokSettings?.commercialContent
+                    ? {
+                        brand_organic_toggle: Boolean(tiktokSettings.brandOrganic),
+                        brand_content_toggle: Boolean(tiktokSettings.brandedContent),
+                      }
+                    : {}),
+                },
+                source_info: {
+                  source: "FILE_UPLOAD",
+                  video_size: videoSize,
+                  chunk_size: chunkSize,
+                  total_chunk_count: totalChunks,
+                },
+              }),
+            }
+          );
+          const j = await r.json().catch(() => ({}));
+          return { res: r, data: j, errCode: String(j?.error?.code || "") };
+        };
+
+        let attempt = await initDirectUpload(privacyLevel);
+        let usedPrivacy = privacyLevel;
+
+        if (
+          attempt.errCode === "unaudited_client_can_only_post_to_private_accounts" &&
+          privacyLevel !== "SELF_ONLY"
+        ) {
+          usedPrivacy = "SELF_ONLY";
+          attempt = await initDirectUpload("SELF_ONLY");
+        }
+
+        const uploadUrl = String(attempt.data?.data?.upload_url || "").trim();
+        const publishId = String(attempt.data?.data?.publish_id || "").trim();
+        const initOk =
+          attempt.res.ok &&
+          (!attempt.errCode || attempt.errCode === "ok") &&
+          Boolean(uploadUrl);
+
+        if (initOk) {
+          const putRes = await fetch(uploadUrl, {
+            method: "PUT",
+            headers: {
+              "Content-Type": "video/mp4",
+              "Content-Length": String(videoSize),
+              "Content-Range": `bytes 0-${videoSize - 1}/${videoSize}`,
+            },
+            body: videoBuf,
+          }).catch(() => null);
+
+          if (putRes && (putRes.ok || putRes.status === 201 || putRes.status === 206)) {
+            deliveryMode = "published_tiktok_direct";
+            externalPostId = publishId || null;
+            apiDetail =
+              usedPrivacy === "SELF_ONLY"
+                ? "Video uploaded & auto-posted directly to your TikTok profile (Private / Lock-tab visibility until TikTok app audit is approved)."
+                : "Video uploaded & auto-posted directly to your public TikTok profile!";
+          } else {
+            apiDetail = `TikTok binary PUT failed (HTTP ${putRes?.status || 0}).`;
+          }
+        } else if (attempt.errCode.includes("spam_risk")) {
+          apiDetail =
+            attempt.errCode === "spam_risk_too_many_pending_share"
+              ? "TikTok paused uploads because 5+ un-posted drafts are sitting in your TikTok app Inbox. Delete those old drafts in the TikTok app to resume."
+              : `TikTok temporary 24h anti-spam rate-limit (${attempt.errCode}) — resets automatically after 24h cooldown.`;
+        } else {
+          apiDetail = attempt.errCode === "access_token_invalid" ? "TikTok session expired — open Settings and click Connect/Reconnect TikTok once to refresh your Direct Post token." : `TikTok Direct Post error (${attempt.errCode || "init_failed"}): ${
+            attempt.data?.error?.message ||
+            "Reconnect TikTok in Settings to authorize Direct Post (video.publish)."
+          }`;
+        }
+      }
+    } else if (normalizedPlatform === "tiktok" && !scheduledFor) {
+      const reasons: string[] = [];
+      if (!tenant?.tiktok_access_token) reasons.push("TikTok not connected");
+      if (!resolvedVideoUrl || String(resolvedVideoUrl).startsWith("blob:")) {
+        reasons.push("TikTok requires an MP4 video (photos are not supported)");
+      }
+      apiDetail = `TikTok skipped: ${reasons.join(", ")}.`;
+    }
+
+    // 3. DIRECT FACEBOOK PAGE PUBLISH (Uses Page Access Token!)
+    if (
+      normalizedPlatform === "facebook" &&
+      tenant?.meta_page_id &&
+      tenant?.meta_access_token &&
+      !scheduledFor
+    ) {
+      const pageToken = await resolvePageToken(
+        tenant.meta_access_token,
+        tenant.meta_page_id,
+        tenant.meta_page_access_token,
+        supabase,
+        tenantId
+      );
+
+      if (resolvedVideoUrl) {
+        const fbVidParams = new URLSearchParams();
+        fbVidParams.set("file_url", String(resolvedVideoUrl));
+        fbVidParams.set("description", compliantCaption);
+        fbVidParams.set("published", "true");
+        fbVidParams.set("access_token", pageToken);
+
+        const fbVidRes = await fetch(
+          `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/videos`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: fbVidParams.toString(),
+          }
+        );
+        const fbVidJson = await fbVidRes.json().catch(() => ({}));
+        if (fbVidRes.ok && fbVidJson?.id) {
+          deliveryMode = "published_direct";
+          externalPostId = String(fbVidJson.id);
+          apiDetail = "Video published directly to your Facebook Page!";
+        } else {
+          apiDetail = `Facebook video error: ${
+            fbVidJson?.error?.message || `HTTP ${fbVidRes.status}`
+          }`;
+        }
+      } else if (resolvedImageUrl) {
+        const fbPhotoRes = await fetch(
+          `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/photos`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              url: resolvedImageUrl,
+              caption: compliantCaption,
+              published: true,
+
+=== MATCHES src\app\api\cron\social-autopost\route.ts ===
+L14: // Ready-made 9:16 HD Vertical Real Estate & Local Lifestyle Videos for TikTok, YouTube Shorts & Reels
+L27: "https://videos.pexels.com/video-files/7578552/7578552-hd_1080_1920_30fps.mp4",
+L36: "https://videos.pexels.com/video-files/7578544/7578544-hd_1080_1920_30fps.mp4",
+L45: "https://videos.pexels.com/video-files/7578546/7578546-hd_1080_1920_30fps.mp4",
+L47: "Look past staging on your next home tour: check window seals, water pressure, HVAC age, natural light orientation, and street noise before writing your offer.",
+L54: "https://videos.pexels.com/video-files/3298572/3298572-hd_1080_1920_25fps.mp4",
+L63: "https://videos.pexels.com/video-files/1409899/1409899-hd_1080_1920_25fps.mp4",
+L72: "https://videos.pexels.com/video-files/2909914/2909914-hd_1080_1920_25fps.mp4",
+L92: color: "#0EA5E9",
+L102: color: "#10B981",
+L103: bgImage: "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1080&q=80",
+L105: "Fall in love with the block—not just the kitchen countertops! Visit at morning commute and evening hours, compare HOA/CDD fees side-by-side, and check recent neighborhood price trends before writing your offer.",
+L113: bgImage: "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1080&q=80",
+L122: color: "#F59E0B",
+L123: bgImage: "https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=1080&q=80",
+L132: color: "#EC4899",
+L133: bgImage: "https://images.unsplash.com/photo-1512917774080-9991f1c4c750?auto=format&fit=crop&w=1080&q=80",
+L173: function getNextAutoPostWindowIso(
+L176: minHours = 20
+L179: ? new Date(new Date(lastPostedIso).getTime() + minHours * 60 * 60 * 1000)
+L183: for (let i = 0; i <= 96; i++) {
+L185: const estHour = Number(
+L187: timeZone: "America/New_York",
+L188: hour: "numeric",
+L189: hour12: false,
+L192: if (estHour >= 9 && estHour < 22) {
+L285: const estHour = Number(
+L287: timeZone: "America/New_York",
+L288: hour: "numeric",
+L289: hour12: false,
+L292: const inPostingWindow = estHour >= 9 && estHour < 22;
+L320: const cooldownHours = Number.isFinite(configuredFreq) && configuredFreq >= 4 ? Math.min(configuredFreq, 24) : 12;
+L322: now.getTime() - cooldownHours * 60 * 60 * 1000
+L351: // Include all completed HeyGen AI videos (unless explicitly excluded) + Built-in 9:16 HD Stock Shorts Library!
+L432: const nextWindowIso = getNextAutoPostWindowIso(
+L435: cooldownHours
+L445: // Pick least-recently-used video on this platform (rotates HeyGen + Stock 9:16 library seamlessly)
+L493: let slotIso = nextWindowIso;
+L512: ? `${vidForCycle.isHeyGen ? "AI Studio Video" : "9:16 Short"}: ${vidForCycle.title}`
+L522: : "9:16 Vertical Shorts Rotation"
+L532: slotIso = getNextAutoPostWindowIso(
+L535: cooldownHours
+L541: if (!forceNow && !inPostingWindow) continue;
+L577: : `9:16 Short: ${chosenVideo.title}`;
+L722: inPostingWindow,
+
+=== src\app\api\cron\social-autopost\route.ts (210..339 of 739) ===
+    const nowIso = now.toISOString();
+
+    const supabase = createAdminClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    );
+
+    const results: Array<Record<string, any>> = [];
+    const upcomingQueue: Array<Record<string, any>> = [];
+
+    const scheduledQuery = supabase
+      .from("social_posts")
+      .select("*")
+      .in("status", ["scheduled", "scheduled_direct", "queued"])
+      .order("scheduled_for", { ascending: true })
+      .limit(15);
+
+    if (filterTenantId) scheduledQuery.eq("tenant_id", filterTenantId);
+
+    const { data: scheduledRows } = await scheduledQuery;
+
+    if (previewOnly) {
+      for (const post of scheduledRows || []) {
+        upcomingQueue.push({
+          id: post.id,
+          source: "Explicitly Scheduled Post",
+          platform: post.platform,
+          title:
+            (post.caption || "").split("\n")[0]?.slice(0, 75) ||
+            "Scheduled Social Post",
+          scheduledFor: post.scheduled_for || nowIso,
+          hasVideo: Boolean(post.video_url),
+        });
+      }
+    } else {
+      for (const post of (scheduledRows || []).filter(
+        (p: any) => p.scheduled_for && p.scheduled_for <= nowIso
+      )) {
+        await supabase
+          .from("social_posts")
+          .update({ status: "publishing" })
+          .eq("id", post.id);
+        const pubRes = await dispatchInProcess({
+          tenantId: post.tenant_id,
+          listingId: post.listing_id,
+          platform: post.platform,
+          caption: post.caption,
+          videoUrl:
+            post.video_url ||
+            (String(post.media_url || "").endsWith(".mp4") ? post.media_url : null),
+          imageUrl: !post.video_url ? post.media_url : null,
+          captureUrl: post.capture_url,
+          contentAngle: post.content_angle,
+        });
+        await supabase
+          .from("social_posts")
+          .update({
+            status: pubRes.ok
+              ? pubRes.data?.mode || "published_direct"
+              : "failed_schedule",
+          })
+          .eq("id", post.id);
+        const schedPublished =
+          pubRes.ok && String(pubRes.data?.mode || "").startsWith("published_");
+        results.push({
+          type: "scheduled_post",
+          postId: post.id,
+          platform: post.platform,
+          ok: schedPublished,
+          mode: pubRes.data?.mode,
+          detail: pubRes.data?.detail || pubRes.data?.error || pubRes.data?.mode,
+        });
+      }
+    }
+
+    const estHour = Number(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        hour: "numeric",
+        hour12: false,
+      }).format(now)
+    );
+    const inPostingWindow = estHour >= 9 && estHour < 22;
+
+    const tenantsQuery = supabase.from("tenants").select("*");
+    if (filterTenantId) tenantsQuery.eq("id", filterTenantId);
+    const { data: tenants } = await tenantsQuery;
+
+    for (const tenant of tenants || []) {
+      const cfg = (tenant.mainline_config || {}) as Record<string, any>;
+      const autoChannels = (cfg.social_auto_post || {}) as Record<string, boolean>;
+      const studioAutoCfg = (cfg.social_autopost || {}) as Record<string, any>;
+
+      if (studioAutoCfg.enabled === false && !forceNow) continue;
+
+      const enabledPlatforms = (
+        ["facebook", "instagram", "youtube_shorts", "tiktok", "linkedin"] as const
+      ).filter((p) => {
+        if (autoChannels[p] !== undefined) return Boolean(autoChannels[p]);
+        if (p === "tiktok") return Boolean(tenant.tiktok_access_token);
+        if (p === "linkedin") return Boolean(tenant.linkedin_access_token);
+        if (p === "youtube_shorts") return Boolean(cfg.youtube_oauth?.connected);
+        if (p === "facebook" || p === "instagram")
+          return Boolean(tenant.meta_access_token && tenant.meta_page_id);
+        return false;
+      });
+
+      if (enabledPlatforms.length === 0) continue;
+
+      const configuredFreq = Number(studioAutoCfg.repost_frequency || 12);
+      const cooldownHours = Number.isFinite(configuredFreq) && configuredFreq >= 4 ? Math.min(configuredFreq, 24) : 12;
+      const sinceCooldownIso = new Date(
+        now.getTime() - cooldownHours * 60 * 60 * 1000
+      ).toISOString();
+
+      const [{ data: recentPosts }, { data: completedVideos }, { data: activeListings }] =
+        await Promise.all([
+          supabase
+            .from("social_posts")
+            .select(
+              "platform, video_url, media_url, listing_id, content_angle, status, created_at"
+            )
+            .eq("tenant_id", tenant.id)
+            .order("created_at", { ascending: false })
+            .limit(50),
+          supabase
+            .from("social_video_jobs")
+            .select("*")
+            .eq("tenant_id", tenant.id)
+            .eq("status", "completed")

@@ -1,0 +1,681 @@
+=== MATCHES src\components\SocialAutoposterModal.tsx ===
+L420: const micRecorderRef = useRef<MediaRecorder | null>(null);
+L503: const rec = new MediaRecorder(stream);
+L836: typeof MediaRecorder !== "undefined"
+L837: ? mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ||
+L843: let recorder: MediaRecorder | null = null;
+L846: if (typeof MediaRecorder !== "undefined") {
+L847: recorder = new MediaRecorder(canvasStream, {
+L849: videoBitsPerSecond: 2_400_000,
+
+=== src\components\SocialAutoposterModal.tsx (1..240 of 1963) ===
+"use client";
+
+import { useState, useEffect, useRef, useMemo } from "react";
+import {
+  X,
+  Sparkles,
+  Copy,
+  Check,
+  QrCode,
+  Send,
+  ExternalLink,
+  Calendar,
+  Download,
+  Video,
+  RefreshCw,
+  ShieldCheck,
+  Volume2,
+  Loader2,
+  Layers,
+  Clock,
+  Upload,
+  Play,
+  UserCircle2,
+  Mic,
+  Square,
+  Music,
+} from "lucide-react";
+
+type PlatformKey = "tiktok" | "instagram" | "facebook" | "youtube" | "linkedin";
+type ContentAngle =
+  | "payment_breakdown"
+  | "hidden_gem"
+  | "investor_numbers"
+  | "seller_equity";
+type CadencePreset = "daily" | "every_2_days" | "three_per_week";
+type AudioMode = "beat" | "record" | "ai" | "none";
+type BeatStyle =
+  | "miami_sunset"
+  | "luxury_penthouse"
+  | "coastal_breeze"
+  | "modern_architecture"
+  | "golden_hour_lofi"
+  | "executive_advisory"
+  | "highrise_trap"
+  | "open_house_pop"
+  | "midnight_lounge"
+  | "cinematic_rise";
+
+interface VideoScene {
+  headline: string;
+  subtext: string;
+}
+
+interface ScheduleSlot {
+  id: string;
+  label: string;
+  angle: ContentAngle;
+  datetimeLocal: string;
+}
+
+const BEAT_OPTIONS: { key: BeatStyle; label: string; bpm: number }[] = [
+  { key: "miami_sunset", label: "Miami Sunset", bpm: 108 },
+  { key: "luxury_penthouse", label: "Luxury Penthouse", bpm: 92 },
+  { key: "coastal_breeze", label: "Coastal Breeze", bpm: 116 },
+  { key: "modern_architecture", label: "Modern Architecture", bpm: 100 },
+  { key: "golden_hour_lofi", label: "Golden Hour Lo-Fi", bpm: 84 },
+  { key: "executive_advisory", label: "Executive Advisory", bpm: 96 },
+  { key: "highrise_trap", label: "High-Rise Trap", bpm: 132 },
+  { key: "open_house_pop", label: "Open House Pop", bpm: 122 },
+  { key: "midnight_lounge", label: "Midnight Lounge", bpm: 88 },
+  { key: "cinematic_rise", label: "Cinematic Rise", bpm: 78 },
+];
+
+const PLATFORMS: {
+  key: PlatformKey;
+  label: string;
+  badge: string;
+  launchUrl: string;
+}[] = [
+  { key: "tiktok", label: "TikTok", badge: "AI Video + Direct Post", launchUrl: "https://www.tiktok.com/upload" },
+  { key: "instagram", label: "Instagram", badge: "Reels & Feed", launchUrl: "https://www.instagram.com/" },
+  { key: "facebook", label: "Facebook", badge: "Video & Groups", launchUrl: "https://www.facebook.com/sharer/sharer.php" },
+  { key: "youtube", label: "YouTube Shorts", badge: "Vertical Short", launchUrl: "https://studio.youtube.com/" },
+  { key: "linkedin", label: "LinkedIn", badge: "Market Advisory", launchUrl: "https://www.linkedin.com/feed/" },
+];
+
+const ANGLES: { key: ContentAngle; label: string }[] = [
+  { key: "payment_breakdown", label: "Payment Math Hook" },
+  { key: "hidden_gem", label: "Hidden Gem Tour" },
+  { key: "investor_numbers", label: "Investor Numbers" },
+  { key: "seller_equity", label: "Seller Equity Hook" },
+];
+
+function toDatetimeLocalValue(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate()
+  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function buildAutoSchedule(cadence: CadencePreset): ScheduleSlot[] {
+  const stepDays = cadence === "daily" ? 1 : cadence === "every_2_days" ? 2 : 3;
+  const presets: Array<{ angle: ContentAngle; label: string; hour: number; minute: number }> = [
+    { angle: "payment_breakdown", label: "Post 1 • Payment Math", hour: 18, minute: 0 },
+    { angle: "hidden_gem", label: "Post 2 • Hidden Gem Tour", hour: 12, minute: 15 },
+    { angle: "investor_numbers", label: "Post 3 • Investor Numbers", hour: 17, minute: 30 },
+    { angle: "seller_equity", label: "Post 4 • Seller Equity", hour: 10, minute: 30 },
+  ];
+
+  const now = new Date();
+  return presets.map((item, idx) => {
+    const slotDate = new Date(now);
+    slotDate.setDate(now.getDate() + (idx + 1) * stepDays);
+    slotDate.setHours(item.hour, item.minute, 0, 0);
+    return {
+      id: `slot-${idx}-${item.angle}`,
+      label: item.label,
+      angle: item.angle,
+      datetimeLocal: toDatetimeLocalValue(slotDate),
+    };
+  });
+}
+
+// 10 Warm, Low-Pass Filtered $0 Studio Beats (Rhodes Chords, Sub-Bass & Noise Percussion)
+function scheduleCommercialBeat(
+  ctx: AudioContext,
+  target: AudioNode,
+  durationSec: number,
+  volume: number,
+  style: BeatStyle
+) {
+  const master = ctx.createGain();
+  master.gain.value = volume;
+
+  // Warm low-pass filter removes harsh digital buzz
+  const warmthFilter = ctx.createBiquadFilter();
+  warmthFilter.type = "lowpass";
+  warmthFilter.frequency.value =
+    style === "golden_hour_lofi" || style === "midnight_lounge"
+      ? 1400
+      : style === "highrise_trap" || style === "open_house_pop"
+      ? 3200
+      : 2200;
+  warmthFilter.Q.value = 0.7;
+
+  master.connect(warmthFilter);
+  warmthFilter.connect(target);
+
+  // Reusable white-noise buffer for crisp, natural hi-hats & snares
+  const noiseLen = Math.floor(ctx.sampleRate * 0.25);
+  const noiseBuffer = ctx.createBuffer(1, noiseLen, ctx.sampleRate);
+  const noiseData = noiseBuffer.getChannelData(0);
+  for (let i = 0; i < noiseLen; i++) {
+    noiseData[i] = Math.random() * 2 - 1;
+  }
+
+  const triggerNoise = (
+    t: number,
+    dur: number,
+    hpFreq: number,
+    gainPeak: number
+  ) => {
+    const src = ctx.createBufferSource();
+    src.buffer = noiseBuffer;
+    const hp = ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = hpFreq;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(gainPeak, t);
+    g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+    src.connect(hp);
+    hp.connect(g);
+    g.connect(master);
+    src.start(t);
+    src.stop(t + dur + 0.02);
+  };
+
+  const triggerKick = (t: number, startHz: number, gainPeak: number) => {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(startHz, t);
+    osc.frequency.exponentialRampToValueAtTime(36, t + 0.14);
+    g.gain.setValueAtTime(gainPeak, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+    osc.connect(g);
+    g.connect(master);
+    osc.start(t);
+    osc.stop(t + 0.24);
+  };
+
+  const meta = BEAT_OPTIONS.find((b) => b.key === style) || BEAT_OPTIONS[0];
+  const beatSec = 60 / meta.bpm;
+  const totalBeats = Math.ceil(durationSec / beatSec);
+  const start = ctx.currentTime + 0.04;
+
+  // Lush 7th / 9th chord progressions (Hz)
+  const progressions: Record<BeatStyle, number[][]> = {
+    miami_sunset: [
+      [220.0, 261.63, 329.63, 392.0],
+      [174.61, 220.0, 261.63, 329.63],
+      [196.0, 246.94, 293.66, 349.23],
+      [164.81, 196.0, 246.94, 293.66],
+    ],
+    luxury_penthouse: [
+      [196.0, 233.08, 293.66, 349.23],
+      [155.56, 196.0, 233.08, 293.66],
+      [174.61, 207.65, 261.63, 311.13],
+      [146.83, 174.61, 220.0, 261.63],
+    ],
+    coastal_breeze: [
+      [261.63, 329.63, 392.0, 493.88],
+      [220.0, 261.63, 329.63, 392.0],
+      [174.61, 220.0, 261.63, 329.63],
+      [196.0, 246.94, 293.66, 392.0],
+    ],
+    modern_architecture: [
+      [220.0, 329.63, 440.0],
+      [196.0, 293.66, 392.0],
+      [174.61, 261.63, 349.23],
+      [164.81, 246.94, 329.63],
+    ],
+    golden_hour_lofi: [
+      [174.61, 220.0, 261.63, 329.63],
+      [164.81, 196.0, 246.94, 293.66],
+      [146.83, 174.61, 220.0, 261.63],
+      [196.0, 246.94, 293.66, 329.63],
+    ],
+    executive_advisory: [
+      [261.63, 329.63, 392.0],
+      [196.0, 246.94, 392.0],
+      [220.0, 261.63, 329.63],
+      [174.61, 220.0, 349.23],
+    ],
+    highrise_trap: [
+      [146.83, 220.0, 261.63],
+      [146.83, 220.0, 293.66],
+      [130.81, 196.0, 246.94],
+      [116.54, 174.61, 220.0],
+    ],
+
+=== MATCHES src\app\listings\ListingsClient.tsx ===
+L58: "Under Contract",
+L101: minPrice: string;
+L102: maxPrice: string;
+L317: case "Under Contract":
+L397: const [farmMinPrice, setFarmMinPrice] = useState("");
+L398: const [farmMaxPrice, setFarmMaxPrice] = useState("");
+L435: price: "",
+L470: price: "",
+L783: .from("listings")
+L808: .from("listings")
+L1003: const minP = overrideCriteria?.minPrice ?? farmMinPrice;
+L1004: const maxP = overrideCriteria?.maxPrice ?? farmMaxPrice;
+L1027: minPrice: minP,
+L1028: maxPrice: maxP,
+L1068: if (Number(minP) > 0) sp.set("minPrice", minP);
+L1069: if (Number(maxP) > 0) sp.set("maxPrice", maxP);
+L1096: farmMinPrice,
+L1097: farmMaxPrice,
+L1113: setFarmMinPrice(s.minPrice);
+L1114: setFarmMaxPrice(s.maxPrice);
+L1254: price: Number(ex.price || sug.price || 0),
+L1270: .from("listings")
+L1284: .from("listings")
+L1346: price: sug.price ? String(sug.price) : "",
+L1360: "Pulling all MLS photos, full property description, and listing agent + brokerage..."
+L1410: price: ex.price ? String(ex.price) : prev.price,
+L1473: price: ex.price ? String(ex.price) : prev.price,
+L1555: price: Number(courtesyForm.price) || 0,
+L1574: .from("listings")
+L1582: .from("listings")
+L1593: .from("listings")
+L2006: price: Number(newListing.price) || 0,
+L2035: .from("listings")
+L2047: .from("listings")
+L2061: .from("listings")
+L2106: price: "",
+L2152: price: item.price ?? "",
+L2207: price: Number(editingListing.price) || 0,
+L2241: .from("listings")
+L2250: .from("listings")
+L2262: .from("listings")
+L2313: (status === "Under Contract" || status === "Pending" || status === "Sold")
+L2320: await supabase.from("listings").delete().eq("id", id);
+L2332: await supabase.from("listings").update({ status, tag }).eq("id", id);
+L2341: await supabase.from("listings").delete().eq("id", id);
+L2665: {Number(selectedListing.price || 0).toLocaleString()})
+L2822: ${Number(item.price || 0).toLocaleString()}
+L3100: ${Number(item.price).toLocaleString()}
+L3547: Min Price ($)
+L3552: value={farmMinPrice}
+L3553: onChange={(e) => setFarmMinPrice(e.target.value)}
+L3559: Max Price ($)
+L3564: value={farmMaxPrice}
+L3565: onChange={(e) => setFarmMaxPrice(e.target.value)}
+L3722: : "No un-imported active listings matched those exact filters. Try broadening your price range or adding another Zip Code."}
+L3774: <th className="py-3 px-3">List Price</th>
+L3850: ${Number(sug.price || 0).toLocaleString()}
+L4181: <label className="block text-gray-400 mb-1">Price ($)</label>
+L4184: value={courtesyForm.price}
+L4188: price: e.target.value,
+L4284: Property Description (Auto-Pulled from MLS)
+L4295: placeholder="Verified MLS property description auto-fills here..."
+L4460: No saved searches yet. Enter your Zip Codes and price
+L4485: {s.minPrice ? ` • Min $${s.minPrice}` : ""}
+L4486: {s.maxPrice ? ` • Max $${s.maxPrice}` : ""}
+L4763: <label className="block text-gray-400 mb-1">Price ($)</label>
+L4766: value={editingListing.price}
+L4770: price: e.target.value,
+L5119: Property Description &amp; Notes
+L5384: Price ($)
+L5389: value={newListing.price}
+L5391: setNewListing({ ...newListing, price: e.target.value })
+L5485: placeholder="e.g. New Listing, Non-MLS, Price Cut"
+L5627: Property Description
+
+=== src\app\deals\DealsClient.tsx (96..285 of 1306) ===
+
+  const handleSyncOperDeal = useCallback(async (silent = false) => {
+    setSyncingOperDeal(true);
+    if (!silent) {
+      setSyncBanner("");
+      setSyncErrorBanner("");
+    }
+    try {
+      const res = await fetch("/api/integrations/operdeal/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "pull" }),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (res.status === 403 || data?.code === "BOTH_APPS_SUBSCRIPTION_REQUIRED") {
+        setLiveBridgeEntitled(false);
+        if (!silent) {
+          setSyncErrorBanner(
+            data?.error ||
+              "Both Paid Apps Required: You must have an active paid subscription to both OperReach and OperDeal to sync deal cards and send automated milestone texts."
+          );
+        }
+        return;
+      }
+
+      if (data?.ok) {
+        setLiveBridgeEntitled(true);
+      }
+      if (Array.isArray(data?.deals)) {
+        setDeals(data.deals);
+      }
+
+      // If any outbound congrats SMS went out during this sync, surface receipt banner even on auto-sync!
+      if (Array.isArray(data?.receipts) && data.receipts.length > 0) {
+        const latest = data.receipts[0];
+        const copyNote = latest.agentSmsReceiptTo
+          ? ` (SMS receipt copy sent to ${latest.agentSmsReceiptTo})`
+          : latest.agentEmailReceiptTo
+          ? ` (Email receipt copy sent to ${latest.agentEmailReceiptTo})`
+          : "";
+        setSyncBanner(
+          `Receipt ✓ Sent ${latest.recipientSide}-Side ${latest.milestoneLabel} text to ${latest.toName} (${latest.toPhone}) for ${latest.propertyAddress}${copyNote}.`
+        );
+      } else if (!silent) {
+        if (data?.ok) {
+          const smsNote =
+            data.smsQueued > 0
+              ? ` • ${data.smsQueued} congrats SMS queued for 9 AM.`
+              : "";
+          setSyncBanner(
+            `Synced ${data.processed || 0} active deal card(s) & associated clients from OperDeal${smsNote}`
+          );
+        } else if (data?.error) {
+          setSyncErrorBanner(data.error);
+        }
+      }
+    } catch {
+      if (!silent) {
+        setSyncErrorBanner("Could not reach OperDeal right now.");
+      }
+    } finally {
+      setSyncingOperDeal(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (hasOperDealSubscription || isFounderUnlimited) {
+      handleSyncOperDeal(true);
+    }
+  }, [handleSyncOperDeal, hasOperDealSubscription, isFounderUnlimited]);
+
+  useEffect(() => {
+    if (!tenantId) return;
+    const channel = supabase
+      .channel(`operreach-deals-${tenantId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "leads",
+          filter: `tenant_id=eq.${tenantId}`,
+        },
+        async () => {
+          const { data } = await supabase
+            .from("leads")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .in("status", ["Active Offers", "Fav Offers", "Closed Deals"])
+            .order("created_at", { ascending: false });
+          if (data) {
+            setDeals(
+              data.map((d) => ({
+                ...d,
+                status: d.status === "Fav Offers" ? "Active Offers" : d.status,
+              }))
+            );
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [supabase, tenantId]);
+
+  const handleToggleAutoCongrats = async () => {
+    if (togglingAutoSms) return;
+    const nextVal = !autoCongratsSms;
+    setAutoCongratsSms(nextVal);
+    setTogglingAutoSms(true);
+    try {
+      const res = await fetch("/api/integrations/operdeal/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "toggle_auto_sms", enabled: nextVal }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAutoCongratsSms(!nextVal);
+        setSyncErrorBanner(
+          data?.error ||
+            "Both Paid Apps Required: Subscribe to both OperReach and OperDeal to enable automated milestone congratulation texts."
+        );
+        return;
+      }
+      setSyncErrorBanner("");
+      setSyncBanner(
+        nextVal
+          ? "Side-aware milestone congratulation texts & agent SMS receipts enabled (9 AM – 7 PM)."
+          : "Automated milestone congratulation texts paused."
+      );
+    } finally {
+      setTogglingAutoSms(false);
+    }
+  };
+
+  const handleSendCongratsManual = async (
+    deal: any,
+    milestoneOverride?: "under_contract" | "clear_to_close" | "closed"
+  ) => {
+    const qual = deal.qualification_data || {};
+    const inferredMilestone =
+      milestoneOverride ||
+      (deal.status === "Closed Deals" || qual.operdeal_status === "Closed"
+        ? "closed"
+        : qual.operdeal_substage === "Clear to Close"
+        ? "clear_to_close"
+        : "under_contract");
+
+    setSendingCongratsId(deal.id);
+    setSyncBanner("");
+    setSyncErrorBanner("");
+    try {
+      const res = await fetch("/api/integrations/operdeal/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "send_congrats",
+          dealId: deal.id,
+          milestone: inferredMilestone,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSyncErrorBanner(
+          data?.error || "Could not send congratulation SMS."
+        );
+        return;
+      }
+      const updatedDeal = {
+        ...deal,
+        qualification_data: data.qualification_data,
+      };
+      setDeals((prev) =>
+        prev.map((d) => (d.id === deal.id ? updatedDeal : d))
+      );
+      if (data?.receipt) {
+        const rc = data.receipt;
+        const copyWhere = rc.agentSmsReceiptTo
+          ? ` • Receipt copy texted to you (${rc.agentSmsReceiptTo})`
+          : rc.agentEmailReceiptTo
+          ? ` • Receipt copy emailed to ${rc.agentEmailReceiptTo}`
+          : "";
+        setSyncBanner(
+          `Receipt ✓ Sent ${rc.recipientSide}-Side ${rc.milestoneLabel} text to ${rc.toName} (${rc.toPhone})${copyWhere}.`
+        );
+        setReceiptModalDeal(updatedDeal);
+
+=== src\lib\operdealSync.ts (1..160 of 1850) ===
+import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { canContactLeadNow } from "@/lib/complianceSchedule";
+
+export type OperDealSide = "Buyer" | "Seller" | "Dual";
+export type CongratsMilestoneKey = "under_contract" | "clear_to_close" | "closed";
+
+export const FOUNDER_UNLIMITED_EMAILS = new Set([
+  "frankieguerridoworks@gmail.com",
+  "frankieguerridworks@gmail.com",
+]);
+
+export interface OutboundSmsReceiptRecord {
+  id: string;
+  sentAt: string;
+  milestone: CongratsMilestoneKey;
+  milestoneLabel: string;
+  recipientSide: "Buyer" | "Seller";
+  toName: string;
+  toPhone: string;
+  propertyAddress: string;
+  body: string;
+  agentSmsReceiptTo?: string | null;
+  agentEmailReceiptTo?: string | null;
+}
+
+export interface DualAppEntitlementResult {
+  allowed: boolean;
+  isFounderUnlimited: boolean;
+  hasPaidOperReach: boolean;
+  hasPaidOperDeal: boolean;
+  code?: "BOTH_APPS_SUBSCRIPTION_REQUIRED";
+  error?: string;
+}
+
+export function stripInvisibleChars(raw?: string | null): string {
+  return String(raw || "")
+    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "")
+    .trim();
+}
+
+export function isFounderWorkspace(
+  tenant: any,
+  workspaceEmails: Iterable<string>
+): boolean {
+  if (Boolean(tenant?.is_unlimited)) return true;
+  for (const em of workspaceEmails) {
+    if (FOUNDER_UNLIMITED_EMAILS.has(stripInvisibleChars(em).toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isPaidOperDealPlanName(plan?: string | null): boolean {
+  const p = stripInvisibleChars(plan).toLowerCase();
+  if (!p) return false;
+  return !["free tier", "free", "none", "trial", "cancelled", "canceled"].includes(p);
+}
+
+export function checkDualAppSubscriptionEntitlement(params: {
+  tenant: any;
+  workspaceEmails: Iterable<string>;
+  operDealPlanVerified?: boolean;
+}): DualAppEntitlementResult {
+  const emailList = Array.from(params.workspaceEmails || []).map((e) =>
+    stripInvisibleChars(e).toLowerCase()
+  );
+  const founder = isFounderWorkspace(params.tenant, emailList);
+  if (founder) {
+    return {
+      allowed: true,
+      isFounderUnlimited: true,
+      hasPaidOperReach: true,
+      hasPaidOperDeal: true,
+    };
+  }
+
+  const subStatus = stripInvisibleChars(params.tenant?.subscription_status).toLowerCase();
+  const hasPaidOperReach = subStatus === "active";
+  const hasBundleFlag = Boolean(
+    params.tenant?.has_clearclose_ai || params.tenant?.has_operdeal
+  );
+  const hasPaidOperDeal = Boolean(hasBundleFlag || params.operDealPlanVerified);
+
+  if (hasPaidOperReach && hasPaidOperDeal) {
+    return {
+      allowed: true,
+      isFounderUnlimited: false,
+      hasPaidOperReach: true,
+      hasPaidOperDeal: true,
+    };
+  }
+
+  let error =
+    "Both Paid Apps Required: You must have an active paid subscription to both OperReach and OperDeal to sync deal cards and send automated milestone congratulation texts.";
+  if (!hasPaidOperReach && !hasPaidOperDeal) {
+    error =
+      "Both Paid Apps Required: Active paid subscriptions to both OperReach and OperDeal are required to sync deal cards and send automated milestone congratulation texts. Upgrade in Settings to unlock.";
+  } else if (!hasPaidOperDeal) {
+    error =
+      "OperDeal Subscription Required: You have an active OperReach plan, but syncing deal cards and automated milestone texts requires an active paid OperDeal subscription (or the 20% 2-App Bundle in Settings).";
+  } else if (!hasPaidOperReach) {
+    error =
+      "Active Paid OperReach Plan Required: Live OperDeal sync and automated milestone congratulation texts are not available on free trials or inactive plans. Upgrade your OperReach subscription in Settings.";
+  }
+
+  return {
+    allowed: false,
+    isFounderUnlimited: false,
+    hasPaidOperReach,
+    hasPaidOperDeal,
+    code: "BOTH_APPS_SUBSCRIPTION_REQUIRED",
+    error,
+  };
+}
+
+export interface NormalizedOperDealCard {
+  id: string;
+  updatedAt: number;
+  street: string;
+  city: string;
+  state: string;
+  zip: string;
+  fullAddress: string;
+  clientRole: string;
+  status: "Awaiting Acceptance" | "Under Contract" | "Closed" | "Cancelled";
+  isFullyExecuted: boolean;
+  contractType: string;
+  purchasePrice: number;
+  initialDeposit: number;
+  effectiveDate: string;
+  closingDate: string;
+  financingType: string;
+  ownerEmail: string;
+  assignedToEmail: string;
+  assignedToName: string;
+  operreachLeadId: string;
+  operreachTenantId: string;
+  fallbackClientPhone: string;
+  fallbackClientEmail: string;
+  platform: string;
+  parties: {
+    buyer?: { name?: string; phone?: string; email?: string };
+    seller?: { name?: string; phone?: string; email?: string };
+    listingAgent?: { name?: string; phone?: string; email?: string; brokerage?: string };
+    sellingAgent?: { name?: string; phone?: string; email?: string; brokerage?: string };
+    titleOfficer?: { name?: string; phone?: string; email?: string; company?: string };
+    lender?: { name?: string; phone?: string; email?: string; company?: string } | null;
+  };
+  milestones: Array<{
+    id?: string;
+    title?: string;
+    date?: string;
+    status?: string;
+    description?: string;
+  }>;
+}
+
+export function getOperReachAdminDb(): SupabaseClient {
+  return createClient(

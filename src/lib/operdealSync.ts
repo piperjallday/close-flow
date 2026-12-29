@@ -1,3 +1,4 @@
+import { recordActivityLog } from "@/lib/activityLogger";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { canContactLeadNow } from "@/lib/complianceSchedule";
 
@@ -323,21 +324,16 @@ export async function deliverAgentOutboundMessageReceipt(params: {
       (p) => p !== clientE164 && p !== formatPhoneE164(params.fromPhone)
     ) || "";
 
-  let smsReceiptDeliveredTo: string | null = null;
-  if (agentPhone && params.fromPhone) {
-    const receiptSmsText = `[OperReach SMS Receipt \u2713] Sent ${params.recipientSide}-Side ${milestoneLabel} text to ${params.clientName} (${clientDisplay}) for ${params.propertyAddress}:\n"${params.smsBody}"`.slice(
-      0,
-      1500
-    );
-    const okSms = await dispatchTwilioSmsDirect({
-      to: agentPhone,
-      from: params.fromPhone,
-      body: receiptSmsText,
-    });
-    if (okSms) {
-      smsReceiptDeliveredTo = formatDisplayPhone(agentPhone);
-    }
-  }
+  const smsReceiptDeliveredTo: string | null = "In-App Bell & Activity Logs";
+  await recordActivityLog({
+    tenantId: params.tenant?.id,
+    leadName: params.clientName,
+    leadPhone: clientDisplay,
+    category: "deal_congrats",
+    title: `${milestoneLabel} SMS Sent to ${params.clientName} (${params.recipientSide})`,
+    detail: `${params.propertyAddress}: "${params.smsBody}"`,
+    href: "/deals",
+  });
 
   // 2. Resolve Agent's email for Email Receipt Copy (if RESEND_API_KEY is configured)
   const agentEmail =
@@ -1352,11 +1348,23 @@ export async function ingestOperDealCards(params: {
       }
 
       for (const milestone of candidateMilestones) {
-        for (const rec of recipients) {
+        for (let rIdx = 0; rIdx < recipients.length; rIdx++) {
+          const rec = recipients[rIdx];
+          const legacyKey = `${milestone}:${rec.recipientSide}`;
           const dedupeKey = `${milestone}:${rec.recipientSide}:${rec.phone}`;
-          const alreadyQueued = queuedCongratsList.some((q) => q?.key === dedupeKey);
+          const recDigits10 = String(rec.phone || "").replace(/\D/g, "").slice(-10);
+          const alreadyInReceipts = existingReceipts.some(
+            (rc: any) =>
+              rc?.milestone === milestone &&
+              String(rc?.toPhone || "").replace(/\D/g, "").slice(-10) === recDigits10
+          );
+          const alreadyQueued = queuedCongratsList.some(
+            (q) => q?.key === dedupeKey || (rIdx === 0 && q?.key === legacyKey)
+          );
           const alreadySent =
+            alreadyInReceipts ||
             sentCongratsSet.has(dedupeKey) ||
+            (rIdx === 0 && sentCongratsSet.has(legacyKey)) ||
             sentCongratsSet.has(`${milestone}:${rec.recipientSide}:historical`);
 
           if (!params.forceCongratsMilestone && (alreadySent || alreadyQueued)) {

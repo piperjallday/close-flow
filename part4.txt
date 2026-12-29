@@ -1,0 +1,1221 @@
+=== src\lib\socialFormatting.ts (1..180 of 220) ===
+const PLACEHOLDER_BRAND_RE =
+  /^(?:your\s+local\s+specialist|your\s+listing\s+specialist|operreach\s+real\s+estate|real\s+estate)$/i;
+
+function isPlaceholderBrand(val?: string | null): boolean {
+  const cleaned = String(val || "").trim();
+  return !cleaned || PLACEHOLDER_BRAND_RE.test(cleaned);
+}
+
+export function formatDashedPhone(raw?: string | null): string {
+  const digits = String(raw || "").replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("1")) {
+    return `${digits.slice(1, 4)}-${digits.slice(4, 7)}-${digits.slice(7)}`;
+  }
+  if (digits.length === 10) {
+    return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`;
+  }
+  return String(raw || "").trim();
+}
+
+export function formatAgentBrandFooter(params: {
+  agentName?: string | null;
+  brokerageName?: string | null;
+  phone?: string | null;
+}): string {
+  const agent = isPlaceholderBrand(params.agentName)
+    ? ""
+    : String(params.agentName || "").trim();
+  const brokerage = isPlaceholderBrand(params.brokerageName)
+    ? ""
+    : String(params.brokerageName || "").trim();
+  const dashed = formatDashedPhone(params.phone);
+  const nameAndBrok = [agent, brokerage].filter(Boolean).join(" \u2022 ");
+  const phoneBit = dashed ? `\uD83D\uDCDE ${dashed}` : "";
+  return [nameAndBrok, phoneBit].filter(Boolean).join(" \u2022 ");
+}
+
+export function sanitizeSocialCaption(raw?: string | null): string {
+  let text = String(raw || "");
+
+  // Strip leaked placeholder branding lines
+  text = text
+    .replace(
+      /\s*(?:Listed\/Marketed|Marketed|Listed)\s+by\s+Your\s+Local\s+Specialist(?:\s*[\u2022\-\|,]+\s*OperReach\s+Real\s+Estate)?\.?/gi,
+      ""
+    )
+    .replace(
+      /\s*Your\s+Local\s+Specialist(?:\s*[\u2022\-\|,]+\s*OperReach\s+Real\s+Estate)?\.?/gi,
+      ""
+    )
+    .replace(/\s*[\u2022\-\|,]?\s*OperReach\s+Real\s+Estate\.?/gi, "");
+  text = text.replace(/[ \t]*(?:Listed\/Marketed|Marketed)\s+by\s*\.?(?=[ \t]*(?:\n|$))/gi, "");
+
+  // Remove trailing punctuation glued onto URLs so links stay clickable
+  text = text.replace(/(https?:\/\/[^\s"'<>]+?)[.,;:!?]+(?=\s|$)/gi, "$1");
+
+  // Break inline CTA phrases + links out onto their own spaced line
+  text = text.replace(
+    /[ \t]+(Explore more here:|Tap for all photos[^:\n]*:|See full details here:|View all photos[^:\n]*:|Check it out here:)\s*(https?:\/\/\S+)/gi,
+    "\n\n\uD83D\uDC49 $1\n$2"
+  );
+
+  // Clean up excessive spacing
+  text = text
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  return text;
+}
+
+export function extractListingCourtesyLine(
+  listing: any,
+  ownBrokerage?: string | null
+): string | null {
+  if (!listing) return null;
+
+  // 1. Explicit courtesy text inside description/remarks/notes
+  const textFields = [
+    listing.courtesy_text,
+    listing.mls_attribution,
+    listing.description,
+    listing.remarks,
+    listing.public_remarks,
+    listing.notes,
+  ];
+  for (const tf of textFields) {
+    const str = String(tf || "");
+    const match = str.match(
+      /Listing courtesy of\s+([^\n.]+(?:\.\s*(?:Inc|LLC|Co|Corp))?)/i
+    );
+    if (match?.[1]?.trim()) {
+      const cleaned = match[1].trim().replace(/\.$/, "");
+      if (!isPlaceholderBrand(cleaned)) {
+        return `Listing courtesy of ${cleaned}`;
+      }
+    }
+  }
+
+  // 2. Explicit courtesy columns on the listing row
+  const explicitCourtesy = String(
+    listing.courtesy_of ||
+      listing.listing_courtesy_of ||
+      listing.listing_courtesy ||
+      listing.courtesy_brokerage ||
+      listing.listing_office_name ||
+      listing.mls_office_name ||
+      listing.listing_brokerage ||
+      listing.qualification_data?.courtesy_of ||
+      ""
+  ).trim();
+
+  if (explicitCourtesy && !isPlaceholderBrand(explicitCourtesy)) {
+    if (/^listing courtesy of/i.test(explicitCourtesy)) {
+      return explicitCourtesy.replace(/\.$/, "");
+    }
+    return `Listing courtesy of ${explicitCourtesy.replace(/\.$/, "")}`;
+  }
+
+  // 3. Boolean courtesy flag or courtesy_ uploaded photo filename
+  const isCourtesyFlag =
+    Boolean(listing.is_courtesy) ||
+    Boolean(listing.is_courtesy_listing) ||
+    /\/courtesy_/i.test(String(listing.image_url || ""));
+
+  if (isCourtesyFlag) {
+    const safeOwn = isPlaceholderBrand(ownBrokerage) ? "" : ownBrokerage;
+    const listingAgentOrOffice = String(
+      listing.listing_agent_brokerage ||
+        listing.brokerage_name ||
+        listing.office_name ||
+        safeOwn ||
+        ""
+    ).trim();
+    if (listingAgentOrOffice && !isPlaceholderBrand(listingAgentOrOffice)) {
+      return `Listing courtesy of ${listingAgentOrOffice}`;
+    }
+  }
+
+  return null;
+}
+
+export function extractEngagingListingSnippet(
+  listing: any,
+  maxChars = 190
+): string {
+  const raw = String(
+    listing?.description || listing?.public_remarks || listing?.remarks || ""
+  )
+    .replace(/Listing courtesy of[^\n]+/gi, "")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!raw || raw.length < 15) {
+    return "Bright open living spaces, standout curb appeal, and a layout built for effortless everyday living.";
+  }
+  if (raw.length <= maxChars) return raw;
+
+  const clipped = raw.slice(0, maxChars);
+  const sentenceEnd = Math.max(
+    clipped.lastIndexOf(". "),
+    clipped.lastIndexOf("! ")
+  );
+  if (sentenceEnd > 70) {
+    return clipped.slice(0, sentenceEnd + 1).trim();
+  }
+  const lastSpace = clipped.lastIndexOf(" ");
+  return `${(lastSpace > 60 ? clipped.slice(0, lastSpace) : clipped).trim()}...`;
+}
+
+export function buildEngagingAutoListingCaption(params: {
+  listing: any;
+  captureUrl: string;
+  agentName?: string | null;
+  brokerageName?: string | null;
+  phone?: string | null;
+}): string {
+  const { listing, captureUrl, agentName, brokerageName, phone } = params;
+  const address = String(listing?.address || "Featured Local Home").trim();
+  const priceStr = listing?.price
+
+=== src\lib\heygenTemplates.ts (1..190 of 762) ===
+export type VideoTemplateId =
+  | "prompt_market_update"
+  | "prompt_listing_tour"
+  | "prompt_agent_intro"
+  | "seller_home_valuation"
+  | "seller_downsizing"
+  | "neighborhood_spotlight"
+  | "listing_just_listed"
+  | "listing_for_sale"
+  | "listing_pending"
+  | "listing_under_contract"
+  | "listing_non_mls"
+  | "listing_open_house"
+  | "listing_price_drop"
+  | "listing_just_sold"
+  | "what_money_buys"
+  | "myth_busting"
+  | "buyer_credit_myth"
+  | "buyer_after_offer"
+  | "seller_staging_tips"
+  | "custom_prompt"
+  | "signed_client_welcome";
+
+export type VideoLanguage = "en" | "es";
+export type VideoAspectRatio = "9:16" | "16:9";
+
+export interface VideoTemplateVariables {
+  agentName?: string;
+  brokerageName?: string;
+  agentPhone?: string;
+  area?: string;
+  address?: string;
+  price?: string;
+  monthlyPayment?: string;
+  beds?: string;
+  baths?: string;
+  sqft?: string;
+  openHouseDate?: string;
+  mythTopic?: "down_payment" | "credit_score" | "seller_mistakes" | "after_offer";
+  ctaKeyword?: string;
+  customPrompt?: string;
+  approvedScript?: string;
+  captureUrl?: string;
+  clientFirstName?: string;
+  clientRole?: "Buyer" | "Seller";
+  photoCount?: number;
+}
+
+export interface VideoTemplateMeta {
+  id: VideoTemplateId;
+  category: "social" | "verified_client";
+  group?: string;
+  name: string;
+  description: string;
+  defaultCtaKeyword: string;
+}
+
+export const PHASE1_VIDEO_TEMPLATES: VideoTemplateMeta[] = [
+  {
+    id: "prompt_market_update",
+    category: "social",
+    group: "Quick Fill-in-the-Blank HeyGen Prompts (Simplest)",
+    name: "1. Weekly Market Update (25s — Numbers On Screen)",
+    description: "25s vertical market update with your avatar, weekly stats on screen, and one clear takeaway for sellers.",
+    defaultCtaKeyword: "MARKET",
+  },
+  {
+    id: "prompt_listing_tour",
+    category: "social",
+    group: "Quick Fill-in-the-Blank HeyGen Prompts (Simplest)",
+    name: "2. 15-Second Photo Listing Tour (Exterior -> Kitchen -> Backyard)",
+    description: "15s crisp listing tour using attached photos, one standout feature per room, closing with open house details.",
+    defaultCtaKeyword: "TOUR",
+  },
+  {
+    id: "prompt_agent_intro",
+    category: "social",
+    group: "Quick Fill-in-the-Blank HeyGen Prompts (Simplest)",
+    name: "3. Warm Agent Intro — Friendly Bio, No Hype (25s)",
+    description: "25s warm introduction sharing who you are, neighborhoods you work, how you help clients, and one personal detail.",
+    defaultCtaKeyword: "CALL",
+  },
+  {
+    id: "seller_home_valuation",
+    category: "social",
+    group: "Quick Fill-in-the-Blank HeyGen Prompts (Simplest)",
+    name: "4. Free Neighborhood Home Value Check (20s)",
+    description: "Calm, no-pressure 20s homeowner check-in inviting locals to get a real neighborhood value breakdown.",
+    defaultCtaKeyword: "VALUE",
+  },
+  {
+    id: "seller_downsizing",
+    category: "social",
+    group: "Quick Fill-in-the-Blank HeyGen Prompts (Simplest)",
+    name: "5. Stress-Free Downsizing / Next-Chapter Plan (25s)",
+    description: "Reassuring 25s guide for longtime homeowners thinking about downsizing or moving closer to family.",
+    defaultCtaKeyword: "PLAN",
+  },
+  {
+    id: "neighborhood_spotlight",
+    category: "social",
+    group: "Quick Fill-in-the-Blank HeyGen Prompts (Simplest)",
+    name: "6. Local Neighborhood Spotlight (25s)",
+    description: "25s local tour highlighting 3 everyday perks of a neighborhood with clean on-screen labels.",
+    defaultCtaKeyword: "LOCAL",
+  },
+  {
+    id: "listing_just_listed",
+    category: "social",
+    group: "Property Listing Videos (Uses Real Listing Photos)",
+    name: "Listing: Just Listed",
+    description: "Multi-scene property tour with exterior hook, real listing photo B-roll, highlights, and tour CTA.",
+    defaultCtaKeyword: "TOUR",
+  },
+  {
+    id: "listing_for_sale",
+    category: "social",
+    group: "Property Listing Videos (Uses Real Listing Photos)",
+    name: "Listing: For Sale",
+    description: "Active for-sale property showcase highlighting layout, price, and private showing availability.",
+    defaultCtaKeyword: "FORSALE",
+  },
+  {
+    id: "listing_non_mls",
+    category: "social",
+    group: "Property Listing Videos (Uses Real Listing Photos)",
+    name: "Listing: Non-MLS Listing (Off-Market / Exclusive)",
+    description: "Private/non-MLS property sneak peek using real photos and inviting direct messages for details.",
+    defaultCtaKeyword: "PRIVATE",
+  },
+  {
+    id: "listing_open_house",
+    category: "social",
+    group: "Property Listing Videos (Uses Real Listing Photos)",
+    name: "Listing: Open House Invite",
+    description: "Weekend open house invitation with real property photos, room specs, and date/time CTA.",
+    defaultCtaKeyword: "OPEN",
+  },
+  {
+    id: "listing_price_drop",
+    category: "social",
+    group: "Property Listing Videos (Uses Real Listing Photos)",
+    name: "Listing: Price Reduced",
+    description: "Price-improvement spotlight using real listing photos and updated value specs.",
+    defaultCtaKeyword: "DEAL",
+  },
+  {
+    id: "listing_pending",
+    category: "social",
+    group: "Property Listing Videos (Uses Real Listing Photos)",
+    name: "Listing: Pending",
+    description: "Pending-sale neighborhood update showing real buyer demand and inviting nearby sellers to connect.",
+    defaultCtaKeyword: "VALUE",
+  },
+  {
+    id: "listing_under_contract",
+    category: "social",
+    group: "Property Listing Videos (Uses Real Listing Photos)",
+    name: "Listing: Under Contract",
+    description: "Under-contract milestone video highlighting active buyers still looking in the neighborhood.",
+    defaultCtaKeyword: "VALUE",
+  },
+  {
+    id: "listing_just_sold",
+    category: "social",
+    group: "Property Listing Videos (Uses Real Listing Photos)",
+    name: "Listing: Just Sold",
+    description: "Just-sold social proof video showcasing the closed property to convert nearby homeowners.",
+    defaultCtaKeyword: "SOLD",
+  },
+  {
+    id: "what_money_buys",
+    category: "social",
+    group: "Buyer & Seller Educational Videos",
+    name: "Buyer Guide: What Your Money Buys Locally",
+    description: "Educational breakdown showing what a target price or monthly comfort zone gets in your market.",
+    defaultCtaKeyword: "LIST",
+  },
+  {
+    id: "myth_busting",
+    category: "social",
+    group: "Buyer & Seller Educational Videos",
+    name: "Buyer Tip: Skip the 20% Down Payment Myth",
+    description: "Plain-English explanation of 3% to 3.5% down options and seller closing-cost credits.",
+    defaultCtaKeyword: "GUIDE",
+  },
+  {
+    id: "buyer_credit_myth",
+    category: "social",
+    group: "Buyer & Seller Educational Videos",
+
+=== src\app\listings\ListingsClient.tsx (2135..2359 of 5758) ===
+  };
+
+  const handleOpenEdit = (item: any) => {
+    setEditErrorMsg("");
+    setEditSlugManuallyChanged(Boolean(item.slug));
+    const split = splitFullAddress(item.address || "");
+    setEditingListing({
+      id: item.id,
+      street: split.street,
+      city: split.city,
+      state: split.state || "FL",
+      zipCode: String(item.zip_code || item.zip || split.zip || "").trim(),
+      slug: item.slug || slugifyListingPath(item.address || ""),
+      expires_at: item.expires_at ? String(item.expires_at).slice(0, 10) : "",
+      mls_number: item.mls_number || "",
+      property_type: item.property_type || "Single Family",
+      lot_size: item.lot_size || "",
+      price: item.price ?? "",
+      beds: item.beds ?? "",
+      baths: item.baths ?? "",
+      sqft: item.sqft ?? "",
+      year_built: item.year_built ?? "",
+      status: item.status || "For Sale",
+      tag: item.tag || item.status || "Active",
+      is_borrowed: Boolean(item.is_borrowed),
+      imageUrls: Array.from(
+        new Set(
+          [
+            ...(Array.isArray(item.photos) ? item.photos : []),
+            ...(Array.isArray(item.gallery_urls) ? item.gallery_urls : []),
+            ...(Array.isArray(item.images) ? item.images : []),
+            item.image_url,
+          ].filter((u: any) => typeof u === "string" && /^https?:\/\//i.test(u.trim()))
+        )
+      ),
+      newPhotoUrlInput: "",
+      courtesy_of: sanitizeCourtesyText(item.courtesy_of || ""),
+      description: item.description || "",
+      roof_age: item.roof_age || "",
+      hvac_age: item.hvac_age || "",
+      water_heater_age: item.water_heater_age || "",
+      electrical_panel: item.electrical_panel || "",
+      plumbing_type: item.plumbing_type || "",
+      hoa_cdd_notes: item.hoa_cdd_notes || "",
+      showing_instructions: item.showing_instructions || "",
+      video_walkthrough_url: item.video_walkthrough_url || "",
+    });
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingListing) return;
+    setSavingEdit(true);
+    setEditErrorMsg("");
+
+    try {
+      const fullAddress = composeFullAddress(
+        editingListing.street,
+        editingListing.city,
+        editingListing.state,
+        editingListing.zipCode
+      );
+      const cleanSlug = slugifyListingPath(editingListing.slug || fullAddress);
+      const coords = await geocodeAddress(fullAddress);
+
+      const updates: Record<string, any> = {
+        address: fullAddress,
+        slug: cleanSlug || null,
+        expires_at: editingListing.expires_at || null,
+        mls_number: editingListing.mls_number.trim() || null,
+        property_type: editingListing.property_type || "Single Family",
+        lot_size: editingListing.lot_size.trim() || null,
+        price: Number(editingListing.price) || 0,
+        beds: Number(editingListing.beds) || 0,
+        baths: Number(editingListing.baths) || 0,
+        sqft: Number(editingListing.sqft) || 0,
+        year_built: editingListing.year_built
+          ? Number(editingListing.year_built)
+          : null,
+        status: editingListing.status,
+        tag: editingListing.tag.trim() || editingListing.status,
+        is_borrowed: Boolean(editingListing.is_borrowed),
+        courtesy_of: editingListing.is_borrowed
+          ? sanitizeCourtesyText(editingListing.courtesy_of) || null
+          : null,
+        description: editingListing.description.trim() || null,
+        roof_age: editingListing.roof_age.trim() || null,
+        hvac_age: editingListing.hvac_age.trim() || null,
+        water_heater_age: editingListing.water_heater_age.trim() || null,
+        electrical_panel: editingListing.electrical_panel.trim() || null,
+        plumbing_type: editingListing.plumbing_type.trim() || null,
+        hoa_cdd_notes: editingListing.hoa_cdd_notes.trim() || null,
+        showing_instructions:
+          editingListing.showing_instructions.trim() || null,
+        video_walkthrough_url:
+          (editingListing.video_walkthrough_url || "").trim() || null,
+        ...(Array.isArray(editingListing.imageUrls)
+          ? {
+              image_url: editingListing.imageUrls[0] || null,
+              photos: editingListing.imageUrls,
+            }
+          : {}),
+        ...(coords ? { latitude: coords.lat, longitude: coords.lng } : {}),
+      };
+
+      let { data, error } = await supabase
+        .from("listings")
+        .update(updates)
+        .eq("id", editingListing.id)
+        .select()
+        .single();
+
+      if (error && error.message?.includes("photos")) {
+        const { photos: _ignoredPhotos, ...withoutPhotos } = updates;
+        const retryNoPhotos = await supabase
+          .from("listings")
+          .update(withoutPhotos)
+          .eq("id", editingListing.id)
+          .select()
+          .single();
+        data = retryNoPhotos.data;
+        error = retryNoPhotos.error;
+      }
+
+      if (error && error.message?.includes("video_walkthrough_url")) {
+        const { video_walkthrough_url: _vw, ...fallbackUpdates } = updates;
+        const retry = await supabase
+          .from("listings")
+          .update(fallbackUpdates)
+          .eq("id", editingListing.id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+        if (!error && editingListing.video_walkthrough_url?.trim()) {
+          setEditErrorMsg(
+            "Run `ALTER TABLE public.listings ADD COLUMN IF NOT EXISTS video_walkthrough_url text;` in Supabase SQL Editor so walkthrough links persist."
+          );
+          return;
+        }
+      }
+
+      if (error) {
+        if (error.message?.includes("listings_slug_unique_idx")) {
+          setEditErrorMsg(
+            `The custom link "/p/${cleanSlug}" is already taken by another listing. Try a different word or phrase.`
+          );
+          return;
+        }
+        throw error;
+      }
+
+      setListings((prev) =>
+        prev.map((item) =>
+          item.id === editingListing.id
+            ? { ...item, ...(data || updates) }
+            : item
+        )
+      );
+      setEditingListing(null);
+      setToast(
+        `Listing saved! Exact map pin updated & Custom Property Link is ${siteOrigin}/p/${
+          cleanSlug || editingListing.id
+        }`
+      );
+      setTimeout(() => setToast(""), 4500);
+    } catch (err: any) {
+      setEditErrorMsg(err?.message || "Could not save listing.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleStatusChange = async (id: string, status: string) => {
+    const target = listings.find((item) => item.id === id);
+
+    if (
+      target?.is_borrowed &&
+      (status === "Under Contract" || status === "Pending" || status === "Sold")
+    ) {
+      const updated = listings.filter((item) => item.id !== id);
+      setListings(updated);
+      if (selectedListingId === id) {
+        setSelectedListingId(updated[0]?.id || null);
+      }
+      await supabase.from("listings").delete().eq("id", id);
+      setToast(
+        `Courtesy listing "${target.address}" went ${status} and was automatically removed from your active listings.`
+      );
+      setTimeout(() => setToast(""), 5500);
+      return;
+    }
+
+    const tag = status === "For Sale" ? "Active" : status;
+    setListings((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, status, tag } : item))
+    );
+    await supabase.from("listings").update({ status, tag }).eq("id", id);
+  };
+
+  const handleDelete = async (id: string) => {
+    const updated = listings.filter((item) => item.id !== id);
+    setListings(updated);
+    if (selectedListingId === id) {
+      setSelectedListingId(updated[0]?.id || null);
+    }
+    await supabase.from("listings").delete().eq("id", id);
+  };
+
+  const filtered = listings.filter((item) =>
+    item.address?.toLowerCase().includes(searchQuery.toLowerCase())
+  );
+
+  const selectedListing =
+    filtered.find((item) => item.id === selectedListingId) || filtered[0];
+
+  const allPropTypesSelected =
+    selectedPropTypes.length === FARM_PROPERTY_TYPES.length;
+  const allStatusesSelected =
+    selectedFarmStatuses.length === FARM_STATUS_OPTIONS.length;
+
+  const currentPageAllChecked =
+    paginatedSuggestions.length > 0 &&
+    paginatedSuggestions.every((s) => checkedResultIds.has(s.id));
+
+
+=== src\app\listings\ListingsClient.tsx (5105..5174 of 5758) ===
+                  placeholder="https://www.youtube.com/watch?v=... or uploaded .mp4 link"
+                  value={editingListing.video_walkthrough_url || ""}
+                  onChange={(e) =>
+                    setEditingListing({
+                      ...editingListing,
+                      video_walkthrough_url: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-gray-400 mb-1">
+                  Property Description &amp; Notes
+                </label>
+                <textarea
+                  rows={3}
+                  value={editingListing.description}
+                  onChange={(e) =>
+                    setEditingListing({
+                      ...editingListing,
+                      description: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                />
+              </div>
+
+              {editErrorMsg && (
+                <div className="bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-3 py-2 rounded-lg">
+                  {editErrorMsg}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-3 pt-2 border-t border-gray-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingListing(null)}
+                  className="px-4 py-2 text-gray-400 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit || uploadingWalkthrough}
+                  className="bg-green-600 hover:bg-green-500 text-white font-semibold px-5 py-2 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {savingEdit ? "Geocoding & Saving..." : "Save Listing Updates"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ADD MY LISTING (MANUAL) MODAL */}
+      {isModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="bg-[#1A1D1F] border border-gray-800 rounded-xl p-6 w-full max-w-xl shadow-2xl overflow-y-auto max-h-[90vh] text-white">
+            <h2 className="text-xl font-semibold mb-1">Add My Own Listing</h2>
+            <p className="text-xs text-gray-400 mb-5">
+              Builds your single-property landing page with video walkthrough
+              support, pins the exact address on your map, and tracks expiration
+              reminders.
+            </p>
+            <form onSubmit={handleAddListing} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs">
+                <div className="sm:col-span-6">
+                  <label className="block text-gray-400 mb-1">
+
+=== src\app\deals\DealsClient.tsx (286..505 of 1306) ===
+      }
+    } finally {
+      setSendingCongratsId(null);
+    }
+  };
+
+  const handleSelectWorkspaceListing = (listingId: string) => {
+    if (!listingId) {
+      setForm((prev) => ({ ...prev, selectedListingId: "" }));
+      return;
+    }
+    const found = listings.find((l) => l.id === listingId);
+    if (!found) return;
+
+    setForm((prev) => ({
+      ...prev,
+      selectedListingId: found.id,
+      propertyAddress: found.address || prev.propertyAddress,
+      dealValue: found.price ? String(found.price) : prev.dealValue,
+      mlsNumber: found.mls_number || prev.mlsNumber,
+      dealSide: found.is_borrowed ? "Buyer" : "Seller",
+      stage: found.status === "Sold" ? "Closed Deals" : "Active Offers",
+    }));
+  };
+
+  const handleAddManualDeal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.clientName.trim() || !form.propertyAddress.trim()) {
+      setErrorMsg("Client Name and Property Address are required.");
+      return;
+    }
+
+    setSaving(true);
+    setErrorMsg("");
+
+    try {
+      const nowIso = new Date().toISOString();
+      const dealValueNum = Number(form.dealValue) || 0;
+      const tagLabel = `${form.dealSide} Deal${
+        form.mlsNumber ? ` • MLS #${form.mlsNumber}` : ""
+      }`;
+
+      const payload: Record<string, any> = {
+        ...(tenantId ? { tenant_id: tenantId } : {}),
+        full_name: form.clientName.trim(),
+        email: form.clientEmail.trim() || null,
+        phone: form.clientPhone.trim() || null,
+        location: form.propertyAddress.trim(),
+        estimated_value: dealValueNum,
+        lead_role: form.dealSide === "Seller" ? "Seller" : "Buyer",
+        status: form.stage,
+        tag: tagLabel,
+        source: hasOperDealSubscription
+          ? "OperDeal Synced Deal"
+          : "Manual Deal Entry",
+        added_via: hasOperDealSubscription ? "OperDeal" : "Manual Deal",
+        assigned_agent_email: form.assignedAgentEmail || userEmail || null,
+        ...(form.stage === "Closed Deals" ? { closed_at: nowIso } : {}),
+        notes: form.notes.trim() || null,
+        qualification_data: {
+          manual_deal: !hasOperDealSubscription,
+          operdeal_synced: hasOperDealSubscription,
+          operdeal_status:
+            form.stage === "Closed Deals" ? "Closed" : "Under Contract",
+          listing_id: form.selectedListingId || null,
+          property_address: form.propertyAddress.trim(),
+          mls_number: form.mlsNumber.trim() || null,
+          deal_side: form.dealSide,
+          closing_date: form.closingDate || null,
+        },
+        last_activity_label:
+          form.stage === "Closed Deals" ? "Deal Closed" : "Active Offer Added",
+        last_activity_at: nowIso,
+      };
+
+      const { data, error } = await supabase
+        .from("leads")
+        .insert([payload])
+        .select()
+        .single();
+
+      if (error || !data) {
+        throw new Error(error?.message || "Could not save deal.");
+      }
+
+      setDeals((prev) => [data, ...prev]);
+      setIsAddOpen(false);
+
+      if (autoCongratsSms && data.phone && (isFounderUnlimited || liveBridgeEntitled)) {
+        void handleSendCongratsManual(
+          data,
+          form.stage === "Closed Deals" ? "closed" : "under_contract"
+        );
+      }
+
+      setForm({
+        selectedListingId: "",
+        clientName: "",
+        clientEmail: "",
+        clientPhone: "",
+        propertyAddress: "",
+        dealValue: "",
+        mlsNumber: "",
+        dealSide: "Buyer",
+        stage: "Active Offers",
+        closingDate: "",
+        assignedAgentEmail: userEmail || "",
+        notes: "",
+      });
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to save deal.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleStageToggle = async (deal: any, nextStage: string) => {
+    const nowIso = new Date().toISOString();
+    const nextOdStatus =
+      nextStage === "Closed Deals" ? "Closed" : "Under Contract";
+    const updatedQual = {
+      ...(deal.qualification_data || {}),
+      operdeal_status: nextOdStatus,
+    };
+
+    setDeals((prev) =>
+      prev.map((d) =>
+        d.id === deal.id
+          ? { ...d, status: nextStage, qualification_data: updatedQual }
+          : d
+      )
+    );
+    await supabase
+      .from("leads")
+      .update({
+        status: nextStage,
+        ...(nextStage === "Closed Deals" ? { closed_at: nowIso } : {}),
+        qualification_data: updatedQual,
+        last_activity_label: `Moved to ${nextStage}`,
+        last_activity_at: nowIso,
+      })
+      .eq("id", deal.id);
+
+    if (
+      nextStage === "Closed Deals" &&
+      autoCongratsSms &&
+      deal.phone &&
+      (isFounderUnlimited || liveBridgeEntitled)
+    ) {
+      const sentArr: string[] = Array.isArray(updatedQual.operdeal_congrats_sent)
+        ? updatedQual.operdeal_congrats_sent
+        : [];
+      const alreadyClosedTexted = sentArr.some((k) =>
+        String(k).startsWith("closed:")
+      );
+      if (!alreadyClosedTexted) {
+        void handleSendCongratsManual(
+          { ...deal, status: nextStage, qualification_data: updatedQual },
+          "closed"
+        );
+      }
+    }
+  };
+
+  const handleDeleteDeal = async (id: string) => {
+    if (!confirm("Remove this deal from the pipeline?")) return;
+    setDeals((prev) => prev.filter((d) => d.id !== id));
+    await supabase.from("leads").delete().eq("id", id);
+  };
+
+  const filteredDeals = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return deals;
+    return deals.filter((d) => {
+      const addr =
+        d.qualification_data?.property_address || d.location || "";
+      const side = d.qualification_data?.deal_side || d.lead_role || "";
+      return (
+        String(d.full_name || d.name || "")
+          .toLowerCase()
+          .includes(q) ||
+        String(addr).toLowerCase().includes(q) ||
+        String(d.tag || "").toLowerCase().includes(q) ||
+        String(side).toLowerCase().includes(q)
+      );
+    });
+  }, [deals, searchQuery]);
+
+  const closedVolume = deals
+    .filter((d) => d.status === "Closed Deals")
+    .reduce((sum, d) => sum + Number(d.estimated_value || 0), 0);
+
+  const pendingVolume = deals
+    .filter((d) => d.status === "Active Offers")
+    .reduce((sum, d) => sum + Number(d.estimated_value || 0), 0);
+
+  const hasAnySyncedDeal = isFounderUnlimited || liveBridgeEntitled;
+
+  const agentOptions = Array.from(
+    new Set([userEmail, ...teamEmails].filter(Boolean))
+  );
+
+  const modalReceipts: any[] = Array.isArray(
+    receiptModalDeal?.qualification_data?.operdeal_sms_receipts
+  )
+    ? receiptModalDeal.qualification_data.operdeal_sms_receipts
+    : [];
+
+  return (
+    <AppShell
+      userEmail={userEmail}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      searchPlaceholder="Search deals by client, property address, side, or tag..."
+    >
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+        <div>
+          <h1 className="text-2xl font-semibold">
+            Deals &amp; Closing Pipeline
+          </h1>
+
+=== src\app\deals\DealsClient.tsx (980..1199 of 1306) ===
+      </div>
+
+      {/* SENT SMS RECEIPT / COPY MODAL */}
+      {receiptModalDeal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setReceiptModalDeal(null);
+          }}
+        >
+          <div
+            className={`w-full max-w-lg rounded-2xl border p-6 shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto ${cardSurface}`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+                  Outbound SMS Delivery Receipt &amp; Copy
+                </span>
+                <h3 className="text-base font-semibold mt-0.5">
+                  {receiptModalDeal.full_name || "Client"} •{" "}
+                  {receiptModalDeal.qualification_data?.property_address ||
+                    receiptModalDeal.location}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptModalDeal(null)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {modalReceipts.length === 0 ? (
+              <p className={`text-xs ${mutedText}`}>
+                No congratulation SMS receipts recorded for this deal yet.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {modalReceipts.map((rc: any, idx: number) => (
+                  <div
+                    key={rc.id || idx}
+                    className={`rounded-xl border p-3.5 text-xs space-y-2 ${subSurface}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold">
+                        ✓ {rc.recipientSide} Side • {rc.milestoneLabel}
+                      </span>
+                      <span className={mutedText}>
+                        {rc.sentAt
+                          ? new Date(rc.sentAt).toLocaleString()
+                          : ""}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-gray-300 space-y-0.5">
+                      <div>
+                        <strong>Sent To Client:</strong> {rc.toName} (
+                        {rc.toPhone})
+                      </div>
+                      {rc.agentSmsReceiptTo && (
+                        <div className="text-emerald-400">
+                          <strong>Agent SMS Copy Sent To:</strong>{" "}
+                          {rc.agentSmsReceiptTo}
+                        </div>
+                      )}
+                      {rc.agentEmailReceiptTo && (
+                        <div className="text-sky-400">
+                          <strong>Agent Email Copy Sent To:</strong>{" "}
+                          {rc.agentEmailReceiptTo}
+                        </div>
+                      )}
+                    </div>
+                    <div className="rounded-lg bg-black/30 border border-gray-700/70 p-3 text-xs leading-relaxed text-gray-100">
+                      &ldquo;{rc.body}&rdquo;
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ADD DEAL MODAL */}
+      {isAddOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div
+            className={`w-full max-w-lg rounded-2xl border p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto ${cardSurface}`}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-semibold">Add Deal to Pipeline</h2>
+                <p className={`text-xs ${mutedText}`}>
+                  Select a listing in your system to auto-populate property
+                  details, or enter a custom property below
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAddOpen(false)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddManualDeal} className="space-y-3.5 text-xs">
+              <div className={`p-3 rounded-xl border ${subSurface}`}>
+                <label className="block font-semibold mb-1.5 flex items-center gap-1.5">
+                  <Building2 size={13} className="text-emerald-400" />
+                  <span>
+                    Select Listing in System to Auto-Populate (Optional)
+                  </span>
+                </label>
+                <select
+                  value={form.selectedListingId}
+                  onChange={(e) =>
+                    handleSelectWorkspaceListing(e.target.value)
+                  }
+                  className={`w-full border rounded-lg px-3 py-2 outline-none ${inputSurface}`}
+                >
+                  <option value="">
+                    — Custom / Off-System Property (Enter Manually) —
+                  </option>
+                  {listings.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.address} ($
+                      {Number(item.price || 0).toLocaleString()}
+                      {item.mls_number ? ` • MLS #${item.mls_number}` : ""})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={`block mb-1 ${mutedText}`}>
+                    Client Full Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Jordan Taylor"
+                    value={form.clientName}
+                    onChange={(e) =>
+                      setForm({ ...form, clientName: e.target.value })
+                    }
+                    className={`w-full border rounded-lg px-3 py-2 outline-none ${inputSurface}`}
+                  />
+                </div>
+                <div>
+                  <label className={`block mb-1 ${mutedText}`}>
+                    Representation Side
+                  </label>
+                  <select
+                    value={form.dealSide}
+                    onChange={(e) =>
+                      setForm({ ...form, dealSide: e.target.value })
+                    }
+                    className={`w-full border rounded-lg px-3 py-2 outline-none ${inputSurface}`}
+                  >
+                    <option value="Buyer">Buyer Side</option>
+                    <option value="Seller">Listing / Seller Side</option>
+                    <option value="Dual">Dual / Both Sides</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={`block mb-1 ${mutedText}`}>
+                    Client Phone
+                  </label>
+                  <input
+                    type="tel"
+                    placeholder="(904) 555-0199"
+                    value={form.clientPhone}
+                    onChange={(e) =>
+                      setForm({ ...form, clientPhone: e.target.value })
+                    }
+                    className={`w-full border rounded-lg px-3 py-2 outline-none ${inputSurface}`}
+                  />
+                </div>
+                <div>
+                  <label className={`block mb-1 ${mutedText}`}>
+                    Client Email
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="client@email.com"
+                    value={form.clientEmail}
+                    onChange={(e) =>
+                      setForm({ ...form, clientEmail: e.target.value })
+                    }
+                    className={`w-full border rounded-lg px-3 py-2 outline-none ${inputSurface}`}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className={`block mb-1 ${mutedText}`}>
+                  Property Address *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. 2121 Flesher Ave, Jacksonville, FL 32207"
+                  value={form.propertyAddress}
+                  onChange={(e) =>
+                    setForm({ ...form, propertyAddress: e.target.value })
+                  }
+                  className={`w-full border rounded-lg px-3 py-2 outline-none ${inputSurface}`}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className={`block mb-1 ${mutedText}`}>
+                    Contract / Deal Price ($) *
+                  </label>
+
+=== MATCHES src\lib\operdealSync.ts ===
+L4: export type OperDealSide = "Buyer" | "Seller" | "Dual";
+L17: recipientSide: "Buyer" | "Seller";
+L142: parties: {
+L144: seller?: { name?: string; phone?: string; email?: string };
+L217: /^(buyer on contract|seller of record|seller on contract|listing agent|listing agent on file|selling agent|agent|agent name)$/i.test(
+L258: export async function dispatchTwilioSmsDirect(params: {
+L295: export async function deliverAgentOutboundMessageReceipt(params: {
+L299: recipientSide: "Buyer" | "Seller";
+L443: const rawParties = meta.parties || raw.parties || {};
+L455: const parties = {
+L456: buyer: cleanPartyObj(rawParties.buyer),
+L457: seller: cleanPartyObj(rawParties.seller),
+L458: listingAgent: cleanPartyObj(rawParties.listingAgent),
+L459: sellingAgent: cleanPartyObj(rawParties.sellingAgent),
+L460: titleOfficer: cleanPartyObj(rawParties.titleOfficer),
+L461: lender: rawParties.lender ? cleanPartyObj(rawParties.lender) : null,
+L504: parties.sellingAgent?.email
+L527: parties,
+L542: const pushRawItem = (item: any) => {
+L558: parsedRelay.deals.forEach(pushRawItem);
+L585: if (body?.record) pushRawItem(body.record);
+L586: if (body?.deal) pushRawItem(body.deal);
+L587: if (Array.isArray(body?.deals)) body.deals.forEach(pushRawItem);
+L588: if (body?.id && body?.address) pushRawItem(body);
+L597: * Contract Parties = #1 Source of Truth!
+L598: * Checks parties.listingAgent vs parties.sellingAgent against our workspace emails, phones, and agent name
+L621: const la = card.parties?.listingAgent || {};
+L622: const sa = card.parties?.sellingAgent || {};
+L631: // 1. Strong match on Contract Parties (Email or 10-digit Phone)
+L658: side: "Seller",
+L665: // 2. Agent Full-Name match inside Contract Parties when email/phone weren't typed yet
+L689: side: "Seller",
+L699: side: "Seller",
+L716: if (/listing|seller/i.test(roleLow)) {
+L718: side: "Seller",
+L744: recipientSide: "Buyer" | "Seller";
+L755: !rawFirst || /^(buyer|seller|owner|client|record|contract|there)$/i.test(rawFirst)
+L769: if (params.recipientSide === "Seller") {
+L776: if (params.recipientSide === "Seller") {
+L782: if (params.recipientSide === "Seller") {
+L788: export async function ingestOperDealCards(params: {
+L894: /^(buyer client|seller client)$/i.test(String(r?.full_name || "").trim())
+L920: cleanEmailAddr(card.parties?.listingAgent?.email),
+L921: cleanEmailAddr(card.parties?.sellingAgent?.email),
+L977: // 1. Determine Side Worked strictly from Contract Parties FIRST
+L990: const buyerParty = card.parties?.buyer || {};
+L991: const sellerParty = card.parties?.seller || {};
+L993: const cleanSellerName = cleanPersonName(sellerParty.name);
+L995: // Ignore client email if someone accidentally pasted the agent's own workspace email into Buyer/Seller
+L999: const rawSellerEmail = cleanEmailAddr(sellerParty.email);
+L1000: const cleanSellerEmail =
+L1001: rawSellerEmail && !workspaceEmails.has(rawSellerEmail) ? rawSellerEmail : "";
+L1003: const ourParty = side === "Seller" ? sellerParty : buyerParty;
+L1006: ? [cleanBuyerName, cleanSellerName].filter(Boolean).join(" & ") ||
+L1008: : side === "Seller"
+L1009: ? cleanSellerName || "Seller Client"
+L1013: side === "Seller"
+L1014: ? Boolean(cleanSellerName)
+L1017: : Boolean(cleanBuyerName || cleanSellerName);
+L1029: (side === "Seller" ? cleanSellerEmail : cleanBuyerEmail) ||
+L1082: (side !== "Seller"
+L1086: const sellerPhoneResolved =
+L1087: safeFormatCallablePhone(sellerParty.phone) ||
+L1088: (side === "Seller"
+L1111: side === "Seller" ? card.parties?.sellingAgent : card.parties?.listingAgent;
+L1139: candidateMilestones.push(params.forceCongratsMilestone);
+L1145: sentCongratsSet.add(`under_contract:Seller:historical`);
+L1147: candidateMilestones.push("under_contract");
+L1152: sentCongratsSet.add(`clear_to_close:Seller:historical`);
+L1154: candidateMilestones.push("clear_to_close");
+L1161: sentCongratsSet.add(`closed:Seller:historical`);
+L1163: candidateMilestones.push("closed");
+L1207: lender_name: cleanPersonName(card.parties?.lender?.name) || null,
+L1208: lender_company: stripInvisibleChars(card.parties?.lender?.company) || null,
+L1210: stripInvisibleChars(card.parties?.titleOfficer?.company) ||
+L1211: cleanPersonName(card.parties?.titleOfficer?.name) ||
+L1219: // Always overwrite client name/phone/email/side when OperDeal contract parties update!
+L1240: lead_role: side === "Seller" ? "Seller" : "Buyer",
+L1263: lead_role: side === "Seller" ? "Seller" : "Buyer",
+L1310: recipientSide: "Buyer" | "Seller";
+L1316: recipients.push({
+L1321: } else if (side === "Seller" && (sellerPhoneResolved || resolvedPrimaryPhone)) {
+L1322: recipients.push({
+L1323: recipientSide: "Seller",
+L1324: name: cleanSellerName || ourClientName,
+L1325: phone: sellerPhoneResolved || resolvedPrimaryPhone,
+L1329: recipients.push({
+L1335: if (sellerPhoneResolved && sellerPhoneResolved !== buyerPhoneResolved) {
+L1336: recipients.push({
+L1337: recipientSide: "Seller",
+L1338: name: cleanSellerName || "Seller",
+L1339: phone: sellerPhoneResolved,
+L1391: receipts.push(receiptRecord);
+L1409: queuedCongratsList.push({
+L1452: export async function pullDealsFromOperDeal(params?: {
+L1585: // Filter strictly to deals where our workspace is in Contract Parties (listingAgent or sellingAgent)
+L1590: cleanEmailAddr(c.parties?.listingAgent?.email),
+L1591: cleanEmailAddr(c.parties?.sellingAgent?.email),
+L1699: export async function drainQueuedOperDealCongratsSms(nowDate = new Date()): Promise<number> {
+L1795: const rSide: "Buyer" | "Seller" =
+L1796: item.recipientSide === "Seller" ? "Seller" : "Buyer";
+L1825: remaining.push(item);
+L1846: export async function runScheduledOperDealSyncAndQueueDrain(nowDate = new Date()) {

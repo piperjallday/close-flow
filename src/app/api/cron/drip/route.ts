@@ -1,3 +1,4 @@
+import { recordActivityLog } from "@/lib/activityLogger";
 import { runScheduledOperDealSyncAndQueueDrain } from "@/lib/operdealSync";
 import { NextRequest, NextResponse } from "next/server";
 import { GET as runSocialAutopostGet } from "@/app/api/cron/social-autopost/route";
@@ -550,6 +551,16 @@ export async function GET(request: Request) {
                 last_property_alert_at: nowIso,
               };
               await Promise.all([
+                recordActivityLog({
+                  tenantId: lead.tenant_id,
+                  leadId: lead.id,
+                  leadName: lead.full_name || "Lead",
+                  leadPhone: toPhone,
+                  category: "sms_outbound",
+                  title: `Auto Property Alert SMS -> ${lead.full_name || toPhone}`,
+                  detail: alertSms,
+                  href: "/leads",
+                }),
                 supabase.from("lead_messages").insert([
                   {
                     lead_id: lead.id,
@@ -777,6 +788,16 @@ export async function GET(request: Request) {
 
             if (sent) {
               scheduledNextStepSmsSent++;
+              await recordActivityLog({
+                tenantId: lead.tenant_id,
+                leadId: lead.id,
+                leadName: lead.full_name || lead.name || "Lead",
+                leadPhone: toPhone,
+                category: "sms_outbound",
+                title: `Auto Drip SMS (${stepLabel}) -> ${lead.full_name || toPhone}`,
+                detail: followUpBody,
+                href: "/leads",
+              });
               queuedCountPerTenant.set(tKey, usedToday + 1);
               const currentIdx =
                 typeof nextStep.step_index === "number"

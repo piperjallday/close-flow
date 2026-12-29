@@ -1,3 +1,4 @@
+import { recordActivityLog } from "@/lib/activityLogger";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
 
@@ -57,7 +58,7 @@ export async function archiveLeadToDnc(params: {
   if (leadId) {
     const { data } = await supabase
       .from("leads")
-      .select("id, notes, qualification_data")
+      .select("id, tenant_id, full_name, phone, notes, qualification_data")
       .eq("id", leadId);
     targetLeads = data || [];
   } else if (phone) {
@@ -65,7 +66,7 @@ export async function archiveLeadToDnc(params: {
     const digits10 = e164.replace(/\D/g, "").slice(-10);
     let q = supabase
       .from("leads")
-      .select("id, notes, qualification_data")
+      .select("id, tenant_id, full_name, phone, notes, qualification_data")
       .or(`phone.eq.${e164},phone.ilike.%${digits10}`);
     if (tenantId) q = q.eq("tenant_id", tenantId);
     const { data } = await q;
@@ -133,6 +134,7 @@ export async function archiveLeadToDnc(params: {
         notes: combinedNotes,
       };
 
+      await recordActivityLog({ tenantId: lead.tenant_id || tenantId, leadId: lead.id, leadName: lead.full_name || "Lead", leadPhone: lead.phone || phone, category: "dnc_optout", title: `Archived / DNC (${channel}): ${lead.full_name || phone || "Lead"}`, detail: reason, status: "archived", href: "/leads" });
       const { error } = await supabase
         .from("leads")
         .update(fullPayload)

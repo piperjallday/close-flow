@@ -1,3 +1,4 @@
+import { recordActivityLog } from "@/lib/activityLogger";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
@@ -312,16 +313,17 @@ export async function POST(request: Request) {
       (lead?.qualification_data?.ai_paused &&
         !/^(start|unstop)$/i.test(incomingBody.trim()))
     ) {
-      const agentPhone = formatE164(tenant.agent_alert_phone) || "";
-      if (agentPhone && toPhone) {
-        await sendTwilioSms({
-          to: agentPhone,
-          from: toPhone,
-          body: `[Reply from ${
-            lead?.full_name || fromPhone
-          }]: "${incomingBody.slice(0, 140)}"`,
-        });
-      }
+      await recordActivityLog({
+        tenantId: tenant.id,
+        leadId: lead?.id || null,
+        leadName: lead?.full_name || fromPhone,
+        leadPhone: fromPhone,
+        category: "sms_inbound",
+        title: `Inbound SMS Reply from ${lead?.full_name || fromPhone}`,
+        detail: incomingBody,
+        status: "received",
+        href: "/leads",
+      });
       return twimlResponse();
     }
 

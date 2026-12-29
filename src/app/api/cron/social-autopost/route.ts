@@ -353,7 +353,12 @@ export async function GET(request: NextRequest) {
             .limit(25),
         ]);
 
-      // Include all completed HeyGen AI videos (unless explicitly excluded) + Built-in 9:16 HD Stock Shorts Library!
+      // STRICT OPT-IN: Only include HeyGen AI videos that explicitly have the "Auto-Post" checkmark checked!
+      const approvedVideoIds = new Set<string>(
+        Array.isArray(cfg.auto_post_video_ids)
+          ? cfg.auto_post_video_ids.map(String)
+          : []
+      );
       const excludedVideoIds = new Set<string>(
         Array.isArray(cfg.excluded_auto_post_video_ids)
           ? cfg.excluded_auto_post_video_ids.map(String)
@@ -362,6 +367,7 @@ export async function GET(request: NextRequest) {
       const heygenVideos = (completedVideos || [])
         .filter(
           (v: any) =>
+            (approvedVideoIds.has(String(v.id)) || Boolean(v.auto_post_enabled)) &&
             !excludedVideoIds.has(String(v.id)) &&
             /^https?:\/\//i.test(String(v.video_url || ""))
         )

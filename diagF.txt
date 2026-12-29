@@ -1,0 +1,721 @@
+=== src\app\settings\SettingsClient.tsx (870..1034 of 2500) ===
+      setBillingLoading(null);
+    }
+  };
+
+  const handleAddLender = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newLender.full_name.trim() || !newLender.phone.trim()) return;
+    const formattedPhone = formatE164(newLender.phone);
+    if (!formattedPhone) {
+      alert("Please enter a valid 10-digit phone number for the lender.");
+      return;
+    }
+
+    setIsAddingLender(true);
+
+    const { data, error } = await supabase
+      .from("partner_lenders")
+      .insert([
+        {
+          tenant_id: tenantId,
+          full_name: newLender.full_name.trim(),
+          company: newLender.company.trim() || "Partner Lending",
+          email: newLender.email.trim(),
+          phone: formattedPhone,
+          referrals_count: 0,
+          is_active: true,
+        },
+      ])
+      .select()
+      .single();
+
+    setIsAddingLender(false);
+    if (!error && data) {
+      setLenders((prev) => [...prev, data]);
+      setNewLender({ full_name: "", company: "", email: "", phone: "" });
+      router.refresh();
+    }
+  };
+
+  const handleToggleLender = async (
+    lenderId: string,
+    currentActive: boolean
+  ) => {
+    setLenders((prev) =>
+      prev.map((l) =>
+        l.id === lenderId ? { ...l, is_active: !currentActive } : l
+      )
+    );
+    await supabase
+      .from("partner_lenders")
+      .update({ is_active: !currentActive })
+      .eq("id", lenderId);
+  };
+
+  const handleDeleteLender = async (lenderId: string) => {
+    setLenders((prev) => prev.filter((l) => l.id !== lenderId));
+    await supabase.from("partner_lenders").delete().eq("id", lenderId);
+  };
+
+  const handleInviteMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inviteEmail.trim() || !isAdmin) return;
+    setIsInviting(true);
+    setInviteError("");
+    setInviteSuccess("");
+
+    const cleanEmail = inviteEmail.trim().toLowerCase();
+
+    const { data, error } = await supabase
+      .from("tenant_invites")
+      .insert([
+        {
+          tenant_id: tenantId,
+          email: cleanEmail,
+          role: inviteRole,
+          invited_by: userEmail,
+          status: "Pending",
+        },
+      ])
+      .select()
+      .single();
+
+    if (error) {
+      setIsInviting(false);
+      setInviteError(error.message);
+      return;
+    }
+
+    const emailRes = await fetch("/api/invites/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: cleanEmail,
+        role: inviteRole,
+        workspaceName,
+        invitedBy: userEmail,
+      }),
+    });
+    const emailData = await emailRes.json();
+
+    setIsInviting(false);
+
+    if (data) {
+      setInvites((prev) => [data, ...prev]);
+      setInviteEmail("");
+      setInviteSuccess(
+        emailData.sent
+          ? `Invitation email sent to ${cleanEmail}!`
+          : `Invite saved for ${cleanEmail}. Copy the invite link below to share.`
+      );
+    }
+  };
+
+  const handleCopyInviteLink = (id: string, email: string) => {
+    const link = `${window.location.origin}/login?invite=${encodeURIComponent(
+      email
+    )}`;
+    navigator.clipboard.writeText(link);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const handleRevokeInvite = async (inviteId: string) => {
+    setInvites((prev) => prev.filter((inv) => inv.id !== inviteId));
+    await supabase.from("tenant_invites").delete().eq("id", inviteId);
+  };
+
+  const handleRoleChange = async (memberId: string, nextRole: string) => {
+    if (!isAdmin || memberId === currentUserId) return;
+    setMembers((prev) =>
+      prev.map((m) => (m.id === memberId ? { ...m, role: nextRole } : m))
+    );
+    await supabase.from("users").update({ role: nextRole }).eq("id", memberId);
+  };
+
+  const fallbackEmailName = userEmail ? userEmail.split("@")[0] : "Agent";
+
+  const renderToggleSwitch = (
+    enabled: boolean,
+    onClick: () => void,
+    disabled?: boolean
+  ) => (
+    <button
+      type="button"
+      disabled={disabled || !isAdmin || savingSocialToggle}
+      onClick={onClick}
+      className={`relative inline-flex items-center w-14 h-7 rounded-full transition-colors cursor-pointer disabled:opacity-40 shrink-0 ${
+        enabled ? "bg-emerald-500" : "bg-gray-700"
+      }`}
+    >
+      <span
+        className={`text-[10px] font-bold uppercase text-white transition-all ${
+          enabled ? "pl-2" : "pl-7 text-gray-300"
+        }`}
+      >
+        {enabled ? "ON" : "OFF"}
+      </span>
+      <span
+        className={`absolute w-5 h-5 rounded-full bg-white shadow transition-transform ${
+          enabled ? "translate-x-8" : "translate-x-1"
+        }`}
+      />
+    </button>
+  );
+
+
+=== src\app\settings\SettingsClient.tsx (2015..2329 of 2500) ===
+          defaultHeadshotUrl={agentHeadshotUrl}
+          defaultEmail={userEmail}
+        />
+
+        {/* Partner Lender Network */}
+        <div className={`border rounded-xl p-6 space-y-5 ${cardSurface}`}>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Landmark size={18} style={{ color: brandColor }} />
+              <div>
+                <h2 className="text-base font-medium">
+                  Partner Lender Network
+                </h2>
+                <p className="text-xs text-gray-400">
+                  Unapproved buyers warm-transfer here during AI calls —
+                  referral counts update automatically on transfer
+                </p>
+              </div>
+            </div>
+            <span className="text-xs bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 px-2.5 py-1 rounded-full">
+              Free Partner Access
+            </span>
+          </div>
+
+          {isAdmin && (
+            <form
+              onSubmit={handleAddLender}
+              className={`border rounded-lg p-4 grid grid-cols-1 sm:grid-cols-5 gap-3 ${subSurface}`}
+            >
+              <input
+                type="text"
+                required
+                placeholder="Lender Name *"
+                value={newLender.full_name}
+                onChange={(e) =>
+                  setNewLender({ ...newLender, full_name: e.target.value })
+                }
+                className={`border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+              />
+              <input
+                type="text"
+                placeholder="Mortgage Company"
+                value={newLender.company}
+                onChange={(e) =>
+                  setNewLender({ ...newLender, company: e.target.value })
+                }
+                className={`border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+              />
+              <input
+                type="tel"
+                required
+                placeholder="Direct Phone *"
+                value={newLender.phone}
+                onChange={(e) =>
+                  setNewLender({ ...newLender, phone: e.target.value })
+                }
+                className={`border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+              />
+              <input
+                type="email"
+                placeholder="Lender Email"
+                value={newLender.email}
+                onChange={(e) =>
+                  setNewLender({ ...newLender, email: e.target.value })
+                }
+                className={`border rounded-lg px-3 py-2 text-xs outline-none ${inputSurface}`}
+              />
+              <button
+                type="submit"
+                disabled={isAddingLender}
+                style={{ backgroundColor: brandColor }}
+                className="text-white text-xs font-semibold px-3 py-2 rounded-lg hover:opacity-90 cursor-pointer"
+              >
+                {isAddingLender ? "Adding..." : "+ Add Lender"}
+              </button>
+            </form>
+          )}
+
+          {lenders.length === 0 ? (
+            <p className="text-xs text-gray-400 italic">
+              No partner lenders added yet. Add a loan officer above to enable
+              automatic pre-qualification warm transfers.
+            </p>
+          ) : (
+            <div className="divide-y divide-gray-500/20 border border-gray-500/20 rounded-lg overflow-hidden">
+              {lenders.map((lender) => (
+                <div
+                  key={lender.id}
+                  className={`flex flex-wrap items-center justify-between gap-2 p-3.5 text-xs ${subSurface}`}
+                >
+                  <div>
+                    <div className="font-semibold">
+                      {lender.full_name}{" "}
+                      <span className="text-gray-400 font-normal">
+                        ({lender.company})
+                      </span>
+                    </div>
+                    <div className="text-gray-400 mt-0.5">
+                      {lender.phone} {lender.email ? `• ${lender.email}` : ""} •{" "}
+                      <span className="text-emerald-500 font-semibold">
+                        {Number(lender.referrals_count || 0)}{" "}
+                        {Number(lender.referrals_count || 0) === 1
+                          ? "referral"
+                          : "referrals"}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleToggleLender(lender.id, lender.is_active)
+                      }
+                      className={`px-2.5 py-1 rounded-full font-medium cursor-pointer ${
+                        lender.is_active
+                          ? "bg-emerald-500/20 text-emerald-500"
+                          : "bg-gray-500/20 text-gray-400"
+                      }`}
+                    >
+                      {lender.is_active ? "Active Rotation" : "Paused"}
+                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteLender(lender.id)}
+                        className="text-gray-400 hover:text-red-500 p-1 cursor-pointer"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Team Members & Invites */}
+        <div className={`border rounded-xl p-6 space-y-6 ${cardSurface}`}>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Users size={18} style={{ color: brandColor }} />
+              <div>
+                <h2 className="text-base font-medium">
+                  Team Members &amp; Automated Invites
+                </h2>
+                <p className="text-xs text-gray-400">
+                  Invited teammates receive an email link and join this
+                  OperReach workspace automatically
+                </p>
+              </div>
+            </div>
+            <span
+              className={`text-xs border px-2.5 py-1 rounded-full ${subSurface}`}
+            >
+              {members.length} Active{" "}
+              {members.length === 1 ? "Member" : "Members"}
+            </span>
+          </div>
+
+          {isAdmin && (
+            <form
+              onSubmit={handleInviteMember}
+              className={`border rounded-lg p-4 space-y-3 ${subSurface}`}
+            >
+              <div className="text-xs font-medium flex items-center gap-1.5">
+                <UserPlus size={14} style={{ color: brandColor }} />
+                <span>Invite a Teammate</span>
+              </div>
+
+              {inviteError && (
+                <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/30 p-2 rounded">
+                  {inviteError}
+                </div>
+              )}
+
+              {inviteSuccess && (
+                <div className="text-xs text-emerald-500 bg-emerald-500/10 border border-emerald-500/30 p-2 rounded flex items-center gap-1.5">
+                  <MailCheck size={14} /> {inviteSuccess}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-3">
+                <input
+                  type="email"
+                  required
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  placeholder="agent@brokerage.com"
+                  className={`flex-1 border rounded-lg px-3 py-2 text-sm outline-none ${inputSurface}`}
+                />
+                <select
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value)}
+                  className={`border rounded-lg px-3 py-2 text-sm outline-none cursor-pointer ${inputSurface}`}
+                >
+                  <option value="agent">Agent</option>
+                  <option value="admin">Admin</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={isInviting}
+                  style={{ backgroundColor: brandColor }}
+                  className="text-white text-sm font-medium px-4 py-2 rounded-lg hover:opacity-90 cursor-pointer"
+                >
+                  {isInviting ? "Sending..." : "Send Invite"}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="divide-y divide-gray-500/20 border border-gray-500/20 rounded-lg overflow-hidden">
+            {members.map((member) => {
+              const isSelf = member.id === currentUserId;
+              return (
+                <div
+                  key={member.id}
+                  className={`flex items-center justify-between p-3.5 text-sm ${subSurface}`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-8 h-8 rounded-full bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-500 font-semibold uppercase text-xs">
+                      {member.email?.charAt(0)}
+                    </div>
+                    <div>
+                      <div className="font-medium flex items-center gap-2">
+                        <span>{member.email}</span>
+                        {isSelf && (
+                          <span className="text-[10px] bg-gray-500/20 text-gray-400 px-2 py-0.5 rounded">
+                            You
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-gray-400">
+                        Active OperReach Member
+                      </div>
+                    </div>
+                  </div>
+
+                  {isAdmin && !isSelf ? (
+                    <select
+                      value={member.role}
+                      onChange={(e) =>
+                        handleRoleChange(member.id, e.target.value)
+                      }
+                      className={`border rounded-lg px-2.5 py-1 text-xs outline-none cursor-pointer ${inputSurface}`}
+                    >
+                      <option value="agent">Agent</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  ) : (
+                    <span
+                      className={`inline-flex items-center gap-1 text-xs border px-2.5 py-1 rounded capitalize ${inputSurface}`}
+                    >
+                      <Shield size={12} className="text-emerald-500" />
+                      {member.role}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {invites.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-xs font-medium text-gray-400 uppercase tracking-wider">
+                Invitations
+              </h3>
+              <div className="divide-y divide-gray-500/20 border border-gray-500/20 rounded-lg overflow-hidden">
+                {invites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className={`flex items-center justify-between p-3 text-xs ${inputSurface}`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-medium">{inv.email}</span>
+                      <span className="bg-gray-500/20 text-gray-400 px-2 py-0.5 rounded capitalize">
+                        {inv.role}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded ${
+                          inv.status === "Accepted"
+                            ? "bg-emerald-500/20 text-emerald-500"
+                            : "bg-amber-500/20 text-amber-500"
+                        }`}
+                      >
+                        {inv.status}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {inv.status === "Pending" && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyInviteLink(inv.id, inv.email)
+                          }
+                          className="inline-flex items-center gap-1 bg-gray-500/20 hover:bg-gray-500/30 px-2.5 py-1 rounded cursor-pointer"
+                        >
+                          <Copy size={12} />
+                          <span>
+                            {copiedId === inv.id ? "Copied!" : "Copy Link"}
+                          </span>
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeInvite(inv.id)}
+                          title="Delete invitation"
+                          className="text-gray-400 hover:text-red-500 p-1 cursor-pointer"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+
+=== src\app\ads\AdsStudioClient.tsx (110..194 of 2849) ===
+  },
+];
+
+const LISTING_TRANSITIONS: ListingTransition[] = [
+  "Just Listed",
+  "Under Contract",
+  "Just Sold",
+  "Price Reduced",
+  "Open House",
+  "Coming Soon",
+];
+
+const RADIUS_OPTIONS = [15, 20, 25, 30, 35, 40, 45, 50];
+
+const CTA_OPTIONS = [
+  { label: "Learn More", value: "LEARN_MORE" },
+  { label: "Sign Up", value: "SIGN_UP" },
+  { label: "Download", value: "DOWNLOAD" },
+  { label: "Apply Now", value: "APPLY_NOW" },
+];
+
+function isVideoUrl(url?: string | null): boolean {
+  if (!url) return false;
+  return /\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(String(url).trim());
+}
+
+function getLocalIsoDate(offsetDays = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function diffDaysInclusive(startIso: string, endIso: string): number {
+  const s = new Date(`${startIso}T00:00:00`);
+  const e = new Date(`${endIso}T00:00:00`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 7;
+  return Math.max(1, Math.round((e.getTime() - s.getTime()) / 86400000));
+}
+
+function extractCityName(
+  listing?: any | null,
+  fallbackLocation?: string
+): string {
+  if (listing?.city && String(listing.city).trim()) {
+    return String(listing.city).trim();
+  }
+  const raw = String(listing?.address || fallbackLocation || "").trim();
+  if (!raw) return "Jacksonville";
+
+  const parts = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length >= 2) {
+    const candidate = parts[1]
+      .replace(/\b(FL|Florida|GA|TX|CA|NY|NC|SC|United States|USA)\b/gi, "")
+      .replace(/\d{5}(-\d{4})?/g, "")
+      .trim();
+    if (candidate) return candidate;
+  }
+
+  if (/^\d+\s+/.test(parts[0])) {
+    return "Jacksonville";
+  }
+  return parts[0] || "Jacksonville";
+}
+
+function appendCourtesyIfBorrowed(text: string, listing?: any | null): string {
+  if (listing?.is_borrowed && String(listing?.courtesy_of || "").trim()) {
+    return `${text}\n\nListing courtesy of ${String(
+      listing.courtesy_of
+    ).trim()}.`;
+  }
+  return text;
+}
+
+function buildRunoffSnippet(text: string, maxChars = 135): string {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  if (clean.length <= maxChars) return `${clean}.... ❤️`;
+  const cut = clean.slice(0, maxChars).replace(/\s+\S*$/, "").trim();
+  return `${cut}.... ❤️`;
+
+=== src\app\ads\AdsStudioClient.tsx (1360..1399 of 2849) ===
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-gray-400 mb-1.5">
+                Listing Status Transition (Auto-writes copy &amp; photo banner)
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {LISTING_TRANSITIONS.map((item) => {
+                  const active = transition === item;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => handleTransitionChange(item)}
+                      className={`py-2 px-2.5 rounded-lg font-semibold border text-center cursor-pointer transition ${
+                        active
+                          ? "bg-emerald-600 border-emerald-500 text-white"
+                          : "bg-[#111315] border-gray-700 text-gray-300 hover:border-gray-500"
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Section 2: Ad Layout Template Switcher + Copy & Media */}
+          <div className="space-y-3.5 border-b border-gray-800 pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Palette size={15} className="text-emerald-400" />
+                <h3 className="text-sm font-semibold">
+                  Ad Layout Template &amp; Brand Color
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-2">
+
+=== src\app\ads\AdsStudioClient.tsx (1955..1984 of 2849) ===
+                  />
+                </div>
+              ) : (
+                <div className="w-11 h-11 rounded-full bg-blue-600 flex items-center justify-center text-xs font-bold text-white shrink-0">
+                  {agentNameRaw.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#1877F2] truncate">
+                  {pageHeaderName}
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Sponsored • Public
+                  {metaState.instagramUsername
+                    ? ` • IG @${metaState.instagramUsername}`
+                    : ""}
+                </div>
+              </div>
+            </div>
+
+            {/* Primary Ad Copy */}
+            <div className="px-3 pb-3 text-xs text-slate-800 leading-relaxed whitespace-pre-line">
+              {primaryText}
+            </div>
+
+            {/* Interactive Carousel Media Frame */}
+            <div className="w-full aspect-[1200/628] bg-slate-900 relative overflow-hidden">
+              {currentSlideIsVideo ? (
+                <video
+                  key={currentSlideUrl}
+
+=== src\app\api\webhooks\twilio\sms\route.ts (265..339 of 587) ===
+      ]);
+    }
+
+    // 2b. Immediate Lead-Requested Opt-Out (DNC) — moves to Archived / DNC, stops workflows & labels Do Not Call
+    const preIntent = detectFulfillmentIntent(incomingBody);
+    if (lead?.id && preIntent.intent === "OPT_OUT") {
+      await archiveLeadToDnc({
+        supabase,
+        leadId: lead.id,
+        tenantId: tenant.id,
+        channel: "SMS Opt-Out",
+        tag: "Do Not Call",
+        reason: `Lead opted out via SMS ("${incomingBody.slice(
+          0,
+          120
+        )}") — moved to Archived / DNC.`,
+      });
+
+      const confirmText =
+        "You have been unsubscribed and removed from our contact list. You will not receive further messages.";
+      await supabase.from("lead_messages").insert([
+        { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
+      ]);
+      return twimlResponse(confirmText);
+    }
+
+    // Handle explicit START / UNSTOP re-subscription
+    if (lead?.id && /^(start|unstop)$/i.test(incomingBody.trim())) {
+      await supabase
+        .from("leads")
+        .update({
+          opted_out: false,
+          sms_opted_out: false,
+          status: lead.status === "Archived / DNC" ? "Contacted" : lead.status,
+          tag: lead.tag === "Do Not Call" ? detectedRole || "Inbound SMS" : lead.tag,
+          qualification_data: {
+            ...(lead.qualification_data || {}),
+            dnc: false,
+            ai_paused: false,
+          },
+        })
+        .eq("id", lead.id);
+    }
+
+    // 3. Respect workspace master automation pause OR per-lead human takeover
+    if (
+      tenant.automation_enabled === false ||
+      (lead?.qualification_data?.ai_paused &&
+        !/^(start|unstop)$/i.test(incomingBody.trim()))
+    ) {
+      const agentPhone = formatE164(tenant.agent_alert_phone) || "";
+      if (agentPhone && toPhone) {
+        await sendTwilioSms({
+          to: agentPhone,
+          from: toPhone,
+          body: `[Reply from ${
+            lead?.full_name || fromPhone
+          }]: "${incomingBody.slice(0, 140)}"`,
+        });
+      }
+      return twimlResponse();
+    }
+
+    // 4. Run Autonomous Fulfillment (Valuations, Sold Comps, Buyer Criteria, Appointments, Human Handoff, Opt-Out)
+    const fulfillment = await runAutonomousFulfillment({
+      supabase,
+      tenant,
+      lead,
+      messageText: incomingBody,
+    });
+
+    if (fulfillment.intent === "OPT_OUT" && lead?.id) {
+      await archiveLeadToDnc({
+        supabase,
+        leadId: lead.id,

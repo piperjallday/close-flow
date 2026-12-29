@@ -1,0 +1,548 @@
+=== src\app\social-media\SocialMediaClient.tsx (300..394 of 3395) ===
+  if (/listing courtesy of/i.test(text)) return text;
+  return `${text}\n\nListing courtesy of ${courtesy}.`;
+}
+
+function buildSocialCaption(params: {
+  theme: SocialPostTheme;
+  listing: any | null;
+  agentName: string;
+  brokerage: string;
+  phone: string;
+  tenantId: string;
+  origin: string;
+}): string {
+  const { theme, listing, agentName, brokerage, phone, tenantId, origin } =
+    params;
+  const address = listing?.address || "our latest neighborhood feature";
+  const priceStr = listing?.price
+    ? `$${Number(listing.price).toLocaleString()}`
+    : "";
+  const specs = [
+    listing?.beds ? `${listing.beds} Bed` : "",
+    listing?.baths ? `${listing.baths} Bath` : "",
+    listing?.sqft ? `${Number(listing.sqft).toLocaleString()} SqFt` : "",
+  ]
+    .filter(Boolean)
+    .join(" • ");
+
+  const propertyLink = listing
+    ? `${origin}/p/${listing.slug || listing.id}`
+    : `${origin}/valuation/${tenantId}`;
+  const valuationLink = `${origin}/valuation/${tenantId}`;
+
+  let caption = "";
+  switch (theme) {
+    case "Just Sold":
+      caption = `JUST SOLD! ${address}${
+        priceStr ? ` (${priceStr})` : ""
+      }\n\nThinking about selling in the next 3–12 months? Buyers are actively looking in this neighborhood right now!\n\nCheck what your home could sell for in today's market: ${valuationLink}\n\n${agentName} • ${brokerage}${
+        phone ? ` • ${phone}` : ""
+      }\n#JustSold #RealEstate #HomeValue #Realtor`;
+      break;
+    case "Under Contract":
+      caption = `UNDER CONTRACT! ${address}\n\nWhen nearby homes go under contract, it directly impacts neighborhood home values. Curious where your home stands today?\n\nGet your instant preliminary home value report: ${valuationLink}\n\n${agentName} • ${brokerage}${
+        phone ? ` • ${phone}` : ""
+      }\n#UnderContract #PendingSale #RealEstateMarket`;
+      break;
+    case "Price Reduced":
+      caption = `NEW PRICE ALERT! ${address}${
+        priceStr ? ` — Now ${priceStr}` : ""
+      }${specs ? `\n${specs}` : ""}\n\nSee all interior photos and request a private showing here: ${propertyLink}\n\n${agentName} • ${brokerage}${
+        phone ? ` • ${phone}` : ""
+      }\n#PriceImproved #HomesForSale #HouseHunting`;
+      break;
+    case "Open House":
+      caption = `OPEN HOUSE THIS WEEKEND! ${address}${
+        specs ? `\n${specs}` : ""
+      }\n\nTap below for hours, directions, and full photo gallery — or message us to book a private tour: ${propertyLink}\n\n${agentName} • ${brokerage}${
+        phone ? ` • ${phone}` : ""
+      }\n#OpenHouse #HomeTour #DreamHome`;
+      break;
+    case "Home Valuation":
+      caption = `What is your home worth in today's market?\n\nRecent sales are shifting neighborhood values fast. Tap below for an instant home value range and net-proceeds breakdown — free and no obligation:\n${valuationLink}\n\n${agentName} • ${brokerage}${
+        phone ? ` • ${phone}` : ""
+      }\n#HomeEquity #HomeValuation #SellingYourHome`;
+      break;
+    case "Custom Update":
+      caption = `Market update from ${agentName} at ${brokerage}!\n\nWhether you're planning to buy, sell, or just keeping an eye on local home values, reach out anytime${
+        phone ? ` at ${phone}` : ""
+      } or check your home's updated estimate here: ${valuationLink}`;
+      break;
+    default:
+      caption = `JUST LISTED! ${address}${priceStr ? ` — ${priceStr}` : ""}${
+        specs ? `\n${specs}` : ""
+      }\n\nExplore the full photo gallery and schedule your private tour here: ${propertyLink}\n\n${agentName} • ${brokerage}${
+        phone ? ` • ${phone}` : ""
+      }\n#JustListed #NewListing #HomesForSale`;
+      break;
+  }
+
+  return appendCourtesyIfBorrowed(caption, listing);
+}
+
+export default function SocialMediaClient({
+  userEmail,
+  tenantId,
+  initialTenant,
+  initialListings,
+}: {
+  userEmail: string;
+  tenantId: string;
+  initialTenant: any;
+  initialListings: any[];
+}) {
+  const supabase = useMemo(() => createClient(), []);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+=== src\app\social-media\SocialMediaClient.tsx (1340..1434 of 3395) ===
+      openHouseDate: videoOpenHouseDate,
+      mythTopic: videoMythTopic,
+      ctaKeyword: videoCtaKeyword,
+    };
+    const nextPrompt = buildDefaultHeyGenPrompt(videoTemplateId, baseVars);
+    setCustomVideoPrompt(nextPrompt);
+
+    const built = buildTemplateScript(videoTemplateId, videoLanguage, {
+      ...baseVars,
+      customPrompt: nextPrompt,
+      approvedScript: "",
+    });
+    setApprovedVideoScript(built.script);
+    setIsVideoScriptApproved(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoTemplateId, selectedListingId, videoLanguage]);
+
+  const handleGenerateSpokenScriptPreview = async () => {
+    setGeneratingScriptPreview(true);
+    setErrorBanner("");
+    try {
+      const vars = { ...getVideoTemplateVars(), approvedScript: "" };
+      const res = await fetch("/api/social/heygen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "generate_script",
+          tenantId,
+          templateId: videoTemplateId,
+          language: videoLanguage,
+          promptText: customVideoPrompt,
+          variables: vars,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.script) {
+        setApprovedVideoScript(data.script);
+        setIsVideoScriptApproved(true);
+        setStatusBanner(
+          `Generated spoken script (~${data.estimatedSeconds || 20}s • ${data.wordCount || 48} words). Review & edit on the right, then click Render Video!`
+        );
+      } else {
+        const fallback = buildTemplateScript(videoTemplateId, videoLanguage, vars);
+        setApprovedVideoScript(fallback.script);
+        setIsVideoScriptApproved(true);
+      }
+    } catch {
+      const fallback = buildTemplateScript(videoTemplateId, videoLanguage, {
+        ...getVideoTemplateVars(),
+        approvedScript: "",
+      });
+      setApprovedVideoScript(fallback.script);
+      setIsVideoScriptApproved(true);
+    } finally {
+      setGeneratingScriptPreview(false);
+    }
+  };
+
+  const handleLoadVideoTemplateScript = () => {
+    const built = buildTemplateScript(
+      videoTemplateId,
+      videoLanguage,
+      getVideoTemplateVars()
+    );
+    const isListingTemplate = videoTemplateId.startsWith("listing_");
+    const guideTopic =
+      videoTemplateId === "myth_busting"
+        ? videoMythTopic
+        : videoTemplateId === "what_money_buys"
+        ? "what_money_buys"
+        : "default";
+    const captureUrl =
+      isListingTemplate && selectedListing
+        ? `${origin}/p/${selectedListing.slug || selectedListing.id}`
+        : `${origin}/guide/${tenantId}?topic=${encodeURIComponent(guideTopic)}&area=${encodeURIComponent(localCity || "Jacksonville, FL")}`;
+    const courtesyExtra = String(videoTemplateId || "").startsWith("listing_") ? extractListingCourtesyLine(selectedListing, brokerage) : null; const agentFooter = [formatAgentBrandFooter({ agentName, brokerageName: brokerage, phone }), courtesyExtra].filter(Boolean).join("\n");
+    setCaption(`${built.script}\n\n${built.ctaText}\n${captureUrl}\n\n${agentFooter}`);
+    setStatusBanner(
+      `Loaded "${built.title}" (${videoLanguage.toUpperCase()} • ${videoAspectRatio}) into your caption. Edit if needed, then click Render AI Video.`
+    );
+  };
+
+  const handleGenerateHeyGenVideo = async (useTemplate = false) => {
+    if (!canUseHeyGen) {
+      setErrorBanner(
+        "AI Social Video Studio requires an active plan or AI Video Credits."
+      );
+      return;
+    }
+    // Lock matching script + link into the Post Caption box BEFORE rendering so video and caption never mismatch!
+    const activeTemplateId = useTemplate ? videoTemplateId : "listing_just_listed";
+    if (/\[[^\]]{3,}\]/.test(approvedVideoScript)) {
+      setErrorBanner(
+        "Fill in the [bracketed] details in Step 1 and click 'Generate Spoken Script' (or replace the [brackets] in Step 2) before rendering your video."
+      );
+
+=== src\app\social-media\SocialMediaClient.tsx (2540..2609 of 3395) ===
+                          {job.status === "failed" && job.error_message && (
+                            <div className="text-[10px] text-red-400 truncate" title={job.error_message}>
+                              {job.error_message}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {job.status === "completed" && job.video_url ? (
+                            <>
+                              <label
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border cursor-pointer select-none ${
+                                  autoPostVideoIds.includes(String(job.id))
+                                    ? "bg-purple-500/20 border-purple-500/40 text-purple-200"
+                                    : "bg-[#1A1D21] border-gray-700 text-gray-400 hover:text-gray-200"
+                                }`}
+                                title="Only checked videos are rotated by the daily Auto-Poster"
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={togglingJobId === job.id}
+                                  checked={autoPostVideoIds.includes(String(job.id))}
+                                  onChange={(e) =>
+                                    handleToggleAutoPostVideo(String(job.id), e.target.checked)
+                                  }
+                                  className="accent-purple-500 cursor-pointer"
+                                />
+                                <span className="text-[10px] font-semibold">Auto-Post</span>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMediaUrl(job.video_url);
+                                  const savedCaption = [
+                                    String(job.script || "").trim(),
+                                    String(job.cta_text || "").trim(),
+                                  ]
+                                    .filter(Boolean)
+                                    .join("\n\n");
+                                  if (savedCaption) {
+                                    setCaption(savedCaption);
+                                  }
+                                  setStatusBanner(
+                                    `Loaded "${job.title}" + its matching script & link into your post preview!`
+                                  );
+                                }}
+                                className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                              >
+                                Use in Post
+                              </button>
+                            </>
+                          ) : (
+                            <span
+                              className={`px-2 py-0.5 rounded font-semibold ${
+                                job.status === "failed"
+                                  ? "bg-red-500/15 text-red-400"
+                                  : "bg-amber-500/15 text-amber-300"
+                              }`}
+                            >
+                              {job.status === "processing"
+                                ? (() => {
+                                    const est = estimateJobProgress(job);
+                                    return `⏳ ${est.pct}% • ${est.stageLabel}`;
+                                  })()
+                                : job.status}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            disabled={deletingJobId === job.id}
+                            onClick={() => handleDeleteVideoJob(job)}
+
+=== MATCHES src\app\social-media\SocialMediaClient.tsx ===
+L708: const { data: pub } = supabase.storage.from("branding").getPublicUrl(path);
+L1124: const mimeType = MediaRecorder.isTypeSupported("video/mp4;codecs=avc1")
+L1126: : MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+L1131: const rec = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 3_500_000 });
+L1248: const { data: pub } = supabaseClient.storage.from("branding").getPublicUrl(filePath);
+L1957: Post Template (Auto-writes caption, full details &amp; tour link)
+L2201: Choose Video Topic &amp; HeyGen Prompt
+
+=== src\app\api\social\publish\route.ts (220..359 of 1048) ===
+    const putRes = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        "Content-Length": String(videoBuffer.byteLength),
+        "Content-Type": contentType,
+      },
+      body: videoBuffer,
+    });
+
+    const putJson = await putRes.json().catch(() => ({}));
+    if (!putRes.ok) {
+      return {
+        ok: false,
+        errorDetail:
+          putJson?.error?.message || `YouTube upload HTTP ${putRes.status}`,
+      };
+    }
+
+    return { ok: true, videoId: putJson?.id };
+  } catch (err: any) {
+    return { ok: false, errorDetail: err?.message || "YouTube network error" };
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const {
+      tenantId,
+      listingId,
+      platform,
+      caption,
+      videoScript,
+      captureUrl,
+      mediaUrl,
+      videoUrl: rawVideoUrl,
+      youtubeAccessToken,
+      contentAngle,
+      scheduledFor,
+      tiktokSettings,
+    } = await request.json();
+
+    if (!tenantId || !platform || !caption) {
+      return NextResponse.json(
+        { error: "tenantId, platform, and caption are required." },
+        { status: 400 }
+      );
+    }
+
+    const normalizedPlatform = String(platform).toLowerCase().trim();
+    const resolvedVideoUrl =
+      rawVideoUrl || (isVideoUrl(mediaUrl) ? mediaUrl : null);
+    const resolvedImageUrl =
+      !isVideoUrl(mediaUrl) && mediaUrl && !isUnsupportedImageAttachment(mediaUrl)
+        ? String(mediaUrl)
+        : null;
+
+    const supabase = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    );
+
+    const { data: tenant } = await supabase
+      .from("tenants")
+      .select(
+        "name, brokerage, agent_name, mainline_phone_number, business_phone, twilio_phone_number, brokerage_logo_url, social_webhook_url, meta_page_id, meta_instagram_id, meta_access_token, meta_page_access_token, linkedin_access_token, tiktok_access_token, mainline_config"
+      )
+      .eq("id", tenantId)
+      .maybeSingle();
+
+    const brokerageName =
+      tenant?.brokerage?.trim() || tenant?.name?.trim() || "";
+    const agentName = tenant?.agent_name?.trim() || "";
+    const agentPhone = String(
+      tenant?.mainline_phone_number ||
+        tenant?.business_phone ||
+        tenant?.twilio_phone_number ||
+        ""
+    ).trim();
+
+    // Sanitize placeholders/punctuation/CTA line breaks & normalize +1XXXXXXXXXX phones
+    let compliantCaption = sanitizeSocialCaption(String(caption)).replace(
+      /\+1(\d{3})(\d{3})(\d{4})\b/g,
+      "\uD83D\uDCDE $1-$2-$3"
+    );
+
+    const dashedPhone = formatDashedPhone(agentPhone);
+    const brandFooter = formatAgentBrandFooter({
+      agentName,
+      brokerageName,
+      phone: dashedPhone,
+    });
+
+    const hasAgent =
+      !agentName ||
+      compliantCaption.toLowerCase().includes(agentName.toLowerCase());
+    const hasBrokerage =
+      !brokerageName ||
+      compliantCaption.toLowerCase().includes(brokerageName.toLowerCase());
+    const phoneDigits10 = dashedPhone.replace(/\D/g, "").slice(-10);
+    const hasPhone =
+      !phoneDigits10 ||
+      compliantCaption.replace(/\D/g, "").includes(phoneDigits10);
+
+    // If tied to a courtesy listing, resolve "Listing courtesy of ..."
+    let courtesyLine: string | null = null;
+    if (listingId && !/listing courtesy of/i.test(compliantCaption)) {
+      const { data: listingRow } = await supabase
+        .from("listings")
+        .select("*")
+        .eq("id", listingId)
+        .maybeSingle();
+      courtesyLine = extractListingCourtesyLine(listingRow, brokerageName);
+    }
+
+    const needsBrandFooter = Boolean(
+      brandFooter && (!hasAgent || !hasBrokerage || !hasPhone)
+    );
+    if (needsBrandFooter && agentName) {
+      const escapedAgent = agentName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const escapedBrok = brokerageName
+        ? brokerageName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        : "";
+      // Remove redundant partial "Marketed by <agent>" line before inserting the complete footer with phone
+      compliantCaption = compliantCaption.replace(
+        new RegExp(
+          `[ \\t]*(?:Listed\\/Marketed|Marketed)\\s+by\\s+[^\\n]*${escapedAgent}[^\\n]*\\.?`,
+          "gi"
+        ),
+        ""
+      );
+      if (escapedBrok) {
+        compliantCaption = compliantCaption.replace(
+          new RegExp(
+            `^[ \\t]*${escapedAgent}\\s*(?:\\u2022|\\||-|,)\\s*${escapedBrok}\\.?[ \\t]*$`,
+            "gim"
+          ),
+          ""
+        );
+
+=== src\app\api\cron\social-autopost\route.ts (1..130 of 739) ===
+import { NextRequest, NextResponse } from "next/server";
+import { createClient as createAdminClient } from "@supabase/supabase-js";
+import { createClient as createServerSupabase } from "@/lib/supabase/server";
+import { POST as publishSocialPost } from "@/app/api/social/publish/route";
+import { extractSpokenDialogueFromPrompt } from "@/lib/heygenTemplates";
+import { buildEngagingAutoListingCaption, formatAgentBrandFooter } from "@/lib/socialFormatting";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://operreach.com";
+
+// Ready-made 9:16 HD Vertical Real Estate & Local Lifestyle Videos for TikTok, YouTube Shorts & Reels
+const BUILTIN_VERTICAL_VIDEOS: Array<{
+  id: string;
+  title: string;
+  topicKey: string;
+  video_url: string;
+  captionBody: string;
+}> = [
+  {
+    id: "stock_staging_secrets",
+    title: "3 Staging Secrets That Make Any Living Room Look Bigger",
+    topicKey: "seller_mistakes",
+    video_url:
+      "https://videos.pexels.com/video-files/7578552/7578552-hd_1080_1920_30fps.mp4",
+    captionBody:
+      "Want your home to stand out in the first 3 seconds online? Open every blind, clear countertops, and pull furniture slightly off the walls to open up sightlines.",
+  },
+  {
+    id: "stock_kitchen_roi",
+    title: "Kitchen Updates That Actually Pay You Back at Closing",
+    topicKey: "seller_mistakes",
+    video_url:
+      "https://videos.pexels.com/video-files/7578544/7578544-hd_1080_1920_30fps.mp4",
+    captionBody:
+      "Before spending $40k on a full kitchen gut-job, focus on cabinet hardware, under-cabinet LEDs, and a crisp neutral backsplash—buyers notice these immediately!",
+  },
+  {
+    id: "stock_buyer_walkthrough",
+    title: "First-Time Buyer Tip: What to Check on Every Home Tour",
+    topicKey: "what_money_buys",
+    video_url:
+      "https://videos.pexels.com/video-files/7578546/7578546-hd_1080_1920_30fps.mp4",
+    captionBody:
+      "Look past staging on your next home tour: check window seals, water pressure, HVAC age, natural light orientation, and street noise before writing your offer.",
+  },
+  {
+    id: "stock_local_dining",
+    title: "Why Neighborhood Lifestyle Matters Just as Much as Square Footage",
+    topicKey: "what_money_buys",
+    video_url:
+      "https://videos.pexels.com/video-files/3298572/3298572-hd_1080_1920_25fps.mp4",
+    captionBody:
+      "Buying the right home means picking the lifestyle you love coming home to—great local dining, parks, and strong neighborhood resale demand.",
+  },
+  {
+    id: "stock_coastal_outdoor",
+    title: "Outdoor & Waterfront Living: Finding Hidden-Value Pockets Locally",
+    topicKey: "down_payment",
+    video_url:
+      "https://videos.pexels.com/video-files/1409899/1409899-hd_1080_1920_25fps.mp4",
+    captionBody:
+      "You don't need 20% down to get into a great lifestyle community—comparing low-down-payment programs and seller credits opens doors faster than most buyers think.",
+  },
+  {
+    id: "stock_coffee_morning",
+    title: "Morning Coffee & Market Check: Know Your Real Buying Power",
+    topicKey: "credit_score",
+    video_url:
+      "https://videos.pexels.com/video-files/2909914/2909914-hd_1080_1920_25fps.mp4",
+    captionBody:
+      "Stop waiting for an 800 credit score to explore your home options. A 10-minute monthly comfort-zone breakdown shows exactly which neighborhoods fit your budget right now.",
+  },
+];
+
+const BUILTIN_TIPS: Array<{
+  id: string;
+  title: string;
+  badge: string;
+  topicKey: string;
+  caption: string;
+  color: string;
+  bgImage: string;
+}> = [
+  {
+    id: "low-cost-upgrades",
+    title: "5 Low-Cost Upgrades That Add Real Appraisal Value",
+    badge: "Seller Tip",
+    topicKey: "seller_mistakes",
+    color: "#0EA5E9",
+    bgImage: "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1080&q=80",
+    caption:
+      "Before spending thousands remodeling before listing, focus on high-ROI updates appraisers and buyers actually reward: fresh neutral paint, modern lighting fixtures, crisp landscaping, hardware updates, and deep pre-inspection maintenance.",
+  },
+  {
+    id: "know-neighborhood",
+    title: "Know Your Neighborhood Before You Buy a Home",
+    badge: "Buyer Tip",
+    topicKey: "what_money_buys",
+    color: "#10B981",
+    bgImage: "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1080&q=80",
+    caption:
+      "Fall in love with the block—not just the kitchen countertops! Visit at morning commute and evening hours, compare HOA/CDD fees side-by-side, and check recent neighborhood price trends before writing your offer.",
+  },
+  {
+    id: "4-point-inspection",
+    title: "The 4-Point Inspection Checklist Every Buyer & Seller Needs",
+    badge: "Inspection Guide",
+    topicKey: "after_offer",
+    color: "#8B5CF6",
+    bgImage: "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1080&q=80",
+    caption:
+      "Insurance carriers look closely at 4 systems: Roof age/condition, HVAC, Electrical panel/wiring, and Plumbing/water heater. Reviewing these early prevents last-minute insurance or closing surprises!",
+  },
+  {
+    id: "credit-score-myth",
+    title: "Stop Waiting for an 800 Credit Score to Buy a Home",
+    badge: "Buyer Myth",
+    topicKey: "credit_score",
+    color: "#F59E0B",
+    bgImage: "https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=1080&q=80",
+    caption:
+      "Many buyers qualify with far more flexible credit scores and low-down-payment options than they realize—and paying down one high-utilization card can boost your qualifying score fast.",
+  },
+  {
+    id: "down-payment-myth",
+    title: "Skip the 20% Down Payment Myth",
+    badge: "Financing Tip",

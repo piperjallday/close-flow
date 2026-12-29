@@ -445,9 +445,29 @@ export default function LeadsClient({
 
   const handleTogglePauseAi = async (lead: any) => {
     const nextPaused = !isAiPaused(lead);
+    const existingStep = lead?.qualification_data?.next_step;
+    const stepPastDue =
+      !existingStep?.scheduled_at ||
+      new Date(existingStep.scheduled_at).getTime() < Date.now() ||
+      existingStep?.status === "paused" ||
+      existingStep?.status === "stopped";
+    const resumedNextStep =
+      !nextPaused && stepPastDue
+        ? {
+            ...(existingStep || {}),
+            label:
+              existingStep?.label && !/paused|archived/i.test(existingStep.label)
+                ? existingStep.label
+                : "AI Follow-Up SMS Check-In",
+            channel: existingStep?.channel && existingStep.channel !== "None" ? existingStep.channel : "SMS",
+            scheduled_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+            status: "scheduled",
+          }
+        : existingStep;
     const nextQual = {
       ...(lead.qualification_data || {}),
       ai_paused: nextPaused,
+      ...(resumedNextStep ? { next_step: resumedNextStep } : {}),
     };
     const nextTrack = nextPaused ? "paused" : "active";
 
@@ -704,12 +724,29 @@ export default function LeadsClient({
     setSmsDraft("");
     setSmsError("");
     setLoadingSms(true);
-    const { data } = await supabase
-      .from("lead_messages")
-      .select("*")
-      .eq("lead_id", lead.id)
-      .order("created_at", { ascending: true });
-    setSmsMessages((data as LeadMessage[]) || []);
+    try {
+      const res = await fetch(`/api/leads/messages?leadId=${encodeURIComponent(lead.id)}`, {
+        cache: "no-store",
+      });
+      const json = await res.json();
+      if (Array.isArray(json.messages)) {
+        setSmsMessages(json.messages as LeadMessage[]);
+      } else {
+        const { data } = await supabase
+          .from("lead_messages")
+          .select("*")
+          .eq("lead_id", lead.id)
+          .order("created_at", { ascending: true });
+        setSmsMessages((data as LeadMessage[]) || []);
+      }
+    } catch {
+      const { data } = await supabase
+        .from("lead_messages")
+        .select("*")
+        .eq("lead_id", lead.id)
+        .order("created_at", { ascending: true });
+      setSmsMessages((data as LeadMessage[]) || []);
+    }
     setLoadingSms(false);
   };
 

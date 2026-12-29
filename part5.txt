@@ -1,0 +1,986 @@
+=== MATCHES src\app\social-media\SocialMediaClient.tsx ===
+L36: import ListingPanningVideoModal from "@/components/ListingPanningVideoModal";
+L208: "Buying your first home doesn't have to feel overwhelming:\n1. Get a same-day pre-approval (and explore down-payment assistance)\n2. Tour active + off-market homes in your target zip codes\n3. Write a strong offer backed by real sold comps\n4. Complete inspections & insurance review\n5. Final walkthrough & closing day!\n\nMore first-time buyer tips: https://operreach.com",
+L280: id: "short_buyer_walkthrough",
+L420: firstListing?.video_walkthrough_url || firstListing?.image_url || ""
+L499: const [showPanningModal, setShowPanningModal] = useState(false);
+L858: // Trigger due scheduled posts & load Up Next Auto-Post Queue preview when Social Studio opens
+L947: const handleListingSelect = (id: string) => {
+L952: setMediaUrl(found.video_walkthrough_url || found.image_url || "");
+L1029: const handleThemeSelect = (nextTheme: SocialPostTheme) => {
+L1300: const getVideoTemplateVars = () => ({
+L1361: const vars = { ...getVideoTemplateVars(), approvedScript: "" };
+L1388: ...getVideoTemplateVars(),
+L1402: getVideoTemplateVars()
+L1440: const preBuilt = buildTemplateScript(activeTemplateId, videoLanguage, getVideoTemplateVars());
+L1503: ...getVideoTemplateVars(),
+L1942: onChange={(e) => handleListingSelect(e.target.value)}
+L1961: onChange={(e) => handleThemeSelect(e.target.value as SocialPostTheme)}
+L1990: Upload media, generate a free panning listing walkthrough, or
+L2033: onClick={() => setShowPanningModal(true)}
+L2037: <span>Panning Walkthrough</span>
+L3272: <span>⚡ Up Next in Auto-Post Queue ({upcomingAutoQueue.length})</span>
+L3280: {autoPostMasterOn ? "Auto-Rotation Active (10 AM – 7 PM ET)" : "Master Auto-Post Paused"}
+L3372: <ListingPanningVideoModal
+L3373: open={showPanningModal}
+L3374: onClose={() => setShowPanningModal(false)}
+L3390: setStatusBanner("Panning Walkthrough generated & loaded!");
+
+=== src\app\social-media\SocialMediaClient.tsx (940..1034 of 3395) ===
+    url.searchParams.set("agentName", agentName);
+    url.searchParams.set("brokerage", brokerage);
+    if (phone) url.searchParams.set("phone", phone);
+    if (agentHeadshot) url.searchParams.set("headshotUrl", agentHeadshot);
+    return url.toString();
+  };
+
+  const handleListingSelect = (id: string) => {
+    setSelectedListingId(id);
+    setActiveTipId(null);
+    const found = initialListings.find((l) => l.id === id) || null;
+    if (found) {
+      setMediaUrl(found.video_walkthrough_url || found.image_url || "");
+    }
+    setCaption(
+      buildSocialCaption({
+        theme: postTheme,
+        listing: found,
+        agentName,
+        brokerage,
+        phone,
+        tenantId,
+        origin,
+      })
+    );
+  };
+
+  const buildExtendedThemeCaption = (targetTheme: SocialPostTheme, listingObj: any) => {
+    if (
+      targetTheme === "For Sale" ||
+      targetTheme === "Pending" ||
+      targetTheme === "Non-MLS Listing"
+    ) {
+      const addr = String(listingObj?.address || localCity || "Jacksonville, FL").trim();
+      const priceTxt = listingObj?.price ? `$${Number(listingObj.price).toLocaleString()}` : "";
+      const specsTxt = [
+        listingObj?.beds ? `\uD83D\uDECF\uFE0F ${listingObj.beds} Beds` : "",
+        listingObj?.baths ? `\uD83D\uDEC1 ${listingObj.baths} Baths` : "",
+        listingObj?.sqft ? `\uD83D\uDCD0 ${Number(listingObj.sqft).toLocaleString()} SqFt` : "",
+      ]
+        .filter(Boolean)
+        .join("  \u2022  ");
+      const linkUrl = listingObj
+        ? `${origin}/p/${listingObj.slug || listingObj.id}`
+        : valuationLink;
+      const courtesyExtra = listingObj ? extractListingCourtesyLine(listingObj, brokerage) : null;
+      const footer = [
+        formatAgentBrandFooter({ agentName, brokerageName: brokerage, phone }),
+        courtesyExtra,
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const headerLine =
+        targetTheme === "For Sale"
+          ? `\uD83C\uDFE1 FOR SALE: ${addr}${priceTxt ? ` \u2014 ${priceTxt}` : ""}`
+          : targetTheme === "Pending"
+          ? `\u23F3 PENDING SALE: ${addr}${priceTxt ? ` (${priceTxt})` : ""}`
+          : `\uD83D\uDD11 NON-MLS EXCLUSIVE: ${addr}${priceTxt ? ` \u2014 ${priceTxt}` : ""}`;
+
+      const bodyLine =
+        targetTheme === "For Sale"
+          ? "Bright, move-in-ready layout in a sought-after location. Reach out for full details or to schedule a private tour!"
+          : targetTheme === "Pending"
+          ? "Officially Pending! Qualified buyers are still actively looking in this neighborhood \u2014 message me if you're curious what your home could sell for right now."
+          : "Private off-market / Non-MLS opportunity you won't see on the public portals yet. Call or message me directly for private details and showing access!";
+
+      const ctaLabel =
+        targetTheme === "Pending"
+          ? "\uD83D\uDC49 Check your home's updated neighborhood value or see property details:"
+          : "\uD83D\uDC49 View photos, specs & request private tour info:";
+
+      return [headerLine, specsTxt, "", bodyLine, "", ctaLabel, linkUrl, "", footer]
+        .filter((line, idx, arr) => line !== "" || (arr[idx - 1] !== "" && idx > 0))
+        .join("\n")
+        .trim();
+    }
+
+    return buildSocialCaption({
+      theme: targetTheme,
+      listing: listingObj,
+      agentName,
+      brokerage,
+      phone,
+      tenantId,
+      origin,
+    });
+  };
+
+  const handleThemeSelect = (nextTheme: SocialPostTheme) => {
+    setPostTheme(nextTheme);
+    setActiveTipId(null);
+    setCaption(buildExtendedThemeCaption(nextTheme, selectedListing));
+  };
+
+
+=== src\app\social-media\SocialMediaClient.tsx (1180..1289 of 3395) ===
+        ctx.fillRect(0, 0, W, H);
+        ctx.drawImage(img, dx, dy, dw, dh);
+
+        const grad = ctx.createLinearGradient(0, 0, 0, H);
+        grad.addColorStop(0, "rgba(0,0,0,0.72)");
+        grad.addColorStop(0.45, "rgba(0,0,0,0.22)");
+        grad.addColorStop(1, "rgba(0,0,0,0.88)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+
+        // Top Citywide Badge + Topic Title
+        ctx.fillStyle = "#10b981";
+        ctx.beginPath();
+        ctx.roundRect(40, 56, 360, 50, 14);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillText(`LOCAL SPOTLIGHT • ${(localCity || "CITYWIDE").toUpperCase()}`.slice(0, 30), 58, 88);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 34px sans-serif";
+        wrapText(String(data?.topic || localTopic), 42, 152, W - 84, 42, 2);
+
+        // Center-Lower Spot Highlight Card (Shows neighborhood region across the city!)
+        ctx.fillStyle = "rgba(15,23,42,0.88)";
+        ctx.beginPath();
+        ctx.roundRect(36, H - 420, W - 72, 215, 22);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(52,211,153,0.5)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        ctx.fillStyle = "#34d399";
+        ctx.font = "bold 22px sans-serif";
+        ctx.fillText(`#${idx + 1}  •  ${spot.areaLabel.toUpperCase()}`.slice(0, 42), 62, H - 374);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 32px sans-serif";
+        wrapText(spot.name, 62, H - 330, W - 124, 38, 2);
+
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "500 23px sans-serif";
+        wrapText(spot.detail, 62, H - 246, W - 124, 30, 2);
+
+        // Bottom Agent Attribution Footer
+        ctx.fillStyle = "rgba(15,23,42,0.92)";
+        ctx.beginPath();
+        ctx.roundRect(36, H - 172, W - 72, 112, 18);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 26px sans-serif";
+        ctx.fillText(agentName, 62, H - 124);
+        ctx.fillStyle = "#38bdf8";
+        ctx.font = "600 21px sans-serif";
+        ctx.fillText(`${brokerage}${phone ? `  •  ${phone}` : ""}`.slice(0, 46), 62, H - 86);
+
+        await new Promise((r) => setTimeout(r, 1000 / 30));
+      }
+
+      rec.stop();
+      const blob = await done;
+      const supabaseClient = createClient();
+      const ext = mimeType.includes("mp4") ? "mp4" : "webm";
+      const filePath = `${tenantId}/social-media/local-spotlight-${Date.now()}.${ext}`;
+      const { error: upErr } = await supabaseClient.storage
+        .from("branding")
+        .upload(filePath, blob, { contentType: mimeType, cacheControl: "31536000", upsert: true });
+      if (upErr) return null;
+      const { data: pub } = supabaseClient.storage.from("branding").getPublicUrl(filePath);
+      return pub?.publicUrl || null;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleResearchLocalPost = async () => {
+    setResearchingLocal(true);
+    setErrorBanner("");
+    try {
+      const res = await fetch("/api/social/local-research", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          city: localCity,
+          topic: localTopic,
+          category: localCategory,
+          agentName,
+          brokerage,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Research failed.");
+      const guideUrl = `${origin}/guide/${tenantId}?topic=what_money_buys&area=${encodeURIComponent(localCity || "Jacksonville, FL")}`;
+      setPostTheme("Custom Update");
+      setCaption(
+        `${data.caption}\n\nGet our free ${localCity} neighborhood & home guide:\n${guideUrl}\n\n${agentName} • ${brokerage}${
+          phone ? ` • ${phone}` : ""
+        }`
+      );
+      setStatusBanner(`Found citywide ${localCity} spots — rendering your 9:16 Local Spotlight video...`);
+      const generatedVideoUrl = await renderLocalSpotlightVideo(data);
+      setMediaUrl(generatedVideoUrl || data.videoUrl);
+      setPlatforms((prev) => ({
+        ...prev,
+        facebook: true,
+        instagram: true,
+        tiktok: true,
+        youtube: true,
+      }));
+      setStatusBanner(
+
+=== src\app\social-media\SocialMediaClient.tsx (1610..1674 of 3395) ===
+    }
+  };
+
+  const handleSaveAutoPostRules = async (overrides?: {
+    enabled?: boolean;
+    repost_frequency?: string;
+    enabled_holidays?: string[];
+    enabled_tips?: string[];
+    posted_tip_ids?: string[];
+    recent_posts?: typeof recentPosts;
+    silent?: boolean;
+  }) => {
+    if (!tenantId) return;
+    if (!overrides?.silent) setSavingAutoRules(true);
+    setErrorBanner("");
+    try {
+      const nextMainline = {
+        ...(initialTenant?.mainline_config || {}),
+        social_autopost: {
+          ...(initialTenant?.mainline_config?.social_autopost || {}),
+          enabled: overrides?.enabled ?? autoPostMasterOn,
+          repost_frequency: overrides?.repost_frequency ?? repostFrequency,
+          auto_post_new_listings: autoPostNewListings,
+          auto_post_price_drops: autoPostPriceDrops,
+          auto_post_just_sold: autoPostJustSold,
+          enabled_holidays: overrides?.enabled_holidays ?? enabledHolidays,
+          enabled_tips: overrides?.enabled_tips ?? enabledTips,
+          posted_tip_ids: overrides?.posted_tip_ids ?? postedTipIds,
+          recent_posts: overrides?.recent_posts ?? recentPosts,
+          updated_at: new Date().toISOString(),
+        },
+      };
+
+      const { error } = await supabase
+        .from("tenants")
+        .update({ mainline_config: nextMainline })
+        .eq("id", tenantId);
+
+      if (error) throw new Error(error.message);
+      if (!overrides?.silent) {
+        setStatusBanner(
+          "Automatic Social Posting & Content Library rules saved!"
+        );
+      }
+    } catch (err: any) {
+      if (!overrides?.silent) {
+        setErrorBanner(err?.message || "Could not save auto-post settings.");
+      }
+    } finally {
+      if (!overrides?.silent) setSavingAutoRules(false);
+    }
+  };
+
+  const handlePublishNow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorBanner("");
+    setStatusBanner("");
+
+    const chosenPlatforms = Object.entries(platforms)
+      .filter(([, on]) => on)
+      .map(([k]) => k);
+
+    if (chosenPlatforms.length === 0) {
+      setErrorBanner("Select at least one social platform to publish.");
+      return;
+
+=== src\app\social-media\SocialMediaClient.tsx (1775..1839 of 3395) ===
+    <AppShell userEmail={userEmail} searchPlaceholder="Search social posts...">
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+        <div>
+          <h1 className="text-2xl font-semibold flex items-center gap-2.5">
+            <Share2 size={22} className="text-emerald-400" />
+            <span>Social Media Studio &amp; Auto-Poster</span>
+          </h1>
+          <p className="text-sm text-gray-400 mt-0.5">
+            Publish HD photos &amp; vertical MP4 videos, automate listing
+            updates, and schedule Holiday, Local Area &amp; Real Estate Tip
+            posts across Facebook, Instagram, TikTok, LinkedIn &amp; YouTube
+            Shorts
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className={`inline-flex items-center rounded-lg border text-xs font-semibold overflow-hidden transition ${
+              autoPostMasterOn
+                ? "bg-purple-600/20 border-purple-500/40 text-purple-300"
+                : "bg-[#24282B] border-gray-700 text-gray-400"
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const next = !autoPostMasterOn;
+                setAutoPostMasterOn(next);
+                handleSaveAutoPostRules({ enabled: next });
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 cursor-pointer hover:bg-white/5 transition"
+            >
+              <Power size={13} />
+              <span>Auto-Post: {autoPostMasterOn ? "ON" : "OFF"}</span>
+            </button>
+            <select
+              value={repostFrequency}
+              onChange={(e) => {
+                setRepostFrequency(e.target.value);
+                handleSaveAutoPostRules({ repost_frequency: e.target.value });
+              }}
+              className="bg-black/25 border-l border-purple-500/30 px-2.5 py-2 text-xs font-bold text-white outline-none cursor-pointer"
+            >
+              {AUTOPOST_FREQUENCY_OPTIONS.map((opt) => (
+                <option
+                  key={opt.value}
+                  value={opt.value}
+                  className="bg-[#1A1D1F] text-white"
+                >
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <Link
+            href="/settings"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#24282B] hover:bg-gray-800 border border-gray-700 text-xs font-semibold text-gray-200"
+          >
+            <Settings size={14} />
+            <span>Manage Connected Social Accounts</span>
+          </Link>
+        </div>
+      </div>
+
+
+=== src\app\social-media\SocialMediaClient.tsx (3270..3395 of 3395) ===
+          <div>
+            <h3 className="text-sm font-semibold flex items-center gap-2">
+              <span>⚡ Up Next in Auto-Post Queue ({upcomingAutoQueue.length})</span>
+              <span
+                className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${
+                  autoPostMasterOn
+                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                    : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                }`}
+              >
+                {autoPostMasterOn ? "Auto-Rotation Active (10 AM – 7 PM ET)" : "Master Auto-Post Paused"}
+              </span>
+            </h3>
+            <p className="text-xs text-gray-400 mt-0.5">
+              Rotates checked AI Videos, Active Listings, and &ldquo;In Auto-Queue&rdquo; Tip cards across your enabled channels once every 24h.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={loadingAutoQueue}
+              onClick={loadUpcomingAutoQueue}
+              className="px-3 py-1.5 rounded-lg bg-[#181B1D] hover:bg-gray-800 border border-gray-700 text-xs font-semibold text-gray-200 cursor-pointer"
+            >
+              {loadingAutoQueue ? "Refreshing..." : "Refresh Queue"}
+            </button>
+            <button
+              type="button"
+              disabled={forcingAutoPost}
+              onClick={handleForceNextAutoRotation}
+              className="px-3.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+            >
+              {forcingAutoPost ? "Posting Now..." : "Post Next Rotation Now"}
+            </button>
+          </div>
+        </div>
+
+        {upcomingAutoQueue.length === 0 ? (
+          <div className="text-xs text-gray-400 bg-[#181B1D] border border-gray-800 rounded-xl p-3.5">
+            No channels currently armed for auto-posting. Enable channel switches in Settings → Social Connections or check &ldquo;Auto-Post&rdquo; on a rendered AI video.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            {upcomingAutoQueue.map((item) => (
+              <div
+                key={item.id}
+                className="bg-[#181B1D] border border-gray-800 rounded-xl p-3.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-bold uppercase">
+                    {String(item.platform || "").replace("_", " ")}
+                  </span>
+                  <span className="text-[10px] text-sky-300 font-semibold">
+                    {item.scheduledFor
+                      ? `Next: ${new Date(item.scheduledFor).toLocaleString([], {
+                          month: "short",
+                          day: "numeric",
+                          hour: "numeric",
+                          minute: "2-digit",
+                        })}`
+                      : "Needs Approved Video"}
+                  </span>
+                </div>
+                <div className="font-semibold text-gray-100 line-clamp-2">{item.title}</div>
+                <div className="text-[10px] text-gray-400">{item.source}</div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {recentPosts.length > 0 && (
+        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white">
+          <h3 className="text-sm font-semibold mb-3">
+            Recent Social Posts ({recentPosts.length})
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            {recentPosts.map((item) => (
+              <div
+                key={item.id}
+                className="bg-[#181B1D] border border-gray-800 rounded-xl p-3.5 space-y-2"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
+                    {item.theme}
+                  </span>
+                  <span className="text-[10px] text-gray-500">
+                    {new Date(item.createdAt).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
+                  </span>
+                </div>
+                <p className="text-gray-300 line-clamp-3 whitespace-pre-line">
+                  {item.caption}
+                </p>
+                <div className="text-[10px] text-gray-400">
+                  Platforms: {item.platforms.join(", ")}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <ListingPanningVideoModal
+        open={showPanningModal}
+        onClose={() => setShowPanningModal(false)}
+        tenantId={tenantId}
+        listing={selectedListing}
+        agentName={agentName}
+        brokerage={brokerage}
+        phone={phone}
+        logoUrl={initialTenant?.brokerage_logo_url || ""}
+        onVideoReady={(url) => {
+          setMediaUrl(url);
+          setPlatforms((prev) => ({
+            ...prev,
+            tiktok: true,
+            youtube: true,
+            instagram: true,
+            facebook: true,
+          }));
+          setStatusBanner("Panning Walkthrough generated & loaded!");
+        }}
+      />
+    </AppShell>
+  );
+}
+
+=== src\lib\heygenTemplates.ts (460..609 of 762) ===
+        return finalize({
+          title: `Oportunidad Exclusiva Fuera del MLS - ${area}`,
+          hookText: `Acceso privado fuera del MLS en ${area}`,
+          ctaText: `Envíame "${kw}" para recibir los detalles privados`,
+          script: `Aquí tienes un vistazo exclusivo a una propiedad fuera del MLS en ${address}, con ${specs} ofrecida a ${price}. Es una excelente oportunidad para verla antes de que salga a los portales públicos. Envíame un mensaje directo con "${kw}" y te comparto los detalles hoy mismo.`,
+        });
+      case "listing_pending":
+      case "listing_under_contract":
+        return finalize({
+          title: `Bajo Contrato / Pendiente - ${address}`,
+          hookText: `Ahora Pendiente en ${area}`,
+          ctaText: `Comenta "${kw}" para saber cuánto vale tu casa`,
+          script: `${address} ya está pendiente de cierre en ${area}, y todavía tenemos compradores calificados buscando en este vecindario. Si te preguntas cuánto podrías obtener por tu casa hoy, envíame un mensaje o comenta "${kw}" para darte un estimado real.`,
+        });
+      case "listing_open_house":
+        return finalize({
+          title: `Open House - ${address}`,
+          hookText: `Open House ${openDate} en ${area}`,
+          ctaText: `Comenta "${kw}" para horario y dirección`,
+          script: `Te invito a nuestro Open House ${openDate} en ${address}, con ${specs} por ${price}. Ven a recorrer cada espacio en persona y sin compromiso. Comenta "${kw}" o envíame un mensaje para enviarte la dirección exacta.`,
+        });
+      case "listing_price_drop":
+        return finalize({
+          title: `Nuevo Precio - ${address}`,
+          hookText: `Nuevo precio: ${price} en ${area}`,
+          ctaText: `Comenta "${kw}" para ver los detalles`,
+          script: `Acabamos de mejorar el precio en ${address} a ${price}, con ${specs} en ${area}. Comenta "${kw}" o toca el enlace para recibir todas las fotos y agendar tu recorrido privado.`,
+        });
+      case "listing_just_sold":
+      case "seller_home_valuation":
+        return finalize({
+          title: `Valor de Casa en ${area}`,
+          hookText: `¿Cuánto vale tu casa hoy en ${area}?`,
+          ctaText: `Envíame tu dirección para tu reporte gratuito`,
+          script: `Las ventas recientes en ${area} han cambiado el valor real de muchas casas este mes, y los estimados automáticos suelen pasar por alto tus mejoras. Envíame tu dirección por mensaje y te preparo los números reales sin compromiso.`,
+        });
+      case "seller_downsizing":
+        return finalize({
+          title: `Plan para Mudarte sin Estrés - ${area}`,
+          hookText: `¿Pensando en mudarte a algo más práctico?`,
+          ctaText: `Envíame un mensaje para platicar tu plan`,
+          script: `Si llevas años en tu casa en ${area} y piensas en mudarte a un espacio más práctico o cerca de tu familia, no tienes que hacerlo con prisa. Te ayudamos a coordinar tiempos y evitar reparaciones innecesarias. Envíame un mensaje y armamos tu plan con calma.`,
+        });
+      case "neighborhood_spotlight":
+        return finalize({
+          title: `Vivir en ${area}`,
+          hookText: `3 razones por las que encanta ${area}`,
+          ctaText: `Envíame "${kw}" para ver casas disponibles aquí`,
+          script: `Tres razones por las que a tantas familias les encanta vivir en ${area}: parques y escuelas cercanas, excelentes restaurantes locales y acceso rápido a todo en la ciudad. Envíame un mensaje si quieres ver las casas disponibles aquí hoy.`,
+        });
+      case "what_money_buys":
+        return finalize({
+          title: `Qué Compra ${price} en ${area}`,
+          hookText: `Qué compra ${price} en ${area}`,
+          ctaText: `Comenta "${kw}" para la lista actual`,
+          script: `Mira lo que ${price} — alrededor de ${payment} estimado — puede comprarte hoy en ${area}, con programas de bajo enganche disponibles. Comenta "${kw}" y te envío la lista actualizada.`,
+        });
+      case "buyer_credit_myth":
+      case "buyer_after_offer":
+      case "seller_staging_tips":
+      case "myth_busting":
+        return finalize({
+          title: `Consejo Inmobiliario - ${area}`,
+          hookText: `Consejo clave antes de comprar o vender`,
+          ctaText: `Comenta "${kw}" para recibir la guía`,
+          script: `No necesitas veinte por ciento de enganche ni crédito perfecto para dar el paso en ${area}. Revisar tus números reales toma diez minutos y te abre opciones claras. Comenta "${kw}" o envíame un mensaje para ayudarte hoy.`,
+        });
+      case "signed_client_welcome":
+        return finalize({
+          title: `Bienvenida - ${clientName}`,
+          hookText: `¡Bienvenido, ${clientName}!`,
+          ctaText: "Responde cuando quieras",
+          script: `¡Hola ${clientName}! Soy ${agent} y quiero darte la bienvenida oficial. Ya estamos preparando tus próximos pasos en ${area}. Si necesitas algo, respóndenos o llámanos directo.`,
+        });
+      case "custom_prompt":
+      default: {
+        const cleanedEs = extractSpokenDialogueFromPrompt(vars.customPrompt || "");
+        return finalize({
+          title: `Video Personalizado - ${area}`,
+          hookText: cleanedEs.split(/(?<=[.!?])\s+|\n/)[0]?.trim().slice(0, 62) || `Actualización en ${area}`,
+          ctaText: `Comenta "${kw}" o envíame un mensaje`,
+          script:
+            cleanedEs ||
+            `Hola, soy ${agent} en ${area}. Aquí tienes una actualización rápida del mercado local. Envíame un mensaje directo y platicamos hoy mismo.`,
+        });
+      }
+    }
+  }
+
+  switch (effectiveId) {
+    case "prompt_market_update":
+      return finalize({
+        title: `Weekly Market Update - ${area}`,
+        hookText: `This Week's Market Numbers in ${area}`,
+        ctaText: `Message me to see what this means for your street`,
+        script: `Here is your quick 25-second market update for ${area}. Take a look at this week's median price, average days on market, and active inventory right here on screen. What this means for sellers is simple: well-priced, move-in-ready homes are still commanding strong attention, while overpriced listings sit. Message me anytime if you want the exact numbers for your street.`,
+      });
+    case "prompt_listing_tour":
+      return finalize({
+        title: `15s Listing Tour - ${address}`,
+        hookText: `${vars.beds ? `${vars.beds} Bed` : "Tour"} • ${price} in ${area}`,
+        ctaText: `Open House: ${openDate}`,
+        script: `Take a 15-second look inside ${address}, offering ${specs} listed at ${price}. Up front you have inviting curb appeal, inside an open kitchen built for gathering, and out back a private yard ready to relax in. Come see it in person at our open house ${openDate}.`,
+      });
+    case "prompt_agent_intro":
+      return finalize({
+        title: `Meet ${agent} - ${area}`,
+        hookText: `Hi, I'm ${agent} • ${area}`,
+        ctaText: `Reply to this message and I'll call you today`,
+        script: `Hi, I'm ${agent}${brokerage ? ` with ${brokerage}` : ""}. I help buyers and sellers right here in ${area} with clear numbers, honest advice, and zero high-pressure sales talk. Whether you are buying your first place or preparing to sell a longtime family home, I walk you through every step personally. Reply to this message and I'll call you today.`,
+      });
+    case "seller_home_valuation":
+      return finalize({
+        title: `Home Value Check - ${area}`,
+        hookText: `What Could Your ${area} Home Sell For Today?`,
+        ctaText: `Message me your street address for your real numbers`,
+        script: `If you own a home in ${area}, recent neighborhood sales have shifted values again this month — and automated online estimates almost always miss your upgrades and lot value. Message me your street address, and I will send you a clear, no-pressure local value breakdown today.`,
+      });
+    case "seller_downsizing":
+      return finalize({
+        title: `Stress-Free Downsizing Plan - ${area}`,
+        hookText: `Thinking About Downsizing in ${area}?`,
+        ctaText: `Call or message me for a no-pressure game plan`,
+        script: `If you have been thinking about downsizing or moving closer to family here in ${area}, you do not have to rush or tackle months of stressful repairs. First, we focus only on simple touch-ups that actually pay you back. Second, we line up your closing timeline so you never feel stuck between two homes. Call or message me anytime for a calm, no-pressure game plan.`,
+      });
+    case "neighborhood_spotlight":
+      return finalize({
+        title: `Why Locals Love ${area}`,
+        hookText: `3 Reasons People Love Living in ${area}`,
+        ctaText: `Message "${kw}" for available homes here`,
+        script: `Here are three everyday reasons locals love living in ${area}. First, welcoming parks, outdoor trails, and strong community pride. Second, great local coffee shops and family restaurants minutes from your front door. Third, an easy commute to everything across town. Message me if you would like a current list of homes available here right now.`,
+      });
+    case "listing_just_listed":
+      return finalize({
+        title: `Just Listed - ${address}`,
+        hookText: `${vars.beds ? `${vars.beds} Beds` : "Just Listed"} at ${price} in ${area}`,
+        ctaText: `Comment "${kw}" or tap the details link`,
+        script: `Just listed in ${area}! Take a look inside ${address}, giving you ${specs} for ${price}. From the bright main living room and kitchen to the comfortable private bedrooms, this home is ready from day one. Comment "${kw}" or tap the link for all photos and private showing times.`,
+      });
+    case "listing_for_sale":
+      return finalize({
+        title: `For Sale - ${address}`,
+        hookText: `For Sale: ${price} in ${area}`,
+        ctaText: `Comment "${kw}" or message me for a private tour`,
+        script: `Now for sale in ${area}: ${address} offers ${specs} at ${price}. Look at the natural light, practical layout, and clean finishes throughout every room. Comment "${kw}" or message me directly and I will send the full photo gallery and available tour times.`,
+      });
+    case "listing_non_mls":
+      return finalize({
+        title: `Non-MLS Exclusive - ${address}`,
+        hookText: `Non-MLS Opportunity at ${price} in ${area}`,
+
+=== src\app\listings\ListingsClient.tsx (1995..2129 of 5758) ===
+      const coords = await geocodeAddress(fullAddress);
+      const cleanWalkthrough = newListing.video_walkthrough_url.trim() || null;
+
+      const fullPayload: Record<string, any> = {
+        ...(activeTenantId ? { tenant_id: activeTenantId } : {}),
+        address: fullAddress,
+        ...(computedSlug ? { slug: computedSlug } : {}),
+        expires_at: newListing.expires_at || null,
+        mls_number: newListing.mls_number.trim() || null,
+        property_type: newListing.property_type || "Single Family",
+        lot_size: newListing.lot_size.trim() || null,
+        price: Number(newListing.price) || 0,
+        beds: Number(newListing.beds) || 0,
+        baths: Number(newListing.baths) || 0,
+        sqft: Number(newListing.sqft) || 0,
+        year_built: newListing.year_built
+          ? Number(newListing.year_built)
+          : null,
+        status: newListing.status,
+        tag: newListing.tag.trim() || newListing.status,
+        is_borrowed: false,
+        courtesy_of: null,
+        description: newListing.description.trim() || null,
+        roof_age: newListing.roof_age.trim() || null,
+        hvac_age: newListing.hvac_age.trim() || null,
+        water_heater_age: newListing.water_heater_age.trim() || null,
+        electrical_panel: newListing.electrical_panel.trim() || null,
+        plumbing_type: newListing.plumbing_type.trim() || null,
+        hoa_cdd_notes: newListing.hoa_cdd_notes.trim() || null,
+        showing_instructions: newListing.showing_instructions.trim() || null,
+        ...(cleanWalkthrough
+          ? { video_walkthrough_url: cleanWalkthrough }
+          : {}),
+        image_url: primaryPhoto,
+        image_urls: parsedPhotos,
+        latitude: coords?.lat ?? 30.3322,
+        longitude: coords?.lng ?? -81.6557,
+      };
+
+      let { data: savedListing, error } = await supabase
+        .from("listings")
+        .insert([fullPayload])
+        .select()
+        .single();
+
+      if (
+        error &&
+        !savedListing &&
+        error.message?.includes("video_walkthrough_url")
+      ) {
+        delete fullPayload.video_walkthrough_url;
+        const colRetry = await supabase
+          .from("listings")
+          .insert([fullPayload])
+          .select()
+          .single();
+        savedListing = colRetry.data;
+        error = colRetry.error;
+      }
+
+      if (error && !savedListing) {
+        if (error.message?.includes("listings_slug_unique_idx")) {
+          fullPayload.slug = `${computedSlug}-${Math.floor(
+            100 + Math.random() * 900
+          )}`;
+          const slugRetry = await supabase
+            .from("listings")
+            .insert([fullPayload])
+            .select()
+            .single();
+          savedListing = slugRetry.data;
+          error = slugRetry.error;
+        }
+      }
+
+      if (error || !savedListing) {
+        throw new Error(error?.message || "Could not save listing.");
+      }
+
+      setListings((prev) => [savedListing, ...prev]);
+      setSelectedListingId(savedListing.id);
+      setIsModalOpen(false);
+      setNewSlugManuallyChanged(false);
+
+      const cycles = Number(newListing.repostCount) || 3;
+      const shouldAutoPost = autoPostEnabled && newListing.autoPostSocial;
+      const shouldTextBuyers =
+        buyerBlastEnabled && newListing.textMatchedBuyers;
+
+      if (shouldAutoPost && shouldTextBuyers) {
+        await runListingProspecting(
+          savedListing,
+          "organic_and_matched_buyers",
+          cycles
+        );
+      } else if (shouldAutoPost) {
+        await runListingProspecting(savedListing, "organic_only", cycles);
+      } else if (shouldTextBuyers) {
+        await runListingProspecting(savedListing, "buyer_blast_only", 1);
+      }
+
+      setNewListing({
+        street: "",
+        city: "",
+        state: "FL",
+        zipCode: "",
+        slug: "",
+        expires_at: defaultExpirationDate(180),
+        mls_number: "",
+        property_type: "Single Family",
+        lot_size: "",
+        price: "",
+        beds: "3",
+        baths: "2",
+        sqft: "",
+        year_built: "",
+        status: "New Listing",
+        tag: "New Listing",
+        description: "",
+        roof_age: "",
+        hvac_age: "",
+        water_heater_age: "",
+        electrical_panel: "",
+        plumbing_type: "",
+        hoa_cdd_notes: "",
+        showing_instructions: "",
+        video_walkthrough_url: "",
+        imageUrls: "",
+        autoPostSocial: autoPostEnabled,
+        textMatchedBuyers: buyerBlastEnabled,
+        repostCount: defaultRepostCount,
+        campaignType: "organic_only",
+      });
+    } catch (err: any) {
+      console.error("Error saving listing:", err);
+
+=== src\app\listings\ListingsClient.tsx (5615..5679 of 5758) ===
+                  onChange={(e) =>
+                    setNewListing({
+                      ...newListing,
+                      video_walkthrough_url: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Property Description
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="Key features, neighborhood perks, updates..."
+                  value={newListing.description}
+                  onChange={(e) =>
+                    setNewListing({
+                      ...newListing,
+                      description: e.target.value,
+                    })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs text-gray-400">
+                    Photo URLs (One per line)
+                  </label>
+                  <label
+                    className={`text-[10px] flex items-center gap-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 px-2.5 py-1.5 rounded cursor-pointer transition-colors ${
+                      isUploading ? "opacity-50 pointer-events-none" : ""
+                    }`}
+                  >
+                    <UploadCloud size={12} />
+                    <span className="font-medium">
+                      {isUploading ? "Uploading..." : "Upload Images"}
+                    </span>
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/*"
+                      className="hidden"
+                      onChange={handleFileUpload}
+                      disabled={isUploading}
+                    />
+                  </label>
+                </div>
+                <textarea
+                  rows={3}
+                  placeholder="Paste URLs here, or use the Upload button above..."
+                  value={newListing.imageUrls}
+                  onChange={(e) =>
+                    setNewListing({ ...newListing, imageUrls: e.target.value })
+                  }
+                  className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-[11px] text-white outline-none leading-relaxed font-mono"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div className="p-3 bg-[#111315] border border-purple-500/30 rounded-lg flex items-center justify-between gap-2">
+
+=== src\lib\operdealSync.ts (1305..1434 of 1850) ===
+      const workspaceName = String(
+        tenant?.brokerage || tenant?.name || "our real estate team"
+      ).trim();
+
+      const recipients: Array<{
+        recipientSide: "Buyer" | "Seller";
+        name: string;
+        phone: string;
+      }> = [];
+
+      if (side === "Buyer" && (buyerPhoneResolved || resolvedPrimaryPhone)) {
+        recipients.push({
+          recipientSide: "Buyer",
+          name: cleanBuyerName || ourClientName,
+          phone: buyerPhoneResolved || resolvedPrimaryPhone,
+        });
+      } else if (side === "Seller" && (sellerPhoneResolved || resolvedPrimaryPhone)) {
+        recipients.push({
+          recipientSide: "Seller",
+          name: cleanSellerName || ourClientName,
+          phone: sellerPhoneResolved || resolvedPrimaryPhone,
+        });
+      } else if (side === "Dual") {
+        if (buyerPhoneResolved) {
+          recipients.push({
+            recipientSide: "Buyer",
+            name: cleanBuyerName || "Buyer",
+            phone: buyerPhoneResolved,
+          });
+        }
+        if (sellerPhoneResolved && sellerPhoneResolved !== buyerPhoneResolved) {
+          recipients.push({
+            recipientSide: "Seller",
+            name: cleanSellerName || "Seller",
+            phone: sellerPhoneResolved,
+          });
+        }
+      }
+
+      for (const milestone of candidateMilestones) {
+        for (const rec of recipients) {
+          const dedupeKey = `${milestone}:${rec.recipientSide}`;
+          const alreadyQueued = queuedCongratsList.some((q) => q?.key === dedupeKey);
+          const alreadySent =
+            sentCongratsSet.has(dedupeKey) ||
+            sentCongratsSet.has(`${milestone}:${rec.recipientSide}:historical`);
+
+          if (!params.forceCongratsMilestone && (alreadySent || alreadyQueued)) {
+            continue;
+          }
+
+          const smsBody = buildCongratsSmsText({
+            milestone,
+            recipientSide: rec.recipientSide,
+            clientFullName: rec.name,
+            street: card.street,
+            closingDate: card.closingDate,
+            agentName: agentDisplayName,
+            workspaceName,
+          });
+
+          if (canSendNow && fromPhone && rec.phone) {
+            const ok = await dispatchTwilioSmsDirect({
+              to: rec.phone,
+              from: fromPhone,
+              body: smsBody,
+            });
+            if (ok) {
+              smsSent += 1;
+              sentCongratsSet.add(dedupeKey);
+              queuedCongratsList = queuedCongratsList.filter((q) => q?.key !== dedupeKey);
+
+              // Deliver immediate SMS + Email Receipt Copy to Agent!
+              const receiptRecord = await deliverAgentOutboundMessageReceipt({
+                tenant,
+                fromPhone,
+                milestone,
+                recipientSide: rec.recipientSide,
+                clientName: rec.name,
+                clientPhone: rec.phone,
+                propertyAddress: card.street,
+                smsBody,
+                preferredAgentPhone: ourAgentPhone,
+                preferredAgentEmail: assignedEmail || ourAgentEmail,
+              });
+              existingReceipts.unshift(receiptRecord);
+              receipts.push(receiptRecord);
+
+              await db.from("lead_messages").insert([
+                {
+                  lead_id: savedLeadId,
+                  direction: "OUTBOUND",
+                  body: `[OperDeal ${rec.recipientSide} Congrats • ${formatMilestoneHumanLabel(
+                    milestone
+                  )}] ${smsBody}`,
+                },
+              ]);
+              await db
+                .from("leads")
+                .update({ last_contacted_at: new Date().toISOString() })
+                .eq("id", savedLeadId);
+            }
+          } else if (rec.phone) {
+            smsQueued += 1;
+            queuedCongratsList.push({
+              key: dedupeKey,
+              milestone,
+              recipientSide: rec.recipientSide,
+              clientName: rec.name,
+              propertyAddress: card.street,
+              preferredAgentPhone: ourAgentPhone,
+              preferredAgentEmail: assignedEmail || ourAgentEmail,
+              to: rec.phone,
+              body: smsBody,
+              queued_at: nowIso,
+            });
+          }
+        }
+      }
+
+      await db
+        .from("leads")
+        .update({
+          qualification_data: {
+            ...nextQualData,
+            operdeal_congrats_sent: Array.from(sentCongratsSet),
+            operdeal_queued_sms: queuedCongratsList,
+            operdeal_sms_receipts: existingReceipts.slice(0, 20),
+            last_congrats_at: smsSent > 0 ? nowIso : prevQual.last_congrats_at || null,
+          },

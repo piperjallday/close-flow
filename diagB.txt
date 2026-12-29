@@ -1,0 +1,111 @@
+=== MATCHED FEATURE FILES ===
+
+src\app\ads\AdsStudioClient.tsx
+src\app\ads\page.tsx
+src\app\api\ads\campaigns\route.ts
+src\app\api\ads\render-banner\route.ts
+src\app\api\ads\wallet\route.ts
+src\app\api\call-center\dial\route.ts
+src\app\api\call-center\inbound\route.ts
+src\app\api\call-center\mainline\config\route.ts
+src\app\api\call-center\provision-number\route.ts
+src\app\api\call-center\triage\callback\route.ts
+src\app\api\call-center\triage\inbound\route.ts
+src\app\api\call-center\triage\lookup\route.ts
+src\app\api\call-center\webhook\route.ts
+src\app\api\cron\drip\route.ts
+src\app\api\leads\assign\route.ts
+src\app\api\leads\import-csv\route.ts
+src\app\api\leads\memory\route.ts
+src\app\api\leads\notes\route.ts
+src\app\api\leads\tour-prep\route.ts
+src\app\api\leads\update\route.ts
+src\app\api\meta\ads\launch\route.ts
+src\app\api\settings\automation\route.ts
+src\app\api\settings\workspace\route.ts
+src\app\api\sms\draft\route.ts
+src\app\api\sms\send\route.ts
+src\app\api\twilio\sms-setup\route.ts
+src\app\api\webhooks\leads\[tenantId]\route.ts
+src\app\api\webhooks\meta-leads\route.ts
+src\app\api\webhooks\mls-drip\route.ts
+src\app\api\webhooks\twilio\sms\route.ts
+src\app\call-center\CallCenterClient.tsx
+src\app\call-center\page.tsx
+src\app\leads\LeadsClient.tsx
+src\app\leads\page.tsx
+src\app\settings\page.tsx
+src\app\settings\SettingsClient.tsx
+src\components\LeadSourceRoiCard.tsx
+src\components\MainlineTriageSettingsModal.tsx
+src\components\TourAndAlertSettings.tsx
+src\components\settings\OutreachHoursCard.tsx
+src\lib\dripRenderer.ts
+src\lib\dripTracks.ts
+src\lib\operreachDripPack.ts
+src\lib\call-center\triggerAutoDial.ts
+src\utils\leadScoring.ts
+
+=== MATCHES src\app\settings\SettingsClient.tsx ===
+L81: "Partner Lender Routing & Warm-Transfer Fallback",
+L304: // Partner Lenders State
+L939: .from("tenant_invites")
+L994: await supabase.from("tenant_invites").delete().eq("id", inviteId);
+L2019: {/* Partner Lender Network */}
+L2026: Partner Lender Network
+L2095: No partner lenders added yet. Add a loan officer above to enable
+L2134: {lender.is_active ? "Active Rotation" : "Paused"}
+
+=== MATCHES src\app\leads\LeadsClient.tsx ===
+L104: function isAiPaused(lead: any): boolean {
+L106: lead?.qualification_data?.ai_paused || lead?.outreach_track === "paused"
+L236: const [pausedAlertBanner, setPausedAlertBanner] = useState<string>("");
+L249: // SMS History + AI Draft Modal state
+L309: const blockIfPaused = (lead: any, serviceName: string): boolean => {
+L310: if (isAiPaused(lead)) {
+L312: setPausedAlertBanner(
+L313: `${name} is currently paused. Click "Resume" (unpause) first to use ${serviceName}.`
+L315: setTimeout(() => setPausedAlertBanner(""), 6500);
+L397: .from("lead_messages")
+L417: { event: "INSERT", schema: "public", table: "lead_messages" },
+L447: const nextPaused = !isAiPaused(lead);
+L450: ai_paused: nextPaused,
+L452: const nextTrack = nextPaused ? "paused" : "active";
+L470: ai_paused: nextPaused,
+L526: if (blockIfPaused(lead, "AI Call")) return;
+L701: if (blockIfPaused(lead, "SMS")) return;
+L708: .from("lead_messages")
+L718: if (blockIfPaused(smsLead, "AI SMS Draft")) return;
+L741: if (blockIfPaused(smsLead, "SMS")) return;
+L798: if (blockIfPaused(lead, "Call Notes & AI Memory")) return;
+L955: if (blockIfPaused(lead, "Buyer's Agreement")) return;
+L1104: ? { opted_out: true, sms_opted_out: true, outreach_track: "paused" }
+L1127: !isAiPaused(targetLead)
+L1338: {pausedAlertBanner && (
+L1342: <span>{pausedAlertBanner}</span>
+L1346: onClick={() => setPausedAlertBanner("")}
+L1469: const paused = isAiPaused(lead);
+L1496: {paused && !isDnc && (
+L1498: Paused
+L1622: paused
+L1684: paused
+L1685: ? "All services paused for this lead — click to resume"
+L1689: paused
+L1694: {paused ? (
+L1711: paused
+L1716: paused
+L1717: ? "Lead is paused — click Resume first"
+L1728: paused
+L1733: paused
+L1734: ? "Lead is paused — click Resume first"
+L1762: if (blockIfPaused(lead, "OperDeal")) return;
+L1766: paused
+L1788: if (blockIfPaused(lead, "Buyer's Agreement"))
+L1793: paused
+L1794: ? "Lead is paused — click Resume first"
+L1798: paused
+L2284: SMS History — {smsLead.full_name || smsLead.name}
+
+=== MATCHES src\app\call-center\CallCenterClient.tsx ===
+L299: .from("lead_messages")
+L859: auto-paused) — hover or click any call badge to highlight it in the

@@ -1,0 +1,779 @@
+=== ALL SRC FILES ===
+
+src\middleware.ts
+src\app\apple-icon.png
+src\app\DashboardClient.tsx
+src\app\globals.css
+src\app\icon.png
+src\app\layout.tsx
+src\app\page.tsx
+src\app\ads\AdsStudioClient.tsx
+src\app\ads\page.tsx
+src\app\agreements\[leadID]\page.tsx
+src\app\api\ads\campaigns\route.ts
+src\app\api\ads\render-banner\route.ts
+src\app\api\ads\wallet\route.ts
+src\app\api\ai\qualify\route.ts
+src\app\api\alerts\new-signup\route.ts
+src\app\api\call-center\dial\route.ts
+src\app\api\call-center\inbound\route.ts
+src\app\api\call-center\mainline\config\route.ts
+src\app\api\call-center\provision-number\route.ts
+src\app\api\call-center\triage\callback\route.ts
+src\app\api\call-center\triage\inbound\route.ts
+src\app\api\call-center\triage\lookup\route.ts
+src\app\api\call-center\webhook\route.ts
+src\app\api\capture\route.ts
+src\app\api\concierge\respond\route.ts
+src\app\api\cron\drip\route.ts
+src\app\api\cron\run-scheduled-blitz\route.ts
+src\app\api\cron\social-autopost\route.ts
+src\app\api\email\google\callback\route.ts
+src\app\api\email\google\connect\route.ts
+src\app\api\email\outlook\callback\route.ts
+src\app\api\email\outlook\connect\route.ts
+src\app\api\geo\cities\route.ts
+src\app\api\guide\submit\route.ts
+src\app\api\integrations\operdeal\sync\route.ts
+src\app\api\leads\assign\route.ts
+src\app\api\leads\import-csv\route.ts
+src\app\api\leads\memory\route.ts
+src\app\api\leads\notes\route.ts
+src\app\api\leads\tour-prep\route.ts
+src\app\api\leads\update\route.ts
+src\app\api\lenders\route\route.ts
+src\app\api\listings\photos\route.ts
+src\app\api\listings\prospect\route.ts
+src\app\api\listings\suggested-courtesy\route.ts
+src\app\api\listings\track-view\route.ts
+src\app\api\meta\ads\launch\route.ts
+src\app\api\p\nearby\route.ts
+src\app\api\p\tour\route.ts
+src\app\api\settings\automation\route.ts
+src\app\api\settings\workspace\route.ts
+src\app\api\sms\draft\route.ts
+src\app\api\sms\send\route.ts
+src\app\api\social\disconnect\route.ts
+src\app\api\social\generate\route.ts
+src\app\api\social\heygen\route.ts
+src\app\api\social\heygen\digital-twin\route.ts
+src\app\api\social\image-proxy\route.ts
+src\app\api\social\linkedin\callback\route.ts
+src\app\api\social\linkedin\connect\route.ts
+src\app\api\social\local-research\route.ts
+src\app\api\social\meta\accounts\route.ts
+src\app\api\social\meta\callback\route.ts
+src\app\api\social\meta\connect\route.ts
+src\app\api\social\post\route.ts
+src\app\api\social\publish\route.ts
+src\app\api\social\render-card\route.tsx
+src\app\api\social\test-post\route.ts
+src\app\api\social\tiktok\callback\route.ts
+src\app\api\social\tiktok\connect\route.ts
+src\app\api\social\tiktok\creator-info\route.ts
+src\app\api\social\tiktok\media\route.ts
+src\app\api\social\voiceover\route.ts
+src\app\api\social\youtube\callback\route.ts
+src\app\api\social\youtube\connect\route.ts
+src\app\api\support\route.ts
+src\app\api\team\invite\route.ts
+src\app\api\twilio\sms-setup\route.ts
+src\app\api\twilio\status\route.ts
+src\app\api\webhooks\leads\[tenantId]\route.ts
+src\app\api\webhooks\meta-leads\route.ts
+src\app\api\webhooks\mls-drip\route.ts
+src\app\api\webhooks\operdeal\route.ts
+src\app\api\webhooks\twilio\sms\route.ts
+src\app\api\workflows\trigger\route.ts
+src\app\auth\callback\route.ts
+src\app\call-center\CallCenterClient.tsx
+src\app\call-center\page.tsx
+src\app\capture\page.tsx
+src\app\contacts\ContactsClient.tsx
+src\app\contacts\page.tsx
+src\app\dashboard\page.tsx
+src\app\data-deletion\page.tsx
+src\app\deals\DealsClient.tsx
+src\app\deals\page.tsx
+src\app\embed\page.tsx
+src\app\guide\GuideClient.tsx
+src\app\guide\page.tsx
+src\app\guide\[tenantId]\GuideCaptureClient.tsx
+src\app\guide\[tenantId]\page.tsx
+src\app\landing-pages\page.tsx
+src\app\leads\LeadsClient.tsx
+src\app\leads\page.tsx
+src\app\listings\ListingsClient.tsx
+src\app\listings\page.tsx
+src\app\login\page.tsx
+src\app\p\[listingId]\layout.tsx
+src\app\p\[listingId]\page.tsx
+src\app\p\[listingId]\PropertySiteClient.tsx
+src\app\privacy\page.tsx
+src\app\reports\page.tsx
+src\app\reports\ReportsClient.tsx
+src\app\settings\page.tsx
+src\app\settings\SettingsClient.tsx
+src\app\social-media\page.tsx
+src\app\social-media\SocialMediaClient.tsx
+src\app\support\page.tsx
+src\app\tasks\page.tsx
+src\app\tasks\TasksClient.tsx
+src\app\terms\page.tsx
+src\app\valuation\estimate\route.ts
+src\app\valuation\[tenantID]\layout.tsx
+src\app\valuation\[tenantID]\page.tsx
+src\app\workflows\page.tsx
+src\app\workflows\WorkflowsClient.tsx
+src\components\AiConciergeDrawer.tsx
+src\components\AppShell.tsx
+src\components\BuyerAgreementModal.tsx
+src\components\ConnectedEmailCard.tsx
+src\components\CsvImportModal.tsx
+src\components\EmailSignatureGeneratorCard.tsx
+src\components\GoogleAuthButton.tsx
+src\components\LeadCaptureWidget.tsx
+src\components\LeadDistributionTools.tsx
+src\components\LeadSourceRoiCard.tsx
+src\components\ListingPanningVideoModal.tsx
+src\components\ListingsMap.tsx
+src\components\MainlineTriageSettingsModal.tsx
+src\components\MetaAdAccountCard.tsx
+src\components\MetaAdLauncherModal.tsx
+src\components\MoreAvailableListingsGrid.tsx
+src\components\OperDealHandoffModal.tsx
+src\components\OperReachLogo.tsx
+src\components\ProvisionAiNumberCard.tsx
+src\components\SocialAutoposterModal.tsx
+src\components\TeamManagementCard.tsx
+src\components\TeamRoutingLeaderboardCard.tsx
+src\components\ThemeSyncProvider.tsx
+src\components\TourAndAlertSettings.tsx
+src\components\TwilioOnboardingCard.tsx
+src\components\WhoToCallCard.tsx
+src\components\settings\OutreachHoursCard.tsx
+src\lib\autonomous-fulfillment.ts
+src\lib\billing.ts
+src\lib\brokeragePresets.ts
+src\lib\complianceSchedule.ts
+src\lib\concierge.ts
+src\lib\connectedEmail.ts
+src\lib\dripRenderer.ts
+src\lib\dripTracks.ts
+src\lib\formatE164.ts
+src\lib\geocode.ts
+src\lib\hdMedia.ts
+src\lib\heygenTemplates.ts
+src\lib\operdealSync.ts
+src\lib\operreachDripPack.ts
+src\lib\socialFormatting.ts
+src\lib\call-center\triggerAutoDial.ts
+src\lib\supabase\client.ts
+src\lib\supabase\server.ts
+src\utils\leadScoring.ts
+src\utils\operdealHandoff.ts
+
+=== src\lib\operdealSync.ts (290..374 of 1860) ===
+
+/**
+ * Delivers an instant receipt / exact copy of every outbound client message to the agent
+ * via SMS + Email (when Resend is configured) and returns a structured receipt record for the UI.
+ */
+export async function deliverAgentOutboundMessageReceipt(params: {
+  tenant: any;
+  fromPhone: string;
+  milestone: CongratsMilestoneKey;
+  recipientSide: "Buyer" | "Seller";
+  clientName: string;
+  clientPhone: string;
+  propertyAddress: string;
+  smsBody: string;
+  preferredAgentPhone?: string | null;
+  preferredAgentEmail?: string | null;
+}): Promise<OutboundSmsReceiptRecord> {
+  const milestoneLabel = formatMilestoneHumanLabel(params.milestone);
+  const sentAt = new Date().toISOString();
+  const clientE164 = safeFormatCallablePhone(params.clientPhone);
+  const clientDisplay = formatDisplayPhone(clientE164 || params.clientPhone);
+
+  // 1. Resolve Agent's personal/alert phone for SMS Receipt Copy
+  const candidateAgentPhones = [
+    params.preferredAgentPhone,
+    params.tenant?.agent_alert_phone,
+    params.tenant?.agent_transfer_phone,
+  ]
+    .map((p) => safeFormatCallablePhone(p))
+    .filter(Boolean);
+
+  const agentPhone =
+    candidateAgentPhones.find(
+      (p) => p !== clientE164 && p !== formatPhoneE164(params.fromPhone)
+    ) || "";
+
+  let smsReceiptDeliveredTo: string | null = null;
+  if (agentPhone && params.fromPhone) {
+    const receiptSmsText = `[OperReach SMS Receipt \u2713] Sent ${params.recipientSide}-Side ${milestoneLabel} text to ${params.clientName} (${clientDisplay}) for ${params.propertyAddress}:\n"${params.smsBody}"`.slice(
+      0,
+      1500
+    );
+    const okSms = await dispatchTwilioSmsDirect({
+      to: agentPhone,
+      from: params.fromPhone,
+      body: receiptSmsText,
+    });
+    if (okSms) {
+      smsReceiptDeliveredTo = formatDisplayPhone(agentPhone);
+    }
+  }
+
+  // 2. Resolve Agent's email for Email Receipt Copy (if RESEND_API_KEY is configured)
+  const agentEmail =
+    cleanEmailAddr(params.preferredAgentEmail) ||
+    cleanEmailAddr(params.tenant?.agent_alert_email);
+  let emailReceiptDeliveredTo: string | null = null;
+
+  if (agentEmail && process.env.RESEND_API_KEY) {
+    try {
+      const emailRes = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from:
+            process.env.RESEND_FROM_EMAIL ||
+            "OperReach Deal Alerts <alerts@operreach.com>",
+          to: [agentEmail],
+          subject: `[SMS Receipt ✓] ${milestoneLabel} text sent to ${params.clientName} (${params.propertyAddress})`,
+          html: `<div style="font-family:Arial,sans-serif;max-width:580px;margin:0 auto;padding:20px;background:#0f172a;color:#f8fafc;border-radius:14px;border:1px solid #1e293b;">
+            <div style="font-size:12px;font-weight:700;color:#34d399;text-transform:uppercase;letter-spacing:0.06em;">OperReach Outbound Message Receipt</div>
+            <h2 style="margin:8px 0 14px;font-size:18px;color:#ffffff;">${milestoneLabel} Text Delivered (${params.recipientSide} Side)</h2>
+            <table style="width:100%;font-size:13px;color:#cbd5e1;border-collapse:collapse;margin-bottom:16px;">
+              <tr><td style="padding:5px 0;color:#94a3b8;">Property:</td><td style="padding:5px 0;font-weight:600;color:#ffffff;">${params.propertyAddress}</td></tr>
+              <tr><td style="padding:5px 0;color:#94a3b8;">Client (${params.recipientSide}):</td><td style="padding:5px 0;font-weight:600;color:#ffffff;">${params.clientName} (${clientDisplay})</td></tr>
+              <tr><td style="padding:5px 0;color:#94a3b8;">Sent At:</td><td style="padding:5px 0;">${new Date(sentAt).toLocaleString("en-US", { timeZone: "America/New_York" })} ET</td></tr>
+            </table>
+            <div style="background:#1e293b;border-left:4px solid #10b981;padding:14px;border-radius:8px;font-size:13px;line-height:1.55;color:#f1f5f9;">
+              ${params.smsBody}
+            </div>
+          </div>`,
+        }),
+
+=== src\lib\operdealSync.ts (1300..1424 of 1860) ===
+
+      const agentDisplayName =
+        String(tenant?.agent_name || "").trim() ||
+        card.assignedToName ||
+        String(tenant?.brokerage || tenant?.name || "your agent").trim();
+      const workspaceName = String(
+        tenant?.brokerage || tenant?.name || "our real estate team"
+      ).trim();
+
+      const recipients: Array<{
+        recipientSide: "Buyer" | "Seller";
+        name: string;
+        phone: string;
+      }> = [];
+
+      if (side === "Buyer" && (buyerPhoneResolved || resolvedPrimaryPhone)) {
+        recipients.push({
+          recipientSide: "Buyer",
+          name: cleanBuyerName || ourClientName,
+          phone: buyerPhoneResolved || resolvedPrimaryPhone,
+        });
+      } else if (side === "Seller" && (sellerPhoneResolved || resolvedPrimaryPhone)) {
+        recipients.push({
+          recipientSide: "Seller",
+          name: cleanSellerName || ourClientName,
+          phone: sellerPhoneResolved || resolvedPrimaryPhone,
+        });
+      } else if (side === "Dual") {
+        if (buyerPhoneResolved) {
+          recipients.push({
+            recipientSide: "Buyer",
+            name: cleanBuyerName || "Buyer",
+            phone: buyerPhoneResolved,
+          });
+        }
+        if (sellerPhoneResolved && sellerPhoneResolved !== buyerPhoneResolved) {
+          recipients.push({
+            recipientSide: "Seller",
+            name: cleanSellerName || "Seller",
+            phone: sellerPhoneResolved,
+          });
+        }
+      }
+
+      const coClientObj = (prevQual as any)?.co_client || (nextQualData as any)?.co_client;
+      const coClientPhone = safeFormatCallablePhone(coClientObj?.phone);
+      if (coClientPhone && !recipients.some((r) => r.phone === coClientPhone)) {
+        recipients.push({
+          recipientSide: side === "Seller" ? "Seller" : "Buyer",
+          name: cleanPersonName(coClientObj?.name) || (side === "Seller" ? "Co-Seller" : "Co-Buyer"),
+          phone: coClientPhone,
+        });
+      }
+
+      for (const milestone of candidateMilestones) {
+        for (const rec of recipients) {
+          const dedupeKey = `${milestone}:${rec.recipientSide}:${rec.phone}`;
+          const alreadyQueued = queuedCongratsList.some((q) => q?.key === dedupeKey);
+          const alreadySent =
+            sentCongratsSet.has(dedupeKey) ||
+            sentCongratsSet.has(`${milestone}:${rec.recipientSide}:historical`);
+
+          if (!params.forceCongratsMilestone && (alreadySent || alreadyQueued)) {
+            continue;
+          }
+
+          const smsBody = buildCongratsSmsText({
+            milestone,
+            recipientSide: rec.recipientSide,
+            clientFullName: rec.name,
+            street: card.street,
+            closingDate: card.closingDate,
+            agentName: agentDisplayName,
+            workspaceName,
+          });
+
+          if (canSendNow && fromPhone && rec.phone) {
+            const ok = await dispatchTwilioSmsDirect({
+              to: rec.phone,
+              from: fromPhone,
+              body: smsBody,
+            });
+            if (ok) {
+              smsSent += 1;
+              sentCongratsSet.add(dedupeKey);
+              queuedCongratsList = queuedCongratsList.filter((q) => q?.key !== dedupeKey);
+
+              // Deliver immediate SMS + Email Receipt Copy to Agent!
+              const receiptRecord = await deliverAgentOutboundMessageReceipt({
+                tenant,
+                fromPhone,
+                milestone,
+                recipientSide: rec.recipientSide,
+                clientName: rec.name,
+                clientPhone: rec.phone,
+                propertyAddress: card.street,
+                smsBody,
+                preferredAgentPhone: ourAgentPhone,
+                preferredAgentEmail: assignedEmail || ourAgentEmail,
+              });
+              existingReceipts.unshift(receiptRecord);
+              receipts.push(receiptRecord);
+
+              await db.from("lead_messages").insert([
+                {
+                  lead_id: savedLeadId,
+                  direction: "OUTBOUND",
+                  body: `[OperDeal ${rec.recipientSide} Congrats • ${formatMilestoneHumanLabel(
+                    milestone
+                  )}] ${smsBody}`,
+                },
+              ]);
+              await db
+                .from("leads")
+                .update({ last_contacted_at: new Date().toISOString() })
+                .eq("id", savedLeadId);
+            }
+          } else if (rec.phone) {
+            smsQueued += 1;
+            queuedCongratsList.push({
+              key: dedupeKey,
+              milestone,
+              recipientSide: rec.recipientSide,
+              clientName: rec.name,
+              propertyAddress: card.street,
+
+=== src\app\api\cron\social-autopost\route.ts (340..444 of 744) ===
+          supabase
+            .from("social_video_jobs")
+            .select("*")
+            .eq("tenant_id", tenant.id)
+            .eq("status", "completed")
+            .not("video_url", "is", null)
+            .order("created_at", { ascending: false })
+            .limit(25),
+          supabase
+            .from("listings")
+            .select("*")
+            .eq("tenant_id", tenant.id)
+            .order("created_at", { ascending: false })
+            .limit(25),
+        ]);
+
+      // Include all completed HeyGen AI videos (unless explicitly excluded) + Built-in 9:16 HD Stock Shorts Library!
+      const excludedVideoIds = new Set<string>(
+        Array.isArray(cfg.excluded_auto_post_video_ids)
+          ? cfg.excluded_auto_post_video_ids.map(String)
+          : []
+      );
+      const heygenVideos = (completedVideos || [])
+        .filter(
+          (v: any) =>
+            !excludedVideoIds.has(String(v.id)) &&
+            /^https?:\/\//i.test(String(v.video_url || ""))
+        )
+        .map((v: any) => ({
+          id: String(v.id),
+          title: String(v.title || "AI Studio Video"),
+          video_url: String(v.video_url),
+          listing_id: v.listing_id || null,
+          topicKey: "default",
+          captionBody: [
+            extractSpokenDialogueFromPrompt(String(v.script || "").trim()),
+            String(v.cta_text || "").trim(),
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+          savedCtaText: String(v.cta_text || "").trim(),
+          isHeyGen: true,
+        }));
+
+      const stockVideos = BUILTIN_VERTICAL_VIDEOS.map((sv) => ({
+        id: sv.id,
+        title: sv.title,
+        video_url: sv.video_url,
+        listing_id: null,
+        topicKey: sv.topicKey,
+        captionBody: sv.captionBody,
+        savedCtaText: "",
+        isHeyGen: false,
+      }));
+
+      const combinedVideoPool = [...heygenVideos, ...stockVideos];
+
+      const listings = (activeListings || []).filter(
+        (l: any) => !/sold|closed|archived/i.test(String(l.status || ""))
+      );
+
+      const enabledTipIds: string[] = Array.isArray(studioAutoCfg.enabled_tips)
+        ? studioAutoCfg.enabled_tips
+        : BUILTIN_TIPS.map((t) => t.id);
+      const postedTipIds: string[] = Array.isArray(studioAutoCfg.posted_tip_ids)
+        ? studioAutoCfg.posted_tip_ids
+        : [];
+      const tipPool = BUILTIN_TIPS.filter((t) =>
+        enabledTipIds.length > 0 ? enabledTipIds.includes(t.id) : true
+      );
+      const nextTip =
+        tipPool.find((t) => !postedTipIds.includes(t.id)) ||
+        tipPool[0] ||
+        BUILTIN_TIPS[0];
+
+      const newRecentStudioEntries: any[] = [];
+      let newlyPostedTipId: string | null = null;
+
+      for (const platform of enabledPlatforms) {
+        if (platform === "tiktok" && !tenant.tiktok_access_token) continue;
+        if (platform === "linkedin" && !tenant.linkedin_access_token) continue;
+        if (platform === "youtube_shorts" && !cfg.youtube_oauth?.connected) continue;
+        if (
+          (platform === "facebook" || platform === "instagram") &&
+          (!tenant.meta_access_token || !tenant.meta_page_id)
+        ) {
+          continue;
+        }
+
+        // Only count prior AUTOMATED rotation posts toward the 20h daily auto-post cooldown (manual posts never block your daily auto-poster!)
+        const lastPublishedForPlatform = (recentPosts || []).find(
+          (p: any) =>
+            p.platform === platform &&
+            String(p.status || "").startsWith("published_") &&
+            String(p.content_angle || "").startsWith("auto_")
+        );
+
+        const nextWindowIso = getNextAutoPostWindowIso(
+          now,
+          lastPublishedForPlatform?.created_at || null,
+          cooldownHours
+        );
+
+        const isVideoFirstChannel =
+          platform === "tiktok" || platform === "youtube_shorts";
+
+=== MATCHES src\components\AppShell.tsx ===
+L5: import { usePathname, useRouter } from "next/navigation";
+L23: Bell,
+L30: const NAV_ITEMS = [
+L35: { label: "Ad Studio", href: "/ads", icon: Megaphone },
+L36: { label: "Social Media", href: "/social-media", icon: Share2 },
+L37: { label: "Landing Pages", href: "/landing-pages", icon: Globe },
+L70: const [userRoleLabel, setUserRoleLabel] = useState<string>("Admin");
+L84: const [bellOpen, setBellOpen] = useState(false);
+L85: const [instantAlert, setInstantAlert] = useState<{
+L139: .select("tenant_id, role")
+L144: let role = profile?.role;
+L149: .select("tenant_id, role")
+L153: role = byEmail?.role;
+L156: if (role) {
+L157: setUserRoleLabel(
+L158: role.charAt(0).toUpperCase() + role.slice(1).toLowerCase()
+L184: localStorage.getItem(`operreach_alerts_cleared_${tenantId}`) || "";
+L204: title: `New Lead: ${l.full_name || "Prospect"}`,
+L217: const channelName = `global-alerts-${tenantId}`;
+L253: const alertItem = {
+L255: title: `New Lead: ${lead.full_name || "Website Visitor"}`,
+L262: setNotifications((prev) => [alertItem, ...prev.slice(0, 19)]);
+L263: setInstantAlert({
+L264: id: alertItem.id,
+L265: heading: "New Lead Captured — Auto-Converting!",
+L289: const alertItem = {
+L299: prev.some((n) => n.id === alertItem.id)
+L301: : [alertItem, ...prev.slice(0, 19)]
+L309: setInstantAlert({
+L310: id: alertItem.id,
+L311: heading: `AI Call Alert: ${outcomeLabel}`,
+L332: const alertItem = {
+L344: prev.some((n) => n.id === alertItem.id)
+L346: : [alertItem, ...prev.slice(0, 19)]
+L349: setInstantAlert({
+L350: id: alertItem.id,
+L376: const handleOpenBell = () => {
+L377: setBellOpen((prev) => !prev);
+L380: const handleClearAllAlerts = () => {
+L384: `operreach_alerts_cleared_${activeTenantId}`,
+L426: <nav className="p-2.5 space-y-0.5">
+L427: {NAV_ITEMS.map((item) => {
+L542: </nav>
+L588: {/* Global Synced Notification Bell */}
+L592: onClick={handleOpenBell}
+L600: <Bell size={17} />
+L611: {bellOpen && (
+L625: Live Lead &amp; Call Center Alerts
+L631: onClick={handleClearAllAlerts}
+L640: onClick={() => setBellOpen(false)}
+L654: No recent alerts.
+L661: onClick={() => setBellOpen(false)}
+L706: <div className="text-[10px] text-gray-400">{userRoleLabel}</div>
+L713: {instantAlert && (
+L728: <div className="text-xs font-bold">{instantAlert.heading}</div>
+L734: <strong>{instantAlert.name}</strong> — {instantAlert.detail}
+L738: href={instantAlert.href}
+L739: onClick={() => setInstantAlert(null)}
+L743: {instantAlert.ctaLabel}
+L747: onClick={() => setInstantAlert(null)}
+
+=== src\components\AppShell.tsx (1..220 of 761) ===
+"use client";
+
+import { useState, useEffect, useMemo } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import OperReachLogo from "./OperReachLogo";
+import {
+  LayoutDashboard,
+  Users,
+  PhoneCall,
+  Building2,
+  Megaphone,
+  Share2,
+  Globe,
+  DollarSign,
+  Contact2,
+  CheckSquare,
+  Workflow,
+  BarChart3,
+  Settings,
+  LogOut,
+  Search,
+  Bell,
+  Sparkles,
+  BookOpen,
+  X,
+} from "lucide-react";
+import { createClient } from "../lib/supabase/client";
+
+const NAV_ITEMS = [
+  { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+  { label: "Leads", href: "/leads", icon: Users },
+  { label: "AI Call Center", href: "/call-center", icon: PhoneCall },
+  { label: "Listings", href: "/listings", icon: Building2 },
+  { label: "Ad Studio", href: "/ads", icon: Megaphone },
+  { label: "Social Media", href: "/social-media", icon: Share2 },
+  { label: "Landing Pages", href: "/landing-pages", icon: Globe },
+  { label: "Deals", href: "/deals", icon: DollarSign },
+  { label: "Contacts", href: "/contacts", icon: Contact2 },
+  { label: "Tasks", href: "/tasks", icon: CheckSquare },
+  { label: "Workflows", href: "/workflows", icon: Workflow },
+  { label: "Reports", href: "/reports", icon: BarChart3 },
+];
+
+export default function AppShell({
+  userEmail,
+  searchPlaceholder = "Search leads by name or tag...",
+  searchValue,
+  searchQuery,
+  notificationCount,
+  onSearchChange,
+  headerActions,
+  children,
+}: {
+  userEmail: string;
+  searchPlaceholder?: string;
+  searchValue?: string;
+  searchQuery?: string;
+  notificationCount?: number;
+  onSearchChange?: (val: string) => void;
+  headerActions?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
+
+  const [activeTenantId, setActiveTenantId] = useState<string>("");
+  const [agentName, setAgentName] = useState<string>("");
+  const [userRoleLabel, setUserRoleLabel] = useState<string>("Admin");
+  const [themeMode, setThemeMode] = useState<"dark" | "light">("dark");
+  const [brandColor, setBrandColor] = useState<string>("#22c55e");
+
+  const [notifications, setNotifications] = useState<
+    Array<{
+      id: string;
+      title: string;
+      detail: string;
+      time: string;
+      unread: boolean;
+      href?: string;
+    }>
+  >([]);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [instantAlert, setInstantAlert] = useState<{
+    id: string;
+    heading: string;
+    name: string;
+    detail: string;
+    ctaLabel: string;
+    href: string;
+  } | null>(null);
+
+  const isLight = themeMode === "light";
+
+  useEffect(() => {
+    const savedMode = localStorage.getItem("operreach_theme_mode");
+    const savedColor = localStorage.getItem("operreach_brand_color");
+    if (savedMode === "light" || savedMode === "dark") setThemeMode(savedMode);
+    if (savedColor) setBrandColor(savedColor);
+
+    const handleThemeEvent = (e: Event) => {
+      const custom = e as CustomEvent;
+      const nextMode = custom.detail?.themeMode === "light" ? "light" : "dark";
+      const nextColor = custom.detail?.brandColor || "#22c55e";
+      setThemeMode(nextMode);
+      setBrandColor(nextColor);
+      if (typeof custom.detail?.agentName === "string") {
+        setAgentName(custom.detail.agentName);
+      }
+      localStorage.setItem("operreach_theme_mode", nextMode);
+      localStorage.setItem("operreach_brand_color", nextColor);
+    };
+
+    window.addEventListener("operreach:theme-updated", handleThemeEvent);
+    window.addEventListener("closeflow:theme-updated", handleThemeEvent);
+    return () => {
+      window.removeEventListener("operreach:theme-updated", handleThemeEvent);
+      window.removeEventListener("closeflow:theme-updated", handleThemeEvent);
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", themeMode);
+    document.documentElement.style.setProperty("--brand-color", brandColor);
+  }, [themeMode, brandColor]);
+
+  useEffect(() => {
+    let activeChannel: any = null;
+
+    async function initGlobalNotifications() {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) return;
+
+      const { data: profile } = await supabase
+        .from("users")
+        .select("tenant_id, role")
+        .eq("id", user.id)
+        .maybeSingle();
+
+      let tenantId = profile?.tenant_id;
+      let role = profile?.role;
+
+      if (!tenantId && user.email) {
+        const { data: byEmail } = await supabase
+          .from("users")
+          .select("tenant_id, role")
+          .eq("email", user.email)
+          .maybeSingle();
+        tenantId = byEmail?.tenant_id;
+        role = byEmail?.role;
+      }
+
+      if (role) {
+        setUserRoleLabel(
+          role.charAt(0).toUpperCase() + role.slice(1).toLowerCase()
+        );
+      }
+
+      if (!tenantId) return;
+      setActiveTenantId(tenantId);
+
+      const { data: tenantRow } = await supabase
+        .from("tenants")
+        .select("theme_mode, brand_color, agent_name")
+        .eq("id", tenantId)
+        .maybeSingle();
+
+      if (tenantRow) {
+        const dbMode = tenantRow.theme_mode === "light" ? "light" : "dark";
+        const dbColor = tenantRow.brand_color || "#22c55e";
+        setThemeMode(dbMode);
+        setBrandColor(dbColor);
+        if (typeof tenantRow.agent_name === "string") {
+          setAgentName(tenantRow.agent_name);
+        }
+        localStorage.setItem("operreach_theme_mode", dbMode);
+        localStorage.setItem("operreach_brand_color", dbColor);
+      }
+
+      const clearedAt =
+        localStorage.getItem(`operreach_alerts_cleared_${tenantId}`) || "";
+
+      const { data: recentLeads } = await supabase
+        .from("leads")
+        .select("id, full_name, source, created_at, last_contacted_at")
+        .eq("tenant_id", tenantId)
+        .order("created_at", { ascending: false })
+        .limit(20);
+
+      if (recentLeads) {
+        setNotifications(
+          recentLeads.map((l) => {
+            const itemTime = new Date(
+              l.last_contacted_at || l.created_at || 0
+            ).getTime();
+            const isUnread =
+              !clearedAt || itemTime > new Date(clearedAt).getTime();
+
+            return {
+              id: l.id,
+              title: `New Lead: ${l.full_name || "Prospect"}`,
+              detail: `Captured via ${l.source || "Direct"}`,
+              time: new Date(l.created_at).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+              }),
+              unread: isUnread,
+              href: "/leads",
+            };
+          })
+        );
+      }
+
+      const channelName = `global-alerts-${tenantId}`;
+      const existing = supabase
+        .getChannels()
+        .find((c) => c.topic === `realtime:${channelName}`);

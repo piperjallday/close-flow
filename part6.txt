@@ -1,0 +1,981 @@
+=== src\components\ListingPanningVideoModal.tsx (1..500 of 658) ===
+"use client";
+
+import { useState, useRef, useEffect, useMemo } from "react";
+import { Film, Loader2, X, CheckCircle2 } from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
+
+interface ListingPanningVideoModalProps {
+  open: boolean;
+  onClose: () => void;
+  tenantId: string;
+  listing: any | null;
+  agentName: string;
+  brokerage: string;
+  phone: string;
+  logoUrl?: string | null;
+  onVideoReady: (publicUrl: string) => void;
+}
+
+function extractAllListingPhotoUrls(rec: any): string[] {
+  if (!rec) return [];
+  const rawCandidates: any[] = [
+    rec.image_url,
+    rec.cover_photo_url,
+    rec.hero_image_url,
+    rec.photos,
+    rec.gallery_urls,
+    rec.images,
+    rec.photo_urls,
+    rec.media_urls,
+    rec.gallery,
+    rec.additional_photos,
+  ];
+
+  const urls: string[] = [];
+  const pushUrl = (val: any) => {
+    if (!val) return;
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) parsed.forEach(pushUrl);
+          return;
+        } catch {}
+      }
+      if (/^https?:\/\//i.test(trimmed)) urls.push(trimmed);
+      return;
+    }
+    if (Array.isArray(val)) {
+      val.forEach(pushUrl);
+      return;
+    }
+    if (typeof val === "object") {
+      pushUrl(val.url || val.src || val.publicUrl || val.image_url || val.photo_url);
+    }
+  };
+
+  rawCandidates.forEach(pushUrl);
+  return Array.from(new Set(urls));
+}
+
+export default function ListingPanningVideoModal({
+  open,
+  onClose,
+  tenantId,
+  listing,
+  agentName,
+  brokerage,
+  phone,
+  logoUrl,
+  onVideoReady,
+}: ListingPanningVideoModalProps) {
+  const supabase = createClient();
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [fullListing, setFullListing] = useState<any | null>(listing);
+  const [serverPhotos, setServerPhotos] = useState<string[]>([]);
+  const [resolvedLogoUrl, setResolvedLogoUrl] = useState<string>(logoUrl || "");
+  const [loadingPhotos, setLoadingPhotos] = useState(false);
+  const [rendering, setRendering] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState("");
+  const [panStyle, setPanStyle] = useState<"cinema_sweep" | "framed_showcase">("cinema_sweep");
+
+  useEffect(() => {
+    if (logoUrl) setResolvedLogoUrl(logoUrl);
+  }, [logoUrl]);
+
+  useEffect(() => {
+    setFullListing(listing);
+    setServerPhotos([]);
+    if (!open || !listing?.id) return;
+    let cancelled = false;
+    setLoadingPhotos(true);
+
+    Promise.all([
+      fetch(`/api/listings/photos?listingId=${encodeURIComponent(listing.id)}`, {
+        cache: "no-store",
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      supabase.from("listings").select("*").eq("id", listing.id).maybeSingle(),
+      tenantId
+        ? supabase
+            .from("tenants")
+            .select("brokerage_logo_url, mainline_config")
+            .eq("id", tenantId)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]).then(([photoRes, rowRes, tenantRes]) => {
+      if (cancelled) return;
+      if (Array.isArray(photoRes?.photos)) {
+        setServerPhotos(photoRes.photos);
+      }
+      if (rowRes?.data) {
+        setFullListing({ ...listing, ...rowRes.data });
+      }
+      const dbLogo = String(
+        logoUrl ||
+          tenantRes?.data?.brokerage_logo_url ||
+          (tenantRes?.data?.mainline_config as any)?.logo_url ||
+          ""
+      ).trim();
+      if (dbLogo) setResolvedLogoUrl(dbLogo);
+      setLoadingPhotos(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, listing, tenantId, logoUrl, supabase]);
+
+  const allPhotos = useMemo(() => {
+    return Array.from(
+      new Set([
+        ...serverPhotos,
+        ...extractAllListingPhotoUrls(fullListing),
+        ...extractAllListingPhotoUrls(listing),
+      ])
+    );
+  }, [serverPhotos, fullListing, listing]);
+
+  if (!open) return null;
+
+  const loadImgViaProxy = (src: string) =>
+    new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => resolve(img);
+      img.onerror = () => {
+        const direct = new Image();
+        direct.crossOrigin = "anonymous";
+        direct.onload = () => resolve(direct);
+        direct.onerror = () => reject(new Error(`Could not load photo: ${src}`));
+        direct.src = src;
+      };
+      img.src = `/api/social/image-proxy?url=${encodeURIComponent(src)}`;
+    });
+
+  const drawFittedText = (
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    x: number,
+    y: number,
+    maxWidth: number,
+    maxFontPx: number,
+    minFontPx = 17,
+    weight = "bold"
+  ) => {
+    let size = maxFontPx;
+    ctx.font = `${weight} ${size}px sans-serif`;
+    while (size > minFontPx && ctx.measureText(text).width > maxWidth) {
+      size -= 1;
+      ctx.font = `${weight} ${size}px sans-serif`;
+    }
+    ctx.fillText(text, x, y);
+  };
+
+  const drawRoomFrame = (
+    ctx: CanvasRenderingContext2D,
+    img: HTMLImageElement,
+    W: number,
+    H: number,
+    t: number,
+    slideIdx: number,
+    alpha: number
+  ) => {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Luxury Speed-Ramp Curve: smooth acceleration in/out of room cuts, slow buttery glide through the room
+    const speedRamp =
+      t < 0.14
+        ? 0.22 * Math.pow(t / 0.14, 2.2)
+        : t > 0.86
+        ? 0.78 + 0.22 * (1 - Math.pow((1 - t) / 0.14, 2.2))
+        : 0.22 + 0.56 * ((t - 0.14) / 0.72);
+
+    if (panStyle === "cinema_sweep") {
+      const moveMode = slideIdx % 3; // 0 = horizontal sweep, 1 = vertical tilt-up + push, 2 = reverse sweep + subtle tilt
+      const zoomBoost = moveMode === 1 ? 1.14 + 0.05 * speedRamp : 1.08 + 0.03 * speedRamp;
+      const coverScale = Math.max(W / img.width, H / img.height) * zoomBoost;
+      const drawW = img.width * coverScale;
+      const drawH = img.height * coverScale;
+      const maxTravelX = Math.max(0, drawW - W);
+      const maxTravelY = Math.max(0, drawH - H);
+
+      let x = (W - drawW) / 2;
+      let y = (H - drawH) / 2;
+
+      if (moveMode === 0) {
+        x = -maxTravelX * speedRamp;
+        y = -maxTravelY * (0.6 - 0.2 * speedRamp);
+      } else if (moveMode === 1) {
+        x = -maxTravelX * (0.35 + 0.3 * speedRamp);
+        y = -maxTravelY * (1 - speedRamp);
+      } else {
+        x = -maxTravelX * (1 - speedRamp);
+        y = -maxTravelY * (0.35 + 0.35 * speedRamp);
+      }
+
+      ctx.drawImage(img, x, y, drawW, drawH);
+
+      const topGrad = ctx.createLinearGradient(0, 0, 0, 235);
+      topGrad.addColorStop(0, "rgba(0,0,0,0.74)");
+      topGrad.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = topGrad;
+      ctx.fillRect(0, 0, W, 235);
+
+      const botGrad = ctx.createLinearGradient(0, H - 320, 0, H);
+      botGrad.addColorStop(0, "rgba(0,0,0,0)");
+      botGrad.addColorStop(1, "rgba(0,0,0,0.86)");
+      ctx.fillStyle = botGrad;
+      ctx.fillRect(0, H - 320, W, 320);
+
+      ctx.restore();
+      return;
+    }
+
+    // Framed Wide View with blurred backdrop + speed-ramped pan/tilt
+    const bgScale = Math.max(W / img.width, H / img.height) * 1.15;
+    const bgW = img.width * bgScale;
+    const bgH = img.height * bgScale;
+    ctx.filter = "blur(22px) brightness(0.42)";
+    ctx.drawImage(img, (W - bgW) / 2, (H - bgH) / 2, bgW, bgH);
+    ctx.filter = "none";
+
+    const stageX = 28;
+    const stageY = 206;
+    const stageW = W - 56;
+    const stageH = H - 446;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(stageX, stageY, stageW, stageH, 24);
+    ctx.clip();
+
+    const isLandscape = img.width > img.height * 1.05;
+    const baseScale = isLandscape
+      ? Math.max(stageW / img.width, (stageH * 0.78) / img.height)
+      : Math.max(stageW / img.width, stageH / img.height);
+    const zoom = 1.02 + speedRamp * 0.09;
+    const drawW = img.width * baseScale * zoom;
+    const drawH = img.height * baseScale * zoom;
+
+    const panDir = slideIdx % 2 === 0 ? 1 : -1;
+    const maxPanX = Math.max(0, (drawW - stageW) * 0.5);
+    const maxPanY = Math.max(0, (drawH - stageH) * 0.4);
+    const offsetX = (stageW - drawW) / 2 + panDir * maxPanX * (speedRamp - 0.5);
+    const offsetY = (stageH - drawH) / 2 + (slideIdx % 3 === 1 ? -1 : 1) * maxPanY * (speedRamp - 0.5);
+
+    ctx.fillStyle = "rgba(11,15,23,0.65)";
+    ctx.fillRect(stageX, stageY, stageW, stageH);
+    ctx.drawImage(img, stageX + offsetX, stageY + offsetY, drawW, drawH);
+    ctx.restore();
+
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(stageX, stageY, stageW, stageH, 24);
+    ctx.stroke();
+
+    ctx.restore();
+  };
+
+  const handleGenerate = async () => {
+    if (allPhotos.length === 0) {
+      setError("Select a listing with uploaded property photos first.");
+      return;
+    }
+    setError("");
+    setRendering(true);
+    setProgress(5);
+
+    try {
+      const [loaded, loadedLogo] = await Promise.all([
+        Promise.all(allPhotos.map((p) => loadImgViaProxy(p).catch(() => null))),
+        resolvedLogoUrl ? loadImgViaProxy(resolvedLogoUrl).catch(() => null) : Promise.resolve(null),
+      ]);
+
+      const validImgs = loaded.filter(Boolean) as HTMLImageElement[];
+      if (validImgs.length === 0) {
+        throw new Error("Could not load listing photos. Verify the listing has valid photo URLs.");
+      }
+
+      const secondsPerPhoto =
+        validImgs.length === 1 ? 8 : validImgs.length <= 12 ? 4.3 : validImgs.length <= 25 ? 3.5 : 2.7;
+      const transitionSec = validImgs.length > 1 ? 0.45 : 0;
+      const totalDurationMs = validImgs.length * secondsPerPhoto * 1000;
+
+      const canvas = canvasRef.current!;
+      const W = 720;
+      const H = 1280;
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext("2d")!;
+
+      const mimeType = MediaRecorder.isTypeSupported("video/mp4;codecs=avc1")
+        ? "video/mp4;codecs=avc1"
+        : MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+        ? "video/webm;codecs=vp9"
+        : "video/webm";
+
+      const stream = canvas.captureStream(30);
+      let audioCtx: AudioContext | null = null;
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          audioCtx = new AudioCtx();
+          const dest = audioCtx.createMediaStreamDestination();
+          const master = audioCtx.createGain();
+          master.gain.setValueAtTime(0.001, audioCtx.currentTime);
+          master.gain.linearRampToValueAtTime(0.14, audioCtx.currentTime + 0.8);
+          master.connect(dest);
+
+          const chords = [
+            [174.61, 220.0, 261.63, 329.63],
+            [130.81, 196.0, 246.94, 329.63],
+            [110.0, 164.81, 220.0, 261.63],
+            [196.0, 246.94, 293.66, 329.63],
+          ];
+          const totalDur = Math.max(8, totalDurationMs / 1000 + 1);
+          const beatLen = 3.2;
+          for (let t0 = 0, idx = 0; t0 < totalDur; t0 += beatLen, idx++) {
+            const chord = chords[idx % chords.length];
+            const startAt = audioCtx.currentTime + t0;
+            for (const freq of chord) {
+              const osc = audioCtx.createOscillator();
+              const g = audioCtx.createGain();
+              const filt = audioCtx.createBiquadFilter();
+              osc.type = "triangle";
+              osc.frequency.setValueAtTime(freq, startAt);
+              filt.type = "lowpass";
+              filt.frequency.setValueAtTime(920, startAt);
+              g.gain.setValueAtTime(0.001, startAt);
+              g.gain.linearRampToValueAtTime(0.18, startAt + 0.55);
+              g.gain.exponentialRampToValueAtTime(0.015, startAt + beatLen);
+              osc.connect(filt);
+              filt.connect(g);
+              g.connect(master);
+              osc.start(startAt);
+              osc.stop(startAt + beatLen + 0.1);
+            }
+          }
+          const audioTrack = dest.stream.getAudioTracks()[0];
+          if (audioTrack) stream.addTrack(audioTrack);
+        }
+      } catch {}
+
+      const recorder = new MediaRecorder(stream, {
+        mimeType,
+        videoBitsPerSecond: 4_000_000,
+      });
+
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+
+      const donePromise = new Promise<Blob>((resolve) => {
+        recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+      });
+
+      const activeRec = fullListing || listing;
+      const priceLabel = activeRec?.price
+        ? `$${Number(activeRec.price).toLocaleString()}`
+        : "FEATURED LISTING";
+      const specsLabel = [
+        activeRec?.beds ? `${activeRec.beds} Beds` : "",
+        activeRec?.baths ? `${activeRec.baths} Baths` : "",
+        activeRec?.sqft ? `${Number(activeRec.sqft).toLocaleString()} SqFt` : "",
+      ]
+        .filter(Boolean)
+        .join("  •  ");
+      const addressLabel = String(activeRec?.address || "Property Walkthrough").trim();
+      const formattedPhone = phone
+        ? phone.replace(/\D/g, "").replace(/^1?(\d{3})(\d{3})(\d{4})$/, "$1-$2-$3")
+        : "";
+
+      recorder.start();
+      const startMs = performance.now();
+      const frameIntervalMs = 1000 / 30;
+
+      while (true) {
+        const elapsedMs = performance.now() - startMs;
+        if (elapsedMs >= totalDurationMs) break;
+
+        const slideDurationMs = secondsPerPhoto * 1000;
+        const idx = Math.min(
+          validImgs.length - 1,
+          Math.floor(elapsedMs / slideDurationMs)
+        );
+        const slideElapsedSec = (elapsedMs - idx * slideDurationMs) / 1000;
+        const t = Math.min(1, Math.max(0, slideElapsedSec / secondsPerPhoto));
+
+        ctx.fillStyle = "#0b0f17";
+        ctx.fillRect(0, 0, W, H);
+
+        drawRoomFrame(ctx, validImgs[idx], W, H, t, idx, 1);
+
+        if (
+          transitionSec > 0 &&
+          idx < validImgs.length - 1 &&
+          secondsPerPhoto - slideElapsedSec <= transitionSec
+        ) {
+          const fadeAlpha =
+            1 - Math.max(0, (secondsPerPhoto - slideElapsedSec) / transitionSec);
+          drawRoomFrame(ctx, validImgs[idx + 1], W, H, 0, idx + 1, fadeAlpha);
+        }
+
+        // Top-Left Price Badge
+        ctx.fillStyle = "#10b981";
+        ctx.beginPath();
+        ctx.roundRect(36, 46, 290, 58, 14);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        drawFittedText(ctx, priceLabel, 56, 86, 250, 32, 22, "bold");
+
+        // Specs Pill (Beds • Baths • SqFt)
+        if (specsLabel) {
+          ctx.fillStyle = "rgba(15,23,42,0.84)";
+          ctx.beginPath();
+          ctx.roundRect(36, 118, W - 72, 48, 12);
+          ctx.fill();
+          ctx.fillStyle = "#e2e8f0";
+          drawFittedText(ctx, specsLabel, 56, 150, W - 112, 23, 17, "bold");
+        }
+
+        // Full Address + Complete 5-Digit ZIP Code (Auto-fitted so ZIP is never cut off!)
+        ctx.save();
+        ctx.shadowColor = "rgba(0,0,0,0.85)";
+        ctx.shadowBlur = 8;
+        ctx.fillStyle = "#ffffff";
+        drawFittedText(ctx, addressLabel, 40, H - 174, W - 80, 27, 17, "bold");
+        ctx.restore();
+
+        // Bottom Agent & Brokerage Card (with optional mini logo emblem on the right)
+        ctx.fillStyle = "rgba(15,23,42,0.9)";
+        ctx.beginPath();
+        ctx.roundRect(36, H - 152, W - 72, 108, 18);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.2)";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        const footerTextMaxW = loadedLogo ? W - 210 : W - 124;
+
+        ctx.fillStyle = "#ffffff";
+        drawFittedText(ctx, agentName, 60, H - 104, footerTextMaxW, 26, 18, "bold");
+
+        ctx.fillStyle = "#34d399";
+        const contactLine = `${brokerage}${formattedPhone ? `  •  📞 ${formattedPhone}` : ""}`;
+        drawFittedText(ctx, contactLine, 60, H - 68, footerTextMaxW, 21, 15, "600");
+
+        if (loadedLogo && loadedLogo.width > 0 && loadedLogo.height > 0) {
+          const fMaxW = 92;
+          const fMaxH = 56;
+          const fScale = Math.min(fMaxW / loadedLogo.width, fMaxH / loadedLogo.height);
+          const fw = Math.round(loadedLogo.width * fScale);
+          const fh = Math.round(loadedLogo.height * fScale);
+          const fx = W - 56 - fw - 12;
+          const fy = H - 152 + (108 - fh) / 2;
+          ctx.fillStyle = "rgba(255,255,255,0.95)";
+          ctx.beginPath();
+          ctx.roundRect(fx - 8, fy - 6, fw + 16, fh + 12, 10);
+          ctx.fill();
+          ctx.drawImage(loadedLogo, fx, fy, fw, fh);
+        }
+
+        setProgress(
+          Math.min(88, Math.round((elapsedMs / totalDurationMs) * 82) + 6)
+        );
+        await new Promise((r) => setTimeout(r, frameIntervalMs));
+      }
+
+      recorder.stop();
+      if (audioCtx) {
+        audioCtx.close().catch(() => {});
+      }
+      const blob = await donePromise;
+      setProgress(93);
+
+=== src\app\social-media\SocialMediaClient.tsx (1300..1344 of 3395) ===
+  const getVideoTemplateVars = () => ({
+    agentName,
+    agentPhone: phone,
+    brokerageName: initialTenant?.brokerage || initialTenant?.name || "",
+    area: localCity || "Jacksonville, FL",
+    address: selectedListing?.address || "",
+    price: selectedListing?.price
+      ? `$${Number(selectedListing.price).toLocaleString()}`
+      : videoPrice,
+    monthlyPayment: videoMonthlyPayment,
+    beds: selectedListing?.beds ? String(selectedListing.beds) : "",
+    baths: selectedListing?.baths ? String(selectedListing.baths) : "",
+    openHouseDate: videoOpenHouseDate,
+    mythTopic: videoMythTopic,
+    ctaKeyword: videoCtaKeyword,
+    customPrompt: customVideoPrompt,
+    approvedScript: approvedVideoScript,
+  });
+
+  const [approvedVideoScript, setApprovedVideoScript] = useState<string>("");
+  const [isVideoScriptApproved, setIsVideoScriptApproved] = useState<boolean>(true);
+  const [generatingScriptPreview, setGeneratingScriptPreview] = useState<boolean>(false);
+
+  // Auto-populate Step 1 HeyGen Prompt & Step 2 Spoken Script whenever template, listing, or language changes
+  useEffect(() => {
+    const baseVars = {
+      agentName,
+      brokerageName: brokerage,
+      agentPhone: phone,
+      area: localCity || "Jacksonville, FL",
+      address: selectedListing?.address || "",
+      price: selectedListing?.price
+        ? `$${Number(selectedListing.price).toLocaleString()}`
+        : videoPrice,
+      monthlyPayment: videoMonthlyPayment,
+      beds: selectedListing?.beds ? String(selectedListing.beds) : "",
+      baths: selectedListing?.baths ? String(selectedListing.baths) : "",
+      sqft: selectedListing?.sqft
+        ? Number(selectedListing.sqft).toLocaleString()
+        : "",
+      openHouseDate: videoOpenHouseDate,
+      mythTopic: videoMythTopic,
+      ctaKeyword: videoCtaKeyword,
+    };
+    const nextPrompt = buildDefaultHeyGenPrompt(videoTemplateId, baseVars);
+
+=== src\app\social-media\SocialMediaClient.tsx (2035..2154 of 3395) ===
+                >
+                  <Film size={13} />
+                  <span>Panning Walkthrough</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={generatingHeyGen}
+                  onClick={() => {
+                    const next = !showVideoStudio;
+                    setShowVideoStudio(next);
+                    if (next) loadVideoJobs(true);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                    canUseHeyGen
+                      ? "bg-purple-600/20 hover:bg-purple-600/30 border-purple-500/40 text-purple-200"
+                      : "bg-gray-800/80 border-gray-700 text-gray-400"
+                  }`}
+                >
+                  {generatingHeyGen ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : canUseHeyGen ? (
+                    <Sparkles size={13} />
+                  ) : (
+                    <Lock size={13} />
+                  )}
+                  <span>
+                    {generatingHeyGen
+                      ? "Rendering AI Video..."
+                      : canUseHeyGen
+                      ? "AI Video Studio"
+                      : "AI Video Studio (Add-On)"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {showVideoStudio && (
+              <div className="bg-[#181B1E] border border-purple-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-purple-200">
+                      Social Lead-Gen Video Studio (Render Once, Post Everywhere)
+                    </div>
+                    <div className="text-[11px] text-gray-400">
+                      3-second hook + burned-in captions + single CTA. Personalized 1:1 videos stay restricted to verified, signed clients.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !showDigitalTwinModal;
+                        setShowDigitalTwinModal(next);
+                        if (next) checkDigitalTwinStatus();
+                      }}
+                      className={`text-[11px] px-2.5 py-1 rounded border font-semibold cursor-pointer ${
+                        dtStatus === "completed"
+                          ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                          : "bg-sky-500/15 text-sky-300 border-sky-500/40 hover:bg-sky-500/25"
+                      }`}
+                    >
+                      {dtStatus === "completed"
+                        ? "Digital Twin Ready"
+                        : dtStatus === "processing"
+                        ? "Digital Twin Training..."
+                        : "Create My Digital Twin"}
+                    </button>
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-semibold">
+                      {isUnlimited
+                        ? "Founder Unlimited"
+                        : `${monthlyVideosUsed ?? 0} / ${monthlyVideoLimit} monthly cap`}
+                    </span>
+                  </div>
+                </div>
+
+                {showDigitalTwinModal && (
+                  <div className="bg-[#111315] border border-sky-500/40 rounded-xl p-3 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <div className="font-bold text-sky-200">
+                        In-App AI Digital Twin Setup (For You &amp; Your Agents)
+                      </div>
+                      <button
+                        type="button"
+                        onClick={checkDigitalTwinStatus}
+                        className="text-[11px] text-sky-300 hover:underline cursor-pointer"
+                      >
+                        Check Status ({dtStatus})
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-gray-400">
+                      1) Record a 2-minute waist-up video speaking naturally in a bright room with hand gestures.{" "}
+                      2) Record a 10-second verbal consent clip stating: &ldquo;I, {agentName || "your name"}, authorize HeyGen and OperReach to create my AI Digital Twin.&rdquo;
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#1A1D1F] border border-gray-700 hover:border-sky-500 text-gray-200 cursor-pointer">
+                        <input
+                          type="file"
+                          accept="video/mp4,video/quicktime,video/webm"
+                          onChange={(e) => handleUploadDigitalTwinClip(e, "training")}
+                          className="hidden"
+                        />
+                        <span>
+                          {dtUploading === "training"
+                            ? "Uploading Training Video..."
+                            : dtTrainingUrl
+                            ? "Training Video Uploaded ✓"
+                            : "Upload 2-Min Training MP4/MOV"}
+                        </span>
+                      </label>
+                      <label className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#1A1D1F] border border-gray-700 hover:border-sky-500 text-gray-200 cursor-pointer">
+                        <input
+                          type="file"
+                          accept="video/mp4,video/quicktime,video/webm"
+                          onChange={(e) => handleUploadDigitalTwinClip(e, "consent")}
+                          className="hidden"
+                        />
+                        <span>
+                          {dtUploading === "consent"
+                            ? "Uploading Consent Clip..."
+                            : dtConsentUrl
+
+=== src\lib\heygenTemplates.ts (350..464 of 762) ===
+    let s = rawLine.trim();
+    if (!s) continue;
+
+    if (
+      /^(?:create|generate|make|build|produce|write)\s+(?:a|an)\s+(?:warm\s+|calm\s+|friendly\s+)?(?:\d+|short|vertical|polished|punchy|engaging)\b/i.test(s) ||
+      /^(?:format|aspect\s*ratio|orientation|duration|length|style|tone|music|pacing|visuals?|camera|b-?roll|framing|lighting|background|on-?screen(?:\s+text)?|text\s+overlay|graphics?|captions?|subtitles?|end\s*card|lower[- ]third|strict\b|rules?\b|instructions?\b|notes?\b|prompt\b)\s*[:\-]/i.test(s) ||
+      /^(?:#+\s*)?(?:exact\s+)?(?:\d+[- ])?scene\s*(?:structure|\d+)?\s*[:\-]?$/i.test(s) ||
+      /^[-*\u2022]?\s*(?:never|always|do\s+not|avoid|keep\s+narration|frame\s+the\s+presenter|cut\s+every|include\s+bold|include\s+subtle|use\s+the\s+attached)\b/i.test(s)
+    ) {
+      continue;
+    }
+
+    s = s
+      .replace(
+        /^(?:\d+\.\s*)?(?:scene\s*\d+|hook|intro|open|body|main\s+body|tip\s*\d+|step\s*\d+|close|outro|cta|call\s+to\s+action)\s*(?:\([^)]*\))?\s*[:\-–]\s*/i,
+        ""
+      )
+      .replace(/^(?:voiceover|vo|spoken|narration|host|presenter|agent|audio|script)\s*(?:\([^)]*\))?\s*[:\-–]\s*/i, "")
+      .replace(/\[[^\]]*(?:b-?roll|cut\s+to|visual|show|pan|zoom|camera|graphic|text|overlay|pip|pause|music)[^\]]*\]/gi, " ")
+      .replace(/\([^)]*(?:b-?roll|cut\s+to|visual|on\s+screen|waist[- ]up|wide\s+shot|medium\s+shot)[^)]*\)/gi, " ")
+      .trim();
+
+    if (
+      hasPromptMeta &&
+      /^(?:presenter|host|agent|cut\s+to|show\s+|pan\s+across|zoom\s+in|wide\s+shot|medium\s+shot|waist[- ]up)\b/i.test(s) &&
+      !/^["\u201C]/.test(s)
+    ) {
+      continue;
+    }
+
+    s = s.replace(/^["\u201C]+|["\u201D]+$/g, "").trim();
+    if (s.length >= 2) {
+      cleanedLines.push(s);
+    }
+  }
+
+  const joined = cleanedLines.join(" ").replace(/\s+/g, " ").trim();
+  return joined || input;
+}
+
+export function buildTemplateScript(
+  templateId: VideoTemplateId,
+  language: VideoLanguage,
+  vars: VideoTemplateVariables
+): { title: string; script: string; ctaText: string; hookText: string } {
+  const agent = vars.agentName?.trim() || "your local agent";
+  const brokerage = vars.brokerageName?.trim() || "";
+  const area = vars.area?.trim() || "Jacksonville, FL";
+  const address = vars.address?.trim() || `this ${area} home`;
+  const price = vars.price?.trim() || "$375,000";
+  const payment = vars.monthlyPayment?.trim() || "$2,200/mo";
+  const specs =
+    vars.beds && vars.baths
+      ? `${vars.beds} beds, ${vars.baths} baths${vars.sqft ? `, ${vars.sqft} sq ft` : ""}`
+      : "a bright layout and modern finishes";
+  const openDate = vars.openHouseDate?.trim() || "this weekend";
+  const kw = (vars.ctaKeyword || "TOUR").trim().toUpperCase();
+  const clientName = vars.clientFirstName?.trim() || "there";
+
+  const finalize = (base: { title: string; script: string; ctaText: string; hookText: string }) => {
+    const approved = String(vars.approvedScript || "").trim();
+    if (!approved) return base;
+    return {
+      ...base,
+      script: approved,
+    };
+  };
+
+  // Resolve separated myth/tip IDs cleanly
+  const effectiveId: VideoTemplateId =
+    templateId === "myth_busting" && vars.mythTopic === "credit_score"
+      ? "buyer_credit_myth"
+      : templateId === "myth_busting" && vars.mythTopic === "seller_mistakes"
+      ? "seller_staging_tips"
+      : templateId === "myth_busting" && vars.mythTopic === "after_offer"
+      ? "buyer_after_offer"
+      : templateId;
+
+  if (language === "es") {
+    switch (effectiveId) {
+      case "prompt_market_update":
+        return finalize({
+          title: `Reporte del Mercado - ${area}`,
+          hookText: `Números del mercado esta semana en ${area}`,
+          ctaText: `Envíame un mensaje para saber qué significa para tu casa`,
+          script: `Aquí tienes la actualización rápida del mercado esta semana en ${area}. Estamos viendo movimiento real en precio mediano, días en el mercado e inventario activo. Para los propietarios, poner el precio correcto desde la primera semana sigue atrayendo las mejores ofertas. Envíame un mensaje directo si quieres ver los números exactos de tu vecindario.`,
+        });
+      case "prompt_listing_tour":
+        return finalize({
+          title: `Tour en 15s - ${address}`,
+          hookText: `${vars.beds ? `${vars.beds} habs` : "Tour"} por ${price} en ${area}`,
+          ctaText: `Open House: ${openDate}`,
+          script: `Mira este recorrido rápido en ${address}, con ${specs} por ${price}. Al frente destaca su atractiva fachada, adentro una cocina luminosa y abierta, y atrás un patio ideal para disfrutar en familia. Ven a conocerla en nuestro Open House ${openDate}.`,
+        });
+      case "prompt_agent_intro":
+        return finalize({
+          title: `Conoce a ${agent} - ${area}`,
+          hookText: `Hola, soy ${agent} en ${area}`,
+          ctaText: `Responde a este mensaje y te llamo hoy mismo`,
+          script: `Hola, soy ${agent}${brokerage ? ` con ${brokerage}` : ""}. Trabajo con compradores y vendedores en ${area} con comunicación directa, números claros y cero presión. Me encanta ayudar a las familias locales a dar su próximo paso con tranquilidad. Responde a este mensaje y te llamo hoy mismo.`,
+        });
+      case "listing_for_sale":
+      case "listing_just_listed":
+        return finalize({
+          title: `En Venta - ${address}`,
+          hookText: `${vars.beds ? `${vars.beds} habs` : "En Venta"} por ${price} en ${area}`,
+          ctaText: `Comenta "${kw}" o toca el enlace de detalles`,
+          script: `Mira esta propiedad disponible en ${area}. Ubicada en ${address}, ofrece ${specs} por ${price}, con espacios llenos de luz natural y listos para mudarte. Comenta "${kw}" o toca el enlace para ver todas las fotos y agendar tu visita privada.`,
+        });
+      case "listing_non_mls":
+        return finalize({
+          title: `Oportunidad Exclusiva Fuera del MLS - ${area}`,
+          hookText: `Acceso privado fuera del MLS en ${area}`,
+          ctaText: `Envíame "${kw}" para recibir los detalles privados`,
+          script: `Aquí tienes un vistazo exclusivo a una propiedad fuera del MLS en ${address}, con ${specs} ofrecida a ${price}. Es una excelente oportunidad para verla antes de que salga a los portales públicos. Envíame un mensaje directo con "${kw}" y te comparto los detalles hoy mismo.`,
+
+=== src\lib\heygenTemplates.ts (610..704 of 762) ===
+        ctaText: `Message "${kw}" or call me for private details`,
+        script: `Here is a sneak peek at a non-MLS opportunity in ${area} that you will not find on the big public search sites. Located at ${address}, it features ${specs} offered at ${price}. Call or message me "${kw}" today and I will share the private details and showing options.`,
+      });
+    case "listing_pending":
+      return finalize({
+        title: `Pending Sale - ${address}`,
+        hookText: `Now Pending in ${area}!`,
+        ctaText: `Message "${kw}" to check your home's updated value`,
+        script: `${address} is officially Pending here in ${area}! Serious buyers are still actively shopping this neighborhood right now. If you live nearby and want to know what your home could sell for in today's market, message me "${kw}" and I will send you the real numbers.`,
+      });
+    case "listing_under_contract":
+      return finalize({
+        title: `Under Contract - ${address}`,
+        hookText: `Under Contract in ${area}`,
+        ctaText: `Message "${kw}" for a free neighborhood value check`,
+        script: `We are officially Under Contract at ${address} in ${area}! Even with this one spoken for, qualified buyers are still looking for well-kept homes nearby. Reach out or comment "${kw}" if you would like a quick update on what your home is worth today.`,
+      });
+    case "listing_open_house":
+      return finalize({
+        title: `Open House - ${address}`,
+        hookText: `Open House ${openDate} in ${area}`,
+        ctaText: `Comment "${kw}" for hours & directions`,
+        script: `Come tour ${address} in ${area} at our open house ${openDate}! This home features ${specs} listed at ${price}. Stop by to walk the layout in person with zero pressure — comment "${kw}" or tap the link for exact hours and directions.`,
+      });
+    case "listing_price_drop":
+      return finalize({
+        title: `Price Reduced - ${address}`,
+        hookText: `New Price: ${price} in ${area}`,
+        ctaText: `Comment "${kw}" for the updated breakdown`,
+        script: `New price improvement in ${area}! ${address} is now offered at ${price} with ${specs}. Take a look at the space and value you get at this updated price. Comment "${kw}" or message me for the full details and a private tour.`,
+      });
+    case "listing_just_sold":
+      return finalize({
+        title: `Just Sold - ${address}`,
+        hookText: `Just Sold in ${area} — What's Yours Worth?`,
+        ctaText: `Comment "${kw}" for your free home estimate`,
+        script: `Another home just sold in ${area}! We just closed ${address}, and buyers are still actively searching this neighborhood. If you are curious what your home could walk away with right now, comment "${kw}" or message me for a free value breakdown.`,
+      });
+    case "what_money_buys":
+      return finalize({
+        title: `What ${price} Buys in ${area}`,
+        hookText: `What ${price} (${payment}) Buys in ${area}`,
+        ctaText: `Comment "${kw}" for the current list`,
+        script: `Wondering what ${price} — around an estimated ${payment} — actually buys in ${area} right now? Knowing which neighborhoods fit your monthly comfort zone and comparing low-down-payment loan options makes all the difference. Comment "${kw}" and I will send you the current list of homes in your range.`,
+      });
+    case "buyer_credit_myth":
+      return finalize({
+        title: `Buyer Tip: Credit Score Myth - ${area}`,
+        hookText: `You Don't Need an 800 Credit Score to Buy`,
+        ctaText: `Comment "${kw}" for our simple buyer roadmap`,
+        script: `Stop waiting for an 800 credit score to buy a home in ${area}. Several loan programs work with far more flexible credit scores than most people realize, and paying down one high-balance card can lift your score quickly. Comment "${kw}" or message me for a simple buyer roadmap.`,
+      });
+    case "buyer_after_offer":
+      return finalize({
+        title: `Buyer Tip: After Offer Accepted`,
+        hookText: `Offer Accepted — 3 Simple Steps to Closing`,
+        ctaText: `Comment "${kw}" for the closing checklist`,
+        script: `Once your home offer gets accepted, here are the three simple steps to closing day. First, escrow deposit and your home inspection so there are no surprises. Second, the appraisal and final loan sign-off. Third, your final walkthrough and picking up the keys. Comment "${kw}" for my full checklist.`,
+      });
+    case "seller_staging_tips":
+      return finalize({
+        title: `Seller Tip: High-ROI Upgrades - ${area}`,
+        hookText: `Skip Costly Remodels Before Listing`,
+        ctaText: `Comment "${kw}" for my seller prep checklist`,
+        script: `Before you list your home in ${area}, skip the expensive full kitchen remodel. Fresh neutral paint, updated lighting, clean landscaping, and smart week-one pricing consistently put more net money in a seller's pocket. Comment "${kw}" or message me for my free seller prep checklist.`,
+      });
+    case "myth_busting":
+      return finalize({
+        title: `Buyer Tip: 20% Down Payment Myth - ${area}`,
+        hookText: `Skip the 20% Down Payment Myth`,
+        ctaText: `Comment "${kw}" for low-down options`,
+        script: `You do not need 20 percent down to buy a great home in ${area}. Between three-percent-down conventional loans, FHA options, and seller closing-cost credits, seeing your real monthly numbers takes ten minutes. Comment "${kw}" or message me and I will send the breakdown.`,
+      });
+    case "signed_client_welcome":
+      return finalize({
+        title: `Welcome ${clientName} - ${agent}`,
+        hookText: `Welcome aboard, ${clientName}!`,
+        ctaText: "Reply anytime with questions",
+        script: `Hi ${clientName}! This is ${agent}, and I want to officially welcome you aboard. Thank you for trusting us with your ${area} real estate plans. We are lining up your next milestones right now, and you can call or text me directly anytime.`,
+      });
+    case "custom_prompt":
+    default: {
+      const cleanedCustom = extractSpokenDialogueFromPrompt(vars.customPrompt || "");
+      const firstSentence =
+        cleanedCustom
+          .split(/(?<=[.!?])\s+|\n/)[0]
+          ?.replace(/^["\u201C]|["\u201D]$/g, "")
+          .trim()
+          .slice(0, 62) || `${area} Real Estate Update`;
+      return finalize({
+        title: `Custom Video - ${area}`,
+        hookText: firstSentence,
+        ctaText: `Comment "${kw}" or message me directly`,
+        script:
+          cleanedCustom ||
+
+=== src\app\listings\ListingsClient.tsx (4800..4894 of 5758) ===
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">SqFt</label>
+                  <input
+                    type="number"
+                    value={editingListing.sqft}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        sqft: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">Year Built</label>
+                  <input
+                    type="number"
+                    placeholder="1998"
+                    value={editingListing.year_built}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        year_built: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-gray-400 mb-1">Status</label>
+                  <select
+                    value={editingListing.status}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        status: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                  >
+                    {LISTING_STATUSES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-gray-400 mb-1">Label Tag</label>
+                  <input
+                    type="text"
+                    value={editingListing.tag}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        tag: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="bg-[#111315] border border-emerald-500/30 rounded-xl p-3.5 space-y-3">
+                <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
+                  <Wrench size={13} />
+                  <span>4-Point Mechanics &amp; Showing Details (AI Q&amp;A)</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    placeholder="Roof Age / Type"
+                    value={editingListing.roof_age}
+                    onChange={(e) =>
+                      setEditingListing({
+                        ...editingListing,
+                        roof_age: e.target.value,
+                      })
+                    }
+                    className="w-full bg-[#1A1D1F] border border-gray-700 rounded-lg px-2.5 py-2 text-white outline-none"
+                  />
+                  <input
+                    type="text"
+                    placeholder="HVAC Age / Condition"
+                    value={editingListing.hvac_age}

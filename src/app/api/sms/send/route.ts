@@ -1,3 +1,5 @@
+import { createClient as createAdminClient } from "@supabase/supabase-js";
+import { recordActivityLog } from "@/lib/activityLogger";
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 
@@ -27,7 +29,7 @@ export async function POST(request: Request) {
     // Look up tenant Twilio number, falling back to env var
     const { data: leadRow } = await supabase
       .from("leads")
-      .select("tenant_id")
+      .select("tenant_id, full_name")
       .eq("id", leadId)
       .maybeSingle();
 
@@ -77,7 +79,9 @@ export async function POST(request: Request) {
 
     // 2. Log outbound message in lead_messages & update last_contacted_at
     const now = new Date().toISOString();
-    const { data: savedMessage, error: insertError } = await supabase
+    const adminDb = createAdminClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);
+    await recordActivityLog({ tenantId: leadRow?.tenant_id, leadId, leadName: (leadRow as any)?.full_name || "Lead", leadPhone: to.trim(), category: "sms_outbound", title: `Manual SMS Sent to ${(leadRow as any)?.full_name || to.trim()}`, detail: body.trim(), href: "/leads" });
+    const { data: savedMessage, error: insertError } = await adminDb
       .from("lead_messages")
       .insert([
         {

@@ -1,3 +1,4 @@
+import { recordActivityLog } from "@/lib/activityLogger";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
@@ -27,7 +28,7 @@ const BAD_NUMBER_OR_FAX_REGEX =
   /\b(fax\s+machine|fax\s+tone|modem\s+tone|number\s+(?:is\s+)?(?:disconnected|no\s+longer\s+in\s+service|not\s+in\s+service|unassigned|invalid)|cannot\s+be\s+completed\s+as\s+dialed|fast\s+busy)\b/i;
 
 const VOICE_DNC_REGEX =
-  /\b(do\s+not\s+call|don'?t\s+call\s+me|take\s+me\s+off|remove\s+(?:me|my\s+number)|stop\s+calling|put\s+me\s+on\s+(?:the\s+)?dnc|never\s+call\s+again|not\s+interested\s+stop|quit\s+calling|leave\s+me\s+alone)\b/i;
+  /\b(do\s+not\s+call|don'?t\s+call\s+me|take\s+me\s+off|remove\s+(?:me|my\s+number)|stop\s+calling|put\s+me\s+on\s+(?:the\s+)?dnc|never\s+call\s+again|not\s+interested|no\s+longer\s+interested|we\s+already\s+bought|already\s+sold\s+it|wrong\s+number|quit\s+calling|leave\s+me\s+alone)\b/i;
 
 const KNOWN_BROKERAGE_REGEX =
   /\b(berkshire\s+hathaway|bhhs|homeservices|re\s*\/?\s*max|keller\s+williams|coldwell\s+banker|century\s*21|compass|exp\s+realty|sotheby'?s|douglas\s+elliman|weichert|watson\s+realty|florida\s+homes\s+realty|exit\s+realty|fathom\s+realty|real\s+broker|lpt\s+realty|dalton\s+wade|charles\s+rutenberg|united\s+real\s+estate|better\s+homes\s+and\s+gardens|engel\s*(?:&|and)\s*v[oö]lkers|christie'?s\s+international|premier\s+sotheby|[a-z0-9&'-]+\s+(?:realty|real\s+estate|brokerage|properties|realtors))\b/i;
@@ -1185,6 +1186,7 @@ export async function POST(request: Request) {
             : rawLeadName.split(" ")[0];
 
         const shouldArchiveToDnc = callerAskedToStop || isBadNumberOrFax;
+    await recordActivityLog({ tenantId: lead.tenant_id, leadId: lead.id, leadName: lead.full_name || "Lead", leadPhone: lead.phone || "", category: shouldArchiveToDnc ? "dnc_optout" : "ai_call", title: shouldArchiveToDnc ? `Archived / DNC from AI Call: ${lead.full_name || "Lead"}` : `AI Voice Call (${"Completed"}): ${lead.full_name || "Lead"}`, detail: summary || "", href: "/call-center" });
         const dncReasonText = callerAskedToStop
           ? "Lead requested Do Not Call / opt-out during phone call"
           : isBadNumberOrFax
