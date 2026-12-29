@@ -189,7 +189,7 @@ function getNextAutoPostWindowIso(
         hour12: false,
       }).format(cand)
     );
-    if (estHour >= 10 && estHour < 19) {
+    if (estHour >= 9 && estHour < 22) {
       return cand.toISOString();
     }
   }
@@ -289,7 +289,7 @@ export async function GET(request: NextRequest) {
         hour12: false,
       }).format(now)
     );
-    const inPostingWindow = estHour >= 10 && estHour < 19;
+    const inPostingWindow = estHour >= 9 && estHour < 22;
 
     const tenantsQuery = supabase.from("tenants").select("*");
     if (filterTenantId) tenantsQuery.eq("id", filterTenantId);
@@ -316,7 +316,8 @@ export async function GET(request: NextRequest) {
 
       if (enabledPlatforms.length === 0) continue;
 
-      const cooldownHours = 20;
+      const configuredFreq = Number(studioAutoCfg.repost_frequency || 12);
+      const cooldownHours = Number.isFinite(configuredFreq) && configuredFreq >= 4 ? Math.min(configuredFreq, 24) : 12;
       const sinceCooldownIso = new Date(
         now.getTime() - cooldownHours * 60 * 60 * 1000
       ).toISOString();
@@ -347,16 +348,16 @@ export async function GET(request: NextRequest) {
             .limit(25),
         ]);
 
-      // Checked HeyGen AI videos + Built-in 9:16 HD Stock Shorts Library rotate together!
-      const approvedVideoIds = new Set<string>(
-        Array.isArray(cfg.auto_post_video_ids)
-          ? cfg.auto_post_video_ids.map(String)
+      // Include all completed HeyGen AI videos (unless explicitly excluded) + Built-in 9:16 HD Stock Shorts Library!
+      const excludedVideoIds = new Set<string>(
+        Array.isArray(cfg.excluded_auto_post_video_ids)
+          ? cfg.excluded_auto_post_video_ids.map(String)
           : []
       );
       const heygenVideos = (completedVideos || [])
         .filter(
           (v: any) =>
-            approvedVideoIds.has(String(v.id)) &&
+            !excludedVideoIds.has(String(v.id)) &&
             /^https?:\/\//i.test(String(v.video_url || ""))
         )
         .map((v: any) => ({
@@ -485,25 +486,55 @@ export async function GET(request: NextRequest) {
             : null;
 
         if (previewOnly) {
-          const itemTitle = chosenVideo
-            ? `${chosenVideo.isHeyGen ? "AI Studio Video" : "9:16 Short"}: ${chosenVideo.title}`
-            : chosenListing
-            ? `Listing Spotlight: ${chosenListing.address}`
-            : `Auto-Queue Tip: ${nextTip.title}`;
-          upcomingQueue.push({
-            id: `next-${platform}`,
-            source: chosenVideo
-              ? chosenVideo.isHeyGen
-                ? "Approved HeyGen Video + Stock Rotation"
-                : "Done-For-You TikTok & YT Shorts Library"
-              : chosenListing
-              ? "Active Listing Rotation"
-              : "In Auto-Queue Tip Library",
-            platform,
-            title: itemTitle,
-            scheduledFor: nextWindowIso,
-            hasVideo: Boolean(chosenVideo),
-          });
+          const orderedVideos = [
+            ...(nextUnusedVideo ? [nextUnusedVideo] : []),
+            ...combinedVideoPool.filter((v) => v.id !== nextUnusedVideo?.id),
+          ];
+          let slotIso = nextWindowIso;
+          for (let cycle = 0; cycle < 4; cycle++) {
+            const vidForCycle =
+              orderedVideos.length > 0
+                ? orderedVideos[cycle % orderedVideos.length]
+                : null;
+            const listForCycle =
+              listings.length > 0 ? listings[cycle % listings.length] : null;
+            const tipForCycle =
+              tipPool.length > 0
+                ? tipPool[cycle % tipPool.length]
+                : nextTip;
+
+            const showVid =
+              isVideoFirstChannel || (cycle % 2 === 0 && Boolean(vidForCycle));
+            const showList =
+              !showVid && !isVideoFirstChannel && cycle % 2 === 1 && Boolean(listForCycle);
+
+            const cycleTitle = showVid && vidForCycle
+              ? `${vidForCycle.isHeyGen ? "AI Studio Video" : "9:16 Short"}: ${vidForCycle.title}`
+              : showList && listForCycle
+              ? `Listing Spotlight: ${listForCycle.address}`
+              : `Auto-Queue Tip: ${tipForCycle.title}`;
+
+            upcomingQueue.push({
+              id: `next-${platform}-${cycle}`,
+              source: showVid && vidForCycle
+                ? vidForCycle.isHeyGen
+                  ? "HeyGen AI Video Rotation"
+                  : "9:16 Vertical Shorts Rotation"
+                : showList
+                ? "Active Listing Rotation"
+                : "Auto-Queue Tip Rotation",
+              platform,
+              title: cycleTitle,
+              scheduledFor: slotIso,
+              hasVideo: Boolean(showVid && vidForCycle),
+            });
+
+            slotIso = getNextAutoPostWindowIso(
+              new Date(new Date(slotIso).getTime() + 60_000),
+              slotIso,
+              cooldownHours
+            );
+          }
           continue;
         }
 
@@ -642,9 +673,22 @@ export async function GET(request: NextRequest) {
         });
       }
 
-      if (!previewOnly && newRecentStudioEntries.length > 0) {
-        const existingRecent = Array.isArray(studioAutoCfg.recent_posts)
-          ? studioAutoCfg.recent_posts
+      const tenantErrors = results
+        .filter((r) => r.tenantId === tenant.id && !r.ok)
+        .map((r) => `${r.platform}: ${r.detail || "publish_failed"}`);
+
+      if (!previewOnly && (newRecentStudioEntries.length > 0 || tenantErrors.length > 0)) {
+        // Re-fetch fresh mainline_config so we NEVER overwrite rotated tiktok_refresh_token saved during publish!
+        const { data: latestTenantRow } = await supabase
+          .from("tenants")
+          .select("mainline_config")
+          .eq("id", tenant.id)
+          .maybeSingle();
+        const latestCfg = ((latestTenantRow?.mainline_config || cfg) as Record<string, any>);
+        const latestStudioCfg = (latestCfg.social_autopost || studioAutoCfg) as Record<string, any>;
+
+        const existingRecent = Array.isArray(latestStudioCfg.recent_posts)
+          ? latestStudioCfg.recent_posts
           : [];
         const nextPostedTips = newlyPostedTipId
           ? Array.from(new Set([...postedTipIds, newlyPostedTipId]))
@@ -654,13 +698,15 @@ export async function GET(request: NextRequest) {
           .from("tenants")
           .update({
             mainline_config: {
-              ...cfg,
+              ...latestCfg,
               social_autopost: {
-                ...studioAutoCfg,
+                ...latestStudioCfg,
+                last_cron_run_at: nowIso,
+                last_errors: tenantErrors,
                 posted_tip_ids: nextPostedTips,
                 recent_posts: [...newRecentStudioEntries, ...existingRecent].slice(
                   0,
-                  18
+                  24
                 ),
               },
             },

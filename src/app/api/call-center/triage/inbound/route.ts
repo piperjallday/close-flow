@@ -42,13 +42,13 @@ export async function POST(request: Request) {
 
     const cfg = tenant?.mainline_config || {};
     const agentName = tenant?.agent_name || "our real estate team";
-    const brokerage = tenant?.brokerage || tenant?.name || "";
+    const brokerage = (tenant?.brokerage || tenant?.name || "").replace(/RE\/?MAX/gi, "Remax");
     const businessDisplay =
       cfg.business_display_name ||
       (brokerage ? `${agentName} with ${brokerage}` : agentName);
 
     const greeting =
-      (cfg.custom_greeting || "").trim() ||
+      (cfg.custom_greeting || "").trim().replace(/RE\/?MAX/gi, "Remax") ||
       `Thank you for calling ${businessDisplay}, how can I help you?`;
 
     // Filter ONLY active team members so deactivated/removed staff are never mentioned or called
@@ -96,7 +96,9 @@ export async function POST(request: Request) {
         dynamic_variables: {
           tenant_id: tenant?.id || "",
           caller_phone: fromPhone,
-          business_name: businessDisplay,
+          business_name: businessDisplay.replace(/RE\/?MAX/gi, "Remax"),
+          owner_name: agentName,
+          owner_transfer_phone: formatE164(tenant?.agent_transfer_phone || tenant?.agent_alert_phone) || "",
           custom_greeting: greeting,
           confidence_threshold: String(cfg.confidence_threshold_pct ?? 80),
           team_roster_instructions: rosterSummary,

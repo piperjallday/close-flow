@@ -144,27 +144,57 @@ export async function POST(request: Request) {
       Array.isArray(cfg.team_roster) ? cfg.team_roster : []
     ).filter((m: any) => m && m.active !== false && m.name);
 
+    const ownerMember =
+      activeRoster.find(
+        (m: any) =>
+          /lead agent|owner|broker/i.test(String(m.role || "")) ||
+          (tenant.agent_name &&
+            m.name.toLowerCase().includes(String(tenant.agent_name).split(" ")[0].toLowerCase()))
+      ) || {
+        name: tenant.agent_name || "Frankie Guerrido",
+        role: "Lead Agent / Owner",
+        phone: tenant.agent_transfer_phone || tenant.agent_alert_phone || "",
+        email: tenant.agent_alert_email || "",
+      };
+
     const conciergeMember = activeRoster.find((m: any) =>
       /concierge|coordinator|admin|assistant/i.test(String(m.role || ""))
     );
 
-    const matchedMember =
-      (requestedAssignee &&
-        activeRoster.find(
-          (m: any) =>
-            m.name.toLowerCase().includes(requestedAssignee.toLowerCase()) ||
-            requestedAssignee.toLowerCase().includes(m.name.toLowerCase())
-        )) ||
-      conciergeMember ||
-      activeRoster[0] || {
-        name: tenant.agent_name || "Client Concierge",
-        role: "Client Concierge",
-        phone: tenant.agent_alert_phone || tenant.agent_transfer_phone || "",
-        email: tenant.agent_alert_email || "",
-      };
+    const combinedContext = `${requestedAssignee} ${callerCategory} ${reasonSummary} ${rawCallerName}`;
+    const ownerFirstName = String(ownerMember.name || "Frankie").split(" ")[0];
+    const ownerNameRegex = new RegExp(`\\b${ownerFirstName}\\b`, "i");
+
+    const isTransferRetryOrFallback =
+      Boolean(args.transfer_failed || args.fallback_to_owner) ||
+      /\b(unavailable|didn't go through|could not complete|failed transfer|fallback|second try)\b/i.test(
+        combinedContext
+      );
+
+    const wantsOwnerDirectly =
+      isTransferRetryOrFallback ||
+      ownerNameRegex.test(combinedContext) ||
+      /\b(he sent me a text|sent me a text|texted me|returning his call|lead agent|owner|sell|seller|selling|list my|land)\b/i.test(
+        combinedContext
+      );
+
+    const explicitRosterMatch =
+      requestedAssignee && !isTransferRetryOrFallback
+        ? activeRoster.find(
+            (m: any) =>
+              m.name.toLowerCase().includes(requestedAssignee.toLowerCase()) ||
+              requestedAssignee.toLowerCase().includes(m.name.toLowerCase())
+          )
+        : null;
+
+    const matchedMember = wantsOwnerDirectly
+      ? ownerMember
+      : explicitRosterMatch ||
+        conciergeMember ||
+        ownerMember;
 
     const assigneeName = matchedMember.name;
-    const assigneeRole = matchedMember.role || "Client Concierge";
+    const assigneeRole = matchedMember.role || "Lead Agent";
     const assigneeEmail =
       matchedMember.email ||
       tenant.agent_alert_email ||
@@ -172,9 +202,17 @@ export async function POST(request: Request) {
       null;
     const assigneePhone = formatE164(
       matchedMember.phone ||
-        tenant.agent_alert_phone ||
-        tenant.agent_transfer_phone
+        tenant.agent_transfer_phone ||
+        tenant.agent_alert_phone
     );
+
+    const ownerFallbackPhone = formatE164(
+      ownerMember.phone ||
+        tenant.agent_transfer_phone ||
+        tenant.agent_alert_phone
+    );
+    const hasOwnerFallback =
+      Boolean(ownerFallbackPhone) && ownerFallbackPhone !== assigneePhone;
     const nowIso = new Date().toISOString();
 
     const stamp = new Date().toLocaleString("en-US", {
@@ -373,6 +411,14 @@ export async function POST(request: Request) {
         body: alertSummaryLine,
       });
     }
+    // Backup SMS alert to Owner/Frankie on live transfers & callbacks routed to Concierge so no lead is missed if Concierge phone has issues
+    if (hasOwnerFallback && fromPhone && (isLiveTransfer || callbackRequested)) {
+      await sendTwilioSms({
+        to: ownerFallbackPhone!,
+        from: fromPhone,
+        body: `${alertSummaryLine} (Backup copy to ${ownerMember.name})`,
+      }).catch(() => null);
+    }
 
     if (
       (isLiveTransfer || callbackRequested) &&
@@ -398,15 +444,22 @@ export async function POST(request: Request) {
       }).catch(() => null);
     }
 
+    const fallbackWhisper = `${assigneeName} was unavailable. ${ownerMember.name}, I have ${cleanCallerName} on the line regarding ${reasonSummary.slice(0, 90)} — are you able to take this call?`;
+
     return NextResponse.json({
       logged: true,
       assigned_to: assigneeName,
       assigned_role: assigneeRole,
-      transfer_phone: assigneePhone || null,
+      transfer_phone: assigneePhone || ownerFallbackPhone || null,
+      fallback_transfer_to: hasOwnerFallback ? ownerMember.name : null,
+      fallback_transfer_phone: hasOwnerFallback ? ownerFallbackPhone : null,
+      fallback_whisper: hasOwnerFallback ? fallbackWhisper : null,
       is_cobroke_agent: isCobrokeAgent,
       callback_requested: callbackRequested,
       message: isLiveTransfer
-        ? `SMS briefing sent to ${assigneeName} (${assigneeRole}). Proceed with transfer_call to ${assigneePhone}.`
+        ? hasOwnerFallback
+          ? `SMS briefing sent to ${assigneeName} (${assigneeRole}). Proceed with transfer_call to ${assigneePhone}. IMPORTANT FALLBACK: If transfer to ${assigneePhone} fails or cannot complete, IMMEDIATELY call transfer_call to ${ownerMember.name} at ${ownerFallbackPhone} with handoff message: "${fallbackWhisper}"`
+          : `SMS briefing sent to ${assigneeName} (${assigneeRole}). Proceed with transfer_call to ${assigneePhone}.`
         : callbackRequested
         ? `Callback logged and sent to ${assigneeName} (${assigneeRole}).`
         : `Co-Broke Agent saved and next-day showing check-in queued for ${assigneeName}.`,

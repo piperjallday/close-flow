@@ -99,7 +99,7 @@ export async function POST(request: Request) {
           first_name: matchedLead?.full_name?.split(" ")[0] || "there",
           full_name: matchedLead?.full_name || "Caller",
           agent_name: resolvedAgentName,
-          brokerage_name: resolvedBrokerageName,
+          brokerage_name: resolvedBrokerageName.replace(/RE\/?MAX/gi, "Remax"),
           known_location:
             matchedLead?.qualification_data?.location ||
             matchedLead?.location ||

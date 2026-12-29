@@ -12,10 +12,19 @@ function isVideoUrl(url?: string | null): boolean {
   return /\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(String(url).trim());
 }
 
+function isUnsupportedImageAttachment(url?: string | null): boolean {
+  if (!url) return true;
+  const s = String(url).trim();
+  if (s.startsWith("blob:")) return true;
+  return /\.(zip|rar|7z|pdf|doc|docx|csv|xlsx)(\?.*)?$/i.test(s);
+}
+
 async function resolvePageToken(
   userToken: string,
   pageId: string,
-  storedPageToken?: string | null
+  storedPageToken?: string | null,
+  supabase?: any,
+  tenantId?: string
 ): Promise<string> {
   if (storedPageToken) return storedPageToken;
   try {
@@ -27,7 +36,17 @@ async function resolvePageToken(
     );
     const data = await res.json().catch(() => ({}));
     const matched = (data?.data || []).find((p: any) => p.id === pageId);
-    if (matched?.access_token) return String(matched.access_token);
+    if (matched?.access_token) {
+      const freshPageTok = String(matched.access_token);
+      if (supabase && tenantId) {
+        await supabase
+          .from("tenants")
+          .update({ meta_page_access_token: freshPageTok })
+          .eq("id", tenantId)
+          .then(() => {}, () => {});
+      }
+      return freshPageTok;
+    }
   } catch {}
   return userToken;
 }
@@ -250,7 +269,9 @@ export async function POST(request: Request) {
     const resolvedVideoUrl =
       rawVideoUrl || (isVideoUrl(mediaUrl) ? mediaUrl : null);
     const resolvedImageUrl =
-      !isVideoUrl(mediaUrl) && mediaUrl ? String(mediaUrl) : null;
+      !isVideoUrl(mediaUrl) && mediaUrl && !isUnsupportedImageAttachment(mediaUrl)
+        ? String(mediaUrl)
+        : null;
 
     const supabase = createClient(
       process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -630,20 +651,24 @@ export async function POST(request: Request) {
       const pageToken = await resolvePageToken(
         tenant.meta_access_token,
         tenant.meta_page_id,
-        tenant.meta_page_access_token
+        tenant.meta_page_access_token,
+        supabase,
+        tenantId
       );
 
       if (resolvedVideoUrl) {
+        const fbVidParams = new URLSearchParams();
+        fbVidParams.set("file_url", String(resolvedVideoUrl));
+        fbVidParams.set("description", compliantCaption);
+        fbVidParams.set("published", "true");
+        fbVidParams.set("access_token", pageToken);
+
         const fbVidRes = await fetch(
           `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/videos`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              file_url: resolvedVideoUrl,
-              description: compliantCaption,
-              access_token: pageToken,
-            }),
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: fbVidParams.toString(),
           }
         );
         const fbVidJson = await fbVidRes.json().catch(() => ({}));

@@ -1,5 +1,6 @@
 import { runScheduledOperDealSyncAndQueueDrain } from "@/lib/operdealSync";
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { GET as runSocialAutopostGet } from "@/app/api/cron/social-autopost/route";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
 import { formatE164 } from "@/lib/formatE164";
@@ -113,6 +114,17 @@ export async function GET(request: Request) {
     await runScheduledOperDealSyncAndQueueDrain(nowDate).catch((err) =>
       console.warn("OperDeal background sync note:", err)
     );
+
+    if (nowDate.getUTCMinutes() % 15 < 5) {
+      const socialReq = new NextRequest(`${SITE_URL}/api/cron/social-autopost`, {
+        headers: process.env.CRON_SECRET
+          ? { authorization: `Bearer ${process.env.CRON_SECRET}` }
+          : {},
+      });
+      await runSocialAutopostGet(socialReq).catch((err) =>
+        console.warn("Social autopost background sync note:", err)
+      );
+    }
 
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const supabaseKey =
