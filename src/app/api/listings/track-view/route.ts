@@ -63,32 +63,72 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
 
       if (leadRow?.id) {
-        const nextScore = Math.max(Number(leadRow.qualification_score || 50), 72);
+        const prevQd = (leadRow.qualification_data || {}) as Record<string, any>;
+        const prevCount = Number(prevQd.photos_open_count || (prevQd.photos_link_opened ? 1 : 0));
+        const openCount = prevCount + 1;
+        const isFirstOpen = prevCount === 0;
+        const viewedList = Array.isArray(prevQd.photos_viewed_listings)
+          ? prevQd.photos_viewed_listings
+          : [];
         const propLabel = row.address || "Property Photos";
-        await Promise.all([
+        const updatedViewed = [
+          ...viewedList.filter((v: any) => v?.listing_id !== listingId),
+          {
+            listing_id: listingId,
+            address: propLabel,
+            last_opened_at: nowIso,
+            opens:
+              Number(
+                viewedList.find((v: any) => v?.listing_id === listingId)?.opens || 0
+              ) + 1,
+          },
+        ].slice(-10);
+
+        const nextScore = Math.max(Number(leadRow.qualification_score || 50), openCount >= 2 ? 78 : 72);
+        const activityLabel =
+          openCount >= 2
+            ? `Re-opened Photos (${openCount}x): ${propLabel.slice(0, 28)}`
+            : `Opened Property Photos: ${propLabel.slice(0, 36)}`;
+
+        const writes: PromiseLike<any>[] = [
           db
             .from("leads")
             .update({
               qualification_score: nextScore,
               intent_score: nextScore,
-              last_activity_label: `Opened Property Photos: ${propLabel.slice(0, 36)}`,
+              last_activity_label: activityLabel,
               last_activity_at: nowIso,
               qualification_data: {
-                ...(leadRow.qualification_data || {}),
+                ...prevQd,
                 photos_link_opened: true,
                 photos_link_opened_at: nowIso,
+                photos_first_opened_at: prevQd.photos_first_opened_at || nowIso,
+                photos_last_opened_at: nowIso,
+                photos_open_count: openCount,
                 photos_listing_id: listingId,
+                photos_listing_address: propLabel,
+                photos_viewed_listings: updatedViewed,
               },
             })
             .eq("id", leadRow.id),
-          db.from("lead_messages").insert([
-            {
-              lead_id: leadRow.id,
-              direction: "INBOUND",
-              body: `[Link Opened] Viewed property photos for ${propLabel}`,
-            },
-          ]),
-        ]);
+        ];
+
+        // Log first open + repeat milestone as OUTBOUND/system note so it NEVER tricks reply detection
+        if (isFirstOpen || openCount === 2 || openCount === 5) {
+          writes.push(
+            db.from("lead_messages").insert([
+              {
+                lead_id: leadRow.id,
+                direction: "OUTBOUND",
+                body: isFirstOpen
+                  ? `[Gallery Opened] Lead viewed property photos for ${propLabel}`
+                  : `[Gallery Repeat Visit #${openCount}] Lead re-opened photos for ${propLabel}`,
+              },
+            ])
+          );
+        }
+
+        await Promise.all(writes);
       }
     }
 
