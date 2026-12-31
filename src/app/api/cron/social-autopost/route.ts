@@ -350,7 +350,7 @@ export async function GET(request: NextRequest) {
             .select("*")
             .eq("tenant_id", tenant.id)
             .order("created_at", { ascending: false })
-            .limit(25),
+            .limit(100),
         ]);
 
       // STRICT OPT-IN: Only include HeyGen AI videos that explicitly have the "Auto-Post" checkmark checked!
@@ -491,14 +491,24 @@ export async function GET(request: NextRequest) {
           .filter((p: any) => p.platform === platform && p.listing_id)
           .map((p: any) => String(p.listing_id));
 
+        const orderedListings = [
+          ...listings.filter((l: any) => !usedListingIds.includes(String(l.id))),
+          ...listings
+            .filter((l: any) => usedListingIds.includes(String(l.id)))
+            .sort(
+              (a: any, b: any) =>
+                usedListingIds.indexOf(String(b.id)) -
+                usedListingIds.indexOf(String(a.id))
+            ),
+        ];
+
         const preferTipCard = nextSlotKind === "tip";
 
         const chosenListing =
           !preferTipCard && !isVideoFirstChannel
             ? (chosenVideo?.listing_id &&
                 listings.find((l: any) => l.id === chosenVideo.listing_id)) ||
-              listings.find((l: any) => !usedListingIds.includes(String(l.id))) ||
-              listings[0] ||
+              orderedListings[0] ||
               null
             : chosenVideo?.listing_id
             ? listings.find((l: any) => l.id === chosenVideo.listing_id) || null
@@ -510,22 +520,30 @@ export async function GET(request: NextRequest) {
             ...combinedVideoPool.filter((v) => v.id !== nextUnusedVideo?.id),
           ];
           let slotIso = nextWindowIso;
-          for (let cycle = 0; cycle < 4; cycle++) {
+          let vidIdx = 0;
+          let listIdx = 0;
+          let tipIdx = 0;
+          for (let cycle = 0; cycle < 6; cycle++) {
             const vidForCycle =
               orderedVideos.length > 0
-                ? orderedVideos[cycle % orderedVideos.length]
+                ? orderedVideos[vidIdx % orderedVideos.length]
                 : null;
             const listForCycle =
-              listings.length > 0 ? listings[cycle % listings.length] : null;
+              orderedListings.length > 0
+                ? orderedListings[listIdx % orderedListings.length]
+                : null;
             const tipForCycle =
               tipPool.length > 0
-                ? tipPool[cycle % tipPool.length]
+                ? tipPool[tipIdx % tipPool.length]
                 : nextTip;
 
             const showVid =
               isVideoFirstChannel || (cycle % 3 === 0 && Boolean(vidForCycle));
             const showList =
               !showVid && !isVideoFirstChannel && cycle % 3 === 1 && Boolean(listForCycle);
+            if (showVid && vidForCycle) vidIdx++;
+            else if (showList && listForCycle) listIdx++;
+            else tipIdx++;
 
             const cycleTitle = showVid && vidForCycle
               ? `${vidForCycle.isHeyGen ? "AI Studio Video" : "9:16 Short"}: ${vidForCycle.title}`
