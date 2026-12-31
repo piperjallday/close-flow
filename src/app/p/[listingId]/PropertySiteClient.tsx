@@ -268,16 +268,20 @@ export default function PropertySiteClient({
   useEffect(() => {
     if (!listing?.id) return;
     try {
-      const key = `operreach_viewed_${listing.id}`;
+      const leadId =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("lead") || ""
+          : "";
+      const key = `operreach_viewed_${listing.id}_${leadId || "anon"}`;
       if (sessionStorage.getItem(key) === "1") return;
       sessionStorage.setItem(key, "1");
-    } catch {}
 
-    fetch("/api/listings/track-view", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ listingId: listing.id }),
-    }).catch(() => {});
+      fetch("/api/listings/track-view", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ listingId: listing.id, leadId: leadId || undefined }),
+      }).catch(() => {});
+    } catch {}
   }, [listing?.id]);
 
   useEffect(() => {
