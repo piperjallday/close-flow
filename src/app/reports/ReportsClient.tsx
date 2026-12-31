@@ -295,8 +295,42 @@ export default function ReportsClient({
     },
   ];
 
-  return (
-    <AppShell userEmail={userEmail} searchPlaceholder="Executive reports...">
+  const galleryStats = useMemo(() => {
+    const inboundSet = new Set(
+      leadMessages
+        .filter((m) => String(m.direction || "").toUpperCase() === "INBOUND")
+        .map((m) => m.lead_id)
+    );
+    const isBookedOrTour = (l: any) =>
+      ["Property Tours", "Active Offers", "Closed Deals"].includes(String(l.status || "")) ||
+      Boolean(l.qualification_data?.appointment_booked_at);
+
+    const opened = filteredLeads.filter((l) => Boolean(l.qualification_data?.photos_link_opened));
+    const unopened = filteredLeads.filter((l) => !l.qualification_data?.photos_link_opened);
+    const repeatOpens = opened.filter((l) => Number(l.qualification_data?.photos_open_count || 0) >= 2);
+
+    const openedReplied = opened.filter((l) => inboundSet.has(l.id)).length;
+    const unopenedReplied = unopened.filter((l) => inboundSet.has(l.id)).length;
+
+    const openedBooked = opened.filter(isBookedOrTour).length;
+    const unopenedBooked = unopened.filter(isBookedOrTour).length;
+
+    const pct = (num: number, den: number) => (den > 0 ? ((num / den) * 100).toFixed(1) : "0.0");
+
+    return {
+      total: filteredLeads.length,
+      openedCount: opened.length,
+      unopenedCount: unopened.length,
+      repeatCount: repeatOpens.length,
+      openRatePct: pct(opened.length, filteredLeads.length),
+      openedReplyPct: pct(openedReplied, opened.length),
+      unopenedReplyPct: pct(unopenedReplied, unopened.length),
+      openedBookedPct: pct(openedBooked, opened.length),
+      unopenedBookedPct: pct(unopenedBooked, unopened.length),
+    };
+  }, [filteredLeads, leadMessages]);
+
+  return (    <AppShell userEmail={userEmail} searchPlaceholder="Executive reports...">
       <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
           <h1 className="text-2xl font-semibold">Conversion Analytics &amp; Executive Reports</h1>
@@ -453,6 +487,55 @@ export default function ReportsClient({
           colors={["emerald"]}
           showGridLines={false}
         />
+      </div>
+
+      {/* Gallery Engagement vs. Non-Open Conversion Tile */}
+      <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div className="flex items-center gap-2">
+            <Eye size={16} className="text-emerald-400" />
+            <div>
+              <h2 className="text-base font-medium text-white">Property Gallery Engagement &amp; Lift</h2>
+              <p className="text-xs text-gray-400">
+                Tracks gallery opens and repeat visits separately from SMS replies &amp; booked tours
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+            {galleryStats.openRatePct}% Open Rate ({galleryStats.openedCount} / {galleryStats.total})
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-[#1C2023] border border-gray-800 rounded-lg p-3.5">
+            <div className="text-[11px] text-gray-400 mb-1">Opened Gallery</div>
+            <div className="text-xl font-bold text-white">{galleryStats.openedCount}</div>
+            <div className="text-[11px] text-emerald-400 mt-0.5">
+              {galleryStats.repeatCount} repeat visits (2x+)
+            </div>
+          </div>
+          <div className="bg-[#1C2023] border border-gray-800 rounded-lg p-3.5">
+            <div className="text-[11px] text-gray-400 mb-1">SMS Reply Rate (Opened)</div>
+            <div className="text-xl font-bold text-emerald-400">{galleryStats.openedReplyPct}%</div>
+            <div className="text-[11px] text-gray-400 mt-0.5">
+              vs. {galleryStats.unopenedReplyPct}% never opened
+            </div>
+          </div>
+          <div className="bg-[#1C2023] border border-gray-800 rounded-lg p-3.5">
+            <div className="text-[11px] text-gray-400 mb-1">Tour / Booked Rate (Opened)</div>
+            <div className="text-xl font-bold text-sky-400">{galleryStats.openedBookedPct}%</div>
+            <div className="text-[11px] text-gray-400 mt-0.5">
+              vs. {galleryStats.unopenedBookedPct}% never opened
+            </div>
+          </div>
+          <div className="bg-[#1C2023] border border-gray-800 rounded-lg p-3.5">
+            <div className="text-[11px] text-gray-400 mb-1">Unopened Leads</div>
+            <div className="text-xl font-bold text-gray-300">{galleryStats.unopenedCount}</div>
+            <div className="text-[11px] text-gray-500 mt-0.5">
+              Did not click /photos link
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Executive Revenue & Inventory KPI Summary Cards */}

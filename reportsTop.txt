@@ -1,0 +1,120 @@
+﻿"use client";
+
+import { useMemo, useState } from "react";
+import { BarChart, DonutChart } from "@tremor/react";
+import {
+  DollarSign,
+  TrendingUp,
+  CheckCircle2,
+  Building2,
+  PhoneCall,
+  MessageSquare,
+  CalendarCheck,
+  Clock,
+  Filter,
+  Users,
+  Eye,
+} from "lucide-react";
+import AppShell from "../../components/AppShell";
+
+const STAGES = [
+  "New Leads",
+  "Contacted",
+  "Property Tours",
+  "Active Offers",
+  "Closed Deals",
+];
+
+function formatDurationMinutes(minutes: number | null): string {
+  if (minutes === null || !Number.isFinite(minutes)) return "â€”";
+  if (minutes < 1) return "< 1 min";
+  if (minutes < 60) return `${Math.round(minutes)} min`;
+  const hrs = minutes / 60;
+  if (hrs < 24) return `${hrs.toFixed(1)} hrs`;
+  return `${(hrs / 24).toFixed(1)} days`;
+}
+
+export default function ReportsClient({
+  userEmail,
+  leads,
+  listings,
+  tasks,
+  callLogs = [],
+  leadMessages = [],
+}: {
+  userEmail: string;
+  leads: any[];
+  listings: any[];
+  tasks: any[];
+  callLogs?: any[];
+  leadMessages?: any[];
+}) {
+  const [dateRange, setDateRange] = useState<"all" | "7d" | "30d" | "90d">("30d");
+  const [roleFilter, setRoleFilter] = useState<string>("all");
+  const [sourceFilter, setSourceFilter] = useState<string>("all");
+  const [agentFilter, setAgentFilter] = useState<string>("all");
+
+  const sourceOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of leads) {
+      const src = String(l.source || l.added_via || "").trim();
+      if (src) set.add(src);
+    }
+    return Array.from(set).sort();
+  }, [leads]);
+
+  const agentOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of leads) {
+      const ag = String(l.assigned_agent_email || l.assigned_to || "").trim();
+      if (ag) set.add(ag);
+    }
+    return Array.from(set).sort();
+  }, [leads]);
+
+  const filteredLeads = useMemo(() => {
+    const nowMs = Date.now();
+    const cutoffMs =
+      dateRange === "7d"
+        ? nowMs - 7 * 24 * 60 * 60 * 1000
+        : dateRange === "30d"
+        ? nowMs - 30 * 24 * 60 * 60 * 1000
+        : dateRange === "90d"
+        ? nowMs - 90 * 24 * 60 * 60 * 1000
+        : 0;
+
+    return leads.filter((l) => {
+      if (cutoffMs > 0 && l.created_at) {
+        const createdMs = new Date(l.created_at).getTime();
+        if (Number.isFinite(createdMs) && createdMs < cutoffMs) return false;
+      }
+      if (roleFilter !== "all") {
+        const lr = String(l.lead_role || l.qualification_data?.asset_type || "Unclassified").toLowerCase();
+        if (!lr.includes(roleFilter.toLowerCase())) return false;
+      }
+      if (sourceFilter !== "all") {
+        const src = String(l.source || l.added_via || "").trim();
+        if (src !== sourceFilter) return false;
+      }
+      if (agentFilter !== "all") {
+        const ag = String(l.assigned_agent_email || l.assigned_to || "").trim();
+        if (ag !== agentFilter) return false;
+      }
+      return true;
+    });
+  }, [leads, dateRange, roleFilter, sourceFilter, agentFilter]);
+
+  const funnel = useMemo(() => {
+    const leadIdSet = new Set(filteredLeads.map((l) => l.id));
+    const scopedCalls = callLogs.filter((c) => !c.lead_id || leadIdSet.has(c.lead_id));
+    const scopedMsgs = leadMessages.filter((m) => leadIdSet.has(m.lead_id));
+
+    const totalLeads = filteredLeads.length;
+    const callsInitiated = scopedCalls.length;
+
+    const voicemails = scopedCalls.filter(
+      (c) =>
+        c.status === "voicemail" ||
+        /voicemail/i.test(String(c.outcome || ""))
+    ).length;
+
