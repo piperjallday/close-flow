@@ -813,6 +813,28 @@ export default function SocialMediaClient({
   const [upcomingAutoQueue, setUpcomingAutoQueue] = useState<any[]>([]);
   const [loadingAutoQueue, setLoadingAutoQueue] = useState(false);
   const [forcingAutoPost, setForcingAutoPost] = useState(false);
+  const [queueExpanded, setQueueExpanded] = useState(false);
+  const [recentPostsExpanded, setRecentPostsExpanded] = useState(false);
+
+  const handleDeleteQueuedItem = async (itemId: string) => {
+    setUpcomingAutoQueue((prev: any[]) => prev.filter((i: any) => i.id !== itemId));
+    if (!String(itemId).startsWith("next-")) {
+      await fetch("/api/social/post/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ postId: itemId, tenantId }),
+      }).catch(() => {});
+    }
+  };
+
+  const handleDeleteRecentPost = async (postId: string) => {
+    setRecentPosts((prev: any[]) => prev.filter((p: any) => p.id !== postId));
+    await fetch("/api/social/post/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ postId, tenantId }),
+    }).catch(() => {});
+  };
 
   const loadUpcomingAutoQueue = async () => {
     if (!tenantId) return;
@@ -3384,10 +3406,17 @@ export default function SocialMediaClient({
             >
               {forcingAutoPost ? "Posting Now..." : "Post Next Rotation Now"}
             </button>
+            <button
+              type="button"
+              onClick={() => setQueueExpanded((v) => !v)}
+              className="px-3 py-1.5 rounded-lg bg-[#181B1D] hover:bg-gray-800 border border-gray-700 text-xs font-semibold text-gray-200 cursor-pointer"
+            >
+              {queueExpanded ? "Hide" : `Expand (${upcomingAutoQueue.length})`}
+            </button>
           </div>
         </div>
 
-        {upcomingAutoQueue.length === 0 ? (
+        {queueExpanded && (upcomingAutoQueue.length === 0 ? (
           <div className="text-xs text-gray-400 bg-[#181B1D] border border-gray-800 rounded-xl p-3.5">
             No channels currently armed for auto-posting. Enable channel switches in Settings → Social Connections or check &ldquo;Auto-Post&rdquo; on a rendered AI video.
           </div>
@@ -3415,40 +3444,69 @@ export default function SocialMediaClient({
                 </div>
                 <div className="font-semibold text-gray-100 line-clamp-2">{item.title}</div>
                 <div className="text-[10px] text-gray-400">{item.source}</div>
+                <div className="pt-1 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteQueuedItem(item.id)}
+                    className="text-[10px] px-2 py-0.5 rounded bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-300 font-semibold cursor-pointer"
+                  >
+                    Delete
+                  </button>
+                </div>
               </div>
             ))}
           </div>
-        )}
+        ))}
       </div>
 
       {recentPosts.length > 0 && (
         <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white">
-          <h3 className="text-sm font-semibold mb-3">
-            Recent Social Posts ({recentPosts.length})
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-            {recentPosts.map((item) => (
-              <div
-                key={item.id}
-                className="bg-[#181B1D] border border-gray-800 rounded-xl p-3.5 space-y-2"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
-                    {item.theme}
-                  </span>
-                  <span className="text-[10px] text-gray-500">
-                    {new Date(item.createdAt).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
-                  </span>
-                </div>
-                <p className="text-gray-300 line-clamp-3 whitespace-pre-line">
-                  {item.caption}
-                </p>
-                <div className="text-[10px] text-gray-400">
-                  Platforms: {item.platforms.join(", ")}
-                </div>
-              </div>
-            ))}
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">
+              Recent Social Posts ({recentPosts.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => setRecentPostsExpanded((v) => !v)}
+              className="px-3 py-1 rounded-lg bg-[#181B1D] hover:bg-gray-800 border border-gray-700 text-xs font-semibold text-gray-200 cursor-pointer"
+            >
+              {recentPostsExpanded ? "Hide" : `Expand (${recentPosts.length})`}
+            </button>
           </div>
+          {recentPostsExpanded && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs mt-3">
+              {recentPosts.map((item) => (
+                <div
+                  key={item.id}
+                  className="bg-[#181B1D] border border-gray-800 rounded-xl p-3.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
+                      {item.theme}
+                    </span>
+                    <span className="text-[10px] text-gray-500">
+                      {new Date(item.createdAt).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })}
+                    </span>
+                  </div>
+                  <p className="text-gray-300 line-clamp-3 whitespace-pre-line">
+                    {item.caption}
+                  </p>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-[10px] text-gray-400">
+                      Platforms: {item.platforms.join(", ")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteRecentPost(item.id)}
+                      className="text-[10px] px-2 py-0.5 rounded bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-300 font-semibold cursor-pointer"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
