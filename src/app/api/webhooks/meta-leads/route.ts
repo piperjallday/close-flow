@@ -648,7 +648,7 @@ export async function POST(req: NextRequest) {
               tenantId: tenant.id,
               leadIds: [savedLeadId],
               sessionName: `Auto Speed-to-Lead (Meta Ad: ${formName.slice(0, 32)})`,
-              scheduledFor: new Date(Date.now() + 4 * 60 * 1000).toISOString(),
+              scheduledFor: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
               simulate: false,
             }),
           }).catch(() => null);

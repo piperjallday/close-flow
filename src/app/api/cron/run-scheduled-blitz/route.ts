@@ -261,7 +261,7 @@ export async function GET(request: NextRequest) {
       const waveIds = pendingLeadIds.slice(0, 25);
       const leftoverIds = pendingLeadIds.slice(25);
 
-      // If this is a 4-minute delayed Speed-to-Lead call, skip any lead who ALREADY replied via SMS!
+      // If this is a 10-minute delayed Speed-to-Lead call, skip any lead who ALREADY replied via SMS!
       let filteredWaveIds = waveIds;
       if (/speed-to-lead/i.test(String(session.name || "")) && waveIds.length > 0) {
         const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
