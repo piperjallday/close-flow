@@ -1,0 +1,712 @@
+
+=== src\app\api\webhooks\twilio\sms\route.ts (221..460 of 589) ===
+221:         identityPatch.full_name = extractedIdentity.name;
+222:         lead.full_name = identityPatch.full_name;
+223:       }
+224:       if (extractedIdentity.email && !lead.email) {
+225:         identityPatch.email = extractedIdentity.email;
+226:         lead.email = identityPatch.email;
+227:       }
+228:       if (
+229:         detectedRole &&
+230:         (!lead.lead_role ||
+231:           lead.lead_role === "Unclassified" ||
+232:           !lead.qualification_data?.lead_role_confirmed)
+233:       ) {
+234:         identityPatch.lead_role = detectedRole;
+235:         if (!lead.tag || lead.tag === "Unclassified" || lead.tag === "Cold Revival") {
+236:           identityPatch.tag = detectedRole;
+237:         }
+238:         identityPatch.qualification_data = {
+239:           ...(lead.qualification_data || {}),
+240:           lead_role_confirmed: true,
+241:           asset_type: detectedRole,
+242:         };
+243:         lead.lead_role = detectedRole;
+244:         lead.qualification_data = identityPatch.qualification_data;
+245:       }
+246: 
+247:       const { error: patchErr } = await supabase
+248:         .from("leads")
+249:         .update(identityPatch)
+250:         .eq("id", lead.id);
+251: 
+252:       if (patchErr && identityPatch.lead_role) {
+253:         const { lead_role: _lr, ...fallbackPatch } = identityPatch;
+254:         await supabase.from("leads").update(fallbackPatch).eq("id", lead.id);
+255:       }
+256:     }
+257: 
+258:     // Always log inbound SMS so cron drips stop and Leads SMS inbox stays in sync
+259:     if (lead?.id) {
+260:       await supabase.from("lead_messages").insert([
+261:         {
+262:           lead_id: lead.id,
+263:           direction: "INBOUND",
+264:           body: incomingBody,
+265:         },
+266:       ]);
+267:     }
+268: 
+269:     // 2b. Immediate Lead-Requested Opt-Out (DNC) — moves to Archived / DNC, stops workflows & labels Do Not Call
+270:     const preIntent = detectFulfillmentIntent(incomingBody);
+271:     if (lead?.id && preIntent.intent === "OPT_OUT") {
+272:       await archiveLeadToDnc({
+273:         supabase,
+274:         leadId: lead.id,
+275:         tenantId: tenant.id,
+276:         channel: "SMS Opt-Out",
+277:         tag: "Do Not Call",
+278:         reason: `Lead opted out via SMS ("${incomingBody.slice(
+279:           0,
+280:           120
+281:         )}") — moved to Archived / DNC.`,
+282:       });
+283: 
+284:       const confirmText =
+285:         "You have been unsubscribed and removed from our contact list. You will not receive further messages.";
+286:       await supabase.from("lead_messages").insert([
+287:         { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
+288:       ]);
+289:       return twimlResponse(confirmText);
+290:     }
+291: 
+292:     // Handle explicit START / UNSTOP re-subscription
+293:     if (lead?.id && /^(start|unstop)$/i.test(incomingBody.trim())) {
+294:       await supabase
+295:         .from("leads")
+296:         .update({
+297:           opted_out: false,
+298:           sms_opted_out: false,
+299:           status: lead.status === "Archived / DNC" ? "Contacted" : lead.status,
+300:           tag: lead.tag === "Do Not Call" ? detectedRole || "Inbound SMS" : lead.tag,
+301:           qualification_data: {
+302:             ...(lead.qualification_data || {}),
+303:             dnc: false,
+304:             ai_paused: false,
+305:           },
+306:         })
+307:         .eq("id", lead.id);
+308:     }
+309: 
+310:     // 3. Respect workspace master automation pause OR per-lead human takeover
+311:     if (
+312:       tenant.automation_enabled === false ||
+313:       (lead?.qualification_data?.ai_paused &&
+314:         !/^(start|unstop)$/i.test(incomingBody.trim()))
+315:     ) {
+316:       await recordActivityLog({
+317:         tenantId: tenant.id,
+318:         leadId: lead?.id || null,
+319:         leadName: lead?.full_name || fromPhone,
+320:         leadPhone: fromPhone,
+321:         category: "sms_inbound",
+322:         title: `Inbound SMS Reply from ${lead?.full_name || fromPhone}`,
+323:         detail: incomingBody,
+324:         status: "received",
+325:         href: "/leads",
+326:       });
+327:       return twimlResponse();
+328:     }
+329: 
+330:     // 4. Run Autonomous Fulfillment (Valuations, Sold Comps, Buyer Criteria, Appointments, Human Handoff, Opt-Out)
+331:     const fulfillment = await runAutonomousFulfillment({
+332:       supabase,
+333:       tenant,
+334:       lead,
+335:       messageText: incomingBody,
+336:     });
+337: 
+338:     if (fulfillment.intent === "OPT_OUT" && lead?.id) {
+339:       await archiveLeadToDnc({
+340:         supabase,
+341:         leadId: lead.id,
+342:         tenantId: tenant.id,
+343:         channel: "SMS Opt-Out",
+344:         tag: "Do Not Call",
+345:         reason: `Lead opted out via SMS ("${incomingBody.slice(
+346:           0,
+347:           120
+348:         )}") — moved to Archived / DNC.`,
+349:       });
+350:       const confirmText =
+351:         fulfillment.reply ||
+352:         "You have been unsubscribed and removed from our contact list.";
+353:       await supabase.from("lead_messages").insert([
+354:         { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
+355:       ]);
+356:       return twimlResponse(confirmText);
+357:     }
+358: 
+359:     const currentScore = Number(
+360:       lead?.qualification_score ?? lead?.intent_score ?? 50
+361:     );
+362:     const autonomousScore =
+363:       fulfillment.intent === "APPOINTMENT_SET" ||
+364:       fulfillment.intent === "HUMAN_REQUESTED"
+365:         ? Math.max(currentScore, 90)
+366:         : fulfillment.intent === "VALUATION"
+367:         ? Math.max(currentScore, fulfillment.criteria.address ? 75 : 62)
+368:         : fulfillment.intent === "SOLD_COMPS" ||
+369:           fulfillment.intent === "ACTIVE_LISTINGS"
+370:         ? Math.max(currentScore, 68)
+371:         : Math.max(currentScore, 52);
+372: 
+373:     const currentStage = lead?.status || "New Leads";
+374:     const nextAutonomousStage =
+375:       fulfillment.intent === "APPOINTMENT_SET" &&
+376:       (currentStage === "New Leads" || currentStage === "Contacted")
+377:         ? "Property Tours"
+378:         : currentStage === "New Leads" || currentStage === "Archived / DNC"
+379:         ? "Contacted"
+380:         : currentStage;
+381: 
+382:     const resolvedFulfillmentRole =
+383:       detectedRole ||
+384:       (fulfillment.intent === "VALUATION" || fulfillment.intent === "SOLD_COMPS"
+385:         ? "Seller"
+386:         : fulfillment.intent === "ACTIVE_LISTINGS"
+387:         ? "Buyer"
+388:         : null);
+389: 
+390:     let replyText = fulfillment.reply || "";
+391: 
+392:     const stamp = new Date().toLocaleString("en-US", {
+393:       timeZone: tz,
+394:       month: "short",
+395:       day: "numeric",
+396:       hour: "numeric",
+397:       minute: "2-digit",
+398:     });
+399: 
+400:     // Save extracted search criteria + timestamped note for autonomous turns
+401:     if (
+402:       lead?.id &&
+403:       (fulfillment.criteria.zipCode ||
+404:         fulfillment.criteria.city ||
+405:         fulfillment.criteria.address ||
+406:         fulfillment.criteria.maxPrice ||
+407:         fulfillment.criteria.minBeds)
+408:     ) {
+409:       const mergedQual = {
+410:         ...(lead.qualification_data || {}),
+411:         ...(resolvedFulfillmentRole
+412:           ? {
+413:               lead_role_confirmed: true,
+414:               asset_type: resolvedFulfillmentRole,
+415:             }
+416:           : {}),
+417:         ...(fulfillment.criteria.address ||
+418:         fulfillment.criteria.city ||
+419:         fulfillment.criteria.zipCode
+420:           ? {
+421:               location:
+422:                 fulfillment.criteria.address ||
+423:                 fulfillment.criteria.city ||
+424:                 fulfillment.criteria.zipCode,
+425:             }
+426:           : {}),
+427:         saved_search: {
+428:           ...(lead.qualification_data?.saved_search || {}),
+429:           ...fulfillment.criteria,
+430:           updated_at: now,
+431:         },
+432:       };
+433: 
+434:       const prevHistory = Array.isArray(lead.conversation_history)
+435:         ? lead.conversation_history
+436:         : [];
+437: 
+438:       const nextNotes = [
+439:         `[${stamp} • Inbound SMS] "${incomingBody.slice(0, 120)}"`,
+440:         lead.notes || "",
+441:       ]
+442:         .filter(Boolean)
+443:         .join("\n");
+444: 
+445:       const updateObj: Record<string, any> = {
+446:         status: nextAutonomousStage,
+447:         ...(resolvedFulfillmentRole
+448:           ? { lead_role: resolvedFulfillmentRole }
+449:           : {}),
+450:         qualification_score: autonomousScore,
+451:         intent_score: autonomousScore,
+452:         ...(fulfillment.criteria.maxPrice && !lead.estimated_value
+453:           ? { estimated_value: fulfillment.criteria.maxPrice }
+454:           : {}),
+455:         location:
+456:           fulfillment.criteria.address ||
+457:           fulfillment.criteria.city ||
+458:           fulfillment.criteria.zipCode ||
+459:           lead.location,
+460:         qualification_data: mergedQual,
+=== src\lib\autonomous-fulfillment.ts (1..220 of 772) ===
+1: import { recordActivityLog } from "@/lib/activityLogger";
+2: import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+3: import { formatE164 } from "@/lib/formatE164";
+4: 
+5: export type FulfillmentIntent =
+6:   | "VALUATION"
+7:   | "SOLD_COMPS"
+8:   | "ACTIVE_LISTINGS"
+9:   | "APPOINTMENT_SET"
+10:   | "HUMAN_REQUESTED"
+11:   | "OPT_OUT"
+12:   | "GENERAL";
+13: 
+14: export interface ExtractedCriteria {
+15:   zipCode?: string;
+16:   city?: string;
+17:   address?: string;
+18:   minBeds?: number;
+19:   maxPrice?: number;
+20:   listingType?: "sold" | "active";
+21: }
+22: 
+23: export interface FulfillmentResult {
+24:   intent: FulfillmentIntent;
+25:   handledAutonomously: boolean;
+26:   reply?: string;
+27:   criteria: ExtractedCriteria;
+28:   shouldEscalateAgent: boolean;
+29:   escalationReason?: "APPOINTMENT_SET" | "HUMAN_REQUESTED";
+30:   appointmentDetail?: string;
+31: }
+32: 
+33: const SITE_URL =
+34:   process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+35:   process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
+36:   "https://operreach.com";
+37: 
+38: export async function archiveLeadToDnc(params: {
+39:   supabase: SupabaseClient;
+40:   leadId?: string | null;
+41:   phone?: string | null;
+42:   tenantId?: string | null;
+43:   channel: string;
+44:   reason: string;
+45:   tag?: string;
+46: }) {
+47:   const {
+48:     supabase,
+49:     leadId,
+50:     phone,
+51:     tenantId,
+52:     channel,
+53:     reason,
+54:     tag = "Do Not Call",
+55:   } = params;
+56: 
+57:   let targetLeads: any[] = [];
+58:   if (leadId) {
+59:     const { data } = await supabase
+60:       .from("leads")
+61:       .select("id, tenant_id, full_name, phone, notes, qualification_data")
+62:       .eq("id", leadId);
+63:     targetLeads = data || [];
+64:   } else if (phone) {
+65:     const e164 = formatE164(phone) || phone;
+66:     const digits10 = e164.replace(/\D/g, "").slice(-10);
+67:     let q = supabase
+68:       .from("leads")
+69:       .select("id, tenant_id, full_name, phone, notes, qualification_data")
+70:       .or(`phone.eq.${e164},phone.ilike.%${digits10}`);
+71:     if (tenantId) q = q.eq("tenant_id", tenantId);
+72:     const { data } = await q;
+73:     targetLeads = data || [];
+74:   }
+75: 
+76:   if (targetLeads.length === 0) return;
+77: 
+78:   const nowIso = new Date().toISOString();
+79:   const stamp = new Date().toLocaleString("en-US", {
+80:     timeZone: "America/New_York",
+81:     month: "short",
+82:     day: "numeric",
+83:     hour: "numeric",
+84:     minute: "2-digit",
+85:   });
+86:   const noteLine = `[${stamp} • ARCHIVED / DNC (${channel})] ${reason}`;
+87: 
+88:   await Promise.all(
+89:     targetLeads.map(async (lead) => {
+90:       await supabase
+91:         .from("workflow_enrollments")
+92:         .update({ status: "stopped", updated_at: nowIso })
+93:         .eq("lead_id", lead.id)
+94:         .eq("status", "active");
+95: 
+96:       const nextQual = {
+97:         ...(lead.qualification_data || {}),
+98:         dnc: true,
+99:         dnc_reason: reason,
+100:         dnc_channel: channel,
+101:         dnc_at: nowIso,
+102:         ai_paused: true,
+103:         routing_lane: "ARCHIVED_DNC",
+104:         revival_queue: {
+105:           sms_status: "stopped",
+106:           email_status: "stopped",
+107:         },
+108:         next_step: {
+109:           label: `Archived / DNC (${tag})`,
+110:           channel: "None",
+111:           scheduled_at: null,
+112:           status: "stopped",
+113:         },
+114:       };
+115: 
+116:       const combinedNotes = [noteLine, lead.notes || ""]
+117:         .filter(Boolean)
+118:         .join("\n");
+119: 
+120:       const fullPayload: Record<string, any> = {
+121:         status: "Archived / DNC",
+122:         tag,
+123:         opted_out: true,
+124:         sms_opted_out: true,
+125:         opted_out_at: nowIso,
+126:         opt_out_channel: channel,
+127:         opt_out_reason: reason,
+128:         outreach_track: "paused",
+129:         qualification_score: 0,
+130:         intent_score: 0,
+131:         last_activity_label: `Archived / DNC: ${tag}`,
+132:         last_activity_at: nowIso,
+133:         qualification_data: nextQual,
+134:         notes: combinedNotes,
+135:       };
+136: 
+137:       await recordActivityLog({ tenantId: lead.tenant_id || tenantId, leadId: lead.id, leadName: lead.full_name || "Lead", leadPhone: lead.phone || phone, category: "dnc_optout", title: `Archived / DNC (${channel}): ${lead.full_name || phone || "Lead"}`, detail: reason, status: "archived", href: "/leads" });
+138:       const { error } = await supabase
+139:         .from("leads")
+140:         .update(fullPayload)
+141:         .eq("id", lead.id);
+142: 
+143:       if (error) {
+144:         await supabase
+145:           .from("leads")
+146:           .update({
+147:             status: "Archived / DNC",
+148:             tag,
+149:             sms_opted_out: true,
+150:             qualification_data: nextQual,
+151:             notes: combinedNotes,
+152:           })
+153:           .eq("id", lead.id);
+154:       }
+155:     })
+156:   );
+157: }
+158: 
+159: export function extractCriteriaFromText(text: string): ExtractedCriteria {
+160:   const cleaned = String(text || "").trim();
+161:   const criteria: ExtractedCriteria = {};
+162: 
+163:   const zipMatch = cleaned.match(/\b(\d{5})\b/);
+164:   if (zipMatch) criteria.zipCode = zipMatch[1];
+165: 
+166:   const addrMatch = cleaned.match(
+167:     /\b\d{1,6}\s+[A-Za-z0-9.'-]+(?:\s+[A-Za-z0-9.'-]+){0,5}\s+(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Blvd|Boulevard|Way|Pl|Place|Cir|Circle|Ter|Terrace|Pkwy|Parkway)\b(?:,?\s*[A-Za-z .'-]{2,30})?/i
+168:   );
+169:   if (addrMatch) criteria.address = addrMatch[0].trim();
+170: 
+171:   const bedsMatch = cleaned.match(
+172:     /\b(\d)\s*\+?\s*(?:bed|beds|bedroom|bedrooms|br|bd)\b/i
+173:   );
+174:   if (bedsMatch) criteria.minBeds = Number(bedsMatch[1]);
+175: 
+176:   const priceMatch = cleaned.match(
+177:     /(?:under|below|up to|max|around|budget(?: of| is)?)\s*\$?\s*(\d+(?:\.\d+)?)\s*(k|m|million)?\b|\$\s*(\d{3}(?:,\d{3})+|\d+(?:\.\d+)?\s*(?:k|m))\b/i
+178:   );
+179:   if (priceMatch) {
+180:     const rawNum = (priceMatch[1] || priceMatch[3] || "")
+181:       .replace(/,/g, "")
+182:       .trim();
+183:     const suffix = (priceMatch[2] || "").toLowerCase();
+184:     const num = Number.parseFloat(rawNum);
+185:     if (Number.isFinite(num)) {
+186:       if (suffix === "m" || suffix === "million" || /m$/i.test(rawNum)) {
+187:         criteria.maxPrice = Math.round(num * 1_000_000);
+188:       } else if (suffix === "k" || /k$/i.test(rawNum) || num < 2000) {
+189:         criteria.maxPrice = Math.round(num * 1_000);
+190:       } else {
+191:         criteria.maxPrice = Math.round(num);
+192:       }
+193:     }
+194:   }
+195: 
+196:   const cityMatch = cleaned.match(
+197:     /\b(?:in|around|near)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b/
+198:   );
+199:   if (cityMatch && !/^(person|the|this|my|your|a)$/i.test(cityMatch[1])) {
+200:     criteria.city = cityMatch[1].trim();
+201:   }
+202: 
+203:   if (
+204:     /\b(sold|comps|comparable|recently sold|closed sales|past sales)\b/i.test(
+205:       cleaned
+206:     )
+207:   ) {
+208:     criteria.listingType = "sold";
+209:   } else if (
+210:     /\b(for sale|active|available|listings|homes|properties|send me)\b/i.test(
+211:       cleaned
+212:     )
+213:   ) {
+214:     criteria.listingType = "active";
+215:   }
+216: 
+217:   return criteria;
+218: }
+219: 
+220: export function detectFulfillmentIntent(text: string): {
+=== src\app\api\listings\track-view\route.ts (1..150 of 284) ===
+1: import { NextRequest, NextResponse } from "next/server";
+2: import { createClient as createAdminClient } from "@supabase/supabase-js";
+3: import { createClient } from "@/lib/supabase/server";
+4: 
+5: export const dynamic = "force-dynamic";
+6: 
+7: function getAdminDb() {
+8:   if (
+9:     process.env.NEXT_PUBLIC_SUPABASE_URL &&
+10:     process.env.SUPABASE_SERVICE_ROLE_KEY
+11:   ) {
+12:     return createAdminClient(
+13:       process.env.NEXT_PUBLIC_SUPABASE_URL,
+14:       process.env.SUPABASE_SERVICE_ROLE_KEY
+15:     );
+16:   }
+17:   return null;
+18: }
+19: 
+20: // POST /api/listings/track-view -> Public landing page view counter
+21: export async function POST(req: NextRequest) {
+22:   try {
+23:     const ua = (req.headers.get("user-agent") || "").toLowerCase();
+24:     if (/bot|crawler|spider|facebookexternalhit|preview|headless/i.test(ua)) {
+25:       return NextResponse.json({ ok: true, skipped: "bot" });
+26:     }
+27: 
+28:     const body = await req.json().catch(() => ({}));
+29:     const listingId = String(body.listingId || "").trim();
+30:     if (!listingId) {
+31:       return NextResponse.json({ error: "Missing listingId" }, { status: 400 });
+32:     }
+33: 
+34:     const db = getAdminDb();
+35:     if (!db) {
+36:       return NextResponse.json({ ok: false }, { status: 200 });
+37:     }
+38: 
+39:     const { data: row } = await db
+40:       .from("listings")
+41:       .select("id, views_count")
+42:       .eq("id", listingId)
+43:       .maybeSingle();
+44: 
+45:     if (!row) {
+46:       return NextResponse.json({ ok: false }, { status: 404 });
+47:     }
+48: 
+49:     const nextViews = Number(row.views_count || 0) + 1;
+50:     await db
+51:       .from("listings")
+52:       .update({ views_count: nextViews })
+53:       .eq("id", listingId);
+54: 
+55:     return NextResponse.json({ ok: true, viewsCount: nextViews });
+56:   } catch {
+57:     return NextResponse.json({ ok: false }, { status: 200 });
+58:   }
+59: }
+60: 
+61: // GET /api/listings/track-view -> Syncs live Views (Page Views + Meta Ad Impressions) & Leads per listing
+62: export async function GET() {
+63:   try {
+64:     const supabase = await createClient();
+65:     const {
+66:       data: { user },
+67:     } = await supabase.auth.getUser();
+68:     if (!user) {
+69:       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+70:     }
+71: 
+72:     const db = getAdminDb() || supabase;
+73: 
+74:     let tenantId = "";
+75:     const { data: profile } = await db
+76:       .from("users")
+77:       .select("tenant_id")
+78:       .eq("id", user.id)
+79:       .maybeSingle();
+80:     tenantId = profile?.tenant_id || "";
+81: 
+82:     if (!tenantId && user.email) {
+83:       const { data: byEmail } = await db
+84:         .from("users")
+85:         .select("tenant_id")
+86:         .eq("email", user.email)
+87:         .maybeSingle();
+88:       tenantId = byEmail?.tenant_id || "";
+89:     }
+90: 
+91:     if (!tenantId) {
+92:       return NextResponse.json({ stats: {} });
+93:     }
+94: 
+95:     const [
+96:       { data: listings },
+97:       { data: leads },
+98:       { data: campaigns },
+99:       { data: tenant },
+100:     ] = await Promise.all([
+101:       db
+102:         .from("listings")
+103:         .select("id, address, slug, views_count, leads_count")
+104:         .eq("tenant_id", tenantId),
+105:       db
+106:         .from("leads")
+107:         .select("id, location, source, notes, qualification_data")
+108:         .eq("tenant_id", tenantId),
+109:       db
+110:         .from("ad_campaigns")
+111:         .select(
+112:           "id, listing_id, name, billing_mode, meta_campaign_id, meta_adset_id, meta_form_id, impressions_count, leads_count"
+113:         )
+114:         .eq("tenant_id", tenantId),
+115:       db
+116:         .from("tenants")
+117:         .select("meta_access_token")
+118:         .eq("id", tenantId)
+119:         .maybeSingle(),
+120:     ]);
+121: 
+122:     // Pull live Meta impressions & leads for any campaign linked to a listing
+123:     const campaignMetrics: Record<
+124:       string,
+125:       { impressions: number; leads: number; formId?: string | null }
+126:     > = {};
+127: 
+128:     const extractRowStats = (row: any) => {
+129:       const rImp = Number(row?.impressions || 0);
+130:       let rLeads = 0;
+131:       if (Array.isArray(row?.actions)) {
+132:         const leadAct = row.actions.find(
+133:           (a: any) =>
+134:             a?.action_type === "lead" ||
+135:             a?.action_type === "onsite_conversion.lead_grouped" ||
+136:             a?.action_type === "leadgen_grouped"
+137:         );
+138:         if (leadAct) rLeads = Number(leadAct.value || 0);
+139:       }
+140:       return { rImp, rLeads };
+141:     };
+142: 
+143:     await Promise.all(
+144:       (campaigns || []).map(async (camp: any) => {
+145:         let imp = Number(camp.impressions_count || 0);
+146:         let lds = Number(camp.leads_count || 0);
+147:         const campToken =
+148:           camp.billing_mode === "ad_bank"
+149:             ? process.env.META_SYSTEM_USER_TOKEN || tenant?.meta_access_token || ""
+150:             : tenant?.meta_access_token || process.env.META_SYSTEM_USER_TOKEN || "";=== MISSING: src\app\p\[listingId]\page.tsx ===
+
+=== src\app\api\invites\send\route.ts (1..67 of 67) ===
+1: import { NextResponse } from "next/server";
+2: 
+3: const SITE_URL =
+4:   process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+5:   "https://operreach.com";
+6: 
+7: export async function POST(request: Request) {
+8:   try {
+9:     const { email, role = "agent", workspaceName = "OperReach", invitedBy = "" } =
+10:       await request.json();
+11: 
+12:     const cleanEmail = String(email || "").trim().toLowerCase();
+13:     if (!cleanEmail || !cleanEmail.includes("@")) {
+14:       return NextResponse.json({ sent: false, error: "Invalid email" }, { status: 400 });
+15:     }
+16: 
+17:     const inviteUrl = `${SITE_URL}/login?invite=${encodeURIComponent(cleanEmail)}`;
+18:     const roleLabel =
+19:       role === "admin"
+20:         ? "Team Lead / Admin"
+21:         : role === "tc"
+22:         ? "Transaction Coordinator"
+23:         : role === "assistant"
+24:         ? "Assistant"
+25:         : "Agent";
+26: 
+27:     if (!process.env.RESEND_API_KEY) {
+28:       return NextResponse.json({ sent: false, inviteUrl });
+29:     }
+30: 
+31:     const res = await fetch("https://api.resend.com/emails", {
+32:       method: "POST",
+33:       headers: {
+34:         Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+35:         "Content-Type": "application/json",
+36:       },
+37:       body: JSON.stringify({
+38:         from:
+39:           process.env.RESEND_FROM_EMAIL ||
+40:           "OperReach Team <invites@operreach.com>",
+41:         to: [cleanEmail],
+42:         subject: `You're invited to join ${workspaceName} on OperReach`,
+43:         html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0f172a;border:1px solid #e2e8f0;border-radius:12px;">
+44:           <h2 style="margin:0 0 12px;">Join ${workspaceName} on OperReach</h2>
+45:           <p style="font-size:14px;line-height:1.5;color:#334155;">
+46:             ${invitedBy ? `<strong>${invitedBy}</strong> invited you` : "You have been invited"} to join <strong>${workspaceName}</strong> as a <strong>${roleLabel}</strong>.
+47:           </p>
+48:           <p style="margin:20px 0;">
+49:             <a href="${inviteUrl}" style="display:inline-block;background:#16a34a;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:8px;">
+50:               Accept Invite &amp; Sign In
+51:             </a>
+52:           </p>
+53:           <p style="font-size:12px;color:#64748b;">
+54:             Or copy this link into your browser: ${inviteUrl}
+55:           </p>
+56:         </div>`,
+57:       }),
+58:     });
+59: 
+60:     return NextResponse.json({ sent: res.ok, inviteUrl });
+61:   } catch (err: any) {
+62:     return NextResponse.json(
+63:       { sent: false, error: err?.message || "Invite email failed" },
+64:       { status: 500 }
+65:     );
+66:   }
+67: }
+=== src\app\reports\page.tsx (1..28 of 28) ===
+1: import { redirect } from "next/navigation";
+2: import { createClient } from "../../lib/supabase/server";
+3: import ReportsClient from "./ReportsClient";
+4: 
+5: export default async function ReportsPage() {
+6:   const supabase = await createClient();
+7:   const {
+8:     data: { user },
+9:   } = await supabase.auth.getUser();
+10: 
+11:   if (!user) redirect("/login");
+12: 
+13:   const [{ data: leads }, { data: listings }, { data: tasks }] =
+14:     await Promise.all([
+15:       supabase.from("leads").select("*"),
+16:       supabase.from("listings").select("*"),
+17:       supabase.from("tasks").select("*"),
+18:     ]);
+19: 
+20:   return (
+21:     <ReportsClient
+22:       userEmail={user.email || ""}
+23:       leads={leads || []}
+24:       listings={listings || []}
+25:       tasks={tasks || []}
+26:     />
+27:   );
+28: }

@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { createClient } from "../../lib/supabase/server";
+import { resolveUserWorkspace } from "@/lib/resolveWorkspace";
 import ReportsClient from "./ReportsClient";
 
 export default async function ReportsPage() {
@@ -10,11 +11,17 @@ export default async function ReportsPage() {
 
   if (!user) redirect("/login");
 
+  const { adminDb, tenantId } = await resolveUserWorkspace({
+    userId: user.id,
+    userEmail: user.email || "",
+    fallbackSupabase: supabase,
+  });
+
   const [{ data: leads }, { data: listings }, { data: tasks }] =
     await Promise.all([
-      supabase.from("leads").select("*"),
-      supabase.from("listings").select("*"),
-      supabase.from("tasks").select("*"),
+      adminDb.from("leads").select("*").eq("tenant_id", tenantId),
+      adminDb.from("listings").select("*").eq("tenant_id", tenantId),
+      adminDb.from("tasks").select("*").eq("tenant_id", tenantId),
     ]);
 
   return (

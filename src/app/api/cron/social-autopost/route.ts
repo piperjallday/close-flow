@@ -468,22 +468,30 @@ export async function GET(request: NextRequest) {
 
         const lastAngle = lastPublishedForPlatform?.content_angle || "";
 
-        // On Facebook/IG/LinkedIn: rotate Listing Spotlight -> Tip Card -> Video; on TikTok/YT Shorts: always rotate Video!
-        const useVideoThisTurn =
-          isVideoFirstChannel ||
-          (heygenVideos.length > 0 && lastAngle !== "auto_video_rotation") ||
-          lastAngle === "auto_tip_rotation";
+        // True 3-way rotation on Facebook/IG/LinkedIn: Video -> Listing Spotlight -> Buyer/Seller Tip Card -> Video!
+        // On TikTok/YT Shorts: always rotate Video (mixing HeyGen + 9:16 Tip Shorts)!
+        const nextSlotKind: "video" | "listing" | "tip" = isVideoFirstChannel
+          ? "video"
+          : lastAngle === "auto_video_rotation"
+          ? listings.length > 0
+            ? "listing"
+            : "tip"
+          : lastAngle === "auto_listing_spotlight"
+          ? "tip"
+          : combinedVideoPool.length > 0
+          ? "video"
+          : listings.length > 0
+          ? "listing"
+          : "tip";
 
+        const useVideoThisTurn = nextSlotKind === "video";
         const chosenVideo = useVideoThisTurn ? nextUnusedVideo : null;
 
         const usedListingIds = (recentPosts || [])
           .filter((p: any) => p.platform === platform && p.listing_id)
           .map((p: any) => String(p.listing_id));
 
-        const preferTipCard =
-          !isVideoFirstChannel &&
-          !chosenVideo &&
-          (listings.length === 0 || lastAngle === "auto_listing_spotlight");
+        const preferTipCard = nextSlotKind === "tip";
 
         const chosenListing =
           !preferTipCard && !isVideoFirstChannel
@@ -515,9 +523,9 @@ export async function GET(request: NextRequest) {
                 : nextTip;
 
             const showVid =
-              isVideoFirstChannel || (cycle % 2 === 0 && Boolean(vidForCycle));
+              isVideoFirstChannel || (cycle % 3 === 0 && Boolean(vidForCycle));
             const showList =
-              !showVid && !isVideoFirstChannel && cycle % 2 === 1 && Boolean(listForCycle);
+              !showVid && !isVideoFirstChannel && cycle % 3 === 1 && Boolean(listForCycle);
 
             const cycleTitle = showVid && vidForCycle
               ? `${vidForCycle.isHeyGen ? "AI Studio Video" : "9:16 Short"}: ${vidForCycle.title}`

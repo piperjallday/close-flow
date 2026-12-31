@@ -1,0 +1,2243 @@
+
+=== src\app\api\webhooks\meta-leads\route.ts (201..668 of 668) ===
+201:             ]);
+202:             formBudget = extractField(fields, [
+203:               /budget/i,
+204:               /price/i,
+205:               /home_value/i,
+206:             ]);
+207:           }
+208: 
+209:           if (leadJson?.campaign_name && !matchedCampaign?.name) {
+210:             formName = String(leadJson.campaign_name);
+211:           }
+212:         }
+213: 
+214:         const formattedPhone = formatE164(rawPhone) || rawPhone.trim() || null;
+215:         const displayFullName =
+216:           fullName ||
+217:           (email ? email.split("@")[0] : "") ||
+218:           (formattedPhone
+219:             ? `Facebook Lead (${formattedPhone})`
+220:             : "Facebook Ad Lead");
+221: 
+222:         const leadRole =
+223:           matchedCampaign?.lead_target_type === "Seller" ? "Seller" : "Buyer";
+224:         const rawLocLabel = formAddress || matchedCampaign?.location_label || null;
+225:         const locationLabel = rawLocLabel ? cleanHumanAreaName(rawLocLabel, "Northeast Florida") : null;
+226:         const parsedBudget =
+227:           Number(String(formBudget || "").replace(/[^0-9]/g, "")) || 0;
+228:         const tz = tenant.timezone || "America/New_York";
+229:         const nowDate = new Date();
+230:         const nowIso = nowDate.toISOString();
+231:         const nowMs = nowDate.getTime();
+232: 
+233:         const contactCheck = canContactLeadNow(nowDate, tz);
+234:         const nextAllowedIso = getNextAllowedOutreachIso(nowDate, tz);
+235: 
+236:         // Keep new paid ad leads on ad_speed (multi-call retries) unless they explicitly selected a 6-12+ month timeline
+237:         const syntheticAdLead = {
+238:           source: "Facebook & Instagram Ad",
+239:           added_via: formName,
+240:           tag: `Meta Ad - ${leadRole}`,
+241:           qualification_score: 84,
+242:           qualification_data: {
+243:             leadgen_id: leadgenId,
+244:             ad_id: adId || null,
+245:             form_id: formId || null,
+246:             campaign_name: formName,
+247:             form_timeline: formTimeline || null,
+248:           },
+249:         };
+250: 
+251:         const resolvedTrack = /\b(6\s*-\s*12|12\s*\+?\s*months?|next\s*year|just\s*browsing)\b/i.test(
+252:           formTimeline
+253:         )
+254:           ? resolveLeadDripTrack(syntheticAdLead, { timeline: formTimeline })
+255:           : "ad_speed";
+256: 
+257:         const daytimeTrackNextStep = buildNextTrackStep({
+258:           lead: syntheticAdLead,
+259:           track: resolvedTrack,
+260:           stepIndex: 0,
+261:           nowMs,
+262:           timeZone: tz,
+263:           callAttempts: 0,
+264:         });
+265: 
+266:         const nextStep = contactCheck.allowed
+267:           ? daytimeTrackNextStep
+268:           : {
+269:               label: "Queued Ad Speed-to-Lead Morning Call & SMS",
+270:               channel: formattedPhone ? "Call" : "SMS",
+271:               scheduled_at: nextAllowedIso,
+272:               status: "scheduled",
+273:               track: resolvedTrack,
+274:               step_index: 0,
+275:             };
+276: 
+277:         const revivalQueue = !contactCheck.allowed && formattedPhone
+278:           ? {
+279:               sms_status: "queued",
+280:               call_status: "queued",
+281:               scheduled_at: nextAllowedIso,
+282:               queued_at: nowIso,
+283:             }
+284:           : undefined;
+285: 
+286:         const stamp = nowDate.toLocaleString("en-US", {
+287:           timeZone: tz,
+288:           month: "short",
+289:           day: "numeric",
+290:           hour: "numeric",
+291:           minute: "2-digit",
+292:         });
+293: 
+294:         const intakeNote = `[${stamp} \u2022 Meta Lead Ad Captured] Form/Campaign: ${formName}${
+295:           locationLabel ? ` (${locationLabel})` : ""
+296:         }${formTimeline ? ` \u2022 Timeline: ${formTimeline}` : ""} \u2022 Leadgen ID: ${leadgenId}`;
+297: 
+298:         let existingLead: any = null;
+299:         const digits10 = (formattedPhone || "").replace(/\D/g, "").slice(-10);
+300: 
+301:         if (digits10.length === 10 || email) {
+302:           const dedupeClauses = [
+303:             formattedPhone ? `phone.eq.${formattedPhone}` : "",
+304:             digits10.length === 10 ? `phone.ilike.%${digits10}` : "",
+305:             email ? `email.ilike.${email}` : "",
+306:           ]
+307:             .filter(Boolean)
+308:             .join(",");
+309: 
+310:           const { data: found } = await supabase
+311:             .from("leads")
+312:             .select("*")
+313:             .eq("tenant_id", tenant.id)
+314:             .or(dedupeClauses)
+315:             .order("created_at", { ascending: false })
+316:             .limit(1)
+317:             .maybeSingle();
+318:           existingLead = found;
+319:         }
+320: 
+321:         let savedLeadId: string | null = null;
+322:         const isDnc = Boolean(
+323:           existingLead?.opted_out ||
+324:             existingLead?.sms_opted_out ||
+325:             existingLead?.status === "Archived / DNC"
+326:         );
+327: 
+328:         if (existingLead?.id) {
+329:           savedLeadId = existingLead.id;
+330:           const prevQual = existingLead.qualification_data || {};
+331:           await supabase
+332:             .from("leads")
+333:             .update({
+334:               full_name:
+335:                 /^(inbound caller|sms lead|facebook)/i.test(
+336:                   String(existingLead.full_name || "")
+337:                 ) && fullName
+338:                   ? fullName
+339:                   : existingLead.full_name,
+340:               ...(email && !existingLead.email ? { email } : {}),
+341:               ...(formattedPhone && !existingLead.phone
+342:                 ? { phone: formattedPhone }
+343:                 : {}),
+344:               ...(locationLabel && !existingLead.location
+345:                 ? { location: locationLabel }
+346:                 : {}),
+347:               ...(parsedBudget && !existingLead.estimated_value
+348:                 ? { estimated_value: parsedBudget }
+349:                 : {}),
+350:               ...(!existingLead.lead_role ||
+351:               existingLead.lead_role === "Unclassified"
+352:                 ? { lead_role: leadRole }
+353:                 : {}),
+354:               ...(!isDnc ? { tcpa_consent: true, tcpa_consent_at: nowIso } : {}),
+355:               qualification_score: Math.max(
+356:                 Number(existingLead.qualification_score || 0),
+357:                 84
+358:               ),
+359:               intent_score: Math.max(
+360:                 Number(existingLead.intent_score || 0),
+361:                 84
+362:               ),
+363:               last_activity_label: `Meta Ad Lead: ${formName.slice(0, 38)}`,
+364:               last_activity_at: nowIso,
+365:               qualification_data: {
+366:                 ...prevQual,
+367:                 leadgen_id: leadgenId,
+368:                 meta_leadgen_id: leadgenId,
+369:                 meta_form_id: formId || null,
+370:                 meta_ad_id: adId || null,
+371:                 campaign_name: formName,
+372:                 ...(formTimeline ? { timeline: formTimeline } : {}),
+373:                 ...(formBudget ? { budget: formBudget } : {}),
+374:                 ...(!isDnc
+375:                   ? {
+376:                       drip_track: resolvedTrack,
+377:                       drip_track_label: DRIP_TRACK_LABELS[resolvedTrack],
+378:                       drip_step_index: 0,
+379:                       next_step: nextStep,
+380:                       ...(revivalQueue ? { revival_queue: revivalQueue } : {}),
+381:                     }
+382:                   : {}),
+383:               },
+384:               notes: [intakeNote, existingLead.notes || ""]
+385:                 .filter(Boolean)
+386:                 .join("\n"),
+387:             })
+388:             .eq("id", existingLead.id);
+389:         } else {
+390:           const insertPayload: Record<string, any> = {
+391:             tenant_id: tenant.id,
+392:             full_name: displayFullName,
+393:             email: email || null,
+394:             phone: formattedPhone,
+395:             location: locationLabel,
+396:             ...(parsedBudget ? { estimated_value: parsedBudget } : {}),
+397:             lead_role: leadRole,
+398:             status: "New Leads",
+399:             tag: `Meta Ad \u2022 ${leadRole}`,
+400:             source: "Facebook & Instagram Ad",
+401:             added_via: formName.slice(0, 60),
+402:             tcpa_consent: true,
+403:             tcpa_consent_at: nowIso,
+404:             sms_opted_out: false,
+405:             qualification_score: 84,
+406:             intent_score: 84,
+407:             last_activity_label: `Captured from ${formName.slice(0, 36)}`,
+408:             last_activity_at: nowIso,
+409:             qualification_data: {
+410:               lead_role_confirmed: true,
+411:               asset_type: leadRole,
+412:               leadgen_id: leadgenId,
+413:               meta_leadgen_id: leadgenId,
+414:               meta_form_id: formId || null,
+415:               meta_ad_id: adId || null,
+416:               campaign_name: formName,
+417:               ...(formTimeline ? { timeline: formTimeline } : {}),
+418:               ...(formBudget ? { budget: formBudget } : {}),
+419:               drip_track: resolvedTrack,
+420:               drip_track_label: DRIP_TRACK_LABELS[resolvedTrack],
+421:               drip_step_index: 0,
+422:               routing_lane: "NURTURE_DRIP",
+423:               next_step: nextStep,
+424:               ...(revivalQueue ? { revival_queue: revivalQueue } : {}),
+425:             },
+426:             notes: intakeNote,
+427:           };
+428: 
+429:           const { data: created, error: insErr } = await supabase
+430:             .from("leads")
+431:             .insert([insertPayload])
+432:             .select("id")
+433:             .single();
+434: 
+435:           if (insErr && !created) {
+436:             const retry = await supabase
+437:               .from("leads")
+438:               .insert([
+439:                 {
+440:                   tenant_id: tenant.id,
+441:                   full_name: displayFullName,
+442:                   email: email || null,
+443:                   phone: formattedPhone,
+444:                   status: "New Leads",
+445:                   tag: `Meta Ad \u2022 ${leadRole}`,
+446:                   qualification_data: insertPayload.qualification_data,
+447:                 },
+448:               ])
+449:               .select("id")
+450:               .single();
+451:             savedLeadId = retry.data?.id || null;
+452:           } else {
+453:             savedLeadId = created?.id || null;
+454:           }
+455:         }
+456: 
+457:         const fromPhone = formatE164(
+458:           tenant.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER
+459:         );
+460:         const toLeadPhone = formatE164(formattedPhone || "");
+461:         let welcomeSmsSent = false;
+462:         let autoCallLaunched = false;
+463: 
+464:         // 4A. Instant Speed-to-Lead Welcome SMS (Business Hours)
+465:         if (
+466:           savedLeadId &&
+467:           !isDnc &&
+468:           contactCheck.allowed &&
+469:           tenant.automation_enabled !== false &&
+470:           fromPhone &&
+471:           toLeadPhone
+472:         ) {
+473:           const firstName = displayFullName.split(" ")[0] || "there";
+474:           const assistantName = String(
+475:             tenant.ai_assistant_name || "Alex"
+476:           ).trim();
+477:           const agentName = String(tenant.agent_name || "our team").trim();
+478:           const brokerage = String(
+479:             tenant.brokerage || tenant.name || ""
+480:           ).trim();
+481: 
+482:           const cleanArea = cleanHumanAreaName(locationLabel, "Northeast Florida");
+483:           const bookingUrl = String(
+484:             tenant.booking_url || tenant.mainline_config?.booking_url || ""
+485:           ).trim();
+486:           const bookHint = bookingUrl
+487:             ? ` Or grab a quick 5-min call on ${agentName}'s calendar: ${bookingUrl}`
+488:             : "";
+489:           const welcomeSms =
+490:             leadRole === "Seller"
+491:               ? `Hey ${firstName}, it's ${assistantName} on ${agentName}'s team${
+492:                   brokerage ? ` at ${brokerage}` : ""
+493:                 }. Just saw your ${cleanArea} home value request! Want me to text over the 3 closest sold comps near you, or are you thinking of selling in the next few months?${bookHint} (Reply STOP to opt out)`
+494:               : `Hey ${firstName}, it's ${assistantName} on ${agentName}'s team${
+495:                   brokerage ? ` at ${brokerage}` : ""
+496:                 }. Thanks for checking out our ${cleanArea} homes! Are you casually browsing for now, or hoping to make a move in the next few months? Text me back right here.${bookHint} (Reply STOP to opt out)`;
+497: 
+498:           welcomeSmsSent = await sendTwilioSms({
+499:             to: toLeadPhone,
+500:             from: fromPhone,
+501:             body: welcomeSms,
+502:           });
+503: 
+504:           if (welcomeSmsSent) {
+505:             await Promise.all([
+506:               supabase
+507:                 .from("leads")
+508:                 .update({
+509:                   status: "Contacted",
+510:                   last_contacted_at: nowIso,
+511:                   last_activity_label: "Instant Ad Speed-to-Lead SMS Sent",
+512:                   last_activity_at: nowIso,
+513:                 })
+514:                 .eq("id", savedLeadId),
+515:               supabase.from("lead_messages").insert([
+516:                 {
+517:                   lead_id: savedLeadId,
+518:                   direction: "OUTBOUND",
+519:                   body: `[Meta Ad Speed-to-Lead SMS] ${welcomeSms}`,
+520:                 },
+521:               ]),
+522:               recordActivityLog({
+523:                 tenantId: tenant.id,
+524:                 leadId: savedLeadId,
+525:                 leadName: displayFullName,
+526:                 leadPhone: toLeadPhone,
+527:                 category: "sms_outbound",
+528:                 title: `Ad Speed-to-Lead SMS Sent to ${displayFullName}`,
+529:                 detail: welcomeSms,
+530:                 href: "/leads",
+531:               }),
+532:             ]);
+533:           }
+534: 
+535:           // Also fire immediate Connected Gmail if lead has email & Gmail is attached
+536:           if (email && tenant.mainline_config?.connected_email?.access_token) {
+537:             const cleanAreaForEmail = cleanHumanAreaName(locationLabel, "Northeast Florida");
+538:             const bookingUrlForEmail = String(
+539:               tenant.booking_url || tenant.mainline_config?.booking_url || ""
+540:             ).trim();
+541:             const emailSubj =
+542:               leadRole === "Seller"
+543:                 ? `Your ${cleanAreaForEmail} Home Value & Sold Comps — ${agentName}`
+544:                 : `${cleanAreaForEmail} Homes & Off-Market Matches — ${agentName}`;
+545:             const emailBody = [
+546:               `Hi ${firstName},`,
+547:               "",
+548:               leadRole === "Seller"
+549:                 ? `Thanks for requesting an updated look at home values in ${cleanAreaForEmail}! I'm pulling together the closest recent neighborhood sales so you have an accurate pricing baseline.`
+550:                 : `Thanks for checking out our ${cleanAreaForEmail} listings! Whether you're actively house-hunting or just keeping an eye on prices, we'd love to send you only the homes that actually fit what you want.`,
+551:               "",
+552:               leadRole === "Seller"
+553:                 ? "Reply directly to this email with any upgrades you've made recently, or let me know your ideal timeline."
+554:                 : "Reply to this email with your ideal price range, bedroom count, or must-haves and I'll narrow your shortlist right away.",
+555:               bookingUrlForEmail
+556:                 ? `\nWant to hop on a quick 10-minute strategy call with ${agentName}? Pick any open time on the calendar here:\n${bookingUrlForEmail}`
+557:                 : "",
+558:             ]
+559:               .filter(Boolean)
+560:               .join("\n");
+561: 
+562:             const emRes = await sendConnectedEmail({
+563:               supabase,
+564:               tenant,
+565:               toEmail: email,
+566:               toName: displayFullName,
+567:               subject: emailSubj,
+568:               textBody: emailBody,
+569:             });
+570:             if (emRes.ok) {
+571:               await Promise.all([
+572:                 supabase.from("lead_messages").insert([
+573:                   {
+574:                     lead_id: savedLeadId,
+575:                     direction: "OUTBOUND",
+576:                     body: `[Connected Gmail Sent • Speed-to-Lead] To ${email}: ${emailBody}`,
+577:                   },
+578:                 ]),
+579:                 recordActivityLog({
+580:                   tenantId: tenant.id,
+581:                   leadId: savedLeadId,
+582:                   leadName: displayFullName,
+583:                   leadPhone: email,
+584:                   category: "email_outbound",
+585:                   title: `Connected Gmail Sent to ${displayFullName}`,
+586:                   detail: `Subject: ${emailSubj}\n\n${emailBody}`,
+587:                   href: "/leads",
+588:                 }),
+589:               ]);
+590:             }
+591:           }
+592:         }
+593: 
+594:         // 4B. Instant Speed-to-Lead Outbound AI Phone Call (Sub-60s during Business Hours)
+595:         const hasLiveVoice = Boolean(
+596:           (tenant.retell_api_key || process.env.RETELL_API_KEY) &&
+597:             (tenant.retell_agent_id ||
+598:               process.env.RETELL_MASTER_AGENT_ID ||
+599:               process.env.RETELL_AGENT_ID) &&
+600:             (tenant.mainline_phone_number ||
+601:               tenant.retell_from_number ||
+602:               tenant.twilio_phone_number ||
+603:               process.env.TWILIO_PHONE_NUMBER)
+604:         );
+605: 
+606:         if (
+607:           savedLeadId &&
+608:           !isDnc &&
+609:           contactCheck.allowed &&
+610:           tenant.automation_enabled !== false &&
+611:           hasLiveVoice &&
+612:           toLeadPhone
+613:         ) {
+614:           const dialRes = await fetch(`${SITE_URL}/api/call-center/dial`, {
+615:             method: "POST",
+616:             headers: { "Content-Type": "application/json" },
+617:             body: JSON.stringify({
+618:               tenantId: tenant.id,
+619:               leadIds: [savedLeadId],
+620:               sessionName: `Auto Speed-to-Lead (Meta Ad: ${formName.slice(0, 32)})`,
+621:               scheduledFor: new Date(Date.now() + 4 * 60 * 1000).toISOString(),
+622:               simulate: false,
+623:             }),
+624:           }).catch(() => null);
+625: 
+626:           autoCallLaunched = Boolean(dialRes?.ok);
+627:         }
+628: 
+629:         // 5. Notify Agent via SMS
+630:         const agentPhone = formatE164(
+631:           tenant.agent_alert_phone || tenant.agent_transfer_phone
+632:         );
+633:         if (agentPhone && fromPhone) {
+634:           await sendTwilioSms({
+635:             to: agentPhone,
+636:             from: fromPhone,
+637:             body: `[NEW META AD LEAD] ${displayFullName} (${
+638:               formattedPhone || email || "No phone"
+639:             }) from "${formName.slice(0, 45)}". ${
+640:               contactCheck.allowed
+641:                 ? autoCallLaunched
+642:                   ? "AI Speed-to-Lead call + welcome SMS launched!"
+643:                   : "AI welcome SMS sent!"
+644:                 : "Queued for 9:05 AM Speed-to-Lead call & SMS."
+645:             }`,
+646:           });
+647:         }
+648: 
+649:         results.push({
+650:           leadgenId,
+651:           leadId: savedLeadId,
+652:           fullName: displayFullName,
+653:           dripTrack: resolvedTrack,
+654:           welcomeSmsSent,
+655:           autoCallLaunched,
+656:           queuedFor: nextStep.scheduled_at,
+657:         });
+658:       }
+659:     }
+660: 
+661:     return NextResponse.json({ received: true, processed: results });
+662:   } catch (err: any) {
+663:     return NextResponse.json(
+664:       { error: err?.message || "Meta leadgen webhook error" },
+665:       { status: 500 }
+666:     );
+667:   }
+668: }
+
+=== src\app\api\call-center\dial\route.ts (221..449 of 449) ===
+221:         const retry = await supabase
+222:           .from("call_sessions")
+223:           .insert([
+224:             {
+225:               tenant_id: tenantId,
+226:               created_by_email: userEmail || null,
+227:               name: sessionName,
+228:               status: "running",
+229:               total_leads: waveLeads.length,
+230:               mode: useSimulation ? "simulated" : "live",
+231:             },
+232:           ])
+233:           .select()
+234:           .single();
+235:         insertedSession = retry.data;
+236:         sessionErr = retry.error;
+237:       }
+238: 
+239:       if (sessionErr || !insertedSession) {
+240:         return NextResponse.json(
+241:           { error: sessionErr?.message || "Failed to create call session" },
+242:           { status: 500 }
+243:         );
+244:       }
+245:       session = insertedSession;
+246:     }
+247: 
+248:     const createdLogs: any[] = [];
+249: 
+250:     // 2. Queue & dial each lead in the current wave
+251:     for (let i = 0; i < waveLeads.length; i++) {
+252:       const lead = waveLeads[i];
+253:       const rawPhone = String(lead.phone || "").trim();
+254:       const formattedPhone = formatE164(rawPhone);
+255:       const firstName = (lead.full_name || lead.name || "there").split(" ")[0];
+256: 
+257:       const { data: callLog } = await supabase
+258:         .from("call_logs")
+259:         .insert([
+260:           {
+261:             session_id: session.id,
+262:             tenant_id: tenantId,
+263:             lead_id: lead.id,
+264:             phone_dialed: formattedPhone || rawPhone || "No phone",
+265:             status: formattedPhone || useSimulation ? "ringing" : "failed",
+266:             summary:
+267:               formattedPhone || useSimulation
+268:                 ? `Dialing ${lead.full_name || "lead"} on behalf of ${agentName}...`
+269:                 : rawPhone
+270:                 ? `Skipped — invalid phone format (${rawPhone}).`
+271:                 : "Skipped — missing phone number on lead.",
+272:           },
+273:         ])
+274:         .select()
+275:         .single();
+276: 
+277:       if (callLog) createdLogs.push(callLog);
+278: 
+279:       await supabase
+280:         .from("leads")
+281:         .update({
+282:           last_call_status:
+283:             formattedPhone || useSimulation
+284:               ? "Ringing..."
+285:               : rawPhone
+286:               ? "Failed (Invalid Phone)"
+287:               : "Failed (No Phone)",
+288:           last_called_at: new Date().toISOString(),
+289:         })
+290:         .eq("id", lead.id);
+291: 
+292:       // A) LIVE OUTBOUND CALL
+293:       if (!useSimulation && formattedPhone && callLog) {
+294:         const retellRes = await fetch(
+295:           "https://api.retellai.com/v2/create-phone-call",
+296:           {
+297:             method: "POST",
+298:             headers: {
+299:               Authorization: `Bearer ${retellKey}`,
+300:               "Content-Type": "application/json",
+301:             },
+302:             body: JSON.stringify({
+303:               from_number: fromNumber,
+304:               to_number: formattedPhone,
+305:               override_agent_id: retellAgentId,
+306:               metadata: {
+307:                 tenantId,
+308:                 sessionId: session.id,
+309:                 callLogId: callLog.id,
+310:                 leadId: lead.id,
+311:                 userEmail,
+312:                 partnerLenderId: partnerLender?.id || null,
+313:               },
+314:               retell_llm_dynamic_variables: {
+315:                 first_name: firstName,
+316:                 full_name: lead.full_name || lead.name || "Prospect",
+317:                 agent_name: agentName,
+318:                 brokerage_name: brokerageName.replace(/RE\/MAX/gi, "Remax"),
+319:                 known_location: cleanHumanAreaName(
+320:                   lead.qualification_data?.location || lead.location || "",
+321:                   "Northeast Florida"
+322:                 ),
+323:                 known_budget:
+324:                   lead.qualification_data?.budget ||
+325:                   (lead.estimated_value ? `$${lead.estimated_value}` : ""),
+326:                 partner_lender_name:
+327:                   partnerLender?.full_name || "our local lender",
+328:                 partner_lender_phone: formattedLenderPhone,
+329:                 agent_transfer_phone: formattedAgentTransferPhone,
+330:               },
+331:             }),
+332:           }
+333:         ).catch(() => null);
+334: 
+335:         if (retellRes?.ok) {
+336:           const retellData = await retellRes.json();
+337:           await supabase
+338:             .from("call_logs")
+339:             .update({
+340:               retell_call_id: retellData.call_id,
+341:               status: "ringing",
+342:             })
+343:             .eq("id", callLog.id);
+344:         } else {
+345:           await supabase
+346:             .from("call_logs")
+347:             .update({
+348:               status: "failed",
+349:               summary: "Voice dial failed — check Voice Settings & active line.",
+350:             })
+351:             .eq("id", callLog.id);
+352:         }
+353:       }
+354: 
+355:       // B) BUILT-IN SIMULATOR
+356:       if (useSimulation && callLog) {
+357:         const outcomes = [
+358:           {
+359:             status: "completed",
+360:             outcome: "Hot Appointment",
+361:             duration: 118,
+362:             location: lead.location || "Jacksonville",
+363:             budget: "$425,000",
+364:             financing: "Pre-Approved",
+365:             timeline: "Within 30 days",
+366:             transcript: `AI (for ${agentName} • ${brokerageName}): Hi ${firstName}, this is Alex calling on a recorded line on behalf of ${agentName} with ${brokerageName}—caught you at an okay moment?\n${firstName}: Yeah, actually we're pre-approved up to $425k and hoping to tour this Saturday morning.\nAI: Love it—Saturday morning works great. I'm flagging ${agentName} right now with your $425k pre-approval notes to lock in your tour route!`,
+367:             summary: `${firstName} answered live — Pre-approved up to $425k, moving within 30 days, requested Saturday morning tour with ${agentName}.`,
+368:           },
+369:           {
+370:             status: "voicemail",
+371:             outcome: "Voicemail + SMS",
+372:             duration: 29,
+373:             location: lead.location || "Jacksonville",
+374:             budget: "",
+375:             financing: "",
+376:             timeline: "",
+377:             transcript: `[Voicemail Detected] Left friendly 20-second voicemail on behalf of ${agentName} with ${brokerageName} and triggered instant SMS follow-up.`,
+378:             summary: `Reached voicemail — dropped message for ${agentName} & auto-texted ${firstName}.`,
+379:           },
+380:           {
+381:             status: "transferred",
+382:             outcome: "Lender Transfer",
+383:             duration: 94,
+384:             location: lead.location || "Jacksonville",
+385:             budget: "$360,000",
+386:             financing: "Needs Pre-Approval",
+387:             timeline: "60 days",
+388:             transcript: `AI (for ${agentName} • ${brokerageName}): Got it, around $360k over the next couple months. Have you spoken with a lender for pre-approval yet, or paying cash?\n${firstName}: Not yet, I need to get pre-approved.\nAI: No problem—let me connect you with ${partnerLender?.full_name || "our preferred local lender"} right now so you know your exact numbers.`,
+389:             summary: `${firstName} is targeting $360k in 60 days and needs pre-approval — warm-routed to ${partnerLender?.full_name || "partner lender"}.`,
+390:           },
+391:         ];
+392:         const picked = outcomes[i % outcomes.length];
+393: 
+394:         await supabase
+395:           .from("call_logs")
+396:           .update({
+397:             status: "in_progress",
+398:             summary: `Live on call with ${lead.full_name || firstName}...`,
+399:           })
+400:           .eq("id", callLog.id);
+401: 
+402:         await fetch(`${origin}/api/call-center/webhook`, {
+403:           method: "POST",
+404:           headers: { "Content-Type": "application/json" },
+405:           body: JSON.stringify({
+406:             event: "call_analyzed",
+407:             simulated: true,
+408:             call: {
+409:               call_id: `sim_${callLog.id}`,
+410:               duration_ms: picked.duration * 1000,
+411:               transcript: picked.transcript,
+412:               metadata: {
+413:                 tenantId,
+414:                 sessionId: session.id,
+415:                 callLogId: callLog.id,
+416:                 leadId: lead.id,
+417:                 userEmail,
+418:                 partnerLenderId: partnerLender?.id || null,
+419:               },
+420:               call_analysis: {
+421:                 call_summary: picked.summary,
+422:                 in_voicemail: picked.status === "voicemail",
+423:                 custom_analysis_data: {
+424:                   outcome: picked.outcome,
+425:                   status: picked.status,
+426:                   location: picked.location,
+427:                   budget: picked.budget,
+428:                   financing_status: picked.financing,
+429:                   timeline: picked.timeline,
+430:                 },
+431:               },
+432:             },
+433:           }),
+434:         }).catch(() => {});
+435:       }
+436:     }
+437: 
+438:     return NextResponse.json({
+439:       success: true,
+440:       mode: useSimulation ? "simulated" : "live",
+441:       sessionId: session.id,
+442:       queuedCount: createdLogs.length,
+443:       remainingInQueue: remainingLeadIds.length,
+444:     });
+445:   } catch (err: unknown) {
+446:     const msg = err instanceof Error ? err.message : "Dialer launch failed";
+447:     return NextResponse.json({ error: msg }, { status: 500 });
+448:   }
+449: }
+
+=== src\app\api\call-center\webhook\route.ts (321..700 of 1900) ===
+321:           await supabase
+322:             .from("leads")
+323:             .update({ last_contacted_at: nowIso })
+324:             .eq("id", leadId);
+325:         }
+326:         return NextResponse.json({ received: true, state: "analyzing" });
+327:       }
+328: 
+329:       const alreadyProcessed = Boolean(
+330:         existingLog &&
+331:           ["completed", "voicemail", "transferred", "spam", "failed"].includes(
+332:             existingLog.status
+333:           )
+334:       );
+335: 
+336:       const analysis = call.call_analysis || {};
+337:       const custom = analysis.custom_analysis_data || {};
+338:       const inVoicemail =
+339:         Boolean(analysis.in_voicemail) || custom.status === "voicemail";
+340:       const durationMs = Number(call.duration_ms || 0);
+341:       const durationSec = Math.round(durationMs / 1000);
+342:       const transcript = String(call.transcript || "").trim();
+343:       const summary =
+344:         analysis.call_summary ||
+345:         (isHardDialFailureOrFax
+346:           ? `Undeliverable / Bad Number (${disconnectReason.replace(/_/g, " ")})`
+347:           : inVoicemail
+348:           ? "Reached voicemail — queued SMS follow-up."
+349:           : isInbound
+350:           ? "Inbound AI receptionist call completed."
+351:           : "AI qualification call completed.");
+352: 
+353:       const combinedSummaryTranscript = `${summary}\n${transcript}`;
+354: 
+355:       const isBadNumberOrFax =
+356:         isHardDialFailureOrFax ||
+357:         BAD_NUMBER_OR_FAX_REGEX.test(combinedSummaryTranscript) ||
+358:         (!isInbound &&
+359:           WRONG_NUMBER_NON_LEAD_REGEX.test(combinedSummaryTranscript));
+360: 
+361:       const isRobocallOrSpam =
+362:         !isBadNumberOrFax &&
+363:         (Boolean(custom.is_spam || custom.is_robocall) ||
+364:           /spam|robocall|telemarket/i.test(
+365:             String(custom.call_outcome || custom.outcome || "")
+366:           ) ||
+367:           ROBOCALL_OR_SPAM_REGEX.test(combinedSummaryTranscript) ||
+368:           (isInbound &&
+369:             WRONG_NUMBER_NON_LEAD_REGEX.test(combinedSummaryTranscript) &&
+370:             !/\b(house|home|property|listing|buying|selling|realtor|real estate|repair)\b/i.test(
+371:               combinedSummaryTranscript
+372:             )));
+373: 
+374:       const userOnlyTranscript = transcript
+375:         .split("\n")
+376:         .filter((l) => /^User:/i.test(l.trim()))
+377:         .map((l) => l.replace(/^User:\s*/i, "").trim())
+378:         .join(" ");
+379:       const dncCheckText = userOnlyTranscript || transcript;
+380: 
+381:       const callerAskedToStop =
+382:         !isRobocallOrSpam &&
+383:         !isBadNumberOrFax &&
+384:         VOICE_DNC_REGEX.test(dncCheckText);
+385: 
+386:       const parsedIdentity = isRobocallOrSpam
+387:         ? { callerName: "", brokerage: "" }
+388:         : extractCallerAndBrokerage(
+389:             cleanName(custom.caller_name || custom.full_name || custom.name),
+390:             String(custom.brokerage || ""),
+391:             transcript,
+392:             summary
+393:           );
+394: 
+395:       const extractedCallerName = parsedIdentity.callerName;
+396:       const extractedBrokerage = parsedIdentity.brokerage;
+397: 
+398:       const callerIsAgent =
+399:         !isRobocallOrSpam &&
+400:         !isBadNumberOrFax &&
+401:         detectCobrokeAgentFromCall({
+402:           custom,
+403:           transcript,
+404:           summary,
+405:           extractedBrokerage,
+406:         });
+407: 
+408:       const wasTransferredToTeam =
+409:         !isRobocallOrSpam &&
+410:         !isBadNumberOrFax &&
+411:         /transfer/i.test(disconnectReason) &&
+412:         !/lender|pre-approv|loan|financing/i.test(combinedSummaryTranscript);
+413: 
+414:       const wasTransferredToLender =
+415:         !isRobocallOrSpam &&
+416:         !isBadNumberOrFax &&
+417:         !callerIsAgent &&
+418:         (custom.call_outcome === "Lender Transfer" ||
+419:           custom.outcome === "Lender Transfer" ||
+420:           (/transfer/i.test(disconnectReason) &&
+421:             /lender|pre-approv|loan|financing/i.test(
+422:               combinedSummaryTranscript
+423:             )) ||
+424:           (/lender|pre-approv/i.test(summary) &&
+425:             /transfer|connect|routed/i.test(summary)));
+426: 
+427:       const userLines = transcript
+428:         .split("\n")
+429:         .filter((l) => /^User:/i.test(l.trim()))
+430:         .map((l) => l.replace(/^User:\s*/i, "").trim())
+431:         .join(" ");
+432: 
+433:       const isDeadAir =
+434:         !isRobocallOrSpam &&
+435:         !isBadNumberOrFax &&
+436:         !inVoicemail &&
+437:         !wasTransferredToLender &&
+438:         !wasTransferredToTeam &&
+439:         (/inactivity|no_answer|dial_no_answer|dial_busy/i.test(
+440:           disconnectReason
+441:         ) ||
+442:           /\b(user did not respond|caller did not respond|no response from the caller|remained silent|hung up without speaking)\b/i.test(
+443:             summary
+444:           ) ||
+445:           transcript.length < 25 ||
+446:           userLines.length === 0);
+447: 
+448:       const explicitlyWantsOffer =
+449:         !isRobocallOrSpam &&
+450:         !isBadNumberOrFax &&
+451:         !callerIsAgent &&
+452:         /\b(submit|write|make|place|draft|put in)\s+(an?\s+)?(purchase\s+)?offer\b|\bready to (make|submit|write)\s+(an?\s+)?offer\b/i.test(
+453:           combinedSummaryTranscript
+454:         );
+455: 
+456:       const requestedOrBookedTour =
+457:         !isRobocallOrSpam &&
+458:         !isBadNumberOrFax &&
+459:         !callerIsAgent &&
+460:         /\b(booked|scheduled|confirmed|set up|agreed to|wants to schedule)\s+(a\s+)?(private\s+)?(tour|showing|appointment)\b|\b(private tour|showing)\?\s*\n*User:\s*(sure|yes|yeah|yep|okay|please|definitely)\b/i.test(
+461:           combinedSummaryTranscript
+462:         );
+463: 
+464:       const callerDeclinedCallback =
+465:         /\b(no,?\s*i'?m fine|i'?m fine,?\s*thank you|that covers it|no thank you|no callback)\b/i.test(
+466:           transcript
+467:         );
+468: 
+469:       const isPropertyInquiry =
+470:         !isRobocallOrSpam &&
+471:         !isBadNumberOrFax &&
+472:         !callerIsAgent &&
+473:         isInbound &&
+474:         !isDeadAir &&
+475:         /\b(property|listing|house|home|street|ave|avenue|road|drive|lane|way|court|blvd|details|info)\b/i.test(
+476:           combinedSummaryTranscript
+477:         );
+478: 
+479:       const rawCustomOutcome = custom.call_outcome || custom.outcome || "";
+480:       const outcome = callerAskedToStop
+481:         ? "Do Not Call (Opt-Out)"
+482:         : isBadNumberOrFax
+483:         ? "Bad Number / Fax"
+484:         : isRobocallOrSpam
+485:         ? "Spam / Robocall"
+486:         : callerIsAgent
+487:         ? "Co-Broke / Agent Call"
+488:         : wasTransferredToLender
+489:         ? "Lender Transfer"
+490:         : wasTransferredToTeam
+491:         ? "Warm Transfer"
+492:         : rawCustomOutcome &&
+493:           rawCustomOutcome !== "Offer Ready" &&
+494:           rawCustomOutcome !== "Hot Appointment"
+495:         ? rawCustomOutcome
+496:         : inVoicemail
+497:         ? "Voicemail + SMS"
+498:         : isDeadAir
+499:         ? "Missed / Silent Call"
+500:         : explicitlyWantsOffer
+501:         ? "Offer Ready"
+502:         : requestedOrBookedTour
+503:         ? "Tour Requested"
+504:         : !isDeadAir &&
+505:           !inVoicemail &&
+506:           /\b(just\s+(?:looking|browsing|curious)|not\s+(?:interested|ready|looking\s+to)|no\s*,?\s*no\s*,?\s*(?:no\s*,?\s*)?thanks|staying\s+put)\b/i.test(
+507:             `${userLines}\n${summary}`
+508:           )
+509:         ? "30-Day Nurture (Just Looking)"
+510:         : isPropertyInquiry
+511:         ? "Property Inquiry"
+512:         : "Nurture Drip";
+513: 
+514:       const nowMs = Date.now();
+515:       const safeScheduleIn = (offsetMs: number) =>
+516:         getNextAllowedOutreachIso(new Date(nowMs + offsetMs), tz);
+517: 
+518:       let preloadedLead: any = null;
+519:       if (!callerIsAgent && !isRobocallOrSpam) {
+520:         if (leadId) {
+521:           const { data } = await supabase
+522:             .from("leads")
+523:             .select("*")
+524:             .eq("id", leadId)
+525:             .maybeSingle();
+526:           preloadedLead = data;
+527:         }
+528:         if (!preloadedLead && tenantId && leadPhoneOnCall) {
+529:           const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
+530:           const { data: matchedLeads } = await supabase
+531:             .from("leads")
+532:             .select("*")
+533:             .eq("tenant_id", tenantId)
+534:             .or(`phone.eq.${leadPhoneOnCall},phone.ilike.%${digits10}`)
+535:             .order("created_at", { ascending: false })
+536:             .limit(1);
+537:           if (matchedLeads && matchedLeads.length > 0) {
+538:             preloadedLead = matchedLeads[0];
+539:             leadId = preloadedLead.id;
+540:           }
+541:         }
+542:       }
+543: 
+544:       const prevQualForTrack = preloadedLead?.qualification_data || {};
+545:       const prevCallAttempts = Number(prevQualForTrack.call_attempts || 0);
+546:       const nextCallAttempts = alreadyProcessed
+547:         ? Math.max(1, prevCallAttempts)
+548:         : prevCallAttempts + 1;
+549:       const hasLiveConversation = !inVoicemail && !isDeadAir;
+550: 
+551:       const resolvedTrack: DripTrackId = resolveLeadDripTrack(preloadedLead, {
+552:         timeline: custom.timeline,
+553:         outcome,
+554:         hasLiveConversation,
+555:         isInbound,
+556:         transcriptAndSummary: combinedSummaryTranscript,
+557:       });
+558: 
+559:       let targetTrackStepIndex = 0;
+560:       if (!hasLiveConversation) {
+561:         const activeStepIdx =
+562:           typeof prevQualForTrack.active_call_step_index === "number"
+563:             ? prevQualForTrack.active_call_step_index
+564:             : null;
+565:         if (alreadyProcessed && typeof prevQualForTrack.drip_step_index === "number") {
+566:           targetTrackStepIndex = prevQualForTrack.drip_step_index;
+567:         } else if (activeStepIdx !== null) {
+568:           targetTrackStepIndex = activeStepIdx < 0 ? 0 : activeStepIdx + 1;
+569:         } else if (prevCallAttempts === 0) {
+570:           targetTrackStepIndex = 0;
+571:         } else if (
+572:           prevQualForTrack.next_step?.channel === "Call" &&
+573:           typeof prevQualForTrack.drip_step_index === "number"
+574:         ) {
+575:           targetTrackStepIndex = prevQualForTrack.drip_step_index + 1;
+576:         } else {
+577:           targetTrackStepIndex = Math.max(
+578:             1,
+579:             Number(prevQualForTrack.drip_step_index || 1)
+580:           );
+581:         }
+582:       } else {
+583:         targetTrackStepIndex = 0;
+584:       }
+585: 
+586:       const computedTrackStep = buildNextTrackStep({
+587:         lead: preloadedLead,
+588:         track: resolvedTrack,
+589:         stepIndex: targetTrackStepIndex,
+590:         nowMs,
+591:         timeZone: tz,
+592:         callAttempts: nextCallAttempts,
+593:         overrideDelayMs:
+594:           outcome === "Property Inquiry" ? 2 * 60 * 60 * 1000 : undefined,
+595:         overrideLabel:
+596:           outcome === "Lender Transfer"
+597:             ? "Follow Up on Pre-Approval (Active Track)"
+598:             : outcome === "Property Inquiry"
+599:             ? "Property Inquiry Fast Follow-Up SMS"
+600:             : undefined,
+601:       });
+602: 
+603:       const nextStep =
+604:         outcome === "Do Not Call (Opt-Out)"
+605:           ? {
+606:               label: "Archived / Do Not Call (Requested Removal)",
+607:               channel: "None",
+608:               scheduled_at: null,
+609:               status: "stopped",
+610:             }
+611:           : outcome === "Bad Number / Fax"
+612:           ? {
+613:               label: "Archived / DNC (Undeliverable / Fax / Disconnected)",
+614:               channel: "None",
+615:               scheduled_at: null,
+616:               status: "stopped",
+617:             }
+618:           : outcome === "Spam / Robocall"
+619:           ? {
+620:               label: "Blocked — Robocall / Spam (No Follow-Up)",
+621:               channel: "None",
+622:               scheduled_at: null,
+623:               status: "stopped",
+624:             }
+625:           : outcome === "Co-Broke / Agent Call"
+626:           ? callerDeclinedCallback
+627:             ? {
+628:                 label: "Co-Broke Agent — Answered on Call (AI Outreach Paused)",
+629:                 channel: "None",
+630:                 scheduled_at: null,
+631:                 status: "completed",
+632:               }
+633:             : {
+634:                 label: "Co-Broke Agent — Team Callback Task Created (AI Drips Off)",
+635:                 channel: "Agent",
+636:                 scheduled_at: null,
+637:                 status: "completed",
+638:               }
+639:           : outcome === "Warm Transfer"
+640:           ? {
+641:               label: "Transferred Live to Client Concierge",
+642:               channel: "Call",
+643:               scheduled_at: null,
+644:               status: "completed",
+645:             }
+646:           : outcome === "Tour Requested" || outcome === "Hot Appointment"
+647:           ? {
+648:               label: "Confirm Showing Slot with Lead",
+649:               channel: "Agent",
+650:               scheduled_at: safeScheduleIn(15 * 60 * 1000),
+651:               status: "scheduled",
+652:             }
+653:           : outcome === "Offer Ready"
+654:           ? {
+655:               label: "Send OperDeal Offer Package",
+656:               channel: "Agent",
+657:               scheduled_at: safeScheduleIn(2 * 60 * 60 * 1000),
+658:               status: "scheduled",
+659:             }
+660:           : computedTrackStep;
+661: 
+662:       const finalCallStatus = isRobocallOrSpam
+663:         ? "spam"
+664:         : isBadNumberOrFax
+665:         ? "failed"
+666:         : inVoicemail
+667:         ? "voicemail"
+668:         : outcome === "Lender Transfer" || outcome === "Warm Transfer"
+669:         ? "transferred"
+670:         : "completed";
+671: 
+672:       const extractedAddress = isRobocallOrSpam
+673:         ? ""
+674:         : cleanLocation(
+675:             custom.property_address ||
+676:               custom.location ||
+677:               extractAddressFromTranscript(transcript, summary)
+678:           );
+679: 
+680:       const confirmedRole = callerIsAgent
+681:         ? null
+682:         : inferConfirmedRoleFromCall(custom, transcript, summary);
+683: 
+684:       // Handle Robocall / Spam cleanly (without outreach_track column)
+685:       if (isRobocallOrSpam) {
+686:         if (tenantId && leadPhoneOnCall) {
+687:           const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
+688:           const { data: existingSpamLead } = await supabase
+689:             .from("leads")
+690:             .select("id, notes, qualification_data")
+691:             .eq("tenant_id", tenantId)
+692:             .or(`phone.eq.${leadPhoneOnCall},phone.ilike.%${digits10}`)
+693:             .order("created_at", { ascending: false })
+694:             .limit(1)
+695:             .maybeSingle();
+696: 
+697:           if (existingSpamLead?.id) {
+698:             leadId = existingSpamLead.id;
+699:             const nowIso = new Date().toISOString();
+700:             const stamp = new Date().toLocaleString("en-US", {
+
+=== src\app\api\call-center\webhook\route.ts (701..1050 of 1900) ===
+701:               timeZone: tz,
+702:               month: "short",
+703:               day: "numeric",
+704:               hour: "numeric",
+705:               minute: "2-digit",
+706:             });
+707:             const spamNote = `[${stamp} • AUTO-BLOCKED ROBOCALL / SPAM] Removed from nurture drip & moved to Archived / DNC. (${summary})`;
+708: 
+709:             await supabase
+710:               .from("leads")
+711:               .update({
+712:                 status: "Archived / DNC",
+713:                 tag: "Spam / Robocall",
+714:                 opted_out: true,
+715:                 sms_opted_out: true,
+716:                 qualification_score: 0,
+717:                 intent_score: 0,
+718:                 last_call_status: "Spam / Robocall",
+719:                 last_call_summary: summary,
+720:                 last_activity_label: "Archived / DNC: Spam / Robocall",
+721:                 last_activity_at: nowIso,
+722:                 qualification_data: {
+723:                   ...(existingSpamLead.qualification_data || {}),
+724:                   dnc: true,
+725:                   dnc_reason: "Automated robocall / spam detected",
+726:                   is_spam_robocall: true,
+727:                   ai_paused: true,
+728:                   outreach_track: "paused",
+729:                   routing_lane: "ARCHIVED_DNC",
+730:                   next_step: nextStep,
+731:                   summary,
+732:                 },
+733:                 notes: [spamNote, existingSpamLead.notes || ""]
+734:                   .filter(Boolean)
+735:                   .join("\n"),
+736:               })
+737:               .eq("id", existingSpamLead.id);
+738:           }
+739:         }
+740:       }
+741: 
+742:       let lead: any = preloadedLead;
+743:       let agentContactLeadId: string | null = null;
+744: 
+745:       if (!callerIsAgent && !isRobocallOrSpam) {
+746:         if (!lead && leadId) {
+747:           const { data } = await supabase
+748:             .from("leads")
+749:             .select("*")
+750:             .eq("id", leadId)
+751:             .maybeSingle();
+752:           lead = data;
+753:         }
+754: 
+755:         if (!lead && tenantId && leadPhoneOnCall) {
+756:           const digits10 = leadPhoneOnCall.replace(/\D/g, "").slice(-10);
+757:           const { data: matchedLeads } = await supabase
+758:             .from("leads")
+759:             .select("*")
+760:             .eq("tenant_id", tenantId)
+761:             .or(`phone.eq.${leadPhoneOnCall},phone.ilike.%${digits10}`)
+762:             .order("created_at", { ascending: false })
+763:             .limit(1);
+764: 
+765:           if (matchedLeads && matchedLeads.length > 0) {
+766:             lead = matchedLeads[0];
+767:             leadId = lead.id;
+768:           }
+769:         }
+770: 
+771:         if (!lead && tenantId && isInbound && !isBadNumberOrFax) {
+772:           const displayCallerName =
+773:             extractedCallerName ||
+774:             (leadPhoneOnCall
+775:               ? `Inbound Caller (${leadPhoneOnCall})`
+776:               : "Inbound Caller");
+777: 
+778:           const parsedBudget =
+779:             Number(String(custom.budget || "").replace(/[^0-9]/g, "")) || 0;
+780: 
+781:           const initialScore = callerAskedToStop
+782:             ? 0
+783:             : outcome === "Tour Requested" ||
+784:               outcome === "Hot Appointment" ||
+785:               outcome === "Offer Ready"
+786:             ? 88
+787:             : outcome === "Property Inquiry" ||
+788:               outcome === "Lender Transfer" ||
+789:               outcome === "Warm Transfer"
+790:             ? 75
+791:             : 60;
+792: 
+793:           const initialStage = callerAskedToStop
+794:             ? "Archived / DNC"
+795:             : outcome === "Offer Ready"
+796:             ? "Active Offers"
+797:             : outcome === "Tour Requested" || outcome === "Hot Appointment"
+798:             ? "Property Tours"
+799:             : "Contacted";
+800: 
+801:           const resolvedRole = confirmedRole || "Unclassified";
+802: 
+803:           const baseLeadPayload: Record<string, any> = {
+804:             tenant_id: tenantId,
+805:             full_name: displayCallerName,
+806:             phone: leadPhoneOnCall || null,
+807:             email: custom.email || null,
+808:             location: extractedAddress || null,
+809:             estimated_value: parsedBudget,
+810:             lead_role: resolvedRole,
+811:             status: initialStage,
+812:             tag: callerAskedToStop ? "Do Not Call" : "Inbound Call",
+813:             source: "AI Inbound Call",
+814:             added_via: "AI Inbound Call",
+815:             qualification_score: initialScore,
+816:             intent_score: initialScore,
+817:             last_contacted_at: new Date().toISOString(),
+818:           };
+819: 
+820:           let { data: createdLead, error: createErr } = await supabase
+821:             .from("leads")
+822:             .insert([baseLeadPayload])
+823:             .select()
+824:             .single();
+825: 
+826:           if (createErr && !createdLead) {
+827:             const minimalRetry = await supabase
+828:               .from("leads")
+829:               .insert([
+830:                 {
+831:                   tenant_id: tenantId,
+832:                   full_name: displayCallerName,
+833:                   phone: leadPhoneOnCall || null,
+834:                   status: initialStage,
+835:                   tag: callerAskedToStop ? "Do Not Call" : "Inbound Call",
+836:                 },
+837:               ])
+838:               .select()
+839:               .single();
+840:             createdLead = minimalRetry.data;
+841:           }
+842: 
+843:           if (createdLead) {
+844:             lead = createdLead;
+845:             leadId = createdLead.id;
+846:           }
+847:         }
+848:       } else if (
+849:         callerIsAgent &&
+850:         !isRobocallOrSpam &&
+851:         tenantId &&
+852:         (leadPhoneOnCall || leadId)
+853:       ) {
+854:         // Save Co-Broke Agent cleanly (NO outreach_track column, NO automated consumer SMS drips!)
+855:         const nowIso = new Date().toISOString();
+856:         const digits10 = (leadPhoneOnCall || "").replace(/\D/g, "").slice(-10);
+857:         const { data: existingAgent } = leadId
+858:           ? await supabase
+859:               .from("leads")
+860:               .select("id, full_name, notes, qualification_data")
+861:               .eq("id", leadId)
+862:               .maybeSingle()
+863:           : await supabase
+864:               .from("leads")
+865:               .select("id, full_name, notes, qualification_data")
+866:               .eq("tenant_id", tenantId)
+867:               .or(`phone.eq.${leadPhoneOnCall},phone.ilike.%${digits10}`)
+868:               .limit(1)
+869:               .maybeSingle();
+870: 
+871:         const baseAgentName =
+872:           extractedCallerName ||
+873:           (existingAgent?.full_name &&
+874:           !/^inbound caller/i.test(existingAgent.full_name)
+875:             ? existingAgent.full_name.replace(/\s*\([^)]+\)\s*$/, "").trim()
+876:             : "") ||
+877:           `Co-Broke Agent`;
+878: 
+879:         const formattedAgentDisplay = extractedBrokerage
+880:           ? `${baseAgentName} (${extractedBrokerage})`
+881:           : baseAgentName !== "Co-Broke Agent"
+882:           ? baseAgentName
+883:           : `Co-Broke Agent (${leadPhoneOnCall || "Inbound"})`;
+884: 
+885:         const stamp = new Date().toLocaleString("en-US", {
+886:           timeZone: tz,
+887:           month: "short",
+888:           day: "numeric",
+889:           hour: "numeric",
+890:           minute: "2-digit",
+891:         });
+892:         const agentNote = `[${stamp} • Co-Broke / Fellow Agent Call] ${summary}`;
+893:         const cleanedPrevQual = { ...(existingAgent?.qualification_data || {}) };
+894:         delete cleanedPrevQual.next_step;
+895: 
+896:         const agentQual = {
+897:           ...cleanedPrevQual,
+898:           is_cobroke_agent: true,
+899:           ai_paused: true,
+900:           outreach_track: "paused",
+901:           brokerage:
+902:             extractedBrokerage ||
+903:             existingAgent?.qualification_data?.brokerage ||
+904:             null,
+905:           summary,
+906:         };
+907: 
+908:         if (existingAgent?.id) {
+909:           agentContactLeadId = existingAgent.id;
+910:           await supabase
+911:             .from("leads")
+912:             .update({
+913:               full_name: formattedAgentDisplay,
+914:               lead_role: "Co-Broke Agent",
+915:               status: "Co-Broke / Agent",
+916:               tag: extractedBrokerage || "Co-Broke / Agent",
+917:               ...(extractedAddress ? { location: extractedAddress } : {}),
+918:               qualification_data: agentQual,
+919:               last_call_status: "Co-Broke / Agent Call",
+920:               last_call_summary: summary,
+921:               last_contacted_at: nowIso,
+922:               last_activity_label: "Co-Broke / Agent Call",
+923:               last_activity_at: nowIso,
+924:               notes: [agentNote, existingAgent.notes || ""]
+925:                 .filter(Boolean)
+926:                 .join("\n"),
+927:             })
+928:             .eq("id", existingAgent.id);
+929: 
+930:           // Stop any active buyer/seller workflow enrollments immediately
+931:           await supabase
+932:             .from("workflow_enrollments")
+933:             .update({ status: "stopped", updated_at: nowIso })
+934:             .eq("lead_id", existingAgent.id)
+935:             .eq("status", "active");
+936:         } else {
+937:           const { data: insertedAgent } = await supabase
+938:             .from("leads")
+939:             .insert([
+940:               {
+941:                 tenant_id: tenantId,
+942:                 full_name: formattedAgentDisplay,
+943:                 phone: leadPhoneOnCall || null,
+944:                 location: extractedAddress || null,
+945:                 lead_role: "Co-Broke Agent",
+946:                 status: "Co-Broke / Agent",
+947:                 tag: extractedBrokerage || "Co-Broke / Agent",
+948:                 source: "AI Inbound Call",
+949:                 added_via: "Co-Broke Agent Call",
+950:                 qualification_data: agentQual,
+951:                 last_call_status: "Co-Broke / Agent Call",
+952:                 last_call_summary: summary,
+953:                 last_contacted_at: nowIso,
+954:                 last_activity_label: "Co-Broke / Agent Call",
+955:                 last_activity_at: nowIso,
+956:                 notes: agentNote,
+957:               },
+958:             ])
+959:             .select("id")
+960:             .single();
+961:           agentContactLeadId = insertedAgent?.id || null;
+962:         }
+963: 
+964:         // Create a high-priority callback task & send backup email/SMS alert if not already logged in last 15m
+965:         if (!alreadyProcessed && !callerDeclinedCallback) {
+966:           const fifteenMinsAgo = new Date(
+967:             Date.now() - 15 * 60 * 1000
+968:           ).toISOString();
+969:           const { data: recentTasks } = await supabase
+970:             .from("tasks")
+971:             .select("id")
+972:             .eq("tenant_id", tenantId)
+973:             .gte("created_at", fifteenMinsAgo)
+974:             .ilike("title", `%${baseAgentName.slice(0, 12)}%`)
+975:             .limit(1);
+976: 
+977:           if (!recentTasks || recentTasks.length === 0) {
+978:             const alertEmail =
+979:               tenant?.agent_alert_email ||
+980:               tenant?.alert_email ||
+981:               tenant?.owner_email ||
+982:               null;
+983: 
+984:             await supabase.from("tasks").insert([
+985:               {
+986:                 tenant_id: tenantId,
+987:                 lead_id: agentContactLeadId,
+988:                 title: `[Co-Broke Agent Callback] ${formattedAgentDisplay} (${
+989:                   leadPhoneOnCall || "Caller"
+990:                 }) — ${summary.slice(0, 110)}`,
+991:                 task_type: "Buyer's Agent Follow-Up",
+992:                 priority: "High",
+993:                 due_date: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+994:                 assigned_to_email: alertEmail,
+995:                 created_by_email: "ai-call-center@operreach.com",
+996:                 completed: false,
+997:               },
+998:             ]);
+999: 
+1000:             // Backup Resend System Email Alert (ensures team sees urgent repair/offer calls even if cell transfer failed!)
+1001:             if (alertEmail && process.env.RESEND_API_KEY) {
+1002:               await fetch("https://api.resend.com/emails", {
+1003:                 method: "POST",
+1004:                 headers: {
+1005:                   Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+1006:                   "Content-Type": "application/json",
+1007:                 },
+1008:                 body: JSON.stringify({
+1009:                   from:
+1010:                     process.env.RESEND_FROM_EMAIL ||
+1011:                     "OperReach AI Receptionist <alerts@operreach.com>",
+1012:                   to: [alertEmail],
+1013:                   subject: `Co-Broke Agent Call: ${formattedAgentDisplay}`,
+1014:                   html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;line-height:1.5;">
+1015:                     <h3 style="margin:0 0 8px;">Co-Broke Agent Callback Requested</h3>
+1016:                     <p><strong>Agent:</strong> ${formattedAgentDisplay}</p>
+1017:                     <p><strong>Phone:</strong> ${leadPhoneOnCall || "N/A"}</p>
+1018:                     ${
+1019:                       extractedAddress
+1020:                         ? `<p><strong>Property:</strong> ${extractedAddress}</p>`
+1021:                         : ""
+1022:                     }
+1023:                     <p><strong>Summary:</strong> ${summary}</p>
+1024:                     <p style="font-size:12px;color:#6b7280;margin-top:16px;">Automatically classified as Co-Broke / Agent (automated buyer/seller drips are paused).</p>
+1025:                   </div>`,
+1026:                 }),
+1027:               }).catch(() => null);
+1028:             }
+1029:           }
+1030:         }
+1031: 
+1032:         leadId = null;
+1033:       }
+1034: 
+1035:       // Upsert / update call_logs row (links agentContactLeadId so Live Call Stream shows Stacy's real name!)
+1036:       const linkedCallLeadId = callerIsAgent
+1037:         ? agentContactLeadId
+1038:         : leadId || existingLog?.lead_id || null;
+1039: 
+1040:       if (callLogId) {
+1041:         await supabase
+1042:           .from("call_logs")
+1043:           .update({
+1044:             lead_id: linkedCallLeadId,
+1045:             retell_call_id: call.call_id || null,
+1046:             status: finalCallStatus,
+1047:             outcome,
+1048:             duration_seconds: durationSec,
+1049:             transcript,
+1050:             summary,
+
+=== src\app\api\webhooks\twilio\sms\route.ts (1..220 of 589) ===
+1: import { recordActivityLog } from "@/lib/activityLogger";
+2: import { NextResponse } from "next/server";
+3: import { createClient } from "@supabase/supabase-js";
+4: import { formatE164 } from "@/lib/formatE164";
+5: import {
+6:   runAutonomousFulfillment,
+7:   escalateToAgentOnlyWhenNeeded,
+8:   sendTwilioSms,
+9:   archiveLeadToDnc,
+10:   detectFulfillmentIntent,
+11: } from "@/lib/autonomous-fulfillment";
+12: 
+13: function escapeXml(unsafe: string): string {
+14:   return unsafe
+15:     .replace(/&/g, "&amp;")
+16:     .replace(/</g, "&lt;")
+17:     .replace(/>/g, "&gt;")
+18:     .replace(/"/g, "&quot;")
+19:     .replace(/'/g, "&apos;");
+20: }
+21: 
+22: function twimlResponse(message?: string) {
+23:   const xml = message
+24:     ? `<?xml version="1.0" encoding="UTF-8"?><Response><Message>${escapeXml(
+25:         message
+26:       )}</Message></Response>`
+27:     : `<?xml version="1.0" encoding="UTF-8"?><Response/>`;
+28:   return new NextResponse(xml, {
+29:     status: 200,
+30:     headers: { "Content-Type": "text/xml" },
+31:   });
+32: }
+33: 
+34: function extractNameAndEmailFromSms(text: string): {
+35:   name?: string;
+36:   email?: string;
+37: } {
+38:   const cleaned = String(text || "").trim();
+39:   const emailMatch = cleaned.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+40:   const nameMatch = cleaned.match(
+41:     /\b(?:my name is|this is|i am|i'm|im|it's|its)\s+([A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20})?)\b/i
+42:   );
+43: 
+44:   let name: string | undefined;
+45:   if (nameMatch?.[1]) {
+46:     const candidate = nameMatch[1].trim();
+47:     const firstWord = candidate.split(" ")[0];
+48:     if (
+49:       !/^(looking|interested|buying|selling|wondering|calling|texting|ready|pre|approved|here|just|not|good|fine|okay|asking|trying|hoping|moving|relocating)$/i.test(
+50:         firstWord
+51:       )
+52:     ) {
+53:       name = candidate.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+54:     }
+55:   }
+56:   return { name, email: emailMatch?.[0] };
+57: }
+58: 
+59: function inferLeadRoleFromSms(text: string): string | null {
+60:   const cleaned = String(text || "").trim();
+61:   if (!cleaned) return null;
+62: 
+63:   const mentionsBoth =
+64:     /\b(both|buy\s+and\s+sell|sell\s+and\s+buy|selling\s+and\s+buying|buying\s+and\s+selling)\b/i.test(
+65:       cleaned
+66:     );
+67:   const mentionsInvestor =
+68:     /\b(investor|investing|investment\s+property|rental\s+property|cap\s+rate|fix\s+and\s+flip|cash\s+buyer\s+investor)\b/i.test(
+69:       cleaned
+70:     );
+71:   const mentionsSelling =
+72:     /^\s*selling\s*[.!]*$/i.test(cleaned) ||
+73:     /\b(sell\s+my\s+(?:home|house|property|place)|looking\s+to\s+sell|thinking\s+(?:of|about)\s+selling|list\s+my\s+(?:home|house)|what(?:'s|\s+is)\s+my\s+(?:home|house|property)\s+worth|home\s+value|home\s+valuation|sold\s+comps)\b/i.test(
+74:       cleaned
+75:     );
+76:   const mentionsBuying =
+77:     /^\s*buying\s*[.!]*$/i.test(cleaned) ||
+78:     /\b(looking\s+to\s+buy|want\s+to\s+buy|thinking\s+(?:of|about)\s+buying|buying\s+a\s+(?:home|house)|homes\s+for\s+sale|pre-?approved|schedule\s+a\s+(?:tour|showing)|tour\s+(?:this|the))\b/i.test(
+79:       cleaned
+80:     );
+81: 
+82:   if (mentionsBoth || (mentionsSelling && mentionsBuying)) {
+83:     return "Buyer & Seller";
+84:   }
+85:   if (mentionsInvestor) return "Investor";
+86:   if (mentionsSelling) return "Seller";
+87:   if (mentionsBuying) return "Buyer";
+88:   return null;
+89: }
+90: 
+91: export async function POST(request: Request) {
+92:   try {
+93:     const formData = await request.formData();
+94:     const rawFrom = String(formData.get("From") || "").trim();
+95:     const rawTo = String(formData.get("To") || "").trim();
+96:     const incomingBody = String(formData.get("Body") || "").trim();
+97: 
+98:     const fromPhone = formatE164(rawFrom) || rawFrom;
+99:     const toPhone = formatE164(rawTo) || rawTo;
+100: 
+101:     if (!fromPhone || !incomingBody) {
+102:       return twimlResponse();
+103:     }
+104: 
+105:     const supabase = createClient(
+106:       process.env.NEXT_PUBLIC_SUPABASE_URL!,
+107:       process.env.SUPABASE_SERVICE_ROLE_KEY ||
+108:         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+109:     );
+110: 
+111:     // 1. Resolve tenant by Twilio number (exact or last 10 digits), then fallback to first workspace
+112:     const toDigits10 = toPhone.replace(/\D/g, "").slice(-10);
+113:     let { data: tenant } = await supabase
+114:       .from("tenants")
+115:       .select("*")
+116:       .or(
+117:         toDigits10
+118:           ? `twilio_phone_number.eq.${toPhone},twilio_phone_number.ilike.%${toDigits10}`
+119:           : `twilio_phone_number.eq.${toPhone}`
+120:       )
+121:       .limit(1)
+122:       .maybeSingle();
+123: 
+124:     if (!tenant) {
+125:       const { data: defaultTenant } = await supabase
+126:         .from("tenants")
+127:         .select("*")
+128:         .order("created_at", { ascending: true })
+129:         .limit(1)
+130:         .maybeSingle();
+131:       tenant = defaultTenant;
+132:     }
+133: 
+134:     if (!tenant) {
+135:       return twimlResponse(
+136:         "Thanks for texting! Our team received your message and will follow up shortly."
+137:       );
+138:     }
+139: 
+140:     const tz = tenant.timezone || "America/New_York";
+141: 
+142:     // 2. Find existing lead by E.164 or last 10 digits, or create a clean new lead
+143:     const digits10 = fromPhone.replace(/\D/g, "").slice(-10);
+144:     const { data: matchedLeads } = await supabase
+145:       .from("leads")
+146:       .select("*")
+147:       .eq("tenant_id", tenant.id)
+148:       .or(`phone.eq.${fromPhone},phone.ilike.%${digits10}`)
+149:       .order("created_at", { ascending: false })
+150:       .limit(1);
+151: 
+152:     let lead = matchedLeads?.[0] || null;
+153:     const now = new Date().toISOString();
+154:     const extractedIdentity = extractNameAndEmailFromSms(incomingBody);
+155:     const detectedRole = inferLeadRoleFromSms(incomingBody);
+156: 
+157:     if (!lead) {
+158:       const initialDisplayName = extractedIdentity.name
+159:         ? `${extractedIdentity.name} (SMS Lead)`
+160:         : `SMS Lead (${fromPhone})`;
+161:       const initialRole = detectedRole || "Unclassified";
+162: 
+163:       let { data: createdLead, error: insertErr } = await supabase
+164:         .from("leads")
+165:         .insert([
+166:           {
+167:             tenant_id: tenant.id,
+168:             full_name: initialDisplayName,
+169:             phone: fromPhone,
+170:             email: extractedIdentity.email || null,
+171:             lead_role: initialRole,
+172:             source: "Inbound SMS",
+173:             added_via: "Inbound SMS",
+174:             lead_source: "Inbound SMS",
+175:             status: "New Leads",
+176:             tag: detectedRole || "Inbound SMS",
+177:             qualification_score: 50,
+178:             intent_score: 50,
+179:             tcpa_consent: true,
+180:             tcpa_consent_at: now,
+181:             sms_opted_out: false,
+182:             qualification_data: {
+183:               lead_role_confirmed: Boolean(detectedRole),
+184:               ...(detectedRole ? { asset_type: detectedRole } : {}),
+185:             },
+186:             conversation_history: [],
+187:             last_contacted_at: now,
+188:           },
+189:         ])
+190:         .select()
+191:         .single();
+192: 
+193:       if (insertErr && !createdLead) {
+194:         const retry = await supabase
+195:           .from("leads")
+196:           .insert([
+197:             {
+198:               tenant_id: tenant.id,
+199:               full_name: initialDisplayName,
+200:               phone: fromPhone,
+201:               email: extractedIdentity.email || null,
+202:               source: "Inbound SMS",
+203:               status: "New Leads",
+204:               tag: detectedRole || "Inbound SMS",
+205:               qualification_score: 50,
+206:               intent_score: 50,
+207:             },
+208:           ])
+209:           .select()
+210:           .single();
+211:         createdLead = retry.data;
+212:       }
+213: 
+214:       lead = createdLead;
+215:     } else if (lead?.id) {
+216:       const currentName = String(lead.full_name || "");
+217:       const isGenericSmsName = /^(sms lead|inbound caller)/i.test(currentName);
+218:       const identityPatch: Record<string, any> = { last_contacted_at: now };
+219: 
+220:       if (extractedIdentity.name && isGenericSmsName) {
+
+=== src\app\auth\callback\route.ts (1..147 of 147) ===
+1: import { NextResponse } from "next/server";
+2: import { createClient } from "../../../lib/supabase/server";
+3: import { createClient as createAdminClient } from "@supabase/supabase-js";
+4: 
+5: const UNLIMITED_TEAM_EMAILS = ["frankieguerridoworks@gmail.com"];
+6: 
+7: export async function GET(request: Request) {
+8:   const { searchParams, origin } = new URL(request.url);
+9:   const code = searchParams.get("code");
+10:   const nextPath = searchParams.get("next");
+11:   const safeNext =
+12:     nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
+13:       ? nextPath
+14:       : "/dashboard";
+15: 
+16:   if (code) {
+17:     const supabase = await createClient();
+18:     const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+19: 
+20:     if (!error && data.user) {
+21:       const userEmail = (data.user.email || "").toLowerCase().trim();
+22:       const isInternalFounder = UNLIMITED_TEAM_EMAILS.map((e) =>
+23:         e.toLowerCase()
+24:       ).includes(userEmail);
+25: 
+26:       // If signed in via Google, ensure gmail_disconnected is cleared
+27:       const hasGoogle =
+28:         data.user.app_metadata?.provider === "google" ||
+29:         data.user.identities?.some((id) => id.provider === "google");
+30:       if (hasGoogle && data.user.user_metadata?.gmail_disconnected) {
+31:         await supabase.auth.updateUser({ data: { gmail_disconnected: false } });
+32:       }
+33: 
+34:       const adminSupabase = createAdminClient(
+35:         process.env.NEXT_PUBLIC_SUPABASE_URL!,
+36:         process.env.SUPABASE_SERVICE_ROLE_KEY!
+37:       );
+38: 
+39:       const { data: existingProfile } = await adminSupabase
+40:         .from("users")
+41:         .select("id")
+42:         .eq("id", data.user.id)
+43:         .maybeSingle();
+44: 
+45:       if (!existingProfile) {
+46:         // Check tenant_invites (used by Settings) first, then fallback to workspace_invites
+47:         const { data: tenantInvite } = await adminSupabase
+48:           .from("tenant_invites")
+49:           .select("id, tenant_id, role")
+50:           .eq("email", userEmail)
+51:           .ilike("status", "pending")
+52:           .order("created_at", { ascending: false })
+53:           .limit(1)
+54:           .maybeSingle();
+55: 
+56:         let matchedInvite: {
+57:           id: string;
+58:           tenant_id: string;
+59:           role?: string;
+60:           table: "tenant_invites" | "workspace_invites";
+61:         } | null = tenantInvite?.tenant_id
+62:           ? { ...tenantInvite, table: "tenant_invites" }
+63:           : null;
+64: 
+65:         if (!matchedInvite) {
+66:           const { data: legacyInvite } = await adminSupabase
+67:             .from("workspace_invites")
+68:             .select("id, tenant_id, role")
+69:             .eq("email", userEmail)
+70:             .ilike("status", "pending")
+71:             .order("created_at", { ascending: false })
+72:             .limit(1)
+73:             .maybeSingle();
+74: 
+75:           if (legacyInvite?.tenant_id) {
+76:             matchedInvite = { ...legacyInvite, table: "workspace_invites" };
+77:           }
+78:         }
+79: 
+80:         if (matchedInvite?.tenant_id) {
+81:           await adminSupabase.from("users").insert([
+82:             {
+83:               id: data.user.id,
+84:               email: userEmail,
+85:               tenant_id: matchedInvite.tenant_id,
+86:               role: matchedInvite.role || "agent",
+87:             },
+88:           ]);
+89: 
+90:           await adminSupabase
+91:             .from(matchedInvite.table)
+92:             .update({
+93:               status:
+94:                 matchedInvite.table === "tenant_invites"
+95:                   ? "Accepted"
+96:                   : "accepted",
+97:             })
+98:             .eq("id", matchedInvite.id);
+99:         } else {
+100:           const fullNameFromMeta =
+101:             data.user.user_metadata?.full_name?.trim() || "";
+102:           const displayName =
+103:             fullNameFromMeta || userEmail.split("@")[0] || "Agent";
+104: 
+105:           const trialEndsAt = new Date(
+106:             Date.now() + 14 * 24 * 60 * 60 * 1000
+107:           ).toISOString();
+108: 
+109:           const { data: newTenant } = await adminSupabase
+110:             .from("tenants")
+111:             .insert([
+112:               {
+113:                 name: `${displayName}'s Brokerage`,
+114:                 brokerage: `${displayName}'s Brokerage`,
+115:                 agent_name: fullNameFromMeta || null,
+116:                 plan_tier: isInternalFounder ? "brokerage" : "agent",
+117:                 subscription_status: isInternalFounder ? "active" : "trialing",
+118:                 trial_ends_at: isInternalFounder ? null : trialEndsAt,
+119:                 is_unlimited: isInternalFounder,
+120:               },
+121:             ])
+122:             .select()
+123:             .single();
+124: 
+125:           if (newTenant) {
+126:             await adminSupabase.from("users").insert([
+127:               {
+128:                 id: data.user.id,
+129:                 email: userEmail,
+130:                 tenant_id: newTenant.id,
+131:                 role: "admin",
+132:               },
+133:             ]);
+134:           }
+135:         }
+136:       }
+137: 
+138:       // Route through the post-login welcome transition screen before opening safeNext
+139:       const welcomeUrl = new URL("/login", origin);
+140:       welcomeUrl.searchParams.set("welcome", "1");
+141:       welcomeUrl.searchParams.set("next", safeNext);
+142:       return NextResponse.redirect(welcomeUrl.toString());
+143:     }
+144:   }
+145: 
+146:   return NextResponse.redirect(`${origin}/login?error=auth_callback_failed`);
+147: }
+
+=== src\app\dashboard\page.tsx (1..96 of 96) ===
+1: import { redirect } from "next/navigation";
+2: import { createClient } from "../../lib/supabase/server";
+3: import DashboardClient from "../DashboardClient";
+4: 
+5: const ADMIN_EMAILS = ["frankieguerridoworks@gmail.com", "frankieguerridworks@gmail.com"];
+6: 
+7: export default async function DashboardPage() {
+8:   const supabase = await createClient();
+9:   const {
+10:     data: { user },
+11:   } = await supabase.auth.getUser();
+12: 
+13:   if (!user) {
+14:     redirect("/login");
+15:   }
+16: 
+17:   const email = (user.email || "").trim().toLowerCase();
+18: 
+19:   const { data: profile } = await supabase
+20:     .from("users")
+21:     .select("tenant_id, role")
+22:     .eq("id", user.id)
+23:     .single();
+24: 
+25:   const tenantId = profile?.tenant_id || "";
+26:   const userRole = profile?.role || "agent";
+27: 
+28:   const [
+29:     { data: tenant },
+30:     { data: leads },
+31:     { data: listings },
+32:     { data: workflows },
+33:     { data: partnerLenders },
+34:   ] = await Promise.all([
+35:     supabase
+36:       .from("tenants")
+37:       .select("theme_mode, brand_color, has_clearclose_ai")
+38:       .eq("id", tenantId)
+39:       .single(),
+40:     supabase
+41:       .from("leads")
+42:       .select("*")
+43:       .eq("tenant_id", tenantId)
+44:       .order("created_at", { ascending: false }),
+45:     supabase
+46:       .from("listings")
+47:       .select("*")
+48:       .eq("tenant_id", tenantId)
+49:       .order("created_at", { ascending: false }),
+50:     supabase
+51:       .from("workflows")
+52:       .select("*")
+53:       .eq("tenant_id", tenantId)
+54:       .order("created_at", { ascending: true }),
+55:     supabase
+56:       .from("partner_lenders")
+57:       .select("*")
+58:       .eq("tenant_id", tenantId)
+59:       .order("created_at", { ascending: true }),
+60:   ]);
+61: 
+62:     const { data: wfEnrollments } = await supabase
+63:     .from("workflow_enrollments")
+64:     .select("workflow_id")
+65:     .eq("tenant_id", tenantId);
+66: 
+67:   const wfCountMap = new Map<string, number>();
+68:   for (const row of wfEnrollments || []) {
+69:     if (row?.workflow_id) {
+70:       wfCountMap.set(row.workflow_id, (wfCountMap.get(row.workflow_id) || 0) + 1);
+71:     }
+72:   }
+73:   const enrichedWorkflows = (workflows || []).map((wf: any) => {
+74:     const enrolled = wfCountMap.get(wf.id) || 0;
+75:     const bestCount = Math.max(Number(wf.triggers_count || 0), Number(wf.runs_count || 0), enrolled);
+76:     return { ...wf, triggers_count: bestCount, runs_count: bestCount };
+77:   });
+78: 
+79:   const isAdmin = ADMIN_EMAILS.includes(email);
+80:   const hasOperDealSubscription = isAdmin || Boolean(tenant?.has_clearclose_ai);
+81: 
+82:   return (
+83:     <DashboardClient
+84:       userEmail={user.email || ""}
+85:       userRole={userRole}
+86:       tenantId={tenantId}
+87:       themeMode={tenant?.theme_mode || "dark"}
+88:       brandColor={tenant?.brand_color || "#22c55e"}
+89:       leads={leads || []}
+90:       listings={listings || []}
+91:       workflows={enrichedWorkflows}
+92:       partnerLenders={partnerLenders || []}
+93:       hasOperDealSubscription={hasOperDealSubscription}
+94:     />
+95:   );
+96: }
+
+=== src\app\api\team\invite\route.ts (1..142 of 142) ===
+1: import { NextResponse } from "next/server";
+2: import { createClient } from "../../../../lib/supabase/server";
+3: import { createClient as createAdminClient } from "@supabase/supabase-js";
+4: 
+5: export async function POST(request: Request) {
+6:   try {
+7:     const { email, role = "agent" } = await request.json();
+8:     const cleanEmail = String(email || "").toLowerCase().trim();
+9: 
+10:     if (!cleanEmail || !cleanEmail.includes("@")) {
+11:       return NextResponse.json({ error: "Valid email address is required" }, { status: 400 });
+12:     }
+13: 
+14:     const supabase = await createClient();
+15:     const {
+16:       data: { user },
+17:     } = await supabase.auth.getUser();
+18: 
+19:     if (!user) {
+20:       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+21:     }
+22: 
+23:     const adminSupabase = createAdminClient(
+24:       process.env.NEXT_PUBLIC_SUPABASE_URL!,
+25:       process.env.SUPABASE_SERVICE_ROLE_KEY!
+26:     );
+27: 
+28:     const { data: currentProfile } = await adminSupabase
+29:       .from("users")
+30:       .select("tenant_id, role")
+31:       .eq("id", user.id)
+32:       .single();
+33: 
+34:     if (!currentProfile?.tenant_id) {
+35:       return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+36:     }
+37: 
+38:     // Check if user already exists in auth/users and link immediately if so
+39:     const { data: existingUser } = await adminSupabase
+40:       .from("users")
+41:       .select("id, tenant_id")
+42:       .eq("email", cleanEmail)
+43:       .single();
+44: 
+45:     if (existingUser) {
+46:       if (existingUser.tenant_id === currentProfile.tenant_id) {
+47:         return NextResponse.json({ error: "User is already in your workspace" }, { status: 400 });
+48:       }
+49:       // Move existing account into this unlimited team workspace
+50:       await adminSupabase
+51:         .from("users")
+52:         .update({ tenant_id: currentProfile.tenant_id, role })
+53:         .eq("id", existingUser.id);
+54: 
+55:       return NextResponse.json({
+56:         status: "linked",
+57:         message: `${cleanEmail} has been added to your workspace with full access.`,
+58:       });
+59:     }
+60: 
+61:     // Create pending invite so they join automatically on first Google/Email login
+62:     const { data: invite, error } = await adminSupabase
+63:       .from("workspace_invites")
+64:       .upsert(
+65:         [
+66:           {
+67:             tenant_id: currentProfile.tenant_id,
+68:             email: cleanEmail,
+69:             role,
+70:             invited_by: user.email,
+71:             status: "pending",
+72:           },
+73:         ],
+74:         { onConflict: "tenant_id,email" }
+75:       )
+76:       .select()
+77:       .single();
+78: 
+79:     if (error) {
+80:       return NextResponse.json({ error: error.message }, { status: 400 });
+81:     }
+82: 
+83:     return NextResponse.json({
+84:       status: "invited",
+85:       invite,
+86:       message: `Invite created for ${cleanEmail}. They will automatically join your unlimited workspace when they log in.`,
+87:     });
+88:   } catch (err: unknown) {
+89:     const msg = err instanceof Error ? err.message : "Failed to invite team member";
+90:     return NextResponse.json({ error: msg }, { status: 500 });
+91:   }
+92: }
+93: 
+94: export async function DELETE(request: Request) {
+95:   try {
+96:     const { inviteId, memberId } = await request.json();
+97:     const supabase = await createClient();
+98:     const {
+99:       data: { user },
+100:     } = await supabase.auth.getUser();
+101: 
+102:     if (!user) {
+103:       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+104:     }
+105: 
+106:     const adminSupabase = createAdminClient(
+107:       process.env.NEXT_PUBLIC_SUPABASE_URL!,
+108:       process.env.SUPABASE_SERVICE_ROLE_KEY!
+109:     );
+110: 
+111:     const { data: currentProfile } = await adminSupabase
+112:       .from("users")
+113:       .select("tenant_id")
+114:       .eq("id", user.id)
+115:       .single();
+116: 
+117:     if (!currentProfile?.tenant_id) {
+118:       return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
+119:     }
+120: 
+121:     if (inviteId) {
+122:       await adminSupabase
+123:         .from("workspace_invites")
+124:         .delete()
+125:         .eq("id", inviteId)
+126:         .eq("tenant_id", currentProfile.tenant_id);
+127:     }
+128: 
+129:     if (memberId && memberId !== user.id) {
+130:       await adminSupabase
+131:         .from("users")
+132:         .delete()
+133:         .eq("id", memberId)
+134:         .eq("tenant_id", currentProfile.tenant_id);
+135:     }
+136: 
+137:     return NextResponse.json({ success: true });
+138:   } catch (err: unknown) {
+139:     const msg = err instanceof Error ? err.message : "Failed to remove member";
+140:     return NextResponse.json({ error: msg }, { status: 500 });
+141:   }
+142: }
+
+=== src\components\TeamManagementCard.tsx (1..180 of 241) ===
+1: "use client";
+2: 
+3: import { useState } from "react";
+4: import { UserPlus, Trash2, ShieldCheck, Clock, Copy, Check } from "lucide-react";
+5: 
+6: export interface TeamMember {
+7:   id: string;
+8:   email: string;
+9:   role: string;
+10: }
+11: 
+12: export interface PendingInvite {
+13:   id: string;
+14:   email: string;
+15:   role: string;
+16:   status: string;
+17: }
+18: 
+19: interface TeamManagementProps {
+20:   currentUserId: string;
+21:   isUnlimited: boolean;
+22:   initialMembers: TeamMember[];
+23:   initialInvites: PendingInvite[];
+24: }
+25: 
+26: export default function TeamManagementCard({
+27:   currentUserId,
+28:   isUnlimited,
+29:   initialMembers,
+30:   initialInvites,
+31: }: TeamManagementProps) {
+32:   const [members, setMembers] = useState<TeamMember[]>(initialMembers);
+33:   const [invites, setInvites] = useState<PendingInvite[]>(initialInvites);
+34:   const [email, setEmail] = useState("");
+35:   const [role, setRole] = useState("agent");
+36:   const [loading, setLoading] = useState(false);
+37:   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+38:   const [copiedLogin, setCopiedLogin] = useState(false);
+39: 
+40:   const handleInvite = async (e: React.FormEvent) => {
+41:     e.preventDefault();
+42:     if (!email.trim() || loading) return;
+43: 
+44:     setLoading(true);
+45:     setFeedback(null);
+46: 
+47:     try {
+48:       const res = await fetch("/api/team/invite", {
+49:         method: "POST",
+50:         headers: { "Content-Type": "application/json" },
+51:         body: JSON.stringify({ email: email.trim(), role }),
+52:       });
+53: 
+54:       const data = await res.json();
+55:       if (!res.ok) {
+56:         throw new Error(data.error || "Could not send invite");
+57:       }
+58: 
+59:       if (data.invite) {
+60:         setInvites((prev) => [
+61:           data.invite,
+62:           ...prev.filter((i) => i.email !== data.invite.email),
+63:         ]);
+64:       }
+65: 
+66:       setFeedback({ type: "success", text: data.message });
+67:       setEmail("");
+68:     } catch (err: unknown) {
+69:       setFeedback({
+70:         type: "error",
+71:         text: err instanceof Error ? err.message : "Invite failed",
+72:       });
+73:     } finally {
+74:       setLoading(false);
+75:     }
+76:   };
+77: 
+78:   const handleRevokeInvite = async (inviteId: string) => {
+79:     setInvites((prev) => prev.filter((i) => i.id !== inviteId));
+80:     await fetch("/api/team/invite", {
+81:       method: "DELETE",
+82:       headers: { "Content-Type": "application/json" },
+83:       body: JSON.stringify({ inviteId }),
+84:     });
+85:   };
+86: 
+87:   const handleRemoveMember = async (memberId: string) => {
+88:     setMembers((prev) => prev.filter((m) => m.id !== memberId));
+89:     await fetch("/api/team/invite", {
+90:       method: "DELETE",
+91:       headers: { "Content-Type": "application/json" },
+92:       body: JSON.stringify({ memberId }),
+93:     });
+94:   };
+95: 
+96:   const copyInviteLink = () => {
+97:     navigator.clipboard.writeText(`${window.location.origin}/login`);
+98:     setCopiedLogin(true);
+99:     setTimeout(() => setCopiedLogin(false), 2000);
+100:   };
+101: 
+102:   return (
+103:     <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 space-y-6">
+104:       {/* Header */}
+105:       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 pb-4">
+106:         <div>
+107:           <div className="flex items-center gap-2.5">
+108:             <h2 className="text-lg font-semibold text-white">Team & Workspace Access</h2>
+109:             {isUnlimited && (
+110:               <span className="inline-flex items-center gap-1 bg-green-500/15 border border-green-500/30 text-green-400 text-[11px] font-semibold px-2.5 py-0.5 rounded-full">
+111:                 <ShieldCheck size={12} />
+112:                 Unlimited Enterprise Seats
+113:               </span>
+114:             )}
+115:           </div>
+116:           <p className="text-xs text-gray-400 mt-1">
+117:             Add brokers, associates, or VAs by email. Invited members share your live pipeline and inherit unlimited access.
+118:           </p>
+119:         </div>
+120: 
+121:         <button
+122:           type="button"
+123:           onClick={copyInviteLink}
+124:           className="inline-flex items-center gap-1.5 bg-[#111315] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3 py-2 rounded-lg transition-colors cursor-pointer"
+125:         >
+126:           {copiedLogin ? <Check size={14} className="text-green-400" /> : <Copy size={14} />}
+127:           <span>{copiedLogin ? "Login Link Copied!" : "Copy Team Login Link"}</span>
+128:         </button>
+129:       </div>
+130: 
+131:       {/* Invite Form */}
+132:       <form onSubmit={handleInvite} className="flex flex-col sm:flex-row gap-3">
+133:         <input
+134:           type="email"
+135:           required
+136:           value={email}
+137:           onChange={(e) => setEmail(e.target.value)}
+138:           placeholder="teammate@brokerage.com"
+139:           className="flex-1 bg-[#111315] border border-gray-700 rounded-lg px-3.5 py-2 text-sm text-white outline-none focus:border-green-500"
+140:         />
+141:         <select
+142:           value={role}
+143:           onChange={(e) => setRole(e.target.value)}
+144:           aria-label="Member Role"
+145:           className="bg-[#111315] border border-gray-700 rounded-lg px-3.5 py-2 text-sm text-gray-200 outline-none focus:border-green-500 cursor-pointer"
+146:         >
+147:           <option value="agent">Broker / Agent</option>
+148:           <option value="admin">Admin</option>
+149:           <option value="assistant">Transaction Coordinator / VA</option>
+150:         </select>
+151:         <button
+152:           type="submit"
+153:           disabled={loading}
+154:           className="inline-flex items-center justify-center gap-2 bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-colors cursor-pointer shrink-0"
+155:         >
+156:           <UserPlus size={16} />
+157:           <span>{loading ? "Adding..." : "Add Teammate"}</span>
+158:         </button>
+159:       </form>
+160: 
+161:       {feedback && (
+162:         <div
+163:           className={`text-xs px-3.5 py-2.5 rounded-lg border ${
+164:             feedback.type === "success"
+165:               ? "bg-green-500/10 border-green-500/30 text-green-400"
+166:               : "bg-red-500/10 border-red-500/30 text-red-400"
+167:           }`}
+168:         >
+169:           {feedback.text}
+170:         </div>
+171:       )}
+172: 
+173:       {/* Active Members List */}
+174:       <div className="space-y-2.5">
+175:         <div className="text-xs font-semibold uppercase tracking-wider text-gray-400">
+176:           Active Team Members ({members.length})
+177:         </div>
+178:         <div className="divide-y divide-gray-800 bg-[#1A1D1F] rounded-lg border border-gray-800">
+179:           {members.map((member) => (
+180:             <div key={member.id} className="px-4 py-3 flex items-center justify-between gap-3">
+
+=== LISTING PUBLIC PAGE ROUTES (/p/ or /listings/) ===
+src\app\api\listings\photos\route.ts
+src\app\api\listings\prospect\route.ts
+src\app\api\listings\suggested-courtesy\route.ts
+src\app\api\listings\track-view\route.ts
+src\app\api\p\nearby\route.ts
+src\app\api\p\tour\route.ts
+src\app\listings\ListingsClient.tsx
+src\app\listings\page.tsx
+src\app\p\[listingId]\layout.tsx
+src\app\p\[listingId]\page.tsx
+src\app\p\[listingId]\PropertySiteClient.tsx

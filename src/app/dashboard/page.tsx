@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { createClient } from "../../lib/supabase/server";
+import { resolveUserWorkspace } from "@/lib/resolveWorkspace";
 import DashboardClient from "../DashboardClient";
 
 const ADMIN_EMAILS = ["frankieguerridoworks@gmail.com", "frankieguerridworks@gmail.com"];
@@ -15,15 +16,11 @@ export default async function DashboardPage() {
   }
 
   const email = (user.email || "").trim().toLowerCase();
-
-  const { data: profile } = await supabase
-    .from("users")
-    .select("tenant_id, role")
-    .eq("id", user.id)
-    .single();
-
-  const tenantId = profile?.tenant_id || "";
-  const userRole = profile?.role || "agent";
+  const { adminDb, tenantId, userRole } = await resolveUserWorkspace({
+    userId: user.id,
+    userEmail: email,
+    fallbackSupabase: supabase,
+  });
 
   const [
     { data: tenant },
@@ -31,38 +28,38 @@ export default async function DashboardPage() {
     { data: listings },
     { data: workflows },
     { data: partnerLenders },
+    { data: wfEnrollments },
   ] = await Promise.all([
-    supabase
+    adminDb
       .from("tenants")
       .select("theme_mode, brand_color, has_clearclose_ai")
       .eq("id", tenantId)
-      .single(),
-    supabase
+      .maybeSingle(),
+    adminDb
       .from("leads")
       .select("*")
       .eq("tenant_id", tenantId)
       .order("created_at", { ascending: false }),
-    supabase
+    adminDb
       .from("listings")
       .select("*")
       .eq("tenant_id", tenantId)
       .order("created_at", { ascending: false }),
-    supabase
+    adminDb
       .from("workflows")
       .select("*")
       .eq("tenant_id", tenantId)
       .order("created_at", { ascending: true }),
-    supabase
+    adminDb
       .from("partner_lenders")
       .select("*")
       .eq("tenant_id", tenantId)
       .order("created_at", { ascending: true }),
+    adminDb
+      .from("workflow_enrollments")
+      .select("workflow_id")
+      .eq("tenant_id", tenantId),
   ]);
-
-    const { data: wfEnrollments } = await supabase
-    .from("workflow_enrollments")
-    .select("workflow_id")
-    .eq("tenant_id", tenantId);
 
   const wfCountMap = new Map<string, number>();
   for (const row of wfEnrollments || []) {

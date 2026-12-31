@@ -87,9 +87,7 @@ export function getMajorUsHolidayName(
   if (month === 6 && day === 19) return "Juneteenth";
   if (month === 7 && day === 4) return "Independence Day";
   if (month === 11 && day === 11) return "Veterans Day";
-  if (month === 12 && day === 24) return "Christmas Eve";
   if (month === 12 && day === 25) return "Christmas Day";
-  if (month === 12 && day === 31) return "New Year's Eve";
 
   if (month === 1 && isNthWeekdayOfMonth(day, weekday, 1, 3)) {
     return "Martin Luther King Jr. Day";

@@ -1,0 +1,163 @@
+
+=== src\app\leads\page.tsx (1..33 of 33) ===
+1: import { redirect } from "next/navigation";
+2: import { createClient } from "../../lib/supabase/server";
+3: import LeadsClient from "./LeadsClient";
+4: 
+5: const ADMIN_EMAILS = ["frankieguerridoworks@gmail.com", "frankieguerridworks@gmail.com"];
+6: 
+7: export default async function LeadsPage() {
+8:   const supabase = await createClient();
+9:   const {
+10:     data: { user },
+11:   } = await supabase.auth.getUser();
+12: 
+13:   if (!user) redirect("/login");
+14: 
+15:   const email = (user.email || "").trim().toLowerCase();
+16: 
+17:   const [{ data: leads }, { data: member }] = await Promise.all([
+18:     supabase.from("leads").select("*").order("created_at", { ascending: false }),
+19:     supabase.from("team_members").select("plan").ilike("email", email).maybeSingle(),
+20:   ]);
+21: 
+22:   const isAdmin = ADMIN_EMAILS.includes(email);
+23:   const hasOperDealSubscription =
+24:     isAdmin || (Boolean(member?.plan) && member?.plan !== "Free Tier");
+25: 
+26:   return (
+27:     <LeadsClient
+28:       userEmail={user.email || ""}
+29:       initialLeads={leads || []}
+30:       hasOperDealSubscription={hasOperDealSubscription}
+31:     />
+32:   );
+33: }
+=== src\app\listings\page.tsx (1..17 of 17) ===
+1: import { redirect } from "next/navigation";
+2: import { createClient } from "../../lib/supabase/server";
+3: import ListingsClient from "./ListingsClient";
+4: 
+5: export default async function ListingsPage() {
+6:   const supabase = await createClient();
+7:   const { data: { user } } = await supabase.auth.getUser();
+8: 
+9:   if (!user) redirect("/login");
+10: 
+11:   const { data: listings } = await supabase
+12:     .from("listings")
+13:     .select("*")
+14:     .order("created_at", { ascending: false });
+15: 
+16:   return <ListingsClient userEmail={user.email || ""} initialListings={listings || []} />;
+17: }
+=== src\app\settings\page.tsx (1..109 of 109) ===
+1: import { redirect } from "next/navigation";
+2: import { createClient } from "../../lib/supabase/server";
+3: import SettingsClient from "./SettingsClient";
+4: 
+5: export const dynamic = "force-dynamic";
+6: 
+7: export default async function SettingsPage() {
+8:   const supabase = await createClient();
+9:   const {
+10:     data: { user },
+11:   } = await supabase.auth.getUser();
+12: 
+13:   if (!user) redirect("/login");
+14: 
+15:   let tenantId = "";
+16:   let currentUserRole = "admin";
+17: 
+18:   const { data: profileById } = await supabase
+19:     .from("users")
+20:     .select("tenant_id, role")
+21:     .eq("id", user.id)
+22:     .maybeSingle();
+23: 
+24:   if (profileById?.tenant_id) {
+25:     tenantId = profileById.tenant_id;
+26:     currentUserRole = profileById.role || "admin";
+27:   } else if (user.email) {
+28:     const { data: profileByEmail } = await supabase
+29:       .from("users")
+30:       .select("tenant_id, role")
+31:       .eq("email", user.email)
+32:       .maybeSingle();
+33:     if (profileByEmail?.tenant_id) {
+34:       tenantId = profileByEmail.tenant_id;
+35:       currentUserRole = profileByEmail.role || "admin";
+36:     }
+37:   }
+38: 
+39:   if (!tenantId) {
+40:     const { data: fallbackTenant } = await supabase
+41:       .from("tenants")
+42:       .select("id")
+43:       .order("created_at", { ascending: true })
+44:       .limit(1)
+45:       .maybeSingle();
+46:     tenantId = fallbackTenant?.id || "";
+47:   }
+48: 
+49:   const [
+50:     { data: tenant },
+51:     { data: members },
+52:     { data: invites },
+53:     { data: lenders },
+54:   ] = await Promise.all([
+55:     supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
+56:     supabase
+57:       .from("users")
+58:       .select("id, email, role")
+59:       .eq("tenant_id", tenantId)
+60:       .order("created_at", { ascending: true }),
+61:     supabase
+62:       .from("tenant_invites")
+63:       .select("*")
+64:       .eq("tenant_id", tenantId)
+65:       .order("created_at", { ascending: false }),
+66:     supabase
+67:       .from("partner_lenders")
+68:       .select("*")
+69:       .eq("tenant_id", tenantId)
+70:       .order("created_at", { ascending: true }),
+71:   ]);
+72: 
+73:   return (
+74:     <SettingsClient
+75:       currentUserId={user.id}
+76:       userEmail={user.email || ""}
+77:       currentUserRole={currentUserRole}
+78:       tenantId={tenantId}
+79:       initialWorkspaceName={tenant?.name || "OperReach Workspace"}
+80:       initialAgentName={tenant?.agent_name || ""}
+81:       initialBrokerageLogoUrl={tenant?.brokerage_logo_url || ""}
+82:       initialOperDealBundle={Boolean(tenant?.has_clearclose_ai)}
+83:       initialPlanTier={tenant?.plan_tier || "agent"}
+84:       initialSubscriptionStatus={tenant?.subscription_status || "trialing"}
+85:       initialTrialEndsAt={tenant?.trial_ends_at || null}
+86:       isUnlimited={Boolean(tenant?.is_unlimited)}
+87:       initialThemeMode={tenant?.theme_mode || "dark"}
+88:       initialBrandColor={tenant?.brand_color || "#22c55e"}
+89:       initialOpeningScript={
+90:         tenant?.ai_opening_script ||
+91:         "Hi {{first_name}}, thanks for reaching out about {{source_label}}! Are you looking to buy, sell, or invest in the next 90 days?"
+92:       }
+93:       initialFacebookUrl={tenant?.social_facebook_url || ""}
+94:       initialXUrl={tenant?.social_x_url || ""}
+95:       initialInstagramUrl={tenant?.social_instagram_url || ""}
+96:       initialYoutubeUrl={tenant?.social_youtube_url || ""}
+97:       initialLinkedinUrl={tenant?.social_linkedin_url || ""}
+98:       initialTiktokUrl={tenant?.social_tiktok_url || ""}
+99:       initialMetaPageId={tenant?.meta_page_id || ""}
+100:       initialMetaAccessToken={tenant?.meta_access_token || ""}
+101:       initialLinkedinAccessToken={tenant?.linkedin_access_token || ""}
+102:       initialTiktokAccessToken={tenant?.tiktok_access_token || ""}
+103:       initialSocialWebhookUrl={tenant?.social_webhook_url || ""}
+104:       initialMembers={members || []}
+105:       initialInvites={invites || []}
+106:       initialLenders={lenders || []}
+107:     />
+108:   );
+109: }=== MISSING: src\app\p\[listingId]\PropertySiteClient.tsx ===
