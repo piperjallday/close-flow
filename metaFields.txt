@@ -1,0 +1,86 @@
+﻿130:             }
+131:           }
+132:         }
+133: 
+134:         if (!tenant) {
+135:           const { data: fallbackTenant } = await supabase
+136:             .from("tenants")
+137:             .select("*")
+138:             .not("meta_access_token", "is", null)
+139:             .order("created_at", { ascending: true })
+140:             .limit(1)
+141:             .maybeSingle();
+142:           tenant = fallbackTenant;
+143:         }
+144: 
+145:         if (!tenant) {
+146:           results.push({ leadgenId, error: "No matching workspace tenant" });
+147:           continue;
+148:         }
+149: 
+150:         const accessToken =
+151:           tenant.meta_page_access_token ||
+152:           tenant.meta_access_token ||
+153:           process.env.META_SYSTEM_USER_TOKEN ||
+154:           "";
+155: 
+156:         let fullName = "";
+157:         let email = "";
+158:         let rawPhone = "";
+159:         let formTimeline = "";
+160:         let formAddress = "";
+161:         let formBudget = "";
+162:         let formName = matchedCampaign?.name || "Facebook Instant Form";
+163: 
+164:         if (accessToken) {
+165:           const leadRes = await fetch(
+166:             `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+167:               leadgenId
+168:             )}?fields=created_time,field_data,ad_name,campaign_name,form_id&access_token=${encodeURIComponent(
+169:               accessToken
+170:             )}`,
+171:             { cache: "no-store" }
+172:           );
+173:           const leadJson = await leadRes.json().catch(() => ({}));
+174: 
+175:           if (Array.isArray(leadJson?.field_data)) {
+176:             const fields = leadJson.field_data;
+177:             fullName = extractField(fields, [/^full_name$/i, /name/i]);
+178:             if (!fullName) {
+179:               const first = extractField(fields, [/^first_name$/i]);
+180:               const last = extractField(fields, [/^last_name$/i]);
+181:               fullName = [first, last].filter(Boolean).join(" ").trim();
+182:             }
+183:             email = extractField(fields, [/^email$/i, /email/i]).toLowerCase();
+184:             rawPhone = extractField(fields, [
+185:               /^phone_number$/i,
+186:               /^phone$/i,
+187:               /phone/i,
+188:             ]);
+189:             formTimeline = extractField(fields, [
+190:               /timeline/i,
+191:               /time_frame/i,
+192:               /when/i,
+193:               /move/i,
+194:             ]);
+195:             formAddress = extractField(fields, [
+196:               /street_address/i,
+197:               /property_address/i,
+198:               /address/i,
+199:               /city/i,
+200:               /zip/i,
+201:             ]);
+202:             formBudget = extractField(fields, [
+203:               /budget/i,
+204:               /price/i,
+205:               /home_value/i,
+206:             ]);
+207:           }
+208: 
+209:           if (leadJson?.campaign_name && !matchedCampaign?.name) {
+210:             formName = String(leadJson.campaign_name);
+211:           }
+212:         }
+213: 
+214:         const formattedPhone = formatE164(rawPhone) || rawPhone.trim() || null;
+215:         const displayFullName =

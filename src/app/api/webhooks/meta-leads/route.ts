@@ -159,6 +159,8 @@ export async function POST(req: NextRequest) {
         let formTimeline = "";
         let formAddress = "";
         let formBudget = "";
+        let formFinancing = "";
+        let formSellerIntent = "";
         let formName = matchedCampaign?.name || "Facebook Instant Form";
 
         if (accessToken) {
@@ -204,10 +206,26 @@ export async function POST(req: NextRequest) {
               /price/i,
               /home_value/i,
             ]);
+            formFinancing = extractField(fields, [
+              /financing_status/i,
+              /financing/i,
+              /pre_approved/i,
+              /purchase/i,
+            ]);
+            formSellerIntent = extractField(fields, [
+              /seller_intent/i,
+              /looking_for/i,
+              /selling/i,
+            ]);
+            if (!formTimeline && formSellerIntent) {
+              formTimeline = formSellerIntent;
+            }
           }
 
-          if (leadJson?.campaign_name && !matchedCampaign?.name) {
-            formName = String(leadJson.campaign_name);
+          if (!matchedCampaign?.name && (leadJson?.campaign_name || leadJson?.ad_name)) {
+            formName = [leadJson.campaign_name, leadJson.ad_name]
+              .filter(Boolean)
+              .join(" — ");
           }
         }
 
@@ -293,7 +311,9 @@ export async function POST(req: NextRequest) {
 
         const intakeNote = `[${stamp} \u2022 Meta Lead Ad Captured] Form/Campaign: ${formName}${
           locationLabel ? ` (${locationLabel})` : ""
-        }${formTimeline ? ` \u2022 Timeline: ${formTimeline}` : ""} \u2022 Leadgen ID: ${leadgenId}`;
+        }${formTimeline ? ` \u2022 Timeline/Intent: ${formTimeline}` : ""}${
+          formFinancing ? ` \u2022 Financing: ${formFinancing}` : ""
+        } \u2022 Leadgen ID: ${leadgenId}`;
 
         let existingLead: any = null;
         const digits10 = (formattedPhone || "").replace(/\D/g, "").slice(-10);
@@ -369,7 +389,7 @@ export async function POST(req: NextRequest) {
                 meta_form_id: formId || null,
                 meta_ad_id: adId || null,
                 campaign_name: formName,
-                ...(formTimeline ? { timeline: formTimeline } : {}),
+                ...(formTimeline ? { timeline: formTimeline } : {}), ...(formFinancing ? { financing_status: formFinancing } : {}), ...(formSellerIntent ? { seller_intent: formSellerIntent } : {}),
                 ...(formBudget ? { budget: formBudget } : {}),
                 ...(!isDnc
                   ? {
@@ -414,7 +434,7 @@ export async function POST(req: NextRequest) {
               meta_form_id: formId || null,
               meta_ad_id: adId || null,
               campaign_name: formName,
-              ...(formTimeline ? { timeline: formTimeline } : {}),
+              ...(formTimeline ? { timeline: formTimeline } : {}), ...(formFinancing ? { financing_status: formFinancing } : {}), ...(formSellerIntent ? { seller_intent: formSellerIntent } : {}),
               ...(formBudget ? { budget: formBudget } : {}),
               drip_track: resolvedTrack,
               drip_track_label: DRIP_TRACK_LABELS[resolvedTrack],

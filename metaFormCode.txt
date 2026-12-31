@@ -1,0 +1,121 @@
+=== META FORM CREATION IN OPERAREACH ===
+
+[src\app\ads\page.tsx : 55] .from("ad_campaigns")
+  .select("*")
+  .eq("tenant_id", tenantId)
+  .order("created_at", { ascending: false })
+
+[src\app\api\ads\campaigns\route.ts : 449] formBody.set("follow_up_action_url", params.destinationUrl);
+  formBody.set(
+  "thank_you_page",
+  JSON.stringify({
+
+[src\app\api\ads\campaigns\route.ts : 468] )}/leadgen_forms`,
+  { method: "POST", body: formBody }
+  );
+  const json = await res.json();
+
+[src\app\api\ads\campaigns\route.ts : 874] .from("ad_campaigns")
+  .select("*")
+  .eq("tenant_id", tenantId)
+  .order("created_at", { ascending: false })
+
+[src\app\api\ads\campaigns\route.ts : 965] .from("ad_campaigns")
+  .update({
+  status: nextStatus,
+  impressions_count: nextImpressions,
+
+[src\app\api\ads\campaigns\route.ts : 978] .from("ad_campaigns")
+  .update({
+  status: nextStatus,
+  impressions_count: nextImpressions,
+
+[src\app\api\ads\campaigns\route.ts : 989] .from("ad_campaigns")
+  .update({ status: nextStatus })
+  .eq("id", camp.id)
+  .eq("tenant_id", tenantId);
+
+[src\app\api\ads\campaigns\route.ts : 1051] .from("ad_campaigns")
+  .select("*")
+  .eq("id", campaignId)
+  .eq("tenant_id", tenantId)
+
+[src\app\api\ads\campaigns\route.ts : 1161] .from("ad_campaigns")
+  .update({
+  name: nextName,
+  total_charged_cents: nextBudgetCents,
+
+[src\app\api\ads\campaigns\route.ts : 1240] .from("ad_campaigns")
+  .update({ status: desiredAction })
+  .eq("id", campaignId)
+  .eq("tenant_id", tenantId)
+
+[src\app\api\ads\campaigns\route.ts : 1286] .from("ad_campaigns")
+  .select("*")
+  .eq("id", campaignId)
+  .eq("tenant_id", tenantId)
+
+[src\app\api\ads\campaigns\route.ts : 1319] .from("ad_campaigns")
+  .delete()
+  .eq("id", campaignId)
+  .eq("tenant_id", tenantId);
+
+[src\app\api\ads\campaigns\route.ts : 1473] .from("ad_campaigns")
+  .insert([
+  {
+  tenant_id: tenantId,
+
+[src\app\api\ads\campaigns\route.ts : 1485] meta_form_id: published.metaFormId,
+  cta_type: ctaType,
+  link_description: linkDescription,
+  budget_type: budgetType,
+
+[src\app\api\ads\campaigns\route.ts : 1598] .from("ad_campaigns")
+  .insert([
+  {
+  tenant_id: tenantId,
+
+[src\app\api\ads\campaigns\route.ts : 1608] meta_form_id: metaResult.metaFormId,
+  cta_type: ctaType,
+  link_description: linkDescription,
+  budget_type: budgetType,
+
+[src\app\api\listings\track-view\route.ts : 190] .from("ad_campaigns")
+  .select(
+  "id, listing_id, name, billing_mode, meta_campaign_id, meta_adset_id, meta_form_id, impressions_count, leads_count"
+  )
+
+[src\app\api\listings\track-view\route.ts : 192] "id, listing_id, name, billing_mode, meta_campaign_id, meta_adset_id, meta_form_id, impressions_count, leads_count"
+  )
+  .eq("tenant_id", tenantId),
+  db
+
+[src\app\api\listings\track-view\route.ts : 282] formId: camp.meta_form_id,
+  };
+  })
+  );
+
+[src\app\api\listings\track-view\route.ts : 323] const qFormId = String(q.form_id || q.meta_form_id || "");
+  const hay = [
+  q.property_address,
+  q.address,
+
+[src\app\api\webhooks\meta-leads\route.ts : 107] formId ? `meta_form_id.eq.${formId}` : "",
+  adId ? `meta_ad_id.eq.${adId}` : "",
+  ]
+  .filter(Boolean)
+
+[src\app\api\webhooks\meta-leads\route.ts : 115] .from("ad_campaigns")
+  .select("*")
+  .or(orFilters)
+  .order("created_at", { ascending: false })
+
+[src\app\api\webhooks\meta-leads\route.ts : 369] meta_form_id: formId || null,
+  meta_ad_id: adId || null,
+  campaign_name: formName,
+  ...(formTimeline ? { timeline: formTimeline } : {}),
+
+[src\app\api\webhooks\meta-leads\route.ts : 414] meta_form_id: formId || null,
+  meta_ad_id: adId || null,
+  campaign_name: formName,
+  ...(formTimeline ? { timeline: formTimeline } : {}),

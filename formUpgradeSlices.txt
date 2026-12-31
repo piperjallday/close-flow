@@ -1,0 +1,374 @@
+=== src\app\api\ads\campaigns\route.ts (830..870) ===
+830:   const metaCreativeId: string = creativeData.id;
+831: 
+832:   const adBody = new URLSearchParams();
+833:   adBody.set("name", `${params.campaignName} — Ad`);
+834:   adBody.set("adset_id", metaAdSetId);
+835:   adBody.set("creative", JSON.stringify({ creative_id: metaCreativeId }));
+836:   adBody.set("status", initialStatus);
+837:   adBody.set("access_token", params.accessToken);
+838: 
+839:   const adRes = await fetchWithTimeout(
+840:     `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/ads`,
+841:     { method: "POST", body: adBody }
+842:   );
+843:   const adData = await adRes.json();
+844:   if (!adRes.ok || !adData.id) {
+845:     throw new Error(
+846:       adData?.error?.error_user_msg ||
+847:         adData?.error?.message ||
+848:         "Meta rejected final Ad creation."
+849:     );
+850:   }
+851: 
+852:   return {
+853:     metaCampaignId,
+854:     metaAdSetId,
+855:     metaCreativeId,
+856:     metaAdId: adData.id as string,
+857:     metaFormId,
+858:     instantFormNote,
+859:     status: "IN_REVIEW",
+860:   };
+861: }
+862: 
+863: // GET /api/ads/campaigns -> Sync live Meta status, spend, views/impressions, reach, clicks & leads
+864: export async function GET(req: NextRequest) {
+865:   const ctx = await resolveWorkspace();
+866:   if ("error" in ctx) {
+867:     return NextResponse.json({ error: ctx.error }, { status: ctx.status });
+868:   }
+869: 
+870:   const { tenantId, tenant, db } = ctx;
+
+=== src\app\api\ads\campaigns\route.ts (1470..1515) ===
+1470:       });
+1471: 
+1472:       const { data: campaign, error: insertErr } = await db
+1473:         .from("ad_campaigns")
+1474:         .insert([
+1475:           {
+1476:             tenant_id: tenantId,
+1477:             listing_id: listingId,
+1478:             name,
+1479:             listing_status_badge: listingStatusBadge,
+1480:             banner_template: bannerTemplate,
+1481:             lead_target_type: leadTargetType,
+1482:             lead_capture_mode: published.metaFormId
+1483:               ? "instant_form"
+1484:               : "landing_page",
+1485:             meta_form_id: published.metaFormId,
+1486:             cta_type: ctaType,
+1487:             link_description: linkDescription,
+1488:             budget_type: budgetType,
+1489:             total_charged_cents: totalChargedCents,
+1490:             media_spend_cents: totalChargedCents,
+1491:             platform_fee_cents: 0,
+1492:             duration_days: durationDays,
+1493:             radius_miles: radiusMiles,
+1494:             location_label: locationLabel,
+1495:             headline,
+1496:             primary_text: primaryText,
+1497:             destination_url: destinationUrl,
+1498:             image_url: flattenedHeroUrl,
+1499:             media_urls: finalCarouselUrls,
+1500:             status: published.status,
+1501:             billing_mode: "direct_meta",
+1502:             meta_ad_account_id: agentAdAccountId!.replace(/^act_/, ""),
+1503:             meta_page_id: agentPageId,
+1504:             meta_instagram_id: agentInstagramId,
+1505:             meta_campaign_id: published.metaCampaignId,
+1506:             meta_adset_id: published.metaAdSetId,
+1507:             meta_creative_id: published.metaCreativeId,
+1508:             meta_ad_id: published.metaAdId,
+1509:           },
+1510:         ])
+1511:         .select()
+1512:         .single();
+1513: 
+1514:       if (insertErr) throw new Error(insertErr.message);
+1515: 
+
+=== src\app\ads\AdsStudioClient.tsx (710..765) ===
+710: 
+711:   const handleSaveCampaignEdit = async (e: React.FormEvent) => {
+712:     e.preventDefault();
+713:     if (!editingCampaign || !isWorkspaceAdmin) return;
+714:     setSavingCampaignEdit(true);
+715:     setEditCampaignError("");
+716:     setErrorMsg("");
+717:     setBanner("");
+718: 
+719:     try {
+720:       const res = await fetch("/api/ads/campaigns", {
+721:         method: "PATCH",
+722:         headers: { "Content-Type": "application/json" },
+723:         body: JSON.stringify({
+724:           mode: "edit",
+725:           campaignId: editingCampaign.id,
+726:           name: editingCampaign.name,
+727:           budgetDollars: Number(editingCampaign.budgetDollars) || 35,
+728:           durationDays: Number(editingCampaign.durationDays) || 7,
+729:           headline: editingCampaign.headline,
+730:           primaryText: editingCampaign.primaryText,
+731:           reactivate: Boolean(editingCampaign.reactivate),
+732:         }),
+733:       });
+734:       const data = await res.json().catch(() => ({}));
+735:       if (!res.ok) {
+736:         throw new Error(data.error || "Could not update campaign.");
+737:       }
+738: 
+739:       if (data.campaign) {
+740:         setCampaigns((prev) =>
+741:           prev.map((c) =>
+742:             c.id === editingCampaign.id ? { ...c, ...data.campaign } : c
+743:           )
+744:         );
+745:       }
+746:       setBanner(`Updated "${editingCampaign.name}" on Meta & OperReach!`);
+747:       setEditingCampaign(null);
+748:     } catch (err: any) {
+749:       const msg = err.message || "Failed to update campaign.";
+750:       setEditCampaignError(msg);
+751:       setErrorMsg(msg);
+752:     } finally {
+753:       setSavingCampaignEdit(false);
+754:     }
+755:   };
+756: 
+757:   const handleDeleteCampaign = async (campaign: any) => {
+758:     if (!isWorkspaceAdmin) {
+759:       setErrorMsg("Admin Only: Only the workspace owner can delete campaigns.");
+760:       return;
+761:     }
+762:     const ok = window.confirm(
+763:       `Delete "${campaign.name}"? This will also delete/stop the campaign in Meta Ads Manager.`
+764:     );
+765:     if (!ok) return;
+
+=== src\app\ads\AdsStudioClient.tsx (2566..2681) ===
+2566:                     max={90}
+2567:                     value={editingCampaign.durationDays}
+2568:                     onChange={(e) =>
+2569:                       setEditingCampaign({
+2570:                         ...editingCampaign,
+2571:                         durationDays: Math.max(
+2572:                           1,
+2573:                           Number(e.target.value) || 7
+2574:                         ),
+2575:                       })
+2576:                     }
+2577:                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+2578:                   />
+2579:                 </div>
+2580:               </div>
+2581: 
+2582:               <div>
+2583:                 <label className="block text-gray-400 mb-1">Headline</label>
+2584:                 <input
+2585:                   type="text"
+2586:                   value={editingCampaign.headline}
+2587:                   onChange={(e) =>
+2588:                     setEditingCampaign({
+2589:                       ...editingCampaign,
+2590:                       headline: e.target.value,
+2591:                     })
+2592:                   }
+2593:                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+2594:                 />
+2595:               </div>
+2596: 
+2597:               <div>
+2598:                 <label className="block text-gray-400 mb-1">Primary Copy</label>
+2599:                 <textarea
+2600:                   rows={3}
+2601:                   value={editingCampaign.primaryText}
+2602:                   onChange={(e) =>
+2603:                     setEditingCampaign({
+2604:                       ...editingCampaign,
+2605:                       primaryText: e.target.value,
+2606:                     })
+2607:                   }
+2608:                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+2609:                 />
+2610:               </div>
+2611: 
+2612:               <label className="flex items-center gap-2 text-gray-300 pt-1 cursor-pointer">
+2613:                 <input
+2614:                   type="checkbox"
+2615:                   checked={Boolean(editingCampaign.reactivate)}
+2616:                   onChange={(e) =>
+2617:                     setEditingCampaign({
+2618:                       ...editingCampaign,
+2619:                       reactivate: e.target.checked,
+2620:                     })
+2621:                   }
+2622:                   className="rounded border-gray-600"
+2623:                 />
+2624:                 <span>Turn campaign ACTIVE / LIVE immediately upon saving</span>
+2625:               </label>
+2626: 
+2627:               {editCampaignError && (
+2628:                 <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">
+2629:                   {editCampaignError}
+2630:                 </p>
+2631:               )}
+2632: 
+2633:               <div className="flex justify-end gap-2 pt-3 border-t border-gray-800">
+2634:                 <button
+2635:                   type="button"
+2636:                   onClick={() => setEditingCampaign(null)}
+2637:                   className="px-4 py-2 rounded-lg text-gray-400 hover:text-white cursor-pointer"
+2638:                 >
+2639:                   Cancel
+2640:                 </button>
+2641:                 <button
+2642:                   type="submit"
+2643:                   disabled={savingCampaignEdit}
+2644:                   className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold cursor-pointer"
+2645:                 >
+2646:                   {savingCampaignEdit ? "Saving to Meta..." : "Save & Update Ad"}
+2647:                 </button>
+2648:               </div>
+2649:             </form>
+2650:           </div>
+2651:         </div>
+2652:       )}
+2653: 
+2654:       {/* Media Picker, MP4 Video Upload & Device Photo Upload Modal */}
+2655:       {mediaModalOpen && (
+2656:         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+2657:           <div className="bg-[#1A1D1F] border border-gray-800 rounded-2xl max-w-3xl w-full p-6 text-white space-y-4 max-h-[85vh] overflow-y-auto">
+2658:             <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+2659:               <div>
+2660:                 <h3 className="text-base font-semibold">
+2661:                   {selectedListing?.address ||
+2662:                     "Select Ad Media (Photos + MP4 Videos — Up to 5 Slots)"}
+2663:                 </h3>
+2664:                 <p className="text-xs text-gray-400">
+2665:                   Check photos + MP4 video together for a mixed carousel, or
+2666:                   uncheck photos for a video-only ad ({selectedMediaUrls.length}
+2667:                   /5 selected)
+2668:                 </p>
+2669:               </div>
+2670:               <button
+2671:                 type="button"
+2672:                 onClick={() => setMediaModalOpen(false)}
+2673:                 className="p-1.5 rounded-lg hover:bg-gray-800 text-gray-400 cursor-pointer"
+2674:               >
+2675:                 <X size={18} />
+2676:               </button>
+2677:             </div>
+2678: 
+2679:             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+2680:               <div className="bg-[#111315] border border-dashed border-gray-700 rounded-xl p-4 flex items-center justify-between gap-3">
+2681:                 <div>
+
+=== src\app\api\webhooks\meta-leads\route.ts (210..315) ===
+210:             formName = String(leadJson.campaign_name);
+211:           }
+212:         }
+213: 
+214:         const formattedPhone = formatE164(rawPhone) || rawPhone.trim() || null;
+215:         const displayFullName =
+216:           fullName ||
+217:           (email ? email.split("@")[0] : "") ||
+218:           (formattedPhone
+219:             ? `Facebook Lead (${formattedPhone})`
+220:             : "Facebook Ad Lead");
+221: 
+222:         const leadRole =
+223:           matchedCampaign?.lead_target_type === "Seller" ? "Seller" : "Buyer";
+224:         const rawLocLabel = formAddress || matchedCampaign?.location_label || null;
+225:         const locationLabel = rawLocLabel ? cleanHumanAreaName(rawLocLabel, "Northeast Florida") : null;
+226:         const parsedBudget =
+227:           Number(String(formBudget || "").replace(/[^0-9]/g, "")) || 0;
+228:         const tz = tenant.timezone || "America/New_York";
+229:         const nowDate = new Date();
+230:         const nowIso = nowDate.toISOString();
+231:         const nowMs = nowDate.getTime();
+232: 
+233:         const contactCheck = canContactLeadNow(nowDate, tz);
+234:         const nextAllowedIso = getNextAllowedOutreachIso(nowDate, tz);
+235: 
+236:         // Keep new paid ad leads on ad_speed (multi-call retries) unless they explicitly selected a 6-12+ month timeline
+237:         const syntheticAdLead = {
+238:           source: "Facebook & Instagram Ad",
+239:           added_via: formName,
+240:           tag: `Meta Ad - ${leadRole}`,
+241:           qualification_score: 50,
+242:           qualification_data: {
+243:             leadgen_id: leadgenId,
+244:             ad_id: adId || null,
+245:             form_id: formId || null,
+246:             campaign_name: formName,
+247:             form_timeline: formTimeline || null,
+248:           },
+249:         };
+250: 
+251:         const resolvedTrack = /\b(6\s*-\s*12|12\s*\+?\s*months?|next\s*year|just\s*browsing)\b/i.test(
+252:           formTimeline
+253:         )
+254:           ? resolveLeadDripTrack(syntheticAdLead, { timeline: formTimeline })
+255:           : "ad_speed";
+256: 
+257:         const daytimeTrackNextStep = buildNextTrackStep({
+258:           lead: syntheticAdLead,
+259:           track: resolvedTrack,
+260:           stepIndex: 0,
+261:           nowMs,
+262:           timeZone: tz,
+263:           callAttempts: 0,
+264:         });
+265: 
+266:         const nextStep = contactCheck.allowed
+267:           ? daytimeTrackNextStep
+268:           : {
+269:               label: "Queued Ad Speed-to-Lead Morning Call & SMS",
+270:               channel: formattedPhone ? "Call" : "SMS",
+271:               scheduled_at: nextAllowedIso,
+272:               status: "scheduled",
+273:               track: resolvedTrack,
+274:               step_index: 0,
+275:             };
+276: 
+277:         const revivalQueue = !contactCheck.allowed && formattedPhone
+278:           ? {
+279:               sms_status: "queued",
+280:               call_status: "queued",
+281:               scheduled_at: nextAllowedIso,
+282:               queued_at: nowIso,
+283:             }
+284:           : undefined;
+285: 
+286:         const stamp = nowDate.toLocaleString("en-US", {
+287:           timeZone: tz,
+288:           month: "short",
+289:           day: "numeric",
+290:           hour: "numeric",
+291:           minute: "2-digit",
+292:         });
+293: 
+294:         const intakeNote = `[${stamp} \u2022 Meta Lead Ad Captured] Form/Campaign: ${formName}${
+295:           locationLabel ? ` (${locationLabel})` : ""
+296:         }${formTimeline ? ` \u2022 Timeline: ${formTimeline}` : ""} \u2022 Leadgen ID: ${leadgenId}`;
+297: 
+298:         let existingLead: any = null;
+299:         const digits10 = (formattedPhone || "").replace(/\D/g, "").slice(-10);
+300: 
+301:         if (digits10.length === 10 || email) {
+302:           const dedupeClauses = [
+303:             formattedPhone ? `phone.eq.${formattedPhone}` : "",
+304:             digits10.length === 10 ? `phone.ilike.%${digits10}` : "",
+305:             email ? `email.ilike.${email}` : "",
+306:           ]
+307:             .filter(Boolean)
+308:             .join(",");
+309: 
+310:           const { data: found } = await supabase
+311:             .from("leads")
+312:             .select("*")
+313:             .eq("tenant_id", tenant.id)
+314:             .or(dedupeClauses)
+315:             .order("created_at", { ascending: false })

@@ -1,0 +1,354 @@
+=== campaigns/route.ts (620..830) ===
+620:     const resolvedPageToken = await resolvePageAccessToken(
+621:       params.accessToken,
+622:       params.pageId,
+623:       params.pageAccessToken
+624:     );
+625: 
+626:     if (resolvedPageToken) {
+627:       const formResult = await createMetaNativeInstantForm({
+628:         pageId: params.pageId,
+629:         pageAccessToken: resolvedPageToken,
+630:         campaignName: params.campaignName,
+631:         leadTargetType: params.leadTargetType,
+632:         destinationUrl: params.destinationUrl,
+633:         privacyPolicyUrl: params.privacyPolicyUrl,
+634:       });
+635:       metaFormId = formResult.formId;
+636:       instantFormNote = formResult.fallbackNote;
+637:     } else {
+638:       instantFormNote =
+639:         "Page token unavailable for native form creation — launched with OperReach Capture Page link.";
+640:     }
+641:   }
+642: 
+643:   const useNativeLeadObjective = Boolean(metaFormId);
+644: 
+645:   const campBody = new URLSearchParams();
+646:   campBody.set("name", params.campaignName);
+647:   campBody.set(
+648:     "objective",
+649:     useNativeLeadObjective ? "OUTCOME_LEADS" : "OUTCOME_TRAFFIC"
+650:   );
+651:   campBody.set("status", initialStatus);
+652:   campBody.set("special_ad_categories", JSON.stringify(["HOUSING"]));
+653:   campBody.set("special_ad_category_country", JSON.stringify(["US"]));
+654:   campBody.set("is_adset_budget_sharing_enabled", "false");
+655:   campBody.set("access_token", params.accessToken);
+656: 
+657:   const campRes = await fetchWithTimeout(
+658:     `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/campaigns`,
+659:     { method: "POST", body: campBody }
+660:   );
+661:   const campData = await campRes.json();
+662:   if (!campRes.ok || !campData.id) {
+663:     throw new Error(
+664:       campData?.error?.error_user_msg ||
+665:         campData?.error?.message ||
+666:         "Meta rejected campaign creation."
+667:     );
+668:   }
+669:   const metaCampaignId: string = campData.id;
+670: 
+671:   const safeRadius = Math.max(
+672:     15,
+673:     Math.min(50, Number(params.radiusMiles) || 15)
+674:   );
+675:   const startTimeIso = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+676:   const endTimeIso = new Date(
+677:     Date.now() + Math.max(1, params.durationDays) * 86400 * 1000
+678:   ).toISOString();
+679: 
+680:   const targeting = {
+681:     geo_locations: {
+682:       custom_locations: [
+683:         {
+684:           latitude: Number(params.lat.toFixed(5)),
+685:           longitude: Number(params.lng.toFixed(5)),
+686:           radius: safeRadius,
+687:           distance_unit: "mile",
+688:         },
+689:       ],
+690:     },
+691:   };
+692: 
+693:   const adSetBody = new URLSearchParams();
+694:   adSetBody.set("name", `${params.campaignName} — ${safeRadius}mi Housing Set`);
+695:   adSetBody.set("campaign_id", metaCampaignId);
+696:   adSetBody.set("lifetime_budget", String(params.totalBudgetCents));
+697:   adSetBody.set("start_time", startTimeIso);
+698:   adSetBody.set("end_time", endTimeIso);
+699:   adSetBody.set("billing_event", "IMPRESSIONS");
+700:   if (useNativeLeadObjective) {
+701:     adSetBody.set("destination_type", "ON_AD");
+702:     adSetBody.set("optimization_goal", "LEAD_GENERATION");
+703:     adSetBody.set(
+704:       "promoted_object",
+705:       JSON.stringify({ page_id: params.pageId })
+706:     );
+707:   } else {
+708:     adSetBody.set("optimization_goal", "LINK_CLICKS");
+709:   }
+710:   adSetBody.set("bid_strategy", "LOWEST_COST_WITHOUT_CAP");
+711:   adSetBody.set("targeting", JSON.stringify(targeting));
+712:   adSetBody.set("status", initialStatus);
+713:   adSetBody.set("access_token", params.accessToken);
+714: 
+715:   const adSetRes = await fetchWithTimeout(
+716:     `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/adsets`,
+717:     { method: "POST", body: adSetBody }
+718:   );
+719:   const adSetData = await adSetRes.json();
+720:   if (!adSetRes.ok || !adSetData.id) {
+721:     throw new Error(
+722:       adSetData?.error?.error_user_msg ||
+723:         adSetData?.error?.message ||
+724:         "Meta rejected Ad Set targeting or budget."
+725:     );
+726:   }
+727:   const metaAdSetId: string = adSetData.id;
+728: 
+729:   const validCarousel = (params.carouselUrls || []).filter((u) =>
+730:     /^https?:\/\//i.test(u)
+731:   );
+732: 
+733:   const ctaValue = metaFormId
+734:     ? { lead_gen_form_id: metaFormId }
+735:     : { link: params.destinationUrl };
+736: 
+737:   const creativeLink = metaFormId ? "https://fb.me/" : params.destinationUrl;
+738: 
+739:   let linkData: Record<string, any>;
+740:   if (validCarousel.length >= 2) {
+741:     linkData = {
+742:       message: params.primaryText,
+743:       link: creativeLink,
+744:       child_attachments: validCarousel.slice(0, 5).map((picUrl, index) => ({
+745:         link: creativeLink,
+746:         name:
+747:           index === 0
+748:             ? params.headline
+749:             : `Photo ${index + 1} — ${params.headline}`,
+750:         ...(params.linkDescription
+751:           ? { description: params.linkDescription }
+752:           : {}),
+753:         picture: picUrl,
+754:         call_to_action: {
+755:           type: safeCta,
+756:           value: ctaValue,
+757:         },
+758:       })),
+759:     };
+760:   } else {
+761:     linkData = {
+762:       message: params.primaryText,
+763:       link: creativeLink,
+764:       name: params.headline,
+765:       ...(params.linkDescription
+766:         ? { description: params.linkDescription }
+767:         : {}),
+768:       call_to_action: {
+769:         type: safeCta,
+770:         value: ctaValue,
+771:       },
+772:     };
+773:     if (params.imageUrl && /^https?:\/\//i.test(params.imageUrl)) {
+774:       linkData.picture = params.imageUrl;
+775:     }
+776:   }
+777: 
+778:   const cleanInstagramId = /^\d{5,}$/.test(
+779:     String(params.instagramId || "").trim()
+780:   )
+781:     ? String(params.instagramId).trim()
+782:     : null;
+783: 
+784:   const submitCreative = async (includeInstagram: boolean) => {
+785:     const spec: Record<string, any> = {
+786:       page_id: params.pageId,
+787:       link_data: linkData,
+788:     };
+789:     if (includeInstagram && cleanInstagramId) {
+790:       spec.instagram_actor_id = cleanInstagramId;
+791:     }
+792: 
+793:     const creativeBody = new URLSearchParams();
+794:     creativeBody.set("name", `${params.campaignName} — Creative`);
+795:     creativeBody.set("object_story_spec", JSON.stringify(spec));
+796:     creativeBody.set("access_token", params.accessToken);
+797: 
+798:     const res = await fetchWithTimeout(
+799:       `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/adcreatives`,
+800:       { method: "POST", body: creativeBody }
+801:     );
+802:     const data = await res.json();
+803:     return { ok: res.ok, data };
+804:   };
+805: 
+806:   let creativeAttempt = await submitCreative(Boolean(cleanInstagramId));
+807: 
+808:   if (
+809:     (!creativeAttempt.ok || !creativeAttempt.data?.id) &&
+810:     cleanInstagramId &&
+811:     /instagram_actor_id|instagram_user_id|instagram account/i.test(
+812:       String(
+813:         creativeAttempt.data?.error?.message ||
+814:           creativeAttempt.data?.error?.error_user_msg ||
+815:           ""
+816:       )
+817:     )
+818:   ) {
+819:     creativeAttempt = await submitCreative(false);
+820:   }
+821: 
+822:   const creativeData = creativeAttempt.data;
+823:   if (!creativeAttempt.ok || !creativeData?.id) {
+824:     throw new Error(
+825:       creativeData?.error?.error_user_msg ||
+826:         creativeData?.error?.message ||
+827:         "Meta rejected Ad Creative (check Facebook Page permissions or image URL)."
+828:     );
+829:   }
+830:   const metaCreativeId: string = creativeData.id;
+
+=== AdsStudioClient.tsx HITS ===
+[AdsStudioClient.tsx : 361]   const [leadTargetType, setLeadTargetType] = useState<"Buyer" | "Seller">(
+      "Buyer"
+    );
+    const [bannerTemplate, setBannerTemplate] =
+      useState<BannerTemplateId>("classic_ribbon");
+    const [bannerColor, setBannerColor] = useState<string>(
+      initialTenant?.brand_color || "#dc2626"
+[AdsStudioClient.tsx : 391]   const [customDestinationUrl, setCustomDestinationUrl] = useState<string>("");
+    const [leadCaptureMode, setLeadCaptureMode] = useState<
+      "instant_form" | "landing_page"
+    >("instant_form");
+  
+    // Media Picker / Carousel / MP4 Video State
+    const [mediaModalOpen, setMediaModalOpen] = useState(false);
+[AdsStudioClient.tsx : 724]           mode: "edit",
+            campaignId: editingCampaign.id,
+            name: editingCampaign.name,
+            budgetDollars: Number(editingCampaign.budgetDollars) || 35,
+            durationDays: Number(editingCampaign.durationDays) || 7,
+            headline: editingCampaign.headline,
+            primaryText: editingCampaign.primaryText,
+[AdsStudioClient.tsx : 826]     applyAutoCopy(found, transition, leadTargetType);
+    };
+  
+    const handleTransitionChange = (nextT: ListingTransition) => {
+      setTransition(nextT);
+      const suggestedTarget: "Buyer" | "Seller" =
+        nextT === "Under Contract" || nextT === "Just Sold"
+[AdsStudioClient.tsx : 834]         : leadTargetType;
+      setLeadTargetType(suggestedTarget);
+      applyAutoCopy(selectedListing, nextT, suggestedTarget);
+    };
+  
+    const handleLeadTargetChange = (nextTarget: "Buyer" | "Seller") => {
+      setLeadTargetType(nextTarget);
+[AdsStudioClient.tsx : 835]     setLeadTargetType(suggestedTarget);
+      applyAutoCopy(selectedListing, nextT, suggestedTarget);
+    };
+  
+    const handleLeadTargetChange = (nextTarget: "Buyer" | "Seller") => {
+      setLeadTargetType(nextTarget);
+      applyAutoCopy(selectedListing, transition, nextTarget);
+[AdsStudioClient.tsx : 840]     setLeadTargetType(nextTarget);
+      applyAutoCopy(selectedListing, transition, nextTarget);
+    };
+  
+    useEffect(() => {
+      if (typeof window === "undefined") return;
+      const params = new URLSearchParams(window.location.search);
+[AdsStudioClient.tsx : 887]   const defaultDestinationUrl =
+      leadTargetType === "Seller" || !selectedListing
+        ? `${origin}/valuation/${initialTenant?.id || ""}`
+        : `${origin}/p/${selectedListing.slug || selectedListing.id}`;
+  
+    const effectiveDestinationUrl =
+      customDestinationUrl.trim() || defaultDestinationUrl;
+[AdsStudioClient.tsx : 888]     leadTargetType === "Seller" || !selectedListing
+        ? `${origin}/valuation/${initialTenant?.id || ""}`
+        : `${origin}/p/${selectedListing.slug || selectedListing.id}`;
+  
+    const effectiveDestinationUrl =
+      customDestinationUrl.trim() || defaultDestinationUrl;
+  
+[AdsStudioClient.tsx : 892]   const effectiveDestinationUrl =
+      customDestinationUrl.trim() || defaultDestinationUrl;
+  
+    const handleAddLocation = (overrideValue?: string) => {
+      const clean = (overrideValue ?? newLocationInput).trim();
+      if (!clean) return;
+      if (/^\d{5}(-\d{4})?$/.test(clean)) {
+[AdsStudioClient.tsx : 893]     customDestinationUrl.trim() || defaultDestinationUrl;
+  
+    const handleAddLocation = (overrideValue?: string) => {
+      const clean = (overrideValue ?? newLocationInput).trim();
+      if (!clean) return;
+      if (/^\d{5}(-\d{4})?$/.test(clean)) {
+        setErrorMsg(
+[AdsStudioClient.tsx : 995]       } - ${transition} (${leadTargetType})`;
+  
+        const res = await fetch("/api/ads/campaigns", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+[AdsStudioClient.tsx : 1009]           leadTargetType,
+            leadCaptureMode,
+            ctaType,
+            linkDescription,
+            budgetType,
+            budgetDollars: totalChargedDollars,
+            durationDays,
+[AdsStudioClient.tsx : 1022]           destinationUrl: effectiveDestinationUrl,
+            startActive: true,
+            mediaType: isVideoOnlyAd
+              ? "video"
+              : previewSlides.length > 1
+              ? "carousel"
+              : "image",
+[AdsStudioClient.tsx : 1353]                         leadTargetType === t
+                            ? "bg-blue-600 border-blue-500 text-white"
+                            : "bg-[#111315] border-gray-700 text-gray-400 hover:text-white"
+                        }`}
+                      >
+                        {t} Leads
+                      </button>
+[AdsStudioClient.tsx : 1578]                     value={customDestinationUrl}
+                      onChange={(e) => setCustomDestinationUrl(e.target.value)}
+                      placeholder={defaultDestinationUrl}
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                    />
+                    <a
+                      href={effectiveDestinationUrl}
+[AdsStudioClient.tsx : 1579]                     onChange={(e) => setCustomDestinationUrl(e.target.value)}
+                      placeholder={defaultDestinationUrl}
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                    />
+                    <a
+                      href={effectiveDestinationUrl}
+                      target="_blank"
+[AdsStudioClient.tsx : 1580]                     placeholder={defaultDestinationUrl}
+                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
+                    />
+                    <a
+                      href={effectiveDestinationUrl}
+                      target="_blank"
+                      rel="noreferrer"
+[AdsStudioClient.tsx : 1584]                     href={effectiveDestinationUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Preview landing page"
+                      className="p-2 rounded-lg bg-[#111315] border border-gray-700 text-gray-300 hover:text-white"
+                    >
+                      <Eye size={14} />
+[AdsStudioClient.tsx : 1916]                   : `Publish ${transition} (${leadTargetType}) ${
+                        isVideoOnlyAd
+                          ? "Video "
+                          : previewSlides.length > 1
+                          ? "Carousel "
+                          : ""
+                      }Ad — $${totalChargedDollars}`}

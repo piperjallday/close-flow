@@ -401,6 +401,19 @@ async function resolvePageAccessToken(
   }
 }
 
+function normalizePropertyGalleryUrl(url: string, leadTargetType: "Buyer" | "Seller"): string {
+  const clean = String(url || "").trim();
+  if (leadTargetType !== "Buyer" || !clean) return clean;
+  try {
+    const parsed = new URL(clean);
+    if (/^\/p\/[^/]+\/?$/i.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.replace(/\/$/, "") + "/photos";
+      return parsed.toString();
+    }
+  } catch {}
+  return clean;
+}
+
 async function createMetaNativeInstantForm(params: {
   pageId: string;
   pageAccessToken: string;
@@ -408,6 +421,7 @@ async function createMetaNativeInstantForm(params: {
   leadTargetType: "Buyer" | "Seller";
   destinationUrl: string;
   privacyPolicyUrl: string;
+  agentLabel?: string;
 }): Promise<{ formId: string | null; fallbackNote: string | null }> {
   try {
     const stamp = new Date()
@@ -419,56 +433,140 @@ async function createMetaNativeInstantForm(params: {
       36
     )} (${stamp})`;
 
-    const questions = [
+    const finalDestUrl = normalizePropertyGalleryUrl(
+      params.destinationUrl,
+      params.leadTargetType
+    );
+
+    const buyerQuestions = [
+      {
+        type: "CUSTOM",
+        key: "move_timeline",
+        label: "When are you hoping to move?",
+        options: [
+          { value: "ASAP / 0-3 months", key: "asap_0_3" },
+          { value: "3-6 months", key: "3_6_months" },
+          { value: "6-12 months", key: "6_12_months" },
+          { value: "Just browsing", key: "just_browsing" },
+        ],
+      },
+      {
+        type: "CUSTOM",
+        key: "financing_status",
+        label: "How are you planning to purchase?",
+        options: [
+          { value: "Pre-approved", key: "pre_approved" },
+          { value: "Paying cash", key: "cash" },
+          { value: "Still exploring lenders", key: "exploring" },
+        ],
+      },
       { type: "FULL_NAME" },
       { type: "PHONE" },
       { type: "EMAIL" },
     ];
 
+    const sellerQuestions = [
+      {
+        type: "CUSTOM",
+        key: "property_address",
+        label: "What is the street address of your property?",
+      },
+      {
+        type: "CUSTOM",
+        key: "seller_intent",
+        label: "What are you mainly looking for right now?",
+        options: [
+          { value: "Curious about current value", key: "curious_value" },
+          { value: "Thinking of selling in 3-6 months", key: "selling_3_6" },
+          { value: "Ready to sell soon", key: "ready_soon" },
+        ],
+      },
+      { type: "FULL_NAME" },
+      { type: "PHONE" },
+      { type: "EMAIL" },
+    ];
+
+    const questions =
+      params.leadTargetType === "Seller" ? sellerQuestions : buyerQuestions;
+
     const thankYouTitle =
       params.leadTargetType === "Seller"
-        ? "Your Free Home Valuation Request Is In!"
-        : "Unlocked! Tap Below for All Photos & Price Details";
+        ? "Got Your Request — Pulling Local Comps Now!"
+        : "Your Photos Are Unlocked! Tap Below to View";
 
     const thankYouBody =
       params.leadTargetType === "Seller"
-        ? "We are preparing your updated home price estimate right now. Tap below to view our live neighborhood valuation page."
-        : "Tap below to view the full photo gallery, property details, and private tour schedule.";
+        ? "Watch for a quick text from Alex in the next minute to confirm your property details, or tap below to view the valuation page."
+        : "Tap below to open the full unlocked photo gallery & pricing right now — Alex also texted you a direct copy!";
 
-    const formBody = new URLSearchParams();
-    formBody.set("name", formName);
-    formBody.set("locale", "EN_US");
-    formBody.set("questions", JSON.stringify(questions));
-    formBody.set(
-      "privacy_policy",
-      JSON.stringify({
-        url: params.privacyPolicyUrl,
-        link_text: "Privacy Policy & Data Deletion",
-      })
-    );
-    formBody.set("follow_up_action_url", params.destinationUrl);
-    formBody.set(
-      "thank_you_page",
-      JSON.stringify({
-        title: thankYouTitle,
-        body: thankYouBody,
-        button_type: "VIEW_WEBSITE",
-        button_text:
-          params.leadTargetType === "Seller"
-            ? "View Valuation Tool"
-            : "View All Photos & Price",
-        website_url: params.destinationUrl,
-      })
-    );
-    formBody.set("access_token", params.pageAccessToken);
+    const teamName = params.agentLabel || "our real estate team";
 
-    const res = await fetchWithTimeout(
+    const buildBody = (includeHigherIntentAndDisclaimer: boolean) => {
+      const fb = new URLSearchParams();
+      fb.set("name", formName);
+      fb.set("locale", "EN_US");
+      fb.set("questions", JSON.stringify(questions));
+      fb.set(
+        "question_page_custom_headline",
+        params.leadTargetType === "Seller"
+          ? "Where should Alex text your home value report?"
+          : "Where should Alex text the full photo gallery & pricing?"
+      );
+      if (includeHigherIntentAndDisclaimer) {
+        fb.set("is_optimized_for_quality", "true");
+        fb.set(
+          "custom_disclaimer",
+          JSON.stringify({
+            title: "SMS & Call Consent",
+            body: {
+              text: `By submitting, you agree to receive automated and manual calls and texts from ${teamName} about your inquiry. Reply STOP anytime to opt out.`,
+            },
+          })
+        );
+      }
+      fb.set(
+        "privacy_policy",
+        JSON.stringify({
+          url: params.privacyPolicyUrl,
+          link_text: "Privacy Policy & Data Deletion",
+        })
+      );
+      fb.set("follow_up_action_url", finalDestUrl);
+      fb.set(
+        "thank_you_page",
+        JSON.stringify({
+          title: thankYouTitle,
+          body: thankYouBody,
+          button_type: "VIEW_WEBSITE",
+          button_text:
+            params.leadTargetType === "Seller"
+              ? "View Valuation Tool"
+              : "View All Photos & Price",
+          website_url: finalDestUrl,
+        })
+      );
+      fb.set("access_token", params.pageAccessToken);
+      return fb;
+    };
+
+    let res = await fetchWithTimeout(
       `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
         params.pageId
       )}/leadgen_forms`,
-      { method: "POST", body: formBody }
+      { method: "POST", body: buildBody(true) }
     );
-    const json = await res.json();
+    let json = await res.json().catch(() => ({}));
+
+    // Safe fallback if a specific Meta Page version rejects custom_disclaimer or quality flag
+    if (!res.ok || !json?.id) {
+      res = await fetchWithTimeout(
+        `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+          params.pageId
+        )}/leadgen_forms`,
+        { method: "POST", body: buildBody(false) }
+      );
+      json = await res.json().catch(() => ({}));
+    }
 
     if (res.ok && json?.id) {
       return { formId: String(json.id), fallbackNote: null };
@@ -1157,6 +1255,180 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
+    let swappedFormId: string | null = null;
+    let swappedCreativeId: string | null = null;
+    let swappedDestUrl: string | null = null;
+
+    if (Boolean(body.rebuildForm) && camp.meta_ad_id) {
+      const token = resolveCampaignAccessToken(camp, tenant);
+      const pageId =
+        camp.meta_page_id ||
+        tenant?.meta_page_id ||
+        process.env.META_MASTER_PAGE_ID ||
+        "";
+      const adAccRaw =
+        camp.meta_ad_account_id ||
+        tenant?.meta_ad_account_id ||
+        process.env.META_MASTER_AD_ACCOUNT_ID ||
+        "";
+      const actPath = adAccRaw
+        ? adAccRaw.startsWith("act_")
+          ? adAccRaw
+          : `act_${adAccRaw}`
+        : "";
+
+      if (!token || !pageId || !actPath) {
+        return NextResponse.json(
+          { error: "Missing Meta Page or Ad Account credentials to rebuild Instant Form." },
+          { status: 400 }
+        );
+      }
+
+      const pageToken = await resolvePageAccessToken(
+        token,
+        pageId,
+        tenant?.meta_page_access_token || null
+      );
+      if (!pageToken) {
+        return NextResponse.json(
+          { error: "Could not resolve Facebook Page access token to create upgraded form." },
+          { status: 400 }
+        );
+      }
+
+      const origin =
+        process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") || req.nextUrl.origin;
+      const targetRole: "Buyer" | "Seller" =
+        camp.lead_target_type === "Seller" ? "Seller" : "Buyer";
+
+      let baseDest = String(camp.destination_url || `${origin}`).trim();
+      if (targetRole === "Buyer" && camp.listing_id) {
+        const { data: lst } = await db
+          .from("listings")
+          .select("id, slug")
+          .eq("id", camp.listing_id)
+          .maybeSingle();
+        if (lst) {
+          baseDest = `${origin}/p/${lst.slug || lst.id}/photos`;
+        }
+      }
+      baseDest = normalizePropertyGalleryUrl(baseDest, targetRole);
+      swappedDestUrl = baseDest;
+
+      const formRes = await createMetaNativeInstantForm({
+        pageId,
+        pageAccessToken: pageToken,
+        campaignName: nextName,
+        leadTargetType: targetRole,
+        destinationUrl: baseDest,
+        privacyPolicyUrl: `${origin}/data-deletion`,
+        agentLabel: tenant?.agent_name || tenant?.brokerage || tenant?.name || "our team",
+      });
+
+      if (!formRes.formId) {
+        return NextResponse.json(
+          { error: formRes.fallbackNote || "Meta rejected new Instant Form creation." },
+          { status: 400 }
+        );
+      }
+
+      const mediaList: string[] = Array.isArray(camp.media_urls)
+        ? camp.media_urls.filter((u: any) => typeof u === "string" && /^https?:\/\//i.test(u))
+        : camp.image_url && /^https?:\/\//i.test(camp.image_url)
+        ? [camp.image_url]
+        : [];
+
+      const safeCta = String(camp.cta_type || "LEARN_MORE");
+      const ctaValue = { lead_gen_form_id: formRes.formId };
+      const creativeLink = "https://fb.me/";
+
+      let linkData: Record<string, any>;
+      if (mediaList.length >= 2) {
+        linkData = {
+          message: nextPrimaryText,
+          link: creativeLink,
+          child_attachments: mediaList.slice(0, 5).map((picUrl, idx) => ({
+            link: creativeLink,
+            name: idx === 0 ? nextHeadline : `Photo ${idx + 1} — ${nextHeadline}`,
+            ...(camp.link_description ? { description: camp.link_description } : {}),
+            picture: picUrl,
+            call_to_action: { type: safeCta, value: ctaValue },
+          })),
+        };
+      } else {
+        linkData = {
+          message: nextPrimaryText,
+          link: creativeLink,
+          name: nextHeadline,
+          ...(camp.link_description ? { description: camp.link_description } : {}),
+          call_to_action: { type: safeCta, value: ctaValue },
+          ...(mediaList[0] ? { picture: mediaList[0] } : {}),
+        };
+      }
+
+      const spec: Record<string, any> = { page_id: pageId, link_data: linkData };
+      const cleanIg = String(camp.meta_instagram_id || tenant?.meta_instagram_id || "").trim();
+      if (/^\d{5,}$/.test(cleanIg)) {
+        spec.instagram_actor_id = cleanIg;
+      }
+
+      const postCreative = async (includeIg: boolean) => {
+        const s = { ...spec };
+        if (!includeIg) delete s.instagram_actor_id;
+        const cb = new URLSearchParams();
+        cb.set("name", `${nextName} — Upgraded Form Creative`);
+        cb.set("object_story_spec", JSON.stringify(s));
+        cb.set("access_token", token);
+        const r = await fetchWithTimeout(
+          `https://graph.facebook.com/${GRAPH_VERSION}/${actPath}/adcreatives`,
+          { method: "POST", body: cb }
+        );
+        return { ok: r.ok, data: await r.json().catch(() => ({})) };
+      };
+
+      let crAttempt = await postCreative(Boolean(spec.instagram_actor_id));
+      if (!crAttempt.ok && spec.instagram_actor_id) {
+        crAttempt = await postCreative(false);
+      }
+      if (!crAttempt.ok || !crAttempt.data?.id) {
+        return NextResponse.json(
+          {
+            error:
+              crAttempt.data?.error?.error_user_msg ||
+              crAttempt.data?.error?.message ||
+              "Created form, but Meta rejected swapping Ad Creative.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const swapBody = new URLSearchParams();
+      swapBody.set("creative", JSON.stringify({ creative_id: crAttempt.data.id }));
+      if (reactivate) swapBody.set("status", "ACTIVE");
+      swapBody.set("access_token", token);
+      const swapRes = await fetchWithTimeout(
+        `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+          String(camp.meta_ad_id)
+        )}`,
+        { method: "POST", body: swapBody }
+      );
+      const swapJson = await swapRes.json().catch(() => ({}));
+      if (!swapRes.ok || swapJson?.error) {
+        return NextResponse.json(
+          {
+            error:
+              swapJson?.error?.error_user_msg ||
+              swapJson?.error?.message ||
+              "Meta rejected attaching new form creative to live Ad.",
+          },
+          { status: 400 }
+        );
+      }
+
+      swappedFormId = formRes.formId;
+      swappedCreativeId = String(crAttempt.data.id);
+    }
+
     const { data: updated, error: updErr } = await db
       .from("ad_campaigns")
       .update({
@@ -1166,6 +1438,9 @@ export async function PATCH(req: NextRequest) {
         duration_days: nextDurationDays,
         headline: nextHeadline,
         primary_text: nextPrimaryText,
+        ...(swappedFormId ? { meta_form_id: swappedFormId, lead_capture_mode: "instant_form" } : {}),
+        ...(swappedCreativeId ? { meta_creative_id: swappedCreativeId } : {}),
+        ...(swappedDestUrl ? { destination_url: swappedDestUrl } : {}),
         ...(reactivate ? { status: "ACTIVE" } : {}),
       })
       .eq("id", campaignId)

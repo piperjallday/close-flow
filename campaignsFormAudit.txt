@@ -1,0 +1,397 @@
+=== ADS UI FILES ===
+src\app\ads\AdsStudioClient.tsx
+src\app\ads\page.tsx
+
+=== campaigns/route.ts (390..520) ===
+390:   try {
+391:     const res = await fetchWithTimeout(
+392:       `https://graph.facebook.com/${GRAPH_VERSION}/me/accounts?fields=id,access_token&limit=50&access_token=${encodeURIComponent(
+393:         userAccessToken
+394:       )}`
+395:     );
+396:     const data = await res.json();
+397:     const matched = (data?.data || []).find((p: any) => p.id === pageId);
+398:     return matched?.access_token || null;
+399:   } catch {
+400:     return null;
+401:   }
+402: }
+403: 
+404: async function createMetaNativeInstantForm(params: {
+405:   pageId: string;
+406:   pageAccessToken: string;
+407:   campaignName: string;
+408:   leadTargetType: "Buyer" | "Seller";
+409:   destinationUrl: string;
+410:   privacyPolicyUrl: string;
+411: }): Promise<{ formId: string | null; fallbackNote: string | null }> {
+412:   try {
+413:     const stamp = new Date()
+414:       .toISOString()
+415:       .replace(/[-:T.Z]/g, "")
+416:       .slice(0, 12);
+417:     const formName = `OperReach ${params.leadTargetType} — ${params.campaignName.slice(
+418:       0,
+419:       36
+420:     )} (${stamp})`;
+421: 
+422:     const questions = [
+423:       { type: "FULL_NAME" },
+424:       { type: "PHONE" },
+425:       { type: "EMAIL" },
+426:     ];
+427: 
+428:     const thankYouTitle =
+429:       params.leadTargetType === "Seller"
+430:         ? "Your Free Home Valuation Request Is In!"
+431:         : "Unlocked! Tap Below for All Photos & Price Details";
+432: 
+433:     const thankYouBody =
+434:       params.leadTargetType === "Seller"
+435:         ? "We are preparing your updated home price estimate right now. Tap below to view our live neighborhood valuation page."
+436:         : "Tap below to view the full photo gallery, property details, and private tour schedule.";
+437: 
+438:     const formBody = new URLSearchParams();
+439:     formBody.set("name", formName);
+440:     formBody.set("locale", "EN_US");
+441:     formBody.set("questions", JSON.stringify(questions));
+442:     formBody.set(
+443:       "privacy_policy",
+444:       JSON.stringify({
+445:         url: params.privacyPolicyUrl,
+446:         link_text: "Privacy Policy & Data Deletion",
+447:       })
+448:     );
+449:     formBody.set("follow_up_action_url", params.destinationUrl);
+450:     formBody.set(
+451:       "thank_you_page",
+452:       JSON.stringify({
+453:         title: thankYouTitle,
+454:         body: thankYouBody,
+455:         button_type: "VIEW_WEBSITE",
+456:         button_text:
+457:           params.leadTargetType === "Seller"
+458:             ? "View Valuation Tool"
+459:             : "View All Photos & Price",
+460:         website_url: params.destinationUrl,
+461:       })
+462:     );
+463:     formBody.set("access_token", params.pageAccessToken);
+464: 
+465:     const res = await fetchWithTimeout(
+466:       `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+467:         params.pageId
+468:       )}/leadgen_forms`,
+469:       { method: "POST", body: formBody }
+470:     );
+471:     const json = await res.json();
+472: 
+473:     if (res.ok && json?.id) {
+474:       return { formId: String(json.id), fallbackNote: null };
+475:     }
+476: 
+477:     const reason =
+478:       json?.error?.error_user_msg ||
+479:       json?.error?.message ||
+480:       "Instant Form creation requires accepting Facebook Page Lead Ads Terms.";
+481:     return { formId: null, fallbackNote: reason };
+482:   } catch (err: any) {
+483:     return {
+484:       formId: null,
+485:       fallbackNote: err?.message || "Could not create Meta Instant Form.",
+486:     };
+487:   }
+488: }
+489: 
+490: async function renderAndStoreFlattenedBanner(params: {
+491:   origin: string;
+492:   db: any;
+493:   tenantId: string;
+494:   tenant: any;
+495:   userEmail: string;
+496:   rawImageUrl: string | null;
+497:   extraMediaUrls?: string[];
+498:   bannerTemplate: string;
+499:   transition: string;
+500:   bannerTitle: string;
+501:   bannerSubtitle: string;
+502:   bannerColor: string;
+503: }): Promise<string | null> {
+504:   const {
+505:     origin,
+506:     db,
+507:     tenantId,
+508:     tenant,
+509:     userEmail,
+510:     rawImageUrl,
+511:     extraMediaUrls,
+512:     bannerTemplate,
+513:     transition,
+514:     bannerTitle,
+515:     bannerSubtitle,
+516:     bannerColor,
+517:   } = params;
+518: 
+519:   if (!rawImageUrl || !/^https?:\/\//i.test(rawImageUrl)) {
+520:     return null;
+
+=== campaigns/route.ts (1045..1185) ===
+1045:       { error: "campaignId is required." },
+1046:       { status: 400 }
+1047:     );
+1048:   }
+1049: 
+1050:   const { data: camp, error: findErr } = await db
+1051:     .from("ad_campaigns")
+1052:     .select("*")
+1053:     .eq("id", campaignId)
+1054:     .eq("tenant_id", tenantId)
+1055:     .maybeSingle();
+1056: 
+1057:   if (findErr || !camp) {
+1058:     return NextResponse.json(
+1059:       { error: "Campaign not found." },
+1060:       { status: 404 }
+1061:     );
+1062:   }
+1063: 
+1064:   // MODE A: Edit / Extend Budget, Duration, Name, Headline, or Primary Text
+1065:   if (body.mode === "edit") {
+1066:     const nextName = String(body.name || camp.name).trim();
+1067:     const nextBudgetDollars = Math.max(
+1068:       15,
+1069:       Number(body.budgetDollars) || Number(camp.total_charged_cents || 3500) / 100
+1070:     );
+1071:     const nextBudgetCents = Math.round(nextBudgetDollars * 100);
+1072:     const nextDurationDays = Math.max(
+1073:       1,
+1074:       Number(body.durationDays) || Number(camp.duration_days || 7)
+1075:     );
+1076:     const nextHeadline = String(body.headline ?? camp.headline ?? "").trim();
+1077:     const nextPrimaryText = String(
+1078:       body.primaryText ?? camp.primary_text ?? ""
+1079:     ).trim();
+1080:     const reactivate = Boolean(body.reactivate);
+1081: 
+1082:     const createdMs = camp.created_at
+1083:       ? new Date(camp.created_at).getTime()
+1084:       : Date.now();
+1085:     const minEndMs = Date.now() + 24 * 60 * 60 * 1000;
+1086:     const computedEndMs = Math.max(
+1087:       minEndMs,
+1088:       createdMs + nextDurationDays * 86400 * 1000
+1089:     );
+1090:     const nextEndTimeIso = new Date(computedEndMs).toISOString();
+1091: 
+1092:     if (camp.meta_campaign_id) {
+1093:       const token = resolveCampaignAccessToken(camp, tenant);
+1094:       if (token) {
+1095:         try {
+1096:           if (nextName !== camp.name || reactivate) {
+1097:             const campForm = new URLSearchParams();
+1098:             campForm.set("name", nextName);
+1099:             if (reactivate) campForm.set("status", "ACTIVE");
+1100:             campForm.set("access_token", token);
+1101:             const campRes = await fetchWithTimeout(
+1102:               `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+1103:                 String(camp.meta_campaign_id)
+1104:               )}`,
+1105:               { method: "POST", body: campForm }
+1106:             );
+1107:             const campJson = await campRes.json().catch(() => ({}));
+1108:             if (!campRes.ok || campJson?.error) {
+1109:               return NextResponse.json(
+1110:                 {
+1111:                   error:
+1112:                     campJson?.error?.error_user_msg ||
+1113:                     campJson?.error?.message ||
+1114:                     "Meta rejected campaign edit.",
+1115:                 },
+1116:                 { status: 400 }
+1117:               );
+1118:             }
+1119:           }
+1120: 
+1121:           if (camp.meta_adset_id) {
+1122:             const adSetForm = new URLSearchParams();
+1123:             adSetForm.set("lifetime_budget", String(nextBudgetCents));
+1124:             adSetForm.set("end_time", nextEndTimeIso);
+1125:             if (reactivate) adSetForm.set("status", "ACTIVE");
+1126:             adSetForm.set("access_token", token);
+1127:             const adSetRes = await fetchWithTimeout(
+1128:               `https://graph.facebook.com/${GRAPH_VERSION}/${encodeURIComponent(
+1129:                 String(camp.meta_adset_id)
+1130:               )}`,
+1131:               { method: "POST", body: adSetForm }
+1132:             );
+1133:             const adSetJson = await adSetRes.json().catch(() => ({}));
+1134:             if (!adSetRes.ok || adSetJson?.error) {
+1135:               return NextResponse.json(
+1136:                 {
+1137:                   error:
+1138:                     adSetJson?.error?.error_user_msg ||
+1139:                     adSetJson?.error?.message ||
+1140:                     "Meta rejected budget/date extension.",
+1141:                 },
+1142:                 { status: 400 }
+1143:               );
+1144:             }
+1145:           }
+1146:         } catch (metaErr: any) {
+1147:           return NextResponse.json(
+1148:             {
+1149:               error:
+1150:                 metaErr?.name === "AbortError"
+1151:                   ? "Meta took too long to respond. Please try again."
+1152:                   : metaErr?.message || "Could not reach Meta to update ad.",
+1153:             },
+1154:             { status: 504 }
+1155:           );
+1156:         }
+1157:       }
+1158:     }
+1159: 
+1160:     const { data: updated, error: updErr } = await db
+1161:       .from("ad_campaigns")
+1162:       .update({
+1163:         name: nextName,
+1164:         total_charged_cents: nextBudgetCents,
+1165:         media_spend_cents: nextBudgetCents,
+1166:         duration_days: nextDurationDays,
+1167:         headline: nextHeadline,
+1168:         primary_text: nextPrimaryText,
+1169:         ...(reactivate ? { status: "ACTIVE" } : {}),
+1170:       })
+1171:       .eq("id", campaignId)
+1172:       .eq("tenant_id", tenantId)
+1173:       .select()
+1174:       .single();
+1175: 
+1176:     if (updErr) {
+1177:       return NextResponse.json({ error: updErr.message }, { status: 500 });
+1178:     }
+1179: 
+1180:     return NextResponse.json({ success: true, campaign: updated });
+1181:   }
+1182: 
+1183:   // MODE B: Toggle ON / OFF
+1184:   const desiredAction =
+1185:     String(body.action || body.status || "PAUSED").toUpperCase() === "ACTIVE"
+
+=== campaigns/route.ts (1350..1465) ===
+1350:     process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") || req.nextUrl.origin;
+1351: 
+1352:   const listingId: string | null = body.listingId || null;
+1353:   const name: string = String(body.name || "OperReach Housing Lead Ad").trim();
+1354:   const listingStatusBadge: string = String(
+1355:     body.listingStatusBadge || "Just Listed"
+1356:   ).trim();
+1357:   const bannerTemplate: string = String(
+1358:     body.bannerTemplate || "classic_ribbon"
+1359:   ).trim();
+1360:   const bannerTitle: string = String(
+1361:     body.bannerTitle || `${listingStatusBadge.toUpperCase()}!`
+1362:   ).trim();
+1363:   const bannerSubtitle: string = String(
+1364:     body.bannerSubtitle || "TAP BELOW FOR ALL PHOTOS, DETAILS & MORE!"
+1365:   ).trim();
+1366:   const bannerColor: string = String(
+1367:     body.bannerColor || tenant?.brand_color || "#dc2626"
+1368:   ).trim();
+1369: 
+1370:   const leadTargetType: "Buyer" | "Seller" =
+1371:     body.leadTargetType === "Seller" ? "Seller" : "Buyer";
+1372:   const leadCaptureMode: string = String(
+1373:     body.leadCaptureMode || "instant_form"
+1374:   );
+1375:   const privacyPolicyUrl: string =
+1376:     String(body.privacyPolicyUrl || "").trim() || `${origin}/data-deletion`;
+1377:   const ctaType: string = String(body.ctaType || "LEARN_MORE");
+1378:   const linkDescription: string = String(body.linkDescription ?? "").trim();
+1379:   const budgetType: string = body.budgetType === "daily" ? "daily" : "lifetime";
+1380: 
+1381:   const budgetDollars = Math.max(15, Number(body.budgetDollars) || 35);
+1382:   const durationDays = Math.max(1, Number(body.durationDays) || 7);
+1383:   const radiusMiles = Math.max(15, Number(body.radiusMiles) || 15);
+1384:   const locationLabel = String(body.locationLabel || "Jacksonville, FL").trim();
+1385:   const headline = String(body.headline || "Tap to View Now 👉").trim();
+1386:   const primaryText = String(
+1387:     body.primaryText || "Tap below to view photos, pricing, and tour times."
+1388:   ).trim();
+1389:   const destinationUrl = String(
+1390:     body.destinationUrl || "https://operreach.com"
+1391:   ).trim();
+1392:   const rawImageUrl: string | null = body.imageUrl || null;
+1393:   const rawMediaUrls: string[] = Array.isArray(body.mediaUrls)
+1394:     ? body.mediaUrls.filter((u: any) => typeof u === "string" && u.trim())
+1395:     : rawImageUrl
+1396:     ? [rawImageUrl]
+1397:     : [];
+1398: 
+1399:   const totalChargedCents = Math.round(budgetDollars * 100);
+1400:   const marginPct = Number(tenant?.ad_bank_margin_pct ?? 20);
+1401: 
+1402:   const agentToken: string | null = tenant?.meta_access_token || null;
+1403:   const agentPageAccessToken: string | null =
+1404:     tenant?.meta_page_access_token || null;
+1405:   const agentAdAccountId: string | null =
+1406:     tenant?.meta_ad_account_id || body.metaAdAccountId || null;
+1407:   const agentPageId: string | null =
+1408:     tenant?.meta_page_id || body.metaPageId || null;
+1409:   const agentInstagramId: string | null =
+1410:     tenant?.meta_instagram_id || body.metaInstagramId || null;
+1411: 
+1412:   const useDirectAgentMeta = Boolean(
+1413:     agentToken && agentAdAccountId && agentPageId
+1414:   );
+1415: 
+1416:   const masterToken = process.env.META_SYSTEM_USER_TOKEN || null;
+1417:   const masterAdAccount = process.env.META_MASTER_AD_ACCOUNT_ID || null;
+1418:   const masterPageId = agentPageId || process.env.META_MASTER_PAGE_ID || null;
+1419:   const useMasterMeta = Boolean(
+1420:     !useDirectAgentMeta && masterToken && masterAdAccount && masterPageId
+1421:   );
+1422: 
+1423:   try {
+1424:     const flattenedHeroUrl = await renderAndStoreFlattenedBanner({
+1425:       origin,
+1426:       db,
+1427:       tenantId,
+1428:       tenant,
+1429:       userEmail,
+1430:       rawImageUrl: rawMediaUrls[0] || rawImageUrl,
+1431:       extraMediaUrls: rawMediaUrls.slice(1, 3),
+1432:       bannerTemplate,
+1433:       transition: listingStatusBadge,
+1434:       bannerTitle,
+1435:       bannerSubtitle,
+1436:       bannerColor,
+1437:     });
+1438: 
+1439:     const finalCarouselUrls =
+1440:       rawMediaUrls.length >= 2 && bannerTemplate !== "photo_collage"
+1441:         ? [flattenedHeroUrl || rawMediaUrls[0], ...rawMediaUrls.slice(1, 5)]
+1442:         : flattenedHeroUrl
+1443:         ? [flattenedHeroUrl]
+1444:         : rawMediaUrls;
+1445: 
+1446:     if (useDirectAgentMeta) {
+1447:       const coords = await resolveCoordinates(db, listingId, locationLabel);
+1448:       const published = await publishToMetaMarketingApi({
+1449:         accessToken: agentToken!,
+1450:         pageAccessToken: agentPageAccessToken,
+1451:         adAccountId: agentAdAccountId!,
+1452:         pageId: agentPageId!,
+1453:         instagramId: agentInstagramId,
+1454:         campaignName: name,
+1455:         leadTargetType,
+1456:         leadCaptureMode,
+1457:         privacyPolicyUrl,
+1458:         totalBudgetCents: totalChargedCents,
+1459:         durationDays,
+1460:         radiusMiles,
+1461:         lat: coords.lat,
+1462:         lng: coords.lng,
+1463:         headline,
+1464:         linkDescription,
+1465:         ctaType,

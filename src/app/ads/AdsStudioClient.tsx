@@ -729,6 +729,7 @@ export default function AdsStudioClient({
           headline: editingCampaign.headline,
           primaryText: editingCampaign.primaryText,
           reactivate: Boolean(editingCampaign.reactivate),
+          rebuildForm: Boolean(editingCampaign.rebuildForm),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -887,7 +888,7 @@ export default function AdsStudioClient({
   const defaultDestinationUrl =
     leadTargetType === "Seller" || !selectedListing
       ? `${origin}/valuation/${initialTenant?.id || ""}`
-      : `${origin}/p/${selectedListing.slug || selectedListing.id}`;
+      : `${origin}/p/${selectedListing.slug || selectedListing.id}/photos`;
 
   const effectiveDestinationUrl =
     customDestinationUrl.trim() || defaultDestinationUrl;
@@ -2608,6 +2609,28 @@ export default function AdsStudioClient({
                   className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                 />
               </div>
+
+              <label className="flex items-start gap-2.5 text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editingCampaign.rebuildForm)}
+                  onChange={(e) =>
+                    setEditingCampaign({
+                      ...editingCampaign,
+                      rebuildForm: e.target.checked,
+                    })
+                  }
+                  className="rounded border-emerald-500 mt-0.5"
+                />
+                <div className="text-xs leading-relaxed">
+                  <div className="font-semibold text-emerald-200">
+                    Rebuild &amp; Upgrade Meta Instant Form (Higher Intent + /photos Gallery)
+                  </div>
+                  <div className="text-gray-300 mt-0.5">
+                    Generates a fresh property-specific Higher Intent form (with Buyer timeline/financing or Seller address/intent questions, SMS consent &amp; direct /photos link) and swaps it onto this live Meta Ad.
+                  </div>
+                </div>
+              </label>
 
               <label className="flex items-center gap-2 text-gray-300 pt-1 cursor-pointer">
                 <input
