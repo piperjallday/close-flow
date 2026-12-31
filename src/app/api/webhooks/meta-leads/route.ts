@@ -238,7 +238,7 @@ export async function POST(req: NextRequest) {
           source: "Facebook & Instagram Ad",
           added_via: formName,
           tag: `Meta Ad - ${leadRole}`,
-          qualification_score: 84,
+          qualification_score: 50,
           qualification_data: {
             leadgen_id: leadgenId,
             ad_id: adId || null,
@@ -402,8 +402,8 @@ export async function POST(req: NextRequest) {
             tcpa_consent: true,
             tcpa_consent_at: nowIso,
             sms_opted_out: false,
-            qualification_score: 84,
-            intent_score: 84,
+            qualification_score: 50,
+            intent_score: 50,
             last_activity_label: `Captured from ${formName.slice(0, 36)}`,
             last_activity_at: nowIso,
             qualification_data: {
@@ -479,21 +479,51 @@ export async function POST(req: NextRequest) {
             tenant.brokerage || tenant.name || ""
           ).trim();
 
-          const cleanArea = cleanHumanAreaName(locationLabel, "Northeast Florida");
-          const bookingUrl = String(
-            tenant.booking_url || tenant.mainline_config?.booking_url || ""
-          ).trim();
-          const bookHint = bookingUrl
-            ? ` Or grab a quick 5-min call on ${agentName}'s calendar: ${bookingUrl}`
+          // Match the exact listing from campaign or formName so we can include a tracked property photo link
+          let matchedListingId: string | null = matchedCampaign?.listing_id || null;
+          let matchedListingAddress: string = "";
+          if (matchedListingId) {
+            const { data: lRow } = await supabase
+              .from("listings")
+              .select("id, address")
+              .eq("id", matchedListingId)
+              .maybeSingle();
+            if (lRow?.id) matchedListingAddress = String(lRow.address || "");
+          } else {
+            const { data: tenantListings } = await supabase
+              .from("listings")
+              .select("id, address")
+              .eq("tenant_id", tenant.id)
+              .order("created_at", { ascending: false })
+              .limit(40);
+            const needle = `${formName} ${formAddress || ""}`.toLowerCase();
+            const hit = (tenantListings || []).find((l: any) => {
+              const street = String(l.address || "").split(",")[0].trim().toLowerCase();
+              return street.length >= 6 && needle.includes(street);
+            });
+            if (hit?.id) {
+              matchedListingId = hit.id;
+              matchedListingAddress = String(hit.address || "");
+            }
+          }
+
+          const trackedPhotoUrl = matchedListingId
+            ? `${SITE_URL}/p/${matchedListingId}?lead=${savedLeadId}`
             : "";
+          const photoLine = trackedPhotoUrl
+            ? ` Here are the photos & full details: ${trackedPhotoUrl}`
+            : "";
+
           const welcomeSms =
             leadRole === "Seller"
-              ? `Hey ${firstName}, it's ${assistantName} on ${agentName}'s team${
+              ? `Hi ${firstName}! Thanks for reaching out about your property. This is ${assistantName} with ${agentName}'s team${
                   brokerage ? ` at ${brokerage}` : ""
-                }. Just saw your ${cleanArea} home value request! Want me to text over the 3 closest sold comps near you, or are you thinking of selling in the next few months?${bookHint} (Reply STOP to opt out)`
-              : `Hey ${firstName}, it's ${assistantName} on ${agentName}'s team${
+                }. I wanted to make sure we received your request correctly. Were you mainly curious about what your home might be worth, or are you considering selling? (Reply STOP to opt out)`
+              : `Hi ${firstName}! Thanks for checking out ${
+                  matchedListingAddress ? matchedListingAddress : "our real estate information"
+                } on Facebook. This is ${assistantName} with ${agentName}'s team${
                   brokerage ? ` at ${brokerage}` : ""
-                }. Thanks for checking out our ${cleanArea} homes! Are you casually browsing for now, or hoping to make a move in the next few months? Text me back right here.${bookHint} (Reply STOP to opt out)`;
+                }.${photoLine} I wanted to make sure you got what you were looking for — was there a particular home or area that caught your attention? (Reply STOP to opt out)`;
 
           welcomeSmsSent = await sendTwilioSms({
             to: toLeadPhone,

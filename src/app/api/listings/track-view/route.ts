@@ -27,6 +27,7 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json().catch(() => ({}));
     const listingId = String(body.listingId || "").trim();
+    const leadId = String(body.leadId || "").trim();
     if (!listingId) {
       return NextResponse.json({ error: "Missing listingId" }, { status: 400 });
     }
@@ -38,7 +39,7 @@ export async function POST(req: NextRequest) {
 
     const { data: row } = await db
       .from("listings")
-      .select("id, views_count")
+      .select("id, tenant_id, address, views_count")
       .eq("id", listingId)
       .maybeSingle();
 
@@ -52,7 +53,46 @@ export async function POST(req: NextRequest) {
       .update({ views_count: nextViews })
       .eq("id", listingId);
 
-    return NextResponse.json({ ok: true, viewsCount: nextViews });
+    // If a tracked lead opened the property photos link, notify the CRM immediately
+    if (leadId) {
+      const nowIso = new Date().toISOString();
+      const { data: leadRow } = await db
+        .from("leads")
+        .select("id, tenant_id, full_name, phone, qualification_score, qualification_data")
+        .eq("id", leadId)
+        .maybeSingle();
+
+      if (leadRow?.id) {
+        const nextScore = Math.max(Number(leadRow.qualification_score || 50), 72);
+        const propLabel = row.address || "Property Photos";
+        await Promise.all([
+          db
+            .from("leads")
+            .update({
+              qualification_score: nextScore,
+              intent_score: nextScore,
+              last_activity_label: `Opened Property Photos: ${propLabel.slice(0, 36)}`,
+              last_activity_at: nowIso,
+              qualification_data: {
+                ...(leadRow.qualification_data || {}),
+                photos_link_opened: true,
+                photos_link_opened_at: nowIso,
+                photos_listing_id: listingId,
+              },
+            })
+            .eq("id", leadRow.id),
+          db.from("lead_messages").insert([
+            {
+              lead_id: leadRow.id,
+              direction: "INBOUND",
+              body: `[Link Opened] Viewed property photos for ${propLabel}`,
+            },
+          ]),
+        ]);
+      }
+    }
+
+    return NextResponse.json({ ok: true, viewsCount: nextViews, leadTracked: Boolean(leadId) });
   } catch {
     return NextResponse.json({ ok: false }, { status: 200 });
   }

@@ -320,6 +320,20 @@ export async function POST(request: Request) {
                   lead.qualification_data?.location || lead.location || "",
                   "Northeast Florida"
                 ),
+                property_address: String(
+                  lead.qualification_data?.property_address ||
+                    lead.qualification_data?.listing_address ||
+                    lead.added_via ||
+                    lead.location ||
+                    ""
+                ).trim(),
+                lead_role: String(lead.lead_role || "Buyer"),
+                lead_source_detail: String(
+                  lead.qualification_data?.campaign_name ||
+                    lead.added_via ||
+                    lead.source ||
+                    "Facebook"
+                ).trim(),
                 known_budget:
                   lead.qualification_data?.budget ||
                   (lead.estimated_value ? `$${lead.estimated_value}` : ""),

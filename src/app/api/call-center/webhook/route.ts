@@ -29,7 +29,7 @@ const BAD_NUMBER_OR_FAX_REGEX =
   /\b(fax\s+machine|fax\s+tone|modem\s+tone|number\s+(?:is\s+)?(?:disconnected|no\s+longer\s+in\s+service|not\s+in\s+service|unassigned|invalid)|cannot\s+be\s+completed\s+as\s+dialed|fast\s+busy)\b/i;
 
 const VOICE_DNC_REGEX =
-  /\b(do\s+not\s+call|don'?t\s+call\s+me|take\s+me\s+off|remove\s+(?:me|my\s+number)|stop\s+calling|put\s+me\s+on\s+(?:the\s+)?dnc|never\s+call\s+again|not\s+interested\s+(?:at\s+all\s+)?(?:stop|don'?t\s+call|take\s+me\s+off)|we\s+already\s+bought|already\s+sold\s+it|wrong\s+number|quit\s+calling|leave\s+me\s+alone)\b/i;
+  /\b(do\s+not\s+call|don'?t\s+call\s+me|take\s+me\s+off|remove\s+(?:me|my\s+number)|stop\s+calling|put\s+me\s+on\s+(?:the\s+)?dnc|never\s+call\s+again|quit\s+calling|leave\s+me\s+alone)\b/i;
 
 const KNOWN_BROKERAGE_REGEX =
   /\b(berkshire\s+hathaway|bhhs|homeservices|re\s*\/?\s*max|keller\s+williams|coldwell\s+banker|century\s*21|compass|exp\s+realty|sotheby'?s|douglas\s+elliman|weichert|watson\s+realty|florida\s+homes\s+realty|exit\s+realty|fathom\s+realty|real\s+broker|lpt\s+realty|dalton\s+wade|charles\s+rutenberg|united\s+real\s+estate|better\s+homes\s+and\s+gardens|engel\s*(?:&|and)\s*v[oö]lkers|christie'?s\s+international|premier\s+sotheby|[a-z0-9&'-]+\s+(?:realty|real\s+estate|brokerage|properties|realtors))\b/i;
@@ -328,7 +328,7 @@ export async function POST(request: Request) {
 
       const alreadyProcessed = Boolean(
         existingLog &&
-          ["completed", "voicemail", "transferred", "spam", "failed"].includes(
+          ["completed", "voicemail", "no_engagement", "transferred", "spam", "failed"].includes(
             existingLog.status
           )
       );
@@ -376,7 +376,7 @@ export async function POST(request: Request) {
         .filter((l) => /^User:/i.test(l.trim()))
         .map((l) => l.replace(/^User:\s*/i, "").trim())
         .join(" ");
-      const dncCheckText = userOnlyTranscript || transcript;
+      const dncCheckText = userOnlyTranscript;
 
       const callerAskedToStop =
         !isRobocallOrSpam &&
@@ -489,14 +489,15 @@ export async function POST(request: Request) {
         ? "Lender Transfer"
         : wasTransferredToTeam
         ? "Warm Transfer"
-        : rawCustomOutcome &&
-          rawCustomOutcome !== "Offer Ready" &&
-          rawCustomOutcome !== "Hot Appointment"
-        ? rawCustomOutcome
         : inVoicemail
         ? "Voicemail + SMS"
         : isDeadAir
-        ? "Missed / Silent Call"
+        ? "Answered — No Engagement"
+        : rawCustomOutcome &&
+          rawCustomOutcome !== "Offer Ready" &&
+          rawCustomOutcome !== "Hot Appointment" &&
+          !/do not call|dnc/i.test(rawCustomOutcome)
+        ? rawCustomOutcome
         : explicitlyWantsOffer
         ? "Offer Ready"
         : requestedOrBookedTour
@@ -665,6 +666,8 @@ export async function POST(request: Request) {
         ? "failed"
         : inVoicemail
         ? "voicemail"
+        : isDeadAir
+        ? "no_engagement"
         : outcome === "Lender Transfer" || outcome === "Warm Transfer"
         ? "transferred"
         : "completed";
@@ -1634,7 +1637,7 @@ export async function POST(request: Request) {
         if (allLogs && allLogs.length > 0) {
           const finishedStatuses = new Set([
             "completed",
-            "voicemail",
+            "voicemail", "no_engagement",
             "transferred",
             "spam",
             "failed",
