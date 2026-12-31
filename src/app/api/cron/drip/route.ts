@@ -483,6 +483,87 @@ export async function GET(request: Request) {
         continue;
       }
 
+      // A3) 1-TIME 20-MIN POST-GALLERY CHECK-IN SMS (ONLY IF NO INBOUND REPLY)
+      const qGallery = lead.qualification_data || {};
+      if (
+        qGallery.photos_link_opened === true &&
+        !qGallery.photos_followup_sent_at &&
+        qGallery.photos_first_opened_at &&
+        canSendSmsNow &&
+        toPhone &&
+        fromPhone
+      ) {
+        const minsSinceOpen =
+          (nowMs - new Date(qGallery.photos_first_opened_at).getTime()) / (1000 * 60);
+        if (minsSinceOpen >= 20) {
+          const { count: realInboundCount } = await supabase
+            .from("lead_messages")
+            .select("id", { count: "exact", head: true })
+            .eq("lead_id", lead.id)
+            .eq("direction", "INBOUND");
+
+          if (!realInboundCount || realInboundCount === 0) {
+            const gCap = await canSendMarketingSmsUnderCap({
+              supabase,
+              leadId: lead.id,
+              nowMs,
+            });
+            if (gCap.allowed) {
+              const propName =
+                qGallery.photos_listing_address ||
+                qGallery.property_address ||
+                "the property";
+              const galleryCheckInBody = `Hi ${firstName}, just checking that you were able to see the photos of ${propName}. Happy to answer any questions or help you compare it with similar homes. (Reply STOP to opt out)`;
+
+              const sentGallerySms = await sendTwilioSms({
+                to: toPhone,
+                from: fromPhone,
+                body: galleryCheckInBody,
+              });
+
+              if (sentGallerySms) {
+                await Promise.all([
+                  supabase.from("lead_messages").insert([
+                    {
+                      lead_id: lead.id,
+                      direction: "OUTBOUND",
+                      body: `[Post-Gallery Check-In] ${galleryCheckInBody}`,
+                    },
+                  ]),
+                  supabase
+                    .from("leads")
+                    .update({
+                      last_contacted_at: nowIso,
+                      last_activity_label: "Post-Gallery Check-In SMS Sent",
+                      last_activity_at: nowIso,
+                      qualification_data: {
+                        ...qGallery,
+                        photos_followup_sent_at: nowIso,
+                        photos_followup_listing_id: qGallery.photos_listing_id || null,
+                      },
+                    })
+                    .eq("id", lead.id),
+                ]);
+                scheduledNextStepSmsSent++;
+                continue;
+              }
+            }
+          } else {
+            // Lead already replied — mark follow-up suppressed so we never check again
+            await supabase
+              .from("leads")
+              .update({
+                qualification_data: {
+                  ...qGallery,
+                  photos_followup_sent_at: nowIso,
+                  photos_followup_suppressed: "lead_replied",
+                },
+              })
+              .eq("id", lead.id);
+          }
+        }
+      }
+
       // B) AUTOMATED SAVED-SEARCH PROPERTY ALERTS
       let currentQual = lead.qualification_data || {};
       const savedSearch = currentQual.saved_search;

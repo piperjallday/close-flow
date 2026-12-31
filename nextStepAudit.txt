@@ -1,0 +1,31 @@
+=== cron/drip/route.ts (475..500) ===
+475:       if (
+476:         lead.status === "Closed Deals" ||
+477:         lead.status === "Active Offers" ||
+478:         lead.status === "Fav Offers" ||
+479:         lead.status === "Property Tours" ||
+480:         lead.status === "Co-Broke / Agent" ||
+481:         Boolean(lead.agreement_signed || lead.qualification_data?.agreement_signed)
+482:       ) {
+483:         continue;
+484:       }
+485: 
+486:       // B) AUTOMATED SAVED-SEARCH PROPERTY ALERTS
+487:       let currentQual = lead.qualification_data || {};
+488:       const savedSearch = currentQual.saved_search;
+489:       if (savedSearch && canSendSmsNow && toPhone && fromPhone && lead.tenant_id) {
+490:         const lastAlertAt = currentQual.last_property_alert_at;
+491:         const hoursSinceAlert = lastAlertAt
+492:           ? (nowMs - new Date(lastAlertAt).getTime()) / (1000 * 60 * 60)
+493:           : 999;
+494: 
+495:         if (hoursSinceAlert >= 24) {
+496:           const alreadySentIds = new Set<string>(
+497:             Array.isArray(currentQual.sent_listing_ids)
+498:               ? currentQual.sent_listing_ids
+499:               : []
+500:           );
+
+=== /reports FILES ===
+src\app\reports\page.tsx
+src\app\reports\ReportsClient.tsx
