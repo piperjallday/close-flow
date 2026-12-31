@@ -1,43 +1,262 @@
 "use client";
 
+import { useMemo, useState } from "react";
 import { BarChart, DonutChart } from "@tremor/react";
-import { DollarSign, TrendingUp, CheckCircle2, Building2 } from "lucide-react";
+import {
+  DollarSign,
+  TrendingUp,
+  CheckCircle2,
+  Building2,
+  PhoneCall,
+  MessageSquare,
+  CalendarCheck,
+  Clock,
+  Filter,
+  Users,
+  Eye,
+} from "lucide-react";
 import AppShell from "../../components/AppShell";
 
 const STAGES = [
   "New Leads",
   "Contacted",
   "Property Tours",
-  "Fav Offers",
+  "Active Offers",
   "Closed Deals",
 ];
+
+function formatDurationMinutes(minutes: number | null): string {
+  if (minutes === null || !Number.isFinite(minutes)) return "—";
+  if (minutes < 1) return "< 1 min";
+  if (minutes < 60) return `${Math.round(minutes)} min`;
+  const hrs = minutes / 60;
+  if (hrs < 24) return `${hrs.toFixed(1)} hrs`;
+  return `${(hrs / 24).toFixed(1)} days`;
+}
 
 export default function ReportsClient({
   userEmail,
   leads,
   listings,
   tasks,
+  callLogs = [],
+  leadMessages = [],
 }: {
   userEmail: string;
   leads: any[];
   listings: any[];
   tasks: any[];
+  callLogs?: any[];
+  leadMessages?: any[];
 }) {
-  const totalPipelineValue = leads.reduce(
+  const [dateRange, setDateRange] = useState<"all" | "7d" | "30d" | "90d">("30d");
+  const [roleFilter, setRoleFilter] = useState<string>("all");
+  const [sourceFilter, setSourceFilter] = useState<string>("all");
+  const [agentFilter, setAgentFilter] = useState<string>("all");
+
+  const sourceOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of leads) {
+      const src = String(l.source || l.added_via || "").trim();
+      if (src) set.add(src);
+    }
+    return Array.from(set).sort();
+  }, [leads]);
+
+  const agentOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const l of leads) {
+      const ag = String(l.assigned_agent_email || l.assigned_to || "").trim();
+      if (ag) set.add(ag);
+    }
+    return Array.from(set).sort();
+  }, [leads]);
+
+  const filteredLeads = useMemo(() => {
+    const nowMs = Date.now();
+    const cutoffMs =
+      dateRange === "7d"
+        ? nowMs - 7 * 24 * 60 * 60 * 1000
+        : dateRange === "30d"
+        ? nowMs - 30 * 24 * 60 * 60 * 1000
+        : dateRange === "90d"
+        ? nowMs - 90 * 24 * 60 * 60 * 1000
+        : 0;
+
+    return leads.filter((l) => {
+      if (cutoffMs > 0 && l.created_at) {
+        const createdMs = new Date(l.created_at).getTime();
+        if (Number.isFinite(createdMs) && createdMs < cutoffMs) return false;
+      }
+      if (roleFilter !== "all") {
+        const lr = String(l.lead_role || l.qualification_data?.asset_type || "Unclassified").toLowerCase();
+        if (!lr.includes(roleFilter.toLowerCase())) return false;
+      }
+      if (sourceFilter !== "all") {
+        const src = String(l.source || l.added_via || "").trim();
+        if (src !== sourceFilter) return false;
+      }
+      if (agentFilter !== "all") {
+        const ag = String(l.assigned_agent_email || l.assigned_to || "").trim();
+        if (ag !== agentFilter) return false;
+      }
+      return true;
+    });
+  }, [leads, dateRange, roleFilter, sourceFilter, agentFilter]);
+
+  const funnel = useMemo(() => {
+    const leadIdSet = new Set(filteredLeads.map((l) => l.id));
+    const scopedCalls = callLogs.filter((c) => !c.lead_id || leadIdSet.has(c.lead_id));
+    const scopedMsgs = leadMessages.filter((m) => leadIdSet.has(m.lead_id));
+
+    const totalLeads = filteredLeads.length;
+    const callsInitiated = scopedCalls.length;
+
+    const voicemails = scopedCalls.filter(
+      (c) =>
+        c.status === "voicemail" ||
+        /voicemail/i.test(String(c.outcome || ""))
+    ).length;
+
+    const noEngagement = scopedCalls.filter(
+      (c) =>
+        c.status === "no_engagement" ||
+        /no engagement|missed \/ silent/i.test(String(c.outcome || ""))
+    ).length;
+
+    const meaningfulConversations = scopedCalls.filter((c) => {
+      const st = String(c.status || "");
+      const out = String(c.outcome || "");
+      if (["voicemail", "failed", "spam", "no_engagement", "ringing"].includes(st)) {
+        return false;
+      }
+      if (/no engagement|missed \/ silent|voicemail|spam|bad number/i.test(out)) {
+        return false;
+      }
+      if (st === "transferred") return true;
+      return Number(c.duration_seconds || 0) >= 20 || /tour|appointment|offer|inquiry|transfer/i.test(out);
+    }).length;
+
+    const answered = meaningfulConversations + noEngagement;
+
+    const smsOutbound = scopedMsgs.filter(
+      (m) => m.direction === "OUTBOUND" && !String(m.body || "").startsWith("[Connected Gmail")
+    ).length;
+
+    const smsInbound = scopedMsgs.filter(
+      (m) => m.direction === "INBOUND" && !String(m.body || "").startsWith("[Link Opened]")
+    ).length;
+
+    const photoLinksOpened = filteredLeads.filter(
+      (l) => Boolean(l.qualification_data?.photos_link_opened)
+    ).length;
+
+    const qualifiedLeads = filteredLeads.filter((l) => {
+      if (l.status === "Archived / DNC" || l.opted_out) return false;
+      const score = Number(l.qualification_score ?? l.intent_score ?? 0);
+      const stageQual = ["Property Tours", "Active Offers", "Fav Offers", "Closed Deals"].includes(
+        String(l.status || "")
+      );
+      const outQual = /tour|appointment|offer|lender transfer|warm transfer/i.test(
+        String(l.last_call_status || "")
+      );
+      return stageQual || outQual || score >= 65;
+    }).length;
+
+    const appointmentsBooked = filteredLeads.filter((l) => {
+      const stageHit = ["Property Tours", "Active Offers", "Fav Offers", "Closed Deals"].includes(
+        String(l.status || "")
+      );
+      const callHit = /tour requested|hot appointment|offer ready/i.test(
+        String(l.last_call_status || "")
+      );
+      return stageHit || callHit;
+    }).length;
+
+    const trueConversionPct =
+      totalLeads > 0 ? Number(((appointmentsBooked / totalLeads) * 100).toFixed(1)) : 0;
+
+    // Average time to first contact (minutes)
+    const firstTouchByLead = new Map<string, number>();
+    for (const c of scopedCalls) {
+      if (!c.lead_id || !c.created_at) continue;
+      const t = new Date(c.created_at).getTime();
+      if (!Number.isFinite(t)) continue;
+      const prev = firstTouchByLead.get(c.lead_id);
+      if (prev === undefined || t < prev) firstTouchByLead.set(c.lead_id, t);
+    }
+    for (const m of scopedMsgs) {
+      if (!m.lead_id || m.direction !== "OUTBOUND" || !m.created_at) continue;
+      const t = new Date(m.created_at).getTime();
+      if (!Number.isFinite(t)) continue;
+      const prev = firstTouchByLead.get(m.lead_id);
+      if (prev === undefined || t < prev) firstTouchByLead.set(m.lead_id, t);
+    }
+
+    const deltasMin: number[] = [];
+    for (const l of filteredLeads) {
+      if (!l.created_at) continue;
+      const createdMs = new Date(l.created_at).getTime();
+      const touchMs =
+        firstTouchByLead.get(l.id) ??
+        (l.last_contacted_at ? new Date(l.last_contacted_at).getTime() : undefined);
+      if (Number.isFinite(createdMs) && touchMs && touchMs >= createdMs) {
+        const diffMin = (touchMs - createdMs) / 60000;
+        if (diffMin <= 60 * 24 * 14) deltasMin.push(diffMin);
+      }
+    }
+    const avgFirstContactMin =
+      deltasMin.length > 0
+        ? deltasMin.reduce((a, b) => a + b, 0) / deltasMin.length
+        : null;
+
+    const funnelChartData = [
+      { stage: "Total Leads", Count: totalLeads },
+      { stage: "Calls Initiated", Count: callsInitiated },
+      { stage: "Answered", Count: answered },
+      { stage: "Meaningful Conv.", Count: meaningfulConversations },
+      { stage: "SMS Replies", Count: smsInbound },
+      { stage: "Qualified", Count: qualifiedLeads },
+      { stage: "Appointments", Count: appointmentsBooked },
+    ];
+
+    return {
+      totalLeads,
+      callsInitiated,
+      answered,
+      noEngagement,
+      voicemails,
+      meaningfulConversations,
+      smsOutbound,
+      smsInbound,
+      photoLinksOpened,
+      qualifiedLeads,
+      appointmentsBooked,
+      trueConversionPct,
+      avgFirstContactMin,
+      funnelChartData,
+    };
+  }, [filteredLeads, callLogs, leadMessages]);
+
+  const totalPipelineValue = filteredLeads.reduce(
     (sum, l) => sum + Number(l.estimated_value || 0),
     0
   );
 
-  const closedDeals = leads.filter((l) => l.status === "Closed Deals");
+  const closedDeals = filteredLeads.filter((l) => l.status === "Closed Deals");
   const closedRevenue = closedDeals.reduce(
     (sum, l) => sum + Number(l.estimated_value || 0),
     0
   );
 
   const winRate =
-    leads.length > 0 ? Math.round((closedDeals.length / leads.length) * 100) : 0;
+    filteredLeads.length > 0
+      ? Math.round((closedDeals.length / filteredLeads.length) * 100)
+      : 0;
 
-  const completedTasks = tasks.filter((t) => t.status === "Completed").length;
+  const completedTasks = tasks.filter(
+    (t) => Boolean(t.completed) || t.status === "Completed"
+  ).length;
   const taskCompletionRate =
     tasks.length > 0 ? Math.round((completedTasks / tasks.length) * 100) : 0;
 
@@ -45,9 +264,12 @@ export default function ReportsClient({
     .filter((item) => item.status !== "Sold")
     .reduce((sum, item) => sum + Number(item.price || 0), 0);
 
-  // Chart 1: Pipeline Value by Stage
   const pipelineChartData = STAGES.map((stage) => {
-    const stageLeads = leads.filter((l) => l.status === stage);
+    const stageLeads = filteredLeads.filter((l) =>
+      stage === "Active Offers"
+        ? l.status === "Active Offers" || l.status === "Fav Offers"
+        : l.status === stage
+    );
     return {
       stage,
       "Pipeline Value ($)": stageLeads.reduce(
@@ -58,11 +280,10 @@ export default function ReportsClient({
     };
   });
 
-  // Chart 2: Listings Breakdown by Status
   const listingStatusData = [
     {
       status: "For Sale",
-      count: listings.filter((l) => l.status === "For Sale").length,
+      count: listings.filter((l) => l.status === "For Sale" || l.status === "Active").length,
     },
     {
       status: "Under Contract",
@@ -76,14 +297,165 @@ export default function ReportsClient({
 
   return (
     <AppShell userEmail={userEmail} searchPlaceholder="Executive reports...">
-      <div className="mb-8">
-        <h1 className="text-2xl font-semibold">Executive Reports & Analytics</h1>
-        <p className="text-sm text-gray-400">
-          Live brokerage performance across pipeline deals, inventory, and team tasks
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
+        <div>
+          <h1 className="text-2xl font-semibold">Conversion Analytics &amp; Executive Reports</h1>
+          <p className="text-sm text-gray-400">
+            End-to-end lead conversion funnel, AI calling performance, SMS engagement, and brokerage revenue
+          </p>
+        </div>
+
+        {/* Funnel Filters */}
+        <div className="flex flex-wrap items-center gap-2 bg-[#24282B] border border-gray-800 rounded-xl p-2.5 text-xs">
+          <span className="inline-flex items-center gap-1 text-gray-400 px-1.5 font-medium">
+            <Filter size={13} /> Filters:
+          </span>
+          <select
+            value={dateRange}
+            onChange={(e) => setDateRange(e.target.value as any)}
+            className="bg-[#181B1D] border border-gray-700 rounded-lg px-2.5 py-1.5 text-gray-200 outline-none cursor-pointer"
+          >
+            <option value="7d">Last 7 Days</option>
+            <option value="30d">Last 30 Days</option>
+            <option value="90d">Last 90 Days</option>
+            <option value="all">All Time</option>
+          </select>
+
+          <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            className="bg-[#181B1D] border border-gray-700 rounded-lg px-2.5 py-1.5 text-gray-200 outline-none cursor-pointer"
+          >
+            <option value="all">All Roles (Buyers &amp; Sellers)</option>
+            <option value="buyer">Buyers</option>
+            <option value="seller">Sellers</option>
+            <option value="investor">Investors</option>
+          </select>
+
+          <select
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            className="bg-[#181B1D] border border-gray-700 rounded-lg px-2.5 py-1.5 text-gray-200 outline-none cursor-pointer max-w-[190px]"
+          >
+            <option value="all">All Sources / Campaigns</option>
+            {sourceOptions.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+
+          {agentOptions.length > 0 && (
+            <select
+              value={agentFilter}
+              onChange={(e) => setAgentFilter(e.target.value)}
+              className="bg-[#181B1D] border border-gray-700 rounded-lg px-2.5 py-1.5 text-gray-200 outline-none cursor-pointer max-w-[180px]"
+            >
+              <option value="all">All Team Agents</option>
+              {agentOptions.map((ag) => (
+                <option key={ag} value={ag}>
+                  {ag}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
 
-      {/* Top KPI Summary Cards */}
+      {/* Conversion Funnel KPI Row */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
+        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-4">
+          <div className="flex items-center justify-between text-gray-400 text-[11px] mb-1.5">
+            <span>Total Leads</span>
+            <Users size={14} className="text-sky-400" />
+          </div>
+          <div className="text-2xl font-bold text-white">{funnel.totalLeads}</div>
+          <div className="text-[11px] text-gray-400 mt-1">
+            {funnel.qualifiedLeads} qualified
+          </div>
+        </div>
+
+        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-4">
+          <div className="flex items-center justify-between text-gray-400 text-[11px] mb-1.5">
+            <span>AI Calls Dialed</span>
+            <PhoneCall size={14} className="text-emerald-400" />
+          </div>
+          <div className="text-2xl font-bold text-white">{funnel.callsInitiated}</div>
+          <div className="text-[11px] text-gray-400 mt-1">
+            {funnel.answered} ans &bull; {funnel.voicemails} VM &bull; {funnel.noEngagement} silent
+          </div>
+        </div>
+
+        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-4">
+          <div className="flex items-center justify-between text-gray-400 text-[11px] mb-1.5">
+            <span>Live Conversations</span>
+            <PhoneCall size={14} className="text-green-400" />
+          </div>
+          <div className="text-2xl font-bold text-white">{funnel.meaningfulConversations}</div>
+          <div className="text-[11px] text-emerald-400 mt-1">
+            Excludes silent &amp; VM
+          </div>
+        </div>
+
+        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-4">
+          <div className="flex items-center justify-between text-gray-400 text-[11px] mb-1.5">
+            <span>SMS &amp; Photo Opens</span>
+            <MessageSquare size={14} className="text-purple-400" />
+          </div>
+          <div className="text-2xl font-bold text-white">{funnel.smsInbound} replies</div>
+          <div className="text-[11px] text-gray-400 mt-1 flex items-center gap-1">
+            <span>{funnel.smsOutbound} sent</span> &bull;
+            <Eye size={11} className="inline text-sky-400" />
+            <span>{funnel.photoLinksOpened} photos</span>
+          </div>
+        </div>
+
+        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-4">
+          <div className="flex items-center justify-between text-gray-400 text-[11px] mb-1.5">
+            <span>Appointments</span>
+            <CalendarCheck size={14} className="text-amber-400" />
+          </div>
+          <div className="text-2xl font-bold text-white">{funnel.appointmentsBooked}</div>
+          <div className="text-[11px] text-amber-400 mt-1">
+            {funnel.trueConversionPct}% of total leads
+          </div>
+        </div>
+
+        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-4">
+          <div className="flex items-center justify-between text-gray-400 text-[11px] mb-1.5">
+            <span>Avg Speed-to-Lead</span>
+            <Clock size={14} className="text-cyan-400" />
+          </div>
+          <div className="text-2xl font-bold text-white">
+            {formatDurationMinutes(funnel.avgFirstContactMin)}
+          </div>
+          <div className="text-[11px] text-gray-400 mt-1">
+            Time to first touch
+          </div>
+        </div>
+      </div>
+
+      {/* Lead-to-Appointment Funnel Chart */}
+      <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6 mb-8">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div>
+            <h2 className="text-lg font-medium">Lead-to-Appointment Conversion Funnel</h2>
+            <p className="text-xs text-gray-400">
+              True conversion rate ({funnel.trueConversionPct}%) calculated against total leads — silent calls and voicemails separated from live conversations
+            </p>
+          </div>
+        </div>
+        <BarChart
+          className="h-64"
+          data={funnel.funnelChartData}
+          index="stage"
+          categories={["Count"]}
+          colors={["emerald"]}
+          showGridLines={false}
+        />
+      </div>
+
+      {/* Executive Revenue & Inventory KPI Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
         <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5">
           <div className="flex items-center justify-between text-gray-400 text-xs mb-2">
@@ -160,22 +532,21 @@ export default function ReportsClient({
           <div>
             <h2 className="text-lg font-medium mb-1">Listings Breakdown</h2>
             <p className="text-xs text-gray-400 mb-6">
-              Distribution by current property status
+              Distribution by property status
             </p>
             <DonutChart
-              className="h-56"
+              className="h-52"
               data={listingStatusData}
               category="count"
               index="status"
-              colors={["green", "yellow", "red"]}
+              colors={["emerald", "amber", "blue"]}
             />
           </div>
-
-          <div className="space-y-2 pt-4 border-t border-gray-800 text-xs">
-            {listingStatusData.map((item) => (
-              <div key={item.status} className="flex justify-between text-gray-300">
-                <span>{item.status}</span>
-                <span className="font-semibold">{item.count}</span>
+          <div className="mt-6 space-y-2 text-xs">
+            {listingStatusData.map((row) => (
+              <div key={row.status} className="flex items-center justify-between text-gray-300">
+                <span>{row.status}</span>
+                <span className="font-semibold text-white">{row.count}</span>
               </div>
             ))}
           </div>

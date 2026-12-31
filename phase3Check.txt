@@ -1,0 +1,259 @@
+
+=== src\app\reports\ReportsClient.tsx (1..160 of 186) ===
+1: "use client";
+2: 
+3: import { BarChart, DonutChart } from "@tremor/react";
+4: import { DollarSign, TrendingUp, CheckCircle2, Building2 } from "lucide-react";
+5: import AppShell from "../../components/AppShell";
+6: 
+7: const STAGES = [
+8:   "New Leads",
+9:   "Contacted",
+10:   "Property Tours",
+11:   "Fav Offers",
+12:   "Closed Deals",
+13: ];
+14: 
+15: export default function ReportsClient({
+16:   userEmail,
+17:   leads,
+18:   listings,
+19:   tasks,
+20: }: {
+21:   userEmail: string;
+22:   leads: any[];
+23:   listings: any[];
+24:   tasks: any[];
+25: }) {
+26:   const totalPipelineValue = leads.reduce(
+27:     (sum, l) => sum + Number(l.estimated_value || 0),
+28:     0
+29:   );
+30: 
+31:   const closedDeals = leads.filter((l) => l.status === "Closed Deals");
+32:   const closedRevenue = closedDeals.reduce(
+33:     (sum, l) => sum + Number(l.estimated_value || 0),
+34:     0
+35:   );
+36: 
+37:   const winRate =
+38:     leads.length > 0 ? Math.round((closedDeals.length / leads.length) * 100) : 0;
+39: 
+40:   const completedTasks = tasks.filter((t) => t.status === "Completed").length;
+41:   const taskCompletionRate =
+42:     tasks.length > 0 ? Math.round((completedTasks / tasks.length) * 100) : 0;
+43: 
+44:   const activeInventoryValue = listings
+45:     .filter((item) => item.status !== "Sold")
+46:     .reduce((sum, item) => sum + Number(item.price || 0), 0);
+47: 
+48:   // Chart 1: Pipeline Value by Stage
+49:   const pipelineChartData = STAGES.map((stage) => {
+50:     const stageLeads = leads.filter((l) => l.status === stage);
+51:     return {
+52:       stage,
+53:       "Pipeline Value ($)": stageLeads.reduce(
+54:         (sum, l) => sum + Number(l.estimated_value || 0),
+55:         0
+56:       ),
+57:       "Lead Count": stageLeads.length,
+58:     };
+59:   });
+60: 
+61:   // Chart 2: Listings Breakdown by Status
+62:   const listingStatusData = [
+63:     {
+64:       status: "For Sale",
+65:       count: listings.filter((l) => l.status === "For Sale").length,
+66:     },
+67:     {
+68:       status: "Under Contract",
+69:       count: listings.filter((l) => l.status === "Under Contract").length,
+70:     },
+71:     {
+72:       status: "Sold",
+73:       count: listings.filter((l) => l.status === "Sold").length,
+74:     },
+75:   ];
+76: 
+77:   return (
+78:     <AppShell userEmail={userEmail} searchPlaceholder="Executive reports...">
+79:       <div className="mb-8">
+80:         <h1 className="text-2xl font-semibold">Executive Reports & Analytics</h1>
+81:         <p className="text-sm text-gray-400">
+82:           Live brokerage performance across pipeline deals, inventory, and team tasks
+83:         </p>
+84:       </div>
+85: 
+86:       {/* Top KPI Summary Cards */}
+87:       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+88:         <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5">
+89:           <div className="flex items-center justify-between text-gray-400 text-xs mb-2">
+90:             <span>Closed Revenue</span>
+91:             <DollarSign size={16} className="text-green-400" />
+92:           </div>
+93:           <div className="text-2xl font-bold text-white">
+94:             ${closedRevenue.toLocaleString()}
+95:           </div>
+96:           <div className="text-xs text-green-400 mt-1">
+97:             {closedDeals.length} closed deals
+98:           </div>
+99:         </div>
+100: 
+101:         <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5">
+102:           <div className="flex items-center justify-between text-gray-400 text-xs mb-2">
+103:             <span>Total Pipeline Volume</span>
+104:             <TrendingUp size={16} className="text-blue-400" />
+105:           </div>
+106:           <div className="text-2xl font-bold text-white">
+107:             ${totalPipelineValue.toLocaleString()}
+108:           </div>
+109:           <div className="text-xs text-gray-400 mt-1">
+110:             {winRate}% close conversion rate
+111:           </div>
+112:         </div>
+113: 
+114:         <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5">
+115:           <div className="flex items-center justify-between text-gray-400 text-xs mb-2">
+116:             <span>Active Listing Inventory</span>
+117:             <Building2 size={16} className="text-yellow-400" />
+118:           </div>
+119:           <div className="text-2xl font-bold text-white">
+120:             ${activeInventoryValue.toLocaleString()}
+121:           </div>
+122:           <div className="text-xs text-gray-400 mt-1">
+123:             {listings.length} total properties tracked
+124:           </div>
+125:         </div>
+126: 
+127:         <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5">
+128:           <div className="flex items-center justify-between text-gray-400 text-xs mb-2">
+129:             <span>Task Execution Rate</span>
+130:             <CheckCircle2 size={16} className="text-purple-400" />
+131:           </div>
+132:           <div className="text-2xl font-bold text-white">
+133:             {taskCompletionRate}%
+134:           </div>
+135:           <div className="text-xs text-gray-400 mt-1">
+136:             {completedTasks} of {tasks.length} tasks completed
+137:           </div>
+138:         </div>
+139:       </div>
+140: 
+141:       {/* Charts Grid */}
+142:       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+143:         <div className="lg:col-span-2 bg-[#24282B] border border-gray-800 rounded-xl p-6">
+144:           <h2 className="text-lg font-medium mb-1">Pipeline Value by Stage</h2>
+145:           <p className="text-xs text-gray-400 mb-6">
+146:             Estimated deal volume across each Kanban stage
+147:           </p>
+148:           <BarChart
+149:             className="h-72"
+150:             data={pipelineChartData}
+151:             index="stage"
+152:             categories={["Pipeline Value ($)"]}
+153:             colors={["green"]}
+154:             valueFormatter={(number) => `$${Intl.NumberFormat("us").format(number)}`}
+155:             showGridLines={false}
+156:           />
+157:         </div>
+158: 
+159:         <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6 flex flex-col justify-between">
+160:           <div>
+=== src\app\api\social\tiktok\creator-info\route.ts (1..96 of 96) ===
+1: import { NextRequest, NextResponse } from "next/server";
+2: import { createClient } from "@supabase/supabase-js";
+3: 
+4: export async function GET(request: NextRequest) {
+5:   try {
+6:     const tenantId = (request.nextUrl.searchParams.get("tenantId") || "").trim();
+7:     if (!tenantId) {
+8:       return NextResponse.json({ error: "tenantId is required" }, { status: 400 });
+9:     }
+10: 
+11:     const supabase = createClient(
+12:       process.env.NEXT_PUBLIC_SUPABASE_URL!,
+13:       process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+14:     );
+15: 
+16:     const { data: tenant } = await supabase
+17:       .from("tenants")
+18:       .select("tiktok_access_token, mainline_config")
+19:       .eq("id", tenantId)
+20:       .maybeSingle();
+21: 
+22:     let token = String(tenant?.tiktok_access_token || "").trim().replace(/^["']|["']$/g, "");
+23:     if (!token) {
+24:       return NextResponse.json({ connected: false, error: "TikTok not connected" }, { status: 200 });
+25:     }
+26: 
+27:     const cfg = (tenant?.mainline_config || {}) as Record<string, any>;
+28:     const ttRefresh = String(cfg.tiktok_refresh_token || "").trim().replace(/^["']|["']$/g, "");
+29: 
+30:     const queryCreator = async (activeToken: string) => {
+31:       const r = await fetch("https://open.tiktokapis.com/v2/post/publish/creator_info/query/", {
+32:         method: "POST",
+33:         headers: {
+34:           Authorization: `Bearer ${activeToken}`,
+35:           "Content-Type": "application/json; charset=UTF-8",
+36:         },
+37:         cache: "no-store",
+38:       }).catch(() => null);
+39:       return r ? await r.json().catch(() => ({})) : {};
+40:     };
+41: 
+42:     let data = await queryCreator(token);
+43: 
+44:     if (String(data?.error?.code || "") === "access_token_invalid" && ttRefresh) {
+45:       const clientKey = (process.env.TIKTOK_CLIENT_KEY || "").trim();
+46:       const clientSecret = (process.env.TIKTOK_CLIENT_SECRET || "").trim();
+47:       if (clientKey && clientSecret) {
+48:         const rb = new URLSearchParams({
+49:           client_key: clientKey,
+50:           client_secret: clientSecret,
+51:           grant_type: "refresh_token",
+52:           refresh_token: ttRefresh,
+53:         });
+54:         const rr = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
+55:           method: "POST",
+56:           headers: { "Content-Type": "application/x-www-form-urlencoded" },
+57:           body: rb.toString(),
+58:         }).catch(() => null);
+59:         const rj = rr ? await rr.json().catch(() => ({})) : {};
+60:         const rp = rj?.data?.access_token ? rj.data : rj;
+61:         if (rp?.access_token) {
+62:           token = String(rp.access_token).trim();
+63:           await supabase
+64:             .from("tenants")
+65:             .update({
+66:               tiktok_access_token: token,
+67:               mainline_config: {
+68:                 ...cfg,
+69:                 tiktok_refresh_token: rp.refresh_token || ttRefresh,
+70:                 tiktok_token_expires_at: Date.now() + Number(rp.expires_in || 86400) * 1000,
+71:               },
+72:             })
+73:             .eq("id", tenantId);
+74:           data = await queryCreator(token);
+75:         }
+76:       }
+77:     }
+78: 
+79:     const info = data?.data || {};
+80:     return NextResponse.json({
+81:       connected: true,
+82:       creator_nickname: info.creator_nickname || info.creator_username || "Connected TikTok Creator",
+83:       creator_username: info.creator_username || "",
+84:       creator_avatar_url: info.creator_avatar_url || "",
+85:       privacy_level_options: Array.isArray(info.privacy_level_options) && info.privacy_level_options.length > 0
+86:         ? info.privacy_level_options
+87:         : ["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY"],
+88:       comment_disabled: Boolean(info.comment_disabled),
+89:       duet_disabled: Boolean(info.duet_disabled),
+90:       stitch_disabled: Boolean(info.stitch_disabled),
+91:       max_video_post_duration_sec: Number(info.max_video_post_duration_sec || 600),
+92:     });
+93:   } catch (err: any) {
+94:     return NextResponse.json({ error: err?.message || "Creator info error" }, { status: 500 });
+95:   }
+96: }
