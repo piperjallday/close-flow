@@ -1,0 +1,341 @@
+=== social-autopost/route.ts (1..340 of 776) ===
+1: import { NextRequest, NextResponse } from "next/server";
+2: import { createClient as createAdminClient } from "@supabase/supabase-js";
+3: import { createClient as createServerSupabase } from "@/lib/supabase/server";
+4: import { POST as publishSocialPost } from "@/app/api/social/publish/route";
+5: import { extractSpokenDialogueFromPrompt } from "@/lib/heygenTemplates";
+6: import { buildEngagingAutoListingCaption, formatAgentBrandFooter } from "@/lib/socialFormatting";
+7: 
+8: export const dynamic = "force-dynamic";
+9: export const maxDuration = 60;
+10: 
+11: const SITE_URL =
+12:   process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://operreach.com";
+13: 
+14: // Ready-made 9:16 HD Vertical Real Estate & Local Lifestyle Videos for TikTok, YouTube Shorts & Reels
+15: const BUILTIN_VERTICAL_VIDEOS: Array<{
+16:   id: string;
+17:   title: string;
+18:   topicKey: string;
+19:   video_url: string;
+20:   captionBody: string;
+21: }> = [
+22:   {
+23:     id: "stock_staging_secrets",
+24:     title: "3 Staging Secrets That Make Any Living Room Look Bigger",
+25:     topicKey: "seller_mistakes",
+26:     video_url:
+27:       "https://videos.pexels.com/video-files/7578552/7578552-hd_1080_1920_30fps.mp4",
+28:     captionBody:
+29:       "Want your home to stand out in the first 3 seconds online? Open every blind, clear countertops, and pull furniture slightly off the walls to open up sightlines.",
+30:   },
+31:   {
+32:     id: "stock_kitchen_roi",
+33:     title: "Kitchen Updates That Actually Pay You Back at Closing",
+34:     topicKey: "seller_mistakes",
+35:     video_url:
+36:       "https://videos.pexels.com/video-files/7578544/7578544-hd_1080_1920_30fps.mp4",
+37:     captionBody:
+38:       "Before spending $40k on a full kitchen gut-job, focus on cabinet hardware, under-cabinet LEDs, and a crisp neutral backsplash—buyers notice these immediately!",
+39:   },
+40:   {
+41:     id: "stock_buyer_walkthrough",
+42:     title: "First-Time Buyer Tip: What to Check on Every Home Tour",
+43:     topicKey: "what_money_buys",
+44:     video_url:
+45:       "https://videos.pexels.com/video-files/7578546/7578546-hd_1080_1920_30fps.mp4",
+46:     captionBody:
+47:       "Look past staging on your next home tour: check window seals, water pressure, HVAC age, natural light orientation, and street noise before writing your offer.",
+48:   },
+49:   {
+50:     id: "stock_local_dining",
+51:     title: "Why Neighborhood Lifestyle Matters Just as Much as Square Footage",
+52:     topicKey: "what_money_buys",
+53:     video_url:
+54:       "https://videos.pexels.com/video-files/3298572/3298572-hd_1080_1920_25fps.mp4",
+55:     captionBody:
+56:       "Buying the right home means picking the lifestyle you love coming home to—great local dining, parks, and strong neighborhood resale demand.",
+57:   },
+58:   {
+59:     id: "stock_coastal_outdoor",
+60:     title: "Outdoor & Waterfront Living: Finding Hidden-Value Pockets Locally",
+61:     topicKey: "down_payment",
+62:     video_url:
+63:       "https://videos.pexels.com/video-files/1409899/1409899-hd_1080_1920_25fps.mp4",
+64:     captionBody:
+65:       "You don't need 20% down to get into a great lifestyle community—comparing low-down-payment programs and seller credits opens doors faster than most buyers think.",
+66:   },
+67:   {
+68:     id: "stock_coffee_morning",
+69:     title: "Morning Coffee & Market Check: Know Your Real Buying Power",
+70:     topicKey: "credit_score",
+71:     video_url:
+72:       "https://videos.pexels.com/video-files/2909914/2909914-hd_1080_1920_25fps.mp4",
+73:     captionBody:
+74:       "Stop waiting for an 800 credit score to explore your home options. A 10-minute monthly comfort-zone breakdown shows exactly which neighborhoods fit your budget right now.",
+75:   },
+76: ];
+77: 
+78: const BUILTIN_TIPS: Array<{
+79:   id: string;
+80:   title: string;
+81:   badge: string;
+82:   topicKey: string;
+83:   caption: string;
+84:   color: string;
+85:   bgImage: string;
+86: }> = [
+87:   {
+88:     id: "low-cost-upgrades",
+89:     title: "5 Low-Cost Upgrades That Add Real Appraisal Value",
+90:     badge: "Seller Tip",
+91:     topicKey: "seller_mistakes",
+92:     color: "#0EA5E9",
+93:     bgImage: "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1080&q=80",
+94:     caption:
+95:       "Before spending thousands remodeling before listing, focus on high-ROI updates appraisers and buyers actually reward: fresh neutral paint, modern lighting fixtures, crisp landscaping, hardware updates, and deep pre-inspection maintenance.",
+96:   },
+97:   {
+98:     id: "know-neighborhood",
+99:     title: "Know Your Neighborhood Before You Buy a Home",
+100:     badge: "Buyer Tip",
+101:     topicKey: "what_money_buys",
+102:     color: "#10B981",
+103:     bgImage: "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1080&q=80",
+104:     caption:
+105:       "Fall in love with the block—not just the kitchen countertops! Visit at morning commute and evening hours, compare HOA/CDD fees side-by-side, and check recent neighborhood price trends before writing your offer.",
+106:   },
+107:   {
+108:     id: "4-point-inspection",
+109:     title: "The 4-Point Inspection Checklist Every Buyer & Seller Needs",
+110:     badge: "Inspection Guide",
+111:     topicKey: "after_offer",
+112:     color: "#8B5CF6",
+113:     bgImage: "https://images.unsplash.com/photo-1570129477492-45c003edd2be?auto=format&fit=crop&w=1080&q=80",
+114:     caption:
+115:       "Insurance carriers look closely at 4 systems: Roof age/condition, HVAC, Electrical panel/wiring, and Plumbing/water heater. Reviewing these early prevents last-minute insurance or closing surprises!",
+116:   },
+117:   {
+118:     id: "credit-score-myth",
+119:     title: "Stop Waiting for an 800 Credit Score to Buy a Home",
+120:     badge: "Buyer Myth",
+121:     topicKey: "credit_score",
+122:     color: "#F59E0B",
+123:     bgImage: "https://images.unsplash.com/photo-1560518883-ce09059eeffa?auto=format&fit=crop&w=1080&q=80",
+124:     caption:
+125:       "Many buyers qualify with far more flexible credit scores and low-down-payment options than they realize—and paying down one high-utilization card can boost your qualifying score fast.",
+126:   },
+127:   {
+128:     id: "down-payment-myth",
+129:     title: "Skip the 20% Down Payment Myth",
+130:     badge: "Financing Tip",
+131:     topicKey: "down_payment",
+132:     color: "#EC4899",
+133:     bgImage: "https://images.unsplash.com/photo-1512917774080-9991f1c4c750?auto=format&fit=crop&w=1080&q=80",
+134:     caption:
+135:       "You do NOT need 20% down to buy a great home. Between 3%–3.5% down programs, local assistance, and seller closing-cost credits, getting your real monthly numbers takes 10 minutes.",
+136:   },
+137: ];
+138: 
+139: async function isAuthorized(request: NextRequest): Promise<boolean> {
+140:   const rawSecret = process.env.CRON_SECRET;
+141:   if (!rawSecret) return true;
+142:   const trimmed = rawSecret.trim().replace(/^["']|["']$/g, "");
+143:   const authHeader = (request.headers.get("authorization") || "").trim();
+144:   const querySecret = (request.nextUrl.searchParams.get("secret") || "").trim();
+145:   if (
+146:     authHeader === `Bearer ${rawSecret}` ||
+147:     authHeader === `Bearer ${trimmed}` ||
+148:     querySecret === trimmed
+149:   ) {
+150:     return true;
+151:   }
+152:   try {
+153:     const serverSupabase = await createServerSupabase();
+154:     const {
+155:       data: { user },
+156:     } = await serverSupabase.auth.getUser();
+157:     if (user) return true;
+158:   } catch {}
+159:   return false;
+160: }
+161: 
+162: async function dispatchInProcess(payload: Record<string, any>) {
+163:   const req = new Request(`${SITE_URL}/api/social/publish`, {
+164:     method: "POST",
+165:     headers: { "Content-Type": "application/json" },
+166:     body: JSON.stringify(payload),
+167:   });
+168:   const res = await publishSocialPost(req);
+169:   const data = await res.json().catch(() => ({}));
+170:   return { ok: res.ok, status: res.status, data };
+171: }
+172: 
+173: function getNextAutoPostWindowIso(
+174:   now: Date,
+175:   lastPostedIso?: string | null,
+176:   minHours = 20,
+177:   startHour = 9,
+178:   endHour = 19
+179: ): string {
+180:   const cooldownTarget = lastPostedIso
+181:     ? new Date(new Date(lastPostedIso).getTime() + minHours * 60 * 60 * 1000)
+182:     : now;
+183:   const base = cooldownTarget > now ? cooldownTarget : now;
+184: 
+185:   for (let i = 0; i <= 96; i++) {
+186:     const cand = new Date(base.getTime() + i * 30 * 60 * 1000);
+187:     const estHour = Number(
+188:       new Intl.DateTimeFormat("en-US", {
+189:         timeZone: "America/New_York",
+190:         hour: "numeric",
+191:         hour12: false,
+192:       }).format(cand)
+193:     );
+194:     if (estHour >= startHour && estHour < endHour) {
+195:       return cand.toISOString();
+196:     }
+197:   }
+198:   return new Date(base.getTime() + 12 * 60 * 60 * 1000).toISOString();
+199: }
+200: 
+201: export async function GET(request: NextRequest) {
+202:   try {
+203:     if (!(await isAuthorized(request))) {
+204:       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+205:     }
+206: 
+207:     const forceNow = request.nextUrl.searchParams.get("force") === "1";
+208:     const previewOnly = request.nextUrl.searchParams.get("preview") === "1";
+209:     const filterTenantId = (request.nextUrl.searchParams.get("tenantId") || "").trim();
+210: 
+211:     const now = new Date();
+212:     const nowIso = now.toISOString();
+213: 
+214:     const supabase = createAdminClient(
+215:       process.env.NEXT_PUBLIC_SUPABASE_URL!,
+216:       process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+217:     );
+218: 
+219:     const results: Array<Record<string, any>> = [];
+220:     const upcomingQueue: Array<Record<string, any>> = [];
+221: 
+222:     const scheduledQuery = supabase
+223:       .from("social_posts")
+224:       .select("*")
+225:       .in("status", ["scheduled", "scheduled_direct", "queued"])
+226:       .order("scheduled_for", { ascending: true })
+227:       .limit(15);
+228: 
+229:     if (filterTenantId) scheduledQuery.eq("tenant_id", filterTenantId);
+230: 
+231:     const { data: scheduledRows } = await scheduledQuery;
+232: 
+233:     if (previewOnly) {
+234:       for (const post of scheduledRows || []) {
+235:         upcomingQueue.push({
+236:           id: post.id,
+237:           source: "Explicitly Scheduled Post",
+238:           platform: post.platform,
+239:           title:
+240:             (post.caption || "").split("\n")[0]?.slice(0, 75) ||
+241:             "Scheduled Social Post",
+242:           scheduledFor: post.scheduled_for || nowIso,
+243:           hasVideo: Boolean(post.video_url),
+244:         });
+245:       }
+246:     } else {
+247:       for (const post of (scheduledRows || []).filter(
+248:         (p: any) => p.scheduled_for && p.scheduled_for <= nowIso
+249:       )) {
+250:         await supabase
+251:           .from("social_posts")
+252:           .update({ status: "publishing" })
+253:           .eq("id", post.id);
+254:         const pubRes = await dispatchInProcess({
+255:           tenantId: post.tenant_id,
+256:           listingId: post.listing_id,
+257:           platform: post.platform,
+258:           caption: post.caption,
+259:           videoUrl:
+260:             post.video_url ||
+261:             (String(post.media_url || "").endsWith(".mp4") ? post.media_url : null),
+262:           imageUrl: !post.video_url ? post.media_url : null,
+263:           captureUrl: post.capture_url,
+264:           contentAngle: post.content_angle,
+265:         });
+266:         await supabase
+267:           .from("social_posts")
+268:           .update({
+269:             status: pubRes.ok
+270:               ? pubRes.data?.mode || "published_direct"
+271:               : "failed_schedule",
+272:           })
+273:           .eq("id", post.id);
+274:         const schedPublished =
+275:           pubRes.ok && String(pubRes.data?.mode || "").startsWith("published_");
+276:         results.push({
+277:           type: "scheduled_post",
+278:           postId: post.id,
+279:           platform: post.platform,
+280:           ok: schedPublished,
+281:           mode: pubRes.data?.mode,
+282:           detail: pubRes.data?.detail || pubRes.data?.error || pubRes.data?.mode,
+283:         });
+284:       }
+285:     }
+286: 
+287:     const estHour = Number(
+288:       new Intl.DateTimeFormat("en-US", {
+289:         timeZone: "America/New_York",
+290:         hour: "numeric",
+291:         hour12: false,
+292:       }).format(now)
+293:     );
+294:     const inPostingWindow = estHour >= 9 && estHour < 22;
+295: 
+296:     const tenantsQuery = supabase.from("tenants").select("*");
+297:     if (filterTenantId) tenantsQuery.eq("id", filterTenantId);
+298:     const { data: tenants } = await tenantsQuery;
+299: 
+300:     for (const tenant of tenants || []) {
+301:       const cfg = (tenant.mainline_config || {}) as Record<string, any>;
+302:       const autoChannels = (cfg.social_auto_post || {}) as Record<string, boolean>;
+303:       const studioAutoCfg = (cfg.social_autopost || {}) as Record<string, any>;
+304: 
+305:       if (studioAutoCfg.enabled === false && !forceNow) continue;
+306:       const tenantStartHour = Number.isFinite(Number(studioAutoCfg.start_hour)) ? Number(studioAutoCfg.start_hour) : 9;
+307:       const tenantEndHour = Number.isFinite(Number(studioAutoCfg.end_hour)) ? Number(studioAutoCfg.end_hour) : 19;
+308:       const tenantInWindow = estHour >= tenantStartHour && estHour < tenantEndHour;
+309: 
+310:       const enabledPlatforms = (
+311:         ["facebook", "instagram", "youtube_shorts", "tiktok", "linkedin"] as const
+312:       ).filter((p) => {
+313:         if (autoChannels[p] !== undefined) return Boolean(autoChannels[p]);
+314:         if (p === "tiktok") return Boolean(tenant.tiktok_access_token);
+315:         if (p === "linkedin") return Boolean(tenant.linkedin_access_token);
+316:         if (p === "youtube_shorts") return Boolean(cfg.youtube_oauth?.connected);
+317:         if (p === "facebook" || p === "instagram")
+318:           return Boolean(tenant.meta_access_token && tenant.meta_page_id);
+319:         return false;
+320:       });
+321: 
+322:       if (enabledPlatforms.length === 0) continue;
+323: 
+324:       const configuredFreq = Number(studioAutoCfg.repost_frequency || 12);
+325:       const cooldownHours = Number.isFinite(configuredFreq) && configuredFreq >= 4 ? Math.min(configuredFreq, 24) : 12;
+326:       const sinceCooldownIso = new Date(
+327:         now.getTime() - cooldownHours * 60 * 60 * 1000
+328:       ).toISOString();
+329: 
+330:       const [{ data: recentPosts }, { data: completedVideos }, { data: activeListings }] =
+331:         await Promise.all([
+332:           supabase
+333:             .from("social_posts")
+334:             .select(
+335:               "platform, video_url, media_url, listing_id, content_angle, status, created_at"
+336:             )
+337:             .eq("tenant_id", tenant.id)
+338:             .order("created_at", { ascending: false })
+339:             .limit(50),
+340:           supabase

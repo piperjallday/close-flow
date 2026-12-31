@@ -75,6 +75,100 @@ const BUILTIN_VERTICAL_VIDEOS: Array<{
   },
 ];
 
+const BUILTIN_HOLIDAYS: Array<{
+  id: string;
+  title: string;
+  badge: string;
+  topicKey: string;
+  caption: string;
+  color: string;
+  bgImage: string;
+  match: (month: number, day: number, weekday: number) => boolean;
+}> = [
+  {
+    id: "holiday-new-year",
+    title: "Happy New Year",
+    badge: "Jan 1",
+    topicKey: "holiday",
+    color: "#F59E0B",
+    bgImage: "https://images.unsplash.com/photo-1467810563316-b5476525c0f9?auto=format&fit=crop&w=1080&q=80",
+    caption:
+      "Happy New Year! Wishing you, your family, and your home a joyful, healthy, and prosperous year ahead. If buying, selling, or checking your home's equity is on your goals list this year, I'm always here to help!",
+    match: (m, d) => m === 1 && d === 1,
+  },
+  {
+    id: "holiday-memorial-day",
+    title: "Memorial Day",
+    badge: "May",
+    topicKey: "holiday",
+    color: "#2563EB",
+    bgImage: "https://images.unsplash.com/photo-1508433957232-3107f5fd5995?auto=format&fit=crop&w=1080&q=80",
+    caption:
+      "Remembering and honoring the brave men and women who gave everything in service to our country. Wishing our neighbors and community a peaceful Memorial Day.",
+    match: (m, d, w) => m === 5 && w === 1 && d >= 25,
+  },
+  {
+    id: "holiday-july-4",
+    title: "Happy 4th of July",
+    badge: "Jul 4",
+    topicKey: "holiday",
+    color: "#EF4444",
+    bgImage: "https://images.unsplash.com/photo-1498931299472-f7a63a5a1cfa?auto=format&fit=crop&w=1080&q=80",
+    caption:
+      "Happy Independence Day! Wishing everyone a safe, fun 4th of July celebrating with family, friends, and neighbors.",
+    match: (m, d) => m === 7 && d === 4,
+  },
+  {
+    id: "holiday-labor-day",
+    title: "Happy Labor Day",
+    badge: "Sep",
+    topicKey: "holiday",
+    color: "#0EA5E9",
+    bgImage: "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1080&q=80",
+    caption:
+      "Happy Labor Day! Wishing our community a relaxing long weekend. Thinking about making a move this fall? Reach out anytime for an updated local market breakdown.",
+    match: (m, d, w) => m === 9 && w === 1 && d <= 7,
+  },
+  {
+    id: "holiday-thanksgiving",
+    title: "Happy Thanksgiving",
+    badge: "Nov",
+    topicKey: "holiday",
+    color: "#D97706",
+    bgImage: "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=1080&q=80",
+    caption:
+      "Happy Thanksgiving! Grateful for every homeowner, buyer, family, and neighbor who trusted us this year. Wishing your home warmth, gratitude, and great food today!",
+    match: (m, d, w) => m === 11 && w === 4 && Math.floor((d - 1) / 7) + 1 === 4,
+  },
+  {
+    id: "holiday-christmas",
+    title: "Merry Christmas & Happy Holidays",
+    badge: "Dec 25",
+    topicKey: "holiday",
+    color: "#16A34A",
+    bgImage: "https://images.unsplash.com/photo-1512389142860-9c449e58a543?auto=format&fit=crop&w=1080&q=80",
+    caption:
+      "Merry Christmas & Happy Holidays! Wishing you and your loved ones peace, joy, and wonderful memories at home this holiday season.",
+    match: (m, d) => m === 12 && d === 25,
+  },
+];
+
+function getMatchingHolidayForDate(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    month: "numeric",
+    day: "numeric",
+    weekday: "short",
+  }).formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const p of parts) if (p.type !== "literal") map[p.type] = p.value;
+  const month = Number(map.month);
+  const day = Number(map.day);
+  const wMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const weekday = wMap[map.weekday] ?? 0;
+  return BUILTIN_HOLIDAYS.find((h) => h.match(month, day, weekday)) || null;
+}
+
 const BUILTIN_TIPS: Array<{
   id: string;
   title: string;
@@ -413,7 +507,9 @@ export async function GET(request: NextRequest) {
       const tipPool = BUILTIN_TIPS.filter((t) =>
         enabledTipIds.length > 0 ? enabledTipIds.includes(t.id) : true
       );
+      const todayHoliday = getMatchingHolidayForDate(now);
       const nextTip =
+        todayHoliday ||
         tipPool.find((t) => !postedTipIds.includes(t.id)) ||
         tipPool[0] ||
         BUILTIN_TIPS[0];
@@ -484,7 +580,8 @@ export async function GET(request: NextRequest) {
           ? "listing"
           : "tip";
 
-        const useVideoThisTurn = nextSlotKind === "video";
+        const useHolidayToday = !isVideoFirstChannel && Boolean(todayHoliday);
+        const useVideoThisTurn = !useHolidayToday && nextSlotKind === "video";
         const chosenVideo = useVideoThisTurn ? nextUnusedVideo : null;
 
         const usedListingIds = (recentPosts || [])
@@ -502,7 +599,7 @@ export async function GET(request: NextRequest) {
             ),
         ];
 
-        const preferTipCard = nextSlotKind === "tip";
+        const preferTipCard = useHolidayToday || nextSlotKind === "tip";
 
         const chosenListing =
           !preferTipCard && !isVideoFirstChannel
@@ -523,7 +620,7 @@ export async function GET(request: NextRequest) {
           let vidIdx = 0;
           let listIdx = 0;
           let tipIdx = 0;
-          for (let cycle = 0; cycle < 6; cycle++) {
+          for (let cycle = 0; cycle < 9; cycle++) {
             const vidForCycle =
               orderedVideos.length > 0
                 ? orderedVideos[vidIdx % orderedVideos.length]
@@ -537,15 +634,26 @@ export async function GET(request: NextRequest) {
                 ? tipPool[tipIdx % tipPool.length]
                 : nextTip;
 
+            const slotHoliday = !isVideoFirstChannel
+              ? getMatchingHolidayForDate(new Date(slotIso))
+              : null;
+
             const showVid =
-              isVideoFirstChannel || (cycle % 3 === 0 && Boolean(vidForCycle));
+              !slotHoliday &&
+              (isVideoFirstChannel || (cycle % 3 === 0 && Boolean(vidForCycle)));
             const showList =
-              !showVid && !isVideoFirstChannel && cycle % 3 === 1 && Boolean(listForCycle);
+              !slotHoliday &&
+              !showVid &&
+              !isVideoFirstChannel &&
+              cycle % 3 === 1 &&
+              Boolean(listForCycle);
             if (showVid && vidForCycle) vidIdx++;
             else if (showList && listForCycle) listIdx++;
-            else tipIdx++;
+            else if (!slotHoliday) tipIdx++;
 
-            const cycleTitle = showVid && vidForCycle
+            const cycleTitle = slotHoliday
+              ? `Holiday Auto-Post: ${slotHoliday.title}`
+              : showVid && vidForCycle
               ? `${vidForCycle.isHeyGen ? "AI Studio Video" : "9:16 Short"}: ${vidForCycle.title}`
               : showList && listForCycle
               ? `Listing Spotlight: ${listForCycle.address}`
@@ -553,7 +661,9 @@ export async function GET(request: NextRequest) {
 
             upcomingQueue.push({
               id: `next-${platform}-${cycle}`,
-              source: showVid && vidForCycle
+              source: slotHoliday
+                ? "Auto-Holiday Rotation"
+                : showVid && vidForCycle
                 ? vidForCycle.isHeyGen
                   ? "HeyGen AI Video Rotation"
                   : "9:16 Vertical Shorts Rotation"
