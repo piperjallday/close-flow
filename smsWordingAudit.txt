@@ -1,0 +1,420 @@
+
+=== src\lib\dripTracks.ts (1..220 of 374) ===
+1: import { cleanHumanAreaName } from "@/lib/cleanArea";
+2: import { getNextAllowedOutreachIso } from "@/lib/complianceSchedule";
+3: 
+4: export type DripTrackId =
+5:   | "ad_speed"
+6:   | "hot_active"
+7:   | "warm_midterm"
+8:   | "long_term";
+9: 
+10: export const DRIP_TRACK_LABELS: Record<DripTrackId, string> = {
+11:   ad_speed: "Paid Ad Speed-to-Lead",
+12:   hot_active: "Active Mover (0-90 Days)",
+13:   warm_midterm: "Mid-Term Pipeline (3-6 Months)",
+14:   long_term: "KW 36-Touch (30-Day Smart Check-In)",
+15: };
+16: 
+17: interface TrackStepDef {
+18:   delayMs: number;
+19:   channel: "Call" | "SMS";
+20:   label: string;
+21:   template: string;
+22: }
+23: 
+24: const HOUR = 60 * 60 * 1000;
+25: const DAY = 24 * HOUR;
+26: 
+27: const TRACK_SEQUENCES: Record<
+28:   DripTrackId,
+29:   { steps: TrackStepDef[]; loopDelayMs: number; loopLabel: string; loopTemplate: string }
+30: > = {
+31:   ad_speed: {
+32:     steps: [
+33:       { delayMs: 4 * HOUR, channel: "Call", label: "Ad Speed-to-Lead Retry Call #2", template: "ad_day1" },
+34:       { delayMs: 20 * HOUR, channel: "SMS", label: "Ad 24-Hr Quick Check-In SMS", template: "ad_day1" },
+35:       { delayMs: 2 * DAY, channel: "Call", label: "Ad Day-3 AI Follow-Up Call", template: "ad_day5" },
+36:       { delayMs: 2 * DAY, channel: "SMS", label: "Ad Day-5 Local Matches & Value SMS", template: "ad_day5" },
+37:       { delayMs: 3 * DAY, channel: "Call", label: "Ad Day-8 Voice Check-In", template: "ad_day14" },
+38:       { delayMs: 6 * DAY, channel: "SMS", label: "Ad 2-Week Market Snapshot SMS", template: "ad_day14" },
+39:       { delayMs: 10 * DAY, channel: "SMS", label: "Ad 3-Week Price-Drop & Comps SMS", template: "ad_day24" },
+40:       { delayMs: 14 * DAY, channel: "SMS", label: "Ad 5-Week Check-In SMS", template: "mid_checkin" },
+41:       { delayMs: 22 * DAY, channel: "SMS", label: "Ad 60-Day Pipeline Check-In SMS", template: "mid_value" },
+42:       { delayMs: 30 * DAY, channel: "SMS", label: "Ad 90-Day Market Refresh SMS", template: "long_soft" },
+43:     ],
+44:     loopDelayMs: 45 * DAY,
+45:     loopLabel: "45-Day Ad Pipeline Check-In SMS",
+46:     loopTemplate: "mid_value",
+47:   },
+48:   hot_active: {
+49:     steps: [
+50:       { delayMs: 1 * DAY, channel: "SMS", label: "Active Mover 24-Hr Follow-Up SMS", template: "hot_day1" },
+51:       { delayMs: 3 * DAY, channel: "SMS", label: "Active Mover Day-4 Listings & Comps SMS", template: "hot_day4" },
+52:       { delayMs: 4 * DAY, channel: "Call", label: "Active Mover Week-1 AI Voice Check-In", template: "hot_day14" },
+53:       { delayMs: 6 * DAY, channel: "SMS", label: "Active Mover 2-Week Inventory SMS", template: "hot_day14" },
+54:       { delayMs: 7 * DAY, channel: "SMS", label: "Active Mover 3-Week Strategy SMS", template: "hot_day21" },
+55:       { delayMs: 10 * DAY, channel: "Call", label: "Active Mover 30-Day AI Voice Check-In", template: "mid_checkin" },
+56:       { delayMs: 14 * DAY, channel: "SMS", label: "Active Mover 45-Day Market Check SMS", template: "mid_checkin" },
+57:       { delayMs: 15 * DAY, channel: "SMS", label: "Active Mover 60-Day Check-In SMS", template: "mid_value" },
+58:     ],
+59:     loopDelayMs: 21 * DAY,
+60:     loopLabel: "3-Week Active Mover Check-In SMS",
+61:     loopTemplate: "hot_day14",
+62:   },
+63:   warm_midterm: {
+64:     steps: [
+65:       { delayMs: 2 * DAY, channel: "SMS", label: "48-Hr Check-In SMS Follow-Up", template: "mid_day2" },
+66:       { delayMs: 5 * DAY, channel: "Call", label: "Day-7 AI Follow-Up Call", template: "mid_value" },
+67:       { delayMs: 7 * DAY, channel: "SMS", label: "2-Week Local Comps & Prep SMS", template: "mid_value" },
+68:       { delayMs: 14 * DAY, channel: "SMS", label: "30-Day Market & Rate Update SMS", template: "mid_checkin" },
+69:       { delayMs: 17 * DAY, channel: "Call", label: "45-Day AI Pipeline Check-In Call", template: "mid_value" },
+70:       { delayMs: 15 * DAY, channel: "SMS", label: "60-Day Neighborhood Update SMS", template: "mid_value" },
+71:       { delayMs: 21 * DAY, channel: "SMS", label: "90-Day Pre-Move Gameplan SMS", template: "hot_day14" },
+72:       { delayMs: 21 * DAY, channel: "Call", label: "100-Day Readiness AI Voice Check-In", template: "mid_checkin" },
+73:     ],
+74:     loopDelayMs: 21 * DAY,
+75:     loopLabel: "3-Week Pipeline Nurture SMS",
+76:     loopTemplate: "mid_checkin",
+77:   },
+78:   long_term: {
+79:     steps: [
+80:       { delayMs: 30 * DAY, channel: "SMS", label: "30-Day KW 36-Touch Check-In (SMS + Gmail)", template: "long_soft" },
+81:       { delayMs: 30 * DAY, channel: "SMS", label: "60-Day Local Market & Value Pulse", template: "mid_value" },
+82:       { delayMs: 30 * DAY, channel: "Call", label: "90-Day Alex Quarterly Check-In Call", template: "mid_checkin" },
+83:       { delayMs: 30 * DAY, channel: "SMS", label: "120-Day Neighborhood Equity & Deals Update", template: "long_soft" },
+84:       { delayMs: 30 * DAY, channel: "SMS", label: "150-Day Monthly Market Check-In", template: "mid_value" },
+85:       { delayMs: 30 * DAY, channel: "Call", label: "6-Month Alex Re-Qualification Call", template: "long_soft" },
+86:     ],
+87:     loopDelayMs: 30 * DAY,
+88:     loopLabel: "30-Day KW 36-Touch Check-In",
+89:     loopTemplate: "long_soft",
+90:   },
+91: };
+92: 
+93: export function isPaidAdOrFastFunnelLead(lead: any): boolean {
+94:   if (!lead) return false;
+95:   const qd = lead.qualification_data || {};
+96:   if (qd.leadgen_id || qd.ad_id || qd.form_id || qd.campaign_id) {
+97:     return true;
+98:   }
+99:   const haystack = [
+100:     lead.source,
+101:     lead.added_via,
+102:     lead.tag,
+103:     qd.source,
+104:     qd.utm_source,
+105:     qd.utm_medium,
+106:     qd.campaign_name,
+107:   ]
+108:     .filter(Boolean)
+109:     .join(" ");
+110: 
+111:   return /\b(meta|facebook|fb\s*ad|instagram|ig\s*ad|tiktok|google\s*ad|youtube\s*ad|paid|lead\s*ad|leadgen|instant\s*form|ad\s*campaign|ppc|cpc|speed-to-lead|valuation|property\s*capture|home\s*value)\b/i.test(
+112:     haystack
+113:   );
+114: }
+115: 
+116: export function resolveLeadDripTrack(
+117:   lead: any,
+118:   context?: {
+119:     timeline?: string;
+120:     outcome?: string;
+121:     score?: number;
+122:     hasLiveConversation?: boolean;
+123:     isInbound?: boolean;
+124:     transcriptAndSummary?: string;
+125:   }
+126: ): DripTrackId {
+127:   const qd = lead?.qualification_data || {};
+128:   const rawTimeline = String(
+129:     context?.timeline || qd.timeline || lead?.timeline || ""
+130:   ).trim();
+131:   const outcome = String(
+132:     context?.outcome || lead?.last_call_status || ""
+133:   ).trim();
+134:   const score = Number(
+135:     context?.score ?? lead?.qualification_score ?? lead?.intent_score ?? 0
+136:   );
+137: 
+138:   const isShortTimeline =
+139:     /\b(asap|immediately|right\s*away|urgent|now|this\s*week|this\s*month|next\s*month|30\s*days?|45\s*days?|60\s*days?|90\s*days?|1\s*-\s*3\s*months?|1\s*to\s*3\s*months?|[123]\s*months?|within\s*(?:a|1|2|3)\s*months?|pre-?approved)\b/i.test(
+140:       rawTimeline
+141:     );
+142: 
+143:   const isLongTimeline =
+144:     !isShortTimeline &&
+145:     /\b(6\s*-\s*12\s*months?|6\s*to\s*12\s*months?|9\s*months?|10\s*months?|12\s*months?|1\s*\+?\s*years?|a\s*year|next\s*year|two\s*years|just\s*(?:looking|browsing|curious)|not\s*ready|staying\s*put|on\s*hold|no\s*rush|someday)\b/i.test(
+146:       rawTimeline
+147:     );
+148: 
+149:   const isMidTimeline =
+150:     !isShortTimeline &&
+151:     !isLongTimeline &&
+152:     /\b(3\s*-\s*6\s*months?|3\s*to\s*6\s*months?|[456]\s*months?|few\s*months|couple\s*(?:of\s*)?months|this\s*(?:spring|summer|fall|autumn|winter)|next\s*(?:spring|summer|fall|winter)|lease\s*(?:ends|up|expir)|after\s*(?:school|holidays|summer))\b/i.test(
+153:       rawTimeline
+154:     );
+155: 
+156:   const callText = String(context?.transcriptAndSummary || qd.summary || lead?.last_call_summary || "");
+157:   const saidJustLookingOrNotNow =
+158:     /\b(just\s+(?:looking|browsing|window\s+shopping|curious|checking)|not\s+(?:interested|ready|looking\s+to\s+buy|looking\s+to\s+sell)|no\s*,?\s*no\s*,?\s*(?:no\s*,?\s*)?thanks|staying\s+put|happy\s+where\s+(?:i\s+am|we\s+are)|maybe\s+next\s+year|not\s+in\s+the\s+market)\b/i.test(
+159:       `${rawTimeline}\n${outcome}\n${callText}`
+160:     );
+161: 
+162:   if (isLongTimeline || saidJustLookingOrNotNow || outcome === "30-Day Nurture (Just Looking)") {
+163:     return "long_term";
+164:   }
+165:   if (isMidTimeline) return "warm_midterm";
+166: 
+167:   const isPaidOrFunnel = isPaidAdOrFastFunnelLead(lead);
+168: 
+169:   if (
+170:     outcome === "Lender Transfer" ||
+171:     outcome === "Property Inquiry" ||
+172:     isShortTimeline
+173:   ) {
+174:     if (
+175:       isPaidOrFunnel &&
+176:       context?.hasLiveConversation === false &&
+177:       Number(qd.call_attempts || 0) < 2
+178:     ) {
+179:       return "ad_speed";
+180:     }
+181:     return "hot_active";
+182:   }
+183: 
+184:   if (isPaidOrFunnel) {
+185:     if (context?.hasLiveConversation) {
+186:       return score >= 70 ? "hot_active" : "warm_midterm";
+187:     }
+188:     return "ad_speed";
+189:   }
+190: 
+191:   if (score >= 75) return "hot_active";
+192: 
+193:   const sourceHaystack = [lead?.source, lead?.added_via, lead?.tag]
+194:     .filter(Boolean)
+195:     .join(" ");
+196:   if (/\b(csv|cold|import|revival|bulk)\b/i.test(sourceHaystack)) {
+197:     return "long_term";
+198:   }
+199: 
+200:   const savedTrack = qd.drip_track as DripTrackId | undefined;
+201:   if (
+202:     savedTrack &&
+203:     (savedTrack === "ad_speed" ||
+204:       savedTrack === "hot_active" ||
+205:       savedTrack === "warm_midterm" ||
+206:       savedTrack === "long_term")
+207:   ) {
+208:     return savedTrack;
+209:   }
+210: 
+211:   if (context?.isInbound) {
+212:     return "warm_midterm";
+213:   }
+214: 
+215:   return "warm_midterm";
+216: }
+217: 
+218: export function buildNextTrackStep(params: {
+219:   lead: any;
+220:   track: DripTrackId;
+=== src\lib\complianceSchedule.ts (1..120 of 197) ===
+1: /**
+2:  * Editable Business Hours (defaults to 9:00 AM - 7:00 PM Mon-Sat, 11:00 AM - 6:00 PM Sun)
+3:  * + Major US Holidays Guard for Outbound Calls, SMS & Drips.
+4:  */
+5: 
+6: export interface OutreachHoursConfig {
+7:   timeZone?: string;
+8:   weekdayStartHour?: number; // 0-23, default 9
+9:   weekdayEndHour?: number;   // 1-24, default 19 (7 PM)
+10:   allowSunday?: boolean;     // default true
+11:   sundayStartHour?: number;  // default 11
+12:   sundayEndHour?: number;    // default 18 (6 PM)
+13: }
+14: 
+15: export function formatHour12(hour24: number): string {
+16:   const h = ((hour24 % 24) + 24) % 24;
+17:   const suffix = h >= 12 ? "PM" : "AM";
+18:   const h12 = h % 12 === 0 ? 12 : h % 12;
+19:   return `${h12}:00 ${suffix}`;
+20: }
+21: 
+22: function getZonedParts(date: Date, timeZone = "America/New_York") {
+23:   let safeTz = timeZone || "America/New_York";
+24:   try {
+25:     new Intl.DateTimeFormat("en-US", { timeZone: safeTz });
+26:   } catch {
+27:     safeTz = "America/New_York";
+28:   }
+29: 
+30:   const formatter = new Intl.DateTimeFormat("en-US", {
+31:     timeZone: safeTz,
+32:     year: "numeric",
+33:     month: "numeric",
+34:     day: "numeric",
+35:     weekday: "short",
+36:     hour: "numeric",
+37:     minute: "numeric",
+38:     hour12: false,
+39:   });
+40: 
+41:   const parts = formatter.formatToParts(date);
+42:   const map: Record<string, string> = {};
+43:   for (const p of parts) {
+44:     if (p.type !== "literal") map[p.type] = p.value;
+45:   }
+46: 
+47:   const year = Number(map.year);
+48:   const month = Number(map.month);
+49:   const day = Number(map.day);
+50:   const hour = Number(map.hour === "24" ? 0 : map.hour);
+51:   const minute = Number(map.minute);
+52:   const weekdayMap: Record<string, number> = {
+53:     Sun: 0,
+54:     Mon: 1,
+55:     Tue: 2,
+56:     Wed: 3,
+57:     Thu: 4,
+58:     Fri: 5,
+59:     Sat: 6,
+60:   };
+61:   const weekday = weekdayMap[map.weekday] ?? 0;
+62: 
+63:   return { year, month, day, weekday, hour, minute };
+64: }
+65: 
+66: function isNthWeekdayOfMonth(
+67:   day: number,
+68:   weekday: number,
+69:   targetWeekday: number,
+70:   nth: number
+71: ): boolean {
+72:   if (weekday !== targetWeekday) return false;
+73:   return Math.floor((day - 1) / 7) + 1 === nth;
+74: }
+75: 
+76: function isLastMondayOfMay(month: number, day: number, weekday: number): boolean {
+77:   return month === 5 && weekday === 1 && day >= 25;
+78: }
+79: 
+80: export function getMajorUsHolidayName(
+81:   date: Date = new Date(),
+82:   timeZone = "America/New_York"
+83: ): string | null {
+84:   const { month, day, weekday } = getZonedParts(date, timeZone);
+85: 
+86:   if (month === 1 && day === 1) return "New Year's Day";
+87:   if (month === 6 && day === 19) return "Juneteenth";
+88:   if (month === 7 && day === 4) return "Independence Day";
+89:   if (month === 11 && day === 11) return "Veterans Day";
+90:   if (month === 12 && day === 25) return "Christmas Day";
+91: 
+92:   if (month === 1 && isNthWeekdayOfMonth(day, weekday, 1, 3)) {
+93:     return "Martin Luther King Jr. Day";
+94:   }
+95:   if (month === 2 && isNthWeekdayOfMonth(day, weekday, 1, 3)) {
+96:     return "Presidents' Day";
+97:   }
+98:   if (isLastMondayOfMay(month, day, weekday)) {
+99:     return "Memorial Day";
+100:   }
+101:   if (month === 9 && isNthWeekdayOfMonth(day, weekday, 1, 1)) {
+102:     return "Labor Day";
+103:   }
+104:   if (month === 11 && isNthWeekdayOfMonth(day, weekday, 4, 4)) {
+105:     return "Thanksgiving Day";
+106:   }
+107: 
+108:   return null;
+109: }
+110: 
+111: function normalizeHours(
+112:   timeZoneOrConfig?: string | OutreachHoursConfig,
+113:   maybeConfig?: OutreachHoursConfig
+114: ) {
+115:   const cfg: OutreachHoursConfig =
+116:     typeof timeZoneOrConfig === "object" && timeZoneOrConfig !== null
+117:       ? timeZoneOrConfig
+118:       : maybeConfig || {};
+119:   const tz =
+120:     (typeof timeZoneOrConfig === "string" && timeZoneOrConfig) ||
+=== src\app\api\webhooks\meta-leads\route.ts (465..539 of 698) ===
+465:         if (
+466:           savedLeadId &&
+467:           !isDnc &&
+468:           contactCheck.allowed &&
+469:           tenant.automation_enabled !== false &&
+470:           fromPhone &&
+471:           toLeadPhone
+472:         ) {
+473:           const firstName = displayFullName.split(" ")[0] || "there";
+474:           const assistantName = String(
+475:             tenant.ai_assistant_name || "Alex"
+476:           ).trim();
+477:           const agentName = String(tenant.agent_name || "our team").trim();
+478:           const brokerage = String(
+479:             tenant.brokerage || tenant.name || ""
+480:           ).trim();
+481: 
+482:           // Match the exact listing from campaign or formName so we can include a tracked property photo link
+483:           let matchedListingId: string | null = matchedCampaign?.listing_id || null;
+484:           let matchedListingAddress: string = "";
+485:           if (matchedListingId) {
+486:             const { data: lRow } = await supabase
+487:               .from("listings")
+488:               .select("id, address")
+489:               .eq("id", matchedListingId)
+490:               .maybeSingle();
+491:             if (lRow?.id) matchedListingAddress = String(lRow.address || "");
+492:           } else {
+493:             const { data: tenantListings } = await supabase
+494:               .from("listings")
+495:               .select("id, address")
+496:               .eq("tenant_id", tenant.id)
+497:               .order("created_at", { ascending: false })
+498:               .limit(40);
+499:             const needle = `${formName} ${formAddress || ""}`.toLowerCase();
+500:             const hit = (tenantListings || []).find((l: any) => {
+501:               const street = String(l.address || "").split(",")[0].trim().toLowerCase();
+502:               return street.length >= 6 && needle.includes(street);
+503:             });
+504:             if (hit?.id) {
+505:               matchedListingId = hit.id;
+506:               matchedListingAddress = String(hit.address || "");
+507:             }
+508:           }
+509: 
+510:           const trackedPhotoUrl = matchedListingId
+511:             ? `${SITE_URL}/p/${matchedListingId}?lead=${savedLeadId}`
+512:             : "";
+513:           const photoLine = trackedPhotoUrl
+514:             ? ` Here are the photos & full details: ${trackedPhotoUrl}`
+515:             : "";
+516: 
+517:           const welcomeSms =
+518:             leadRole === "Seller"
+519:               ? `Hi ${firstName}! Thanks for reaching out about your property. This is ${assistantName} with ${agentName}'s team${
+520:                   brokerage ? ` at ${brokerage}` : ""
+521:                 }. I wanted to make sure we received your request correctly. Were you mainly curious about what your home might be worth, or are you considering selling? (Reply STOP to opt out)`
+522:               : `Hi ${firstName}! Thanks for checking out ${
+523:                   matchedListingAddress ? matchedListingAddress : "our real estate information"
+524:                 } on Facebook. This is ${assistantName} with ${agentName}'s team${
+525:                   brokerage ? ` at ${brokerage}` : ""
+526:                 }.${photoLine} I wanted to make sure you got what you were looking for — was there a particular home or area that caught your attention? (Reply STOP to opt out)`;
+527: 
+528:           welcomeSmsSent = await sendTwilioSms({
+529:             to: toLeadPhone,
+530:             from: fromPhone,
+531:             body: welcomeSms,
+532:           });
+533: 
+534:           if (welcomeSmsSent) {
+535:             await Promise.all([
+536:               supabase
+537:                 .from("leads")
+538:                 .update({
+539:                   status: "Contacted",
+=== PropertySiteClient.tsx (Photo Gate Check) ===

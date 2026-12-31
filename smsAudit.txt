@@ -1,0 +1,3541 @@
+=== AUTOMATED SMS & DRIP FILES ===
+FILE: C:\Projects\close-flow\src\app\api\capture\route.ts
+FILE: C:\Projects\close-flow\src\lib\autonomous-fulfillment.ts
+FILE: C:\Projects\close-flow\src\lib\complianceSchedule.ts
+FILE: C:\Projects\close-flow\src\lib\concierge.ts
+FILE: C:\Projects\close-flow\src\lib\connectedEmail.ts
+FILE: C:\Projects\close-flow\src\lib\dripRenderer.ts
+FILE: C:\Projects\close-flow\src\lib\dripTracks.ts
+FILE: C:\Projects\close-flow\src\lib\operdealSync.ts
+FILE: C:\Projects\close-flow\src\lib\operreachDripPack.ts
+
+================ src\app\api\cron\drip\route.ts ================
+--- Line 19 ---
+  } from "@/lib/complianceSchedule";
+  import {
+    resolveLeadDripTrack,
+>   buildNextTrackStep,
+    renderTrackSmsMessage,
+    DRIP_TRACK_LABELS,
+  } from "@/lib/dripTracks";
+  
+  export const dynamic = "force-dynamic";
+  export const maxDuration = 60;
+--- Line 112 ---
+        });
+      }
+  
+>     const contactWindow = canContactLeadNow(nowDate);
+      const globalCanSendSmsNow = contactWindow.allowed;
+  
+      await runScheduledOperDealSyncAndQueueDrain(nowDate).catch((err) =>
+        console.warn("OperDeal background sync note:", err)
+      );
+  
+--- Line 113 ---
+      }
+  
+      const contactWindow = canContactLeadNow(nowDate);
+>     const globalCanSendSmsNow = contactWindow.allowed;
+  
+      await runScheduledOperDealSyncAndQueueDrain(nowDate).catch((err) =>
+        console.warn("OperDeal background sync note:", err)
+      );
+  
+      if (nowDate.getUTCMinutes() % 15 < 5) {
+--- Line 180 ---
+      // AUTO-ENROLL ELIGIBLE LEADS INTO PRE-BUILT WORKFLOWS (so Active workflows don't sit at 0 Run)
+      try {
+        const [{ data: activeWfs }, { data: existingEnrolls }] = await Promise.all([
+>         supabase.from("workflows").select("id, tenant_id, title, trigger_stage, status").eq("status", "Active"),
+          supabase.from("workflow_enrollments").select("lead_id, workflow_id"),
+        ]);
+        const enrolledPairs = new Set(
+          (existingEnrolls || []).map((e: any) => `${e.lead_id}:${e.workflow_id}`)
+        );
+        const newEnrollRows: any[] = [];
+--- Line 236 ---
+              workflow_id: targetWf.id,
+              lead_id: l.id,
+              status: "active",
+>             current_step_index: 0,
+              next_run_at: isLongTerm
+                ? getNextAllowedOutreachIso(new Date(nowMs + 30 * 24 * 60 * 60 * 1000))
+                : getNextAllowedOutreachIso(new Date(nowMs + 10 * 60 * 1000)),
+            });
+          }
+        }
+--- Line 263 ---
+            is_cobroke_agent: true,
+            ai_paused: true,
+            outreach_track: "paused",
+>           next_step: {
+              label: "Co-Broke Agent Inquiry — Team Callback Only (AI Drips Off)",
+              channel: "Agent",
+              scheduled_at: null,
+              status: "completed",
+            },
+          };
+--- Line 288 ---
+          l.qualification_data?.drip_track !== "long_term" &&
+          /\b(just\s+looking|just\s+browsing|no,?\s*no,?\s*no,?\s*thanks|not\s+interested)\b/i.test(hay)
+        ) {
+>         const thirtyDaysOut = getNextAllowedOutreachIso(new Date(nowMs + 30 * 24 * 60 * 60 * 1000));
+          l.qualification_data = {
+            ...(l.qualification_data || {}),
+            drip_track: "long_term",
+            drip_track_label: "KW 36-Touch (30-Day Smart Check-In)",
+            drip_step_index: 0,
+            next_step: {
+--- Line 293 ---
+            ...(l.qualification_data || {}),
+            drip_track: "long_term",
+            drip_track_label: "KW 36-Touch (30-Day Smart Check-In)",
+>           drip_step_index: 0,
+            next_step: {
+              label: "30-Day KW 36-Touch Check-In (SMS + Gmail)",
+              channel: "SMS",
+              scheduled_at: thirtyDaysOut,
+              status: "scheduled",
+              track: "long_term",
+--- Line 294 ---
+            drip_track: "long_term",
+            drip_track_label: "KW 36-Touch (30-Day Smart Check-In)",
+            drip_step_index: 0,
+>           next_step: {
+              label: "30-Day KW 36-Touch Check-In (SMS + Gmail)",
+              channel: "SMS",
+              scheduled_at: thirtyDaysOut,
+              status: "scheduled",
+              track: "long_term",
+              step_index: 0,
+--- Line 297 ---
+            next_step: {
+              label: "30-Day KW 36-Touch Check-In (SMS + Gmail)",
+              channel: "SMS",
+>             scheduled_at: thirtyDaysOut,
+              status: "scheduled",
+              track: "long_term",
+              step_index: 0,
+              template: "long_soft",
+            },
+          };
+--- Line 300 ---
+              scheduled_at: thirtyDaysOut,
+              status: "scheduled",
+              track: "long_term",
+>             step_index: 0,
+              template: "long_soft",
+            },
+          };
+          await supabase
+            .from("leads")
+            .update({
+--- Line 324 ---
+      }
+  
+      let queuedRevivalSmsSent = 0;
+>     let scheduledNextStepSmsSent = 0;
+      let recalibratedTracks = 0;
+      let ghostDripsSent = 0;
+      let propertyAlertsSent = 0;
+      let smsSendFailures = 0;
+      let connectedEmailsSent = 0;
+      const skippedPastDueSample: Array<Record<string, any>> = [];
+--- Line 345 ---
+        const tenant =
+          (lead.tenant_id && tenantMap.get(lead.tenant_id)) || fallbackTenant;
+        const tKey = tenant?.id || "default";
+>       const tenantHoursCfg = tenant?.mainline_config?.outreach_hours || {};
+        const tz = tenantHoursCfg.timeZone || tenant?.timezone || "America/New_York";
+        const canSendSmsNow = canContactLeadNow(nowDate, tz, tenantHoursCfg).allowed;
+        const assistantName = String(tenant?.ai_assistant_name || "Alex").trim();
+        const agentName = String(tenant?.agent_name || "").trim();
+        const workspaceName =
+          tenant?.brokerage || tenant?.name || "our real estate team";
+--- Line 346 ---
+          (lead.tenant_id && tenantMap.get(lead.tenant_id)) || fallbackTenant;
+        const tKey = tenant?.id || "default";
+        const tenantHoursCfg = tenant?.mainline_config?.outreach_hours || {};
+>       const tz = tenantHoursCfg.timeZone || tenant?.timezone || "America/New_York";
+        const canSendSmsNow = canContactLeadNow(nowDate, tz, tenantHoursCfg).allowed;
+        const assistantName = String(tenant?.ai_assistant_name || "Alex").trim();
+        const agentName = String(tenant?.agent_name || "").trim();
+        const workspaceName =
+          tenant?.brokerage || tenant?.name || "our real estate team";
+        const bookingUrl = tenant?.booking_url || "";
+--- Line 347 ---
+        const tKey = tenant?.id || "default";
+        const tenantHoursCfg = tenant?.mainline_config?.outreach_hours || {};
+        const tz = tenantHoursCfg.timeZone || tenant?.timezone || "America/New_York";
+>       const canSendSmsNow = canContactLeadNow(nowDate, tz, tenantHoursCfg).allowed;
+        const assistantName = String(tenant?.ai_assistant_name || "Alex").trim();
+        const agentName = String(tenant?.agent_name || "").trim();
+        const workspaceName =
+          tenant?.brokerage || tenant?.name || "our real estate team";
+        const bookingUrl = tenant?.booking_url || "";
+        const fromPhone =
+--- Line 381 ---
+        // A) DRAIN QUEUED OVERNIGHT / HOLIDAY / CSV OVERFLOW SMS
+        const queuedSmsStatus =
+          lead.qualification_data?.revival_queue?.sms_status;
+>       if (queuedSmsStatus === "queued" && canSendSmsNow && toPhone && fromPhone) {
+          const usedToday = queuedCountPerTenant.get(tKey) || 0;
+          if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
+            const revivalBody =
+              track === "ad_speed"
+                ? renderTrackSmsMessage({
+                    template: "ad_day1",
+--- Line 384 ---
+        if (queuedSmsStatus === "queued" && canSendSmsNow && toPhone && fromPhone) {
+          const usedToday = queuedCountPerTenant.get(tKey) || 0;
+          if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
+>           const revivalBody =
+              track === "ad_speed"
+                ? renderTrackSmsMessage({
+                    template: "ad_day1",
+                    track,
+                    lead,
+                    firstName,
+--- Line 408 ---
+            const sent = await sendTwilioSms({
+              to: toPhone,
+              from: fromPhone,
+>             body: revivalBody,
+            });
+  
+            if (sent) {
+              queuedRevivalSmsSent++;
+              queuedCountPerTenant.set(tKey, usedToday + 1);
+  
+--- Line 415 ---
+              queuedRevivalSmsSent++;
+              queuedCountPerTenant.set(tKey, usedToday + 1);
+  
+>             const nextStepAfterRevival = !lead.last_called_at
+                ? {
+                    label:
+                      track === "ad_speed"
+                        ? "Ad Speed-to-Lead Outbound Call"
+                        : "Queued AI Outbound Call",
+                    channel: "Call",
+--- Line 425 ---
+                    scheduled_at: nowIso,
+                    status: "scheduled",
+                    track,
+>                   step_index: 0,
+                  }
+                : buildNextTrackStep({
+                    lead,
+                    track,
+                    stepIndex: 0,
+                    nowMs,
+--- Line 427 ---
+                    track,
+                    step_index: 0,
+                  }
+>               : buildNextTrackStep({
+                    lead,
+                    track,
+                    stepIndex: 0,
+                    nowMs,
+                    timeZone: tz,
+                    callAttempts,
+--- Line 430 ---
+                : buildNextTrackStep({
+                    lead,
+                    track,
+>                   stepIndex: 0,
+                    nowMs,
+                    timeZone: tz,
+                    callAttempts,
+                  });
+  
+              await Promise.all([
+--- Line 441 ---
+                  {
+                    lead_id: lead.id,
+                    direction: "OUTBOUND",
+>                   body: `[Queued ${DRIP_TRACK_LABELS[track]} SMS] ${revivalBody}`,
+                  },
+                ]),
+                supabase
+                  .from("leads")
+                  .update({
+                    status:
+--- Line 456 ---
+                      ...(lead.qualification_data || {}),
+                      drip_track: track,
+                      drip_track_label: DRIP_TRACK_LABELS[track],
+>                     drip_step_index: 0,
+                      next_step: nextStepAfterRevival,
+                      revival_queue: {
+                        ...(lead.qualification_data?.revival_queue || {}),
+                        sms_status: "sent",
+                        sms_sent_at: nowIso,
+                      },
+--- Line 457 ---
+                      drip_track: track,
+                      drip_track_label: DRIP_TRACK_LABELS[track],
+                      drip_step_index: 0,
+>                     next_step: nextStepAfterRevival,
+                      revival_queue: {
+                        ...(lead.qualification_data?.revival_queue || {}),
+                        sms_status: "sent",
+                        sms_sent_at: nowIso,
+                      },
+                    },
+--- Line 489 ---
+        // B) AUTOMATED SAVED-SEARCH PROPERTY ALERTS
+        let currentQual = lead.qualification_data || {};
+        const savedSearch = currentQual.saved_search;
+>       if (savedSearch && canSendSmsNow && toPhone && fromPhone && lead.tenant_id) {
+          const lastAlertAt = currentQual.last_property_alert_at;
+          const hoursSinceAlert = lastAlertAt
+            ? (nowMs - new Date(lastAlertAt).getTime()) / (1000 * 60 * 60)
+            : 999;
+  
+          if (hoursSinceAlert >= 24) {
+--- Line 491 ---
+        const savedSearch = currentQual.saved_search;
+        if (savedSearch && canSendSmsNow && toPhone && fromPhone && lead.tenant_id) {
+          const lastAlertAt = currentQual.last_property_alert_at;
+>         const hoursSinceAlert = lastAlertAt
+            ? (nowMs - new Date(lastAlertAt).getTime()) / (1000 * 60 * 60)
+            : 999;
+  
+          if (hoursSinceAlert >= 24) {
+            const alreadySentIds = new Set<string>(
+              Array.isArray(currentQual.sent_listing_ids)
+--- Line 495 ---
+            ? (nowMs - new Date(lastAlertAt).getTime()) / (1000 * 60 * 60)
+            : 999;
+  
+>         if (hoursSinceAlert >= 24) {
+            const alreadySentIds = new Set<string>(
+              Array.isArray(currentQual.sent_listing_ids)
+                ? currentQual.sent_listing_ids
+                : []
+            );
+            const wantSold = savedSearch.listingType === "sold";
+--- Line 542 ---
+              const sent = await sendTwilioSms({
+                to: toPhone,
+                from: fromPhone,
+>               body: alertSms,
+              });
+  
+              if (sent) {
+                propertyAlertsSent++;
+                const updatedIds = [...alreadySentIds, ...top.map((l) => l.id)];
+                currentQual = {
+--- Line 568 ---
+                    {
+                      lead_id: lead.id,
+                      direction: "OUTBOUND",
+>                     body: `[Auto Property Alert] ${alertSms}`,
+                    },
+                  ]),
+                  supabase
+                    .from("leads")
+                    .update({
+                      last_contacted_at: nowIso,
+--- Line 587 ---
+          }
+        }
+  
+>       // A2) TRACK-BASED SCHEDULED NEXT_STEPS
+        const nextStep = currentQual.next_step;
+        if (nextStep?.scheduled_at) {
+          const stepStatus = String(nextStep.status || "").toLowerCase();
+          const schedMs = new Date(nextStep.scheduled_at).getTime();
+          const stepChannel = String(nextStep.channel || "").toLowerCase();
+          const stepLabel = String(nextStep.label || "");
+--- Line 588 ---
+        }
+  
+        // A2) TRACK-BASED SCHEDULED NEXT_STEPS
+>       const nextStep = currentQual.next_step;
+        if (nextStep?.scheduled_at) {
+          const stepStatus = String(nextStep.status || "").toLowerCase();
+          const schedMs = new Date(nextStep.scheduled_at).getTime();
+          const stepChannel = String(nextStep.channel || "").toLowerCase();
+          const stepLabel = String(nextStep.label || "");
+  
+--- Line 589 ---
+  
+        // A2) TRACK-BASED SCHEDULED NEXT_STEPS
+        const nextStep = currentQual.next_step;
+>       if (nextStep?.scheduled_at) {
+          const stepStatus = String(nextStep.status || "").toLowerCase();
+          const schedMs = new Date(nextStep.scheduled_at).getTime();
+          const stepChannel = String(nextStep.channel || "").toLowerCase();
+          const stepLabel = String(nextStep.label || "");
+  
+          if (
+--- Line 590 ---
+        // A2) TRACK-BASED SCHEDULED NEXT_STEPS
+        const nextStep = currentQual.next_step;
+        if (nextStep?.scheduled_at) {
+>         const stepStatus = String(nextStep.status || "").toLowerCase();
+          const schedMs = new Date(nextStep.scheduled_at).getTime();
+          const stepChannel = String(nextStep.channel || "").toLowerCase();
+          const stepLabel = String(nextStep.label || "");
+  
+          if (
+            !Number.isNaN(schedMs) &&
+--- Line 591 ---
+        const nextStep = currentQual.next_step;
+        if (nextStep?.scheduled_at) {
+          const stepStatus = String(nextStep.status || "").toLowerCase();
+>         const schedMs = new Date(nextStep.scheduled_at).getTime();
+          const stepChannel = String(nextStep.channel || "").toLowerCase();
+          const stepLabel = String(nextStep.label || "");
+  
+          if (
+            !Number.isNaN(schedMs) &&
+            schedMs - nowMs > 65 * 24 * 60 * 60 * 1000 &&
+--- Line 592 ---
+        if (nextStep?.scheduled_at) {
+          const stepStatus = String(nextStep.status || "").toLowerCase();
+          const schedMs = new Date(nextStep.scheduled_at).getTime();
+>         const stepChannel = String(nextStep.channel || "").toLowerCase();
+          const stepLabel = String(nextStep.label || "");
+  
+          if (
+            !Number.isNaN(schedMs) &&
+            schedMs - nowMs > 65 * 24 * 60 * 60 * 1000 &&
+            track !== "long_term" &&
+--- Line 593 ---
+          const stepStatus = String(nextStep.status || "").toLowerCase();
+          const schedMs = new Date(nextStep.scheduled_at).getTime();
+          const stepChannel = String(nextStep.channel || "").toLowerCase();
+>         const stepLabel = String(nextStep.label || "");
+  
+          if (
+            !Number.isNaN(schedMs) &&
+            schedMs - nowMs > 65 * 24 * 60 * 60 * 1000 &&
+            track !== "long_term" &&
+            !currentQual.drip_track
+--- Line 604 ---
+            const anchorMs = lead.last_contacted_at
+              ? new Date(lead.last_contacted_at).getTime()
+              : nowMs;
+>           const rescuedStep = buildNextTrackStep({
+              lead,
+              track,
+              stepIndex: 1,
+              nowMs: Number.isNaN(anchorMs) ? nowMs : anchorMs,
+              timeZone: tz,
+              callAttempts,
+--- Line 607 ---
+            const rescuedStep = buildNextTrackStep({
+              lead,
+              track,
+>             stepIndex: 1,
+              nowMs: Number.isNaN(anchorMs) ? nowMs : anchorMs,
+              timeZone: tz,
+              callAttempts,
+            });
+            await supabase
+              .from("leads")
+--- Line 619 ---
+                  ...currentQual,
+                  drip_track: track,
+                  drip_track_label: DRIP_TRACK_LABELS[track],
+>                 drip_step_index: rescuedStep.step_index,
+                  next_step: rescuedStep,
+                },
+              })
+              .eq("id", lead.id);
+            recalibratedTracks++;
+            continue;
+--- Line 620 ---
+                  drip_track: track,
+                  drip_track_label: DRIP_TRACK_LABELS[track],
+                  drip_step_index: rescuedStep.step_index,
+>                 next_step: rescuedStep,
+                },
+              })
+              .eq("id", lead.id);
+            recalibratedTracks++;
+            continue;
+          }
+--- Line 629 ---
+          }
+  
+          const isAgentOrManual =
+>           stepChannel === "agent" ||
+            stepChannel === "manual" ||
+            stepChannel === "none" ||
+            /confirm showing|operdeal|co-broke|archived|blocked|paused|transferred live/i.test(
+              stepLabel
+            );
+  
+--- Line 630 ---
+  
+          const isAgentOrManual =
+            stepChannel === "agent" ||
+>           stepChannel === "manual" ||
+            stepChannel === "none" ||
+            /confirm showing|operdeal|co-broke|archived|blocked|paused|transferred live/i.test(
+              stepLabel
+            );
+  
+          const isHandledByVoiceBlitz =
+--- Line 631 ---
+          const isAgentOrManual =
+            stepChannel === "agent" ||
+            stepChannel === "manual" ||
+>           stepChannel === "none" ||
+            /confirm showing|operdeal|co-broke|archived|blocked|paused|transferred live/i.test(
+              stepLabel
+            );
+  
+          const isHandledByVoiceBlitz =
+            stepChannel.includes("call") ||
+--- Line 633 ---
+            stepChannel === "manual" ||
+            stepChannel === "none" ||
+            /confirm showing|operdeal|co-broke|archived|blocked|paused|transferred live/i.test(
+>             stepLabel
+            );
+  
+          const isHandledByVoiceBlitz =
+            stepChannel.includes("call") ||
+            stepChannel.includes("voice") ||
+            /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+--- Line 637 ---
+            );
+  
+          const isHandledByVoiceBlitz =
+>           stepChannel.includes("call") ||
+            stepChannel.includes("voice") ||
+            /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+              stepLabel
+            );
+  
+          if (Number.isNaN(schedMs) || schedMs > nowMs) {
+--- Line 638 ---
+  
+          const isHandledByVoiceBlitz =
+            stepChannel.includes("call") ||
+>           stepChannel.includes("voice") ||
+            /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+              stepLabel
+            );
+  
+          if (Number.isNaN(schedMs) || schedMs > nowMs) {
+            continue;
+--- Line 639 ---
+          const isHandledByVoiceBlitz =
+            stepChannel.includes("call") ||
+            stepChannel.includes("voice") ||
+>           /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+              stepLabel
+            );
+  
+          if (Number.isNaN(schedMs) || schedMs > nowMs) {
+            continue;
+          }
+--- Line 640 ---
+            stepChannel.includes("call") ||
+            stepChannel.includes("voice") ||
+            /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+>             stepLabel
+            );
+  
+          if (Number.isNaN(schedMs) || schedMs > nowMs) {
+            continue;
+          }
+  
+--- Line 652 ---
+              skippedPastDueSample.push({
+                name: lead.full_name || lead.name || lead.id,
+                reason: isAgentOrManual ? "agent_task" : "delegated_to_voice_blitz",
+>               label: stepLabel,
+                channel: stepChannel,
+              });
+            }
+            continue;
+          }
+  
+--- Line 653 ---
+                name: lead.full_name || lead.name || lead.id,
+                reason: isAgentOrManual ? "agent_task" : "delegated_to_voice_blitz",
+                label: stepLabel,
+>               channel: stepChannel,
+              });
+            }
+            continue;
+          }
+  
+          if (!toPhone || !fromPhone) {
+--- Line 660 ---
+          }
+  
+          if (!toPhone || !fromPhone) {
+>           if (!toPhone && lead.email && canSendSmsNow && tenant?.mainline_config?.connected_email?.access_token) {
+              const emailOnlyBody = renderTrackSmsMessage({
+                template: nextStep.template,
+                track,
+                lead,
+                firstName,
+                area,
+--- Line 661 ---
+  
+          if (!toPhone || !fromPhone) {
+            if (!toPhone && lead.email && canSendSmsNow && tenant?.mainline_config?.connected_email?.access_token) {
+>             const emailOnlyBody = renderTrackSmsMessage({
+                template: nextStep.template,
+                track,
+                lead,
+                firstName,
+                area,
+                assistantName,
+--- Line 662 ---
+          if (!toPhone || !fromPhone) {
+            if (!toPhone && lead.email && canSendSmsNow && tenant?.mainline_config?.connected_email?.access_token) {
+              const emailOnlyBody = renderTrackSmsMessage({
+>               template: nextStep.template,
+                track,
+                lead,
+                firstName,
+                area,
+                assistantName,
+                agentName,
+--- Line 680 ---
+                toEmail: lead.email,
+                toName: lead.full_name || lead.name || "",
+                subject: `${agentName || workspaceName} — ${area} Home Follow-Up`,
+>               textBody: emailOnlyBody,
+              });
+              if (emOnlyRes.ok) {
+                connectedEmailsSent++;
+                const currentIdx = typeof nextStep.step_index === "number" ? nextStep.step_index : 0;
+                const advancedStep = buildNextTrackStep({
+                  lead,
+--- Line 684 ---
+              });
+              if (emOnlyRes.ok) {
+                connectedEmailsSent++;
+>               const currentIdx = typeof nextStep.step_index === "number" ? nextStep.step_index : 0;
+                const advancedStep = buildNextTrackStep({
+                  lead,
+                  track,
+                  stepIndex: currentIdx + 1,
+                  nowMs,
+                  timeZone: tz,
+--- Line 685 ---
+              if (emOnlyRes.ok) {
+                connectedEmailsSent++;
+                const currentIdx = typeof nextStep.step_index === "number" ? nextStep.step_index : 0;
+>               const advancedStep = buildNextTrackStep({
+                  lead,
+                  track,
+                  stepIndex: currentIdx + 1,
+                  nowMs,
+                  timeZone: tz,
+                  callAttempts,
+--- Line 688 ---
+                const advancedStep = buildNextTrackStep({
+                  lead,
+                  track,
+>                 stepIndex: currentIdx + 1,
+                  nowMs,
+                  timeZone: tz,
+                  callAttempts,
+                });
+                await Promise.all([
+                  supabase.from("lead_messages").insert([
+--- Line 698 ---
+                    {
+                      lead_id: lead.id,
+                      direction: "OUTBOUND",
+>                     body: `[Connected Gmail Sent • ${stepLabel}] To ${lead.email}: ${emailOnlyBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "")}`,
+                    },
+                  ]),
+                  supabase
+                    .from("leads")
+                    .update({
+                      last_contacted_at: nowIso,
+--- Line 705 ---
+                    .from("leads")
+                    .update({
+                      last_contacted_at: nowIso,
+>                     last_activity_label: `Gmail Follow-Up Sent (${stepLabel})`,
+                      last_activity_at: nowIso,
+                      qualification_data: {
+                        ...currentQual,
+                        next_step: advancedStep,
+                      },
+                    })
+--- Line 709 ---
+                      last_activity_at: nowIso,
+                      qualification_data: {
+                        ...currentQual,
+>                       next_step: advancedStep,
+                      },
+                    })
+                    .eq("id", lead.id),
+                ]);
+                continue;
+              }
+--- Line 723 ---
+                .update({
+                  qualification_data: {
+                    ...currentQual,
+>                   next_step: {
+                      label: "Email Lead (No Phone on File)",
+                      channel: "Email",
+                      scheduled_at: null,
+                      status: "completed",
+                    },
+                  },
+--- Line 737 ---
+              skippedPastDueSample.push({
+                name: lead.full_name || lead.name || lead.id,
+                reason: !toPhone ? "cleared_missing_lead_phone" : "missing_tenant_from_phone",
+>               label: stepLabel,
+              });
+            }
+            continue;
+          }
+  
+          if (
+--- Line 744 ---
+          }
+  
+          if (
+>           canSendSmsNow &&
+            stepStatus !== "sent" &&
+            stepStatus !== "completed" &&
+            stepStatus !== "stopped" &&
+            stepStatus !== "paused" &&
+            stepStatus !== "failed"
+          ) {
+--- Line 745 ---
+  
+          if (
+            canSendSmsNow &&
+>           stepStatus !== "sent" &&
+            stepStatus !== "completed" &&
+            stepStatus !== "stopped" &&
+            stepStatus !== "paused" &&
+            stepStatus !== "failed"
+          ) {
+            const usedToday = queuedCountPerTenant.get(tKey) || 0;
+--- Line 746 ---
+          if (
+            canSendSmsNow &&
+            stepStatus !== "sent" &&
+>           stepStatus !== "completed" &&
+            stepStatus !== "stopped" &&
+            stepStatus !== "paused" &&
+            stepStatus !== "failed"
+          ) {
+            const usedToday = queuedCountPerTenant.get(tKey) || 0;
+            if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
+--- Line 747 ---
+            canSendSmsNow &&
+            stepStatus !== "sent" &&
+            stepStatus !== "completed" &&
+>           stepStatus !== "stopped" &&
+            stepStatus !== "paused" &&
+            stepStatus !== "failed"
+          ) {
+            const usedToday = queuedCountPerTenant.get(tKey) || 0;
+            if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
+              const smsCap = await canSendMarketingSmsUnderCap({
+--- Line 748 ---
+            stepStatus !== "sent" &&
+            stepStatus !== "completed" &&
+            stepStatus !== "stopped" &&
+>           stepStatus !== "paused" &&
+            stepStatus !== "failed"
+          ) {
+            const usedToday = queuedCountPerTenant.get(tKey) || 0;
+            if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
+              const smsCap = await canSendMarketingSmsUnderCap({
+                supabase,
+--- Line 749 ---
+            stepStatus !== "completed" &&
+            stepStatus !== "stopped" &&
+            stepStatus !== "paused" &&
+>           stepStatus !== "failed"
+          ) {
+            const usedToday = queuedCountPerTenant.get(tKey) || 0;
+            if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
+              const smsCap = await canSendMarketingSmsUnderCap({
+                supabase,
+                leadId: lead.id,
+--- Line 763 ---
+              }
+  
+              const sourceEntryOverride =
+>               Number(nextStep.step_index ?? 0) === 0 && !currentQual.source_entry_sent
+                  ? buildSourceBasedEntrySms({ lead, tenant, siteUrl: SITE_URL })
+                  : null;
+  
+              const followUpBody =
+                sourceEntryOverride ||
+                renderTrackSmsMessage({
+--- Line 767 ---
+                  ? buildSourceBasedEntrySms({ lead, tenant, siteUrl: SITE_URL })
+                  : null;
+  
+>             const followUpBody =
+                sourceEntryOverride ||
+                renderTrackSmsMessage({
+                  template: nextStep.template,
+                  track,
+                  lead,
+                  firstName,
+--- Line 770 ---
+              const followUpBody =
+                sourceEntryOverride ||
+                renderTrackSmsMessage({
+>                 template: nextStep.template,
+                  track,
+                  lead,
+                  firstName,
+                  area,
+                  assistantName,
+                  agentName,
+--- Line 786 ---
+              const sent = await sendTwilioSms({
+                to: toPhone,
+                from: fromPhone,
+>               body: followUpBody,
+              });
+  
+              if (sent) {
+                scheduledNextStepSmsSent++;
+                await recordActivityLog({
+                  tenantId: lead.tenant_id,
+--- Line 790 ---
+              });
+  
+              if (sent) {
+>               scheduledNextStepSmsSent++;
+                await recordActivityLog({
+                  tenantId: lead.tenant_id,
+                  leadId: lead.id,
+                  leadName: lead.full_name || lead.name || "Lead",
+                  leadPhone: toPhone,
+                  category: "sms_outbound",
+--- Line 797 ---
+                  leadName: lead.full_name || lead.name || "Lead",
+                  leadPhone: toPhone,
+                  category: "sms_outbound",
+>                 title: `Auto Drip SMS (${stepLabel}) -> ${lead.full_name || toPhone}`,
+                  detail: followUpBody,
+                  href: "/leads",
+                });
+                queuedCountPerTenant.set(tKey, usedToday + 1);
+                const currentIdx =
+                  typeof nextStep.step_index === "number"
+--- Line 803 ---
+                });
+                queuedCountPerTenant.set(tKey, usedToday + 1);
+                const currentIdx =
+>                 typeof nextStep.step_index === "number"
+                    ? nextStep.step_index
+                    : Number(currentQual.drip_step_index ?? 0);
+  
+                const advancedStep = buildNextTrackStep({
+                  lead,
+                  track,
+--- Line 804 ---
+                queuedCountPerTenant.set(tKey, usedToday + 1);
+                const currentIdx =
+                  typeof nextStep.step_index === "number"
+>                   ? nextStep.step_index
+                    : Number(currentQual.drip_step_index ?? 0);
+  
+                const advancedStep = buildNextTrackStep({
+                  lead,
+                  track,
+                  stepIndex: currentIdx + 1,
+--- Line 805 ---
+                const currentIdx =
+                  typeof nextStep.step_index === "number"
+                    ? nextStep.step_index
+>                   : Number(currentQual.drip_step_index ?? 0);
+  
+                const advancedStep = buildNextTrackStep({
+                  lead,
+                  track,
+                  stepIndex: currentIdx + 1,
+                  nowMs,
+--- Line 807 ---
+                    ? nextStep.step_index
+                    : Number(currentQual.drip_step_index ?? 0);
+  
+>               const advancedStep = buildNextTrackStep({
+                  lead,
+                  track,
+                  stepIndex: currentIdx + 1,
+                  nowMs,
+                  timeZone: tz,
+                  callAttempts,
+--- Line 810 ---
+                const advancedStep = buildNextTrackStep({
+                  lead,
+                  track,
+>                 stepIndex: currentIdx + 1,
+                  nowMs,
+                  timeZone: tz,
+                  callAttempts,
+                });
+  
+                let emailLogRow: any = null;
+--- Line 824 ---
+                    toEmail: lead.email,
+                    toName: lead.full_name || lead.name || "",
+                    subject: `${agentName || workspaceName} — Quick Check-In (${area})`,
+>                   textBody: appendEmailUnsubscribeFooter({ textBody: followUpBody, tenant, leadId: lead.id, siteUrl: SITE_URL }),
+                  });
+                  if (emRes.ok) {
+                    connectedEmailsSent++;
+                    emailLogRow = {
+                      lead_id: lead.id,
+                      direction: "OUTBOUND",
+--- Line 831 ---
+                    emailLogRow = {
+                      lead_id: lead.id,
+                      direction: "OUTBOUND",
+>                     body: `[Connected Gmail Sent • ${stepLabel}] To ${lead.email}: ${followUpBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "")}`,
+                    };
+                  }
+                }
+  
+                await Promise.all([
+                  supabase.from("lead_messages").insert(
+--- Line 842 ---
+                      {
+                        lead_id: lead.id,
+                        direction: "OUTBOUND",
+>                       body: `[${DRIP_TRACK_LABELS[track]} - ${stepLabel}] ${followUpBody}`,
+                      },
+                      emailLogRow,
+                    ].filter(Boolean)
+                  ),
+                  supabase
+                    .from("leads")
+--- Line 853 ---
+                      status:
+                        lead.status === "New Leads" ? "Contacted" : lead.status,
+                      last_contacted_at: nowIso,
+>                     last_activity_label: `${stepLabel} Sent`,
+                      last_activity_at: nowIso,
+                      qualification_data: {
+                        ...currentQual,
+                        drip_track: track,
+                        drip_track_label: DRIP_TRACK_LABELS[track],
+                        drip_step_index: advancedStep.step_index,
+--- Line 859 ---
+                        ...currentQual,
+                        drip_track: track,
+                        drip_track_label: DRIP_TRACK_LABELS[track],
+>                       drip_step_index: advancedStep.step_index,
+                        next_step: {
+                          ...advancedStep,
+                          last_sent_label: stepLabel,
+                          last_sent_at: nowIso,
+                        },
+                      },
+--- Line 860 ---
+                        drip_track: track,
+                        drip_track_label: DRIP_TRACK_LABELS[track],
+                        drip_step_index: advancedStep.step_index,
+>                       next_step: {
+                          ...advancedStep,
+                          last_sent_label: stepLabel,
+                          last_sent_at: nowIso,
+                        },
+                      },
+                    })
+--- Line 861 ---
+                        drip_track_label: DRIP_TRACK_LABELS[track],
+                        drip_step_index: advancedStep.step_index,
+                        next_step: {
+>                         ...advancedStep,
+                          last_sent_label: stepLabel,
+                          last_sent_at: nowIso,
+                        },
+                      },
+                    })
+                    .eq("id", lead.id),
+--- Line 862 ---
+                        drip_step_index: advancedStep.step_index,
+                        next_step: {
+                          ...advancedStep,
+>                         last_sent_label: stepLabel,
+                          last_sent_at: nowIso,
+                        },
+                      },
+                    })
+                    .eq("id", lead.id),
+                ]);
+--- Line 872 ---
+                continue;
+              } else {
+                smsSendFailures++;
+>               const attempts = Number(nextStep.attempts || 0) + 1;
+                const canPivotToVoice =
+                  !currentQual.sms_undeliverable && callAttempts < 3;
+  
+                const fallbackStep =
+                  attempts < 2 && !currentQual.sms_undeliverable
+                    ? { ...nextStep, attempts }
+--- Line 876 ---
+                const canPivotToVoice =
+                  !currentQual.sms_undeliverable && callAttempts < 3;
+  
+>               const fallbackStep =
+                  attempts < 2 && !currentQual.sms_undeliverable
+                    ? { ...nextStep, attempts }
+                    : canPivotToVoice
+                    ? {
+                        label: "Voice Check-In Call (Landline / SMS Undeliverable)",
+                        channel: "Call",
+--- Line 878 ---
+  
+                const fallbackStep =
+                  attempts < 2 && !currentQual.sms_undeliverable
+>                   ? { ...nextStep, attempts }
+                    : canPivotToVoice
+                    ? {
+                        label: "Voice Check-In Call (Landline / SMS Undeliverable)",
+                        channel: "Call",
+                        scheduled_at: getNextAllowedOutreachIso(
+                          new Date(nowMs + 4 * 60 * 60 * 1000),
+--- Line 889 ---
+                        ),
+                        status: "scheduled",
+                        track,
+>                       step_index: Number(nextStep.step_index ?? 0),
+                      }
+                    : {
+                        label: "SMS Undeliverable (Landline or Carrier Block)",
+                        channel: "None",
+                        scheduled_at: null,
+                        status: "failed",
+--- Line 905 ---
+                    qualification_data: {
+                      ...currentQual,
+                      ...(attempts >= 2 ? { sms_undeliverable: true } : {}),
+>                     next_step: fallbackStep,
+                    },
+                  })
+                  .eq("id", lead.id);
+  
+                if (skippedPastDueSample.length < 15) {
+                  skippedPastDueSample.push({
+--- Line 915 ---
+                    name: lead.full_name || lead.name || lead.id,
+                    reason: "twilio_send_returned_false",
+                    attempts,
+>                   nextAction: fallbackStep.label,
+                  });
+                }
+                continue;
+              }
+            }
+          }
+--- Line 925 ---
+          continue;
+        }
+  
+>       // C) ENROLL LEGACY LEADS WITHOUT A NEXT_STEP
+        if (
+          !canSendSmsNow ||
+          !toPhone ||
+          !fromPhone ||
+          nextStep?.status === "stopped" ||
+          nextStep?.status === "paused"
+--- Line 927 ---
+  
+        // C) ENROLL LEGACY LEADS WITHOUT A NEXT_STEP
+        if (
+>         !canSendSmsNow ||
+          !toPhone ||
+          !fromPhone ||
+          nextStep?.status === "stopped" ||
+          nextStep?.status === "paused"
+        ) {
+          continue;
+--- Line 930 ---
+          !canSendSmsNow ||
+          !toPhone ||
+          !fromPhone ||
+>         nextStep?.status === "stopped" ||
+          nextStep?.status === "paused"
+        ) {
+          continue;
+        }
+  
+        const stage = Number(lead.drip_stage || 0);
+--- Line 931 ---
+          !toPhone ||
+          !fromPhone ||
+          nextStep?.status === "stopped" ||
+>         nextStep?.status === "paused"
+        ) {
+          continue;
+        }
+  
+        const stage = Number(lead.drip_stage || 0);
+        if (stage >= 3) continue;
+--- Line 936 ---
+          continue;
+        }
+  
+>       const stage = Number(lead.drip_stage || 0);
+        if (stage >= 3) continue;
+  
+        const { count: inboundCount } = await supabase
+          .from("lead_messages")
+          .select("id", { count: "exact", head: true })
+          .eq("lead_id", lead.id)
+--- Line 937 ---
+        }
+  
+        const stage = Number(lead.drip_stage || 0);
+>       if (stage >= 3) continue;
+  
+        const { count: inboundCount } = await supabase
+          .from("lead_messages")
+          .select("id", { count: "exact", head: true })
+          .eq("lead_id", lead.id)
+          .eq("direction", "INBOUND");
+--- Line 949 ---
+  
+        const anchorTime =
+          lead.last_drip_sent_at || lead.last_contacted_at || lead.created_at;
+>       const hoursElapsed = anchorTime
+          ? (nowMs - new Date(anchorTime).getTime()) / (1000 * 60 * 60)
+          : 0;
+  
+        if (hoursElapsed < 24) continue;
+  
+        const firstStepPreview = buildNextTrackStep({
+--- Line 953 ---
+          ? (nowMs - new Date(anchorTime).getTime()) / (1000 * 60 * 60)
+          : 0;
+  
+>       if (hoursElapsed < 24) continue;
+  
+        const firstStepPreview = buildNextTrackStep({
+          lead,
+          track,
+          stepIndex: 0,
+          nowMs,
+--- Line 955 ---
+  
+        if (hoursElapsed < 24) continue;
+  
+>       const firstStepPreview = buildNextTrackStep({
+          lead,
+          track,
+          stepIndex: 0,
+          nowMs,
+          timeZone: tz,
+          callAttempts,
+--- Line 958 ---
+        const firstStepPreview = buildNextTrackStep({
+          lead,
+          track,
+>         stepIndex: 0,
+          nowMs,
+          timeZone: tz,
+          callAttempts,
+        });
+  
+        const dripBody = renderTrackSmsMessage({
+--- Line 964 ---
+          callAttempts,
+        });
+  
+>       const dripBody = renderTrackSmsMessage({
+          template: firstStepPreview.template,
+          track,
+          lead,
+          firstName,
+          area,
+          assistantName,
+--- Line 965 ---
+        });
+  
+        const dripBody = renderTrackSmsMessage({
+>         template: firstStepPreview.template,
+          track,
+          lead,
+          firstName,
+          area,
+          assistantName,
+          agentName,
+--- Line 981 ---
+        const sent = await sendTwilioSms({
+          to: toPhone,
+          from: fromPhone,
+>         body: dripBody,
+        });
+  
+        if (sent) {
+          ghostDripsSent++;
+          const enrolledNextStep = buildNextTrackStep({
+            lead,
+--- Line 986 ---
+  
+        if (sent) {
+          ghostDripsSent++;
+>         const enrolledNextStep = buildNextTrackStep({
+            lead,
+            track,
+            stepIndex: 1,
+            nowMs,
+            timeZone: tz,
+            callAttempts,
+--- Line 989 ---
+          const enrolledNextStep = buildNextTrackStep({
+            lead,
+            track,
+>           stepIndex: 1,
+            nowMs,
+            timeZone: tz,
+            callAttempts,
+          });
+  
+          await Promise.all([
+--- Line 1000 ---
+              {
+                lead_id: lead.id,
+                direction: "OUTBOUND",
+>               body: `[${DRIP_TRACK_LABELS[track]} Kickoff] ${dripBody}`,
+              },
+            ]),
+            supabase
+              .from("leads")
+              .update({
+                drip_stage: stage + 1,
+--- Line 1006 ---
+            supabase
+              .from("leads")
+              .update({
+>               drip_stage: stage + 1,
+                last_drip_sent_at: nowIso,
+                last_contacted_at: nowIso,
+                last_activity_label: `${DRIP_TRACK_LABELS[track]} SMS`,
+                last_activity_at: nowIso,
+                qualification_data: {
+                  ...currentQual,
+--- Line 1015 ---
+                  ...currentQual,
+                  drip_track: track,
+                  drip_track_label: DRIP_TRACK_LABELS[track],
+>                 drip_step_index: enrolledNextStep.step_index,
+                  next_step: enrolledNextStep,
+                },
+              })
+              .eq("id", lead.id),
+          ]);
+        } else {
+--- Line 1016 ---
+                  drip_track: track,
+                  drip_track_label: DRIP_TRACK_LABELS[track],
+                  drip_step_index: enrolledNextStep.step_index,
+>                 next_step: enrolledNextStep,
+                },
+              })
+              .eq("id", lead.id),
+          ]);
+        } else {
+          smsSendFailures++;
+--- Line 1026 ---
+        }
+      }
+  
+>     // D) MULTI-STEP WORKFLOW ENROLLMENTS
+      let workflowStepsSent = 0;
+      if (globalCanSendSmsNow) {
+        try {
+          const { data: dueEnrollments } = await supabase
+            .from("workflow_enrollments")
+            .select("*")
+--- Line 1027 ---
+      }
+  
+      // D) MULTI-STEP WORKFLOW ENROLLMENTS
+>     let workflowStepsSent = 0;
+      if (globalCanSendSmsNow) {
+        try {
+          const { data: dueEnrollments } = await supabase
+            .from("workflow_enrollments")
+            .select("*")
+            .eq("status", "active")
+--- Line 1028 ---
+  
+      // D) MULTI-STEP WORKFLOW ENROLLMENTS
+      let workflowStepsSent = 0;
+>     if (globalCanSendSmsNow) {
+        try {
+          const { data: dueEnrollments } = await supabase
+            .from("workflow_enrollments")
+            .select("*")
+            .eq("status", "active")
+            .lte("next_run_at", nowIso)
+--- Line 1066 ---
+              continue;
+            }
+  
+>           // Rule 3: Any reply pauses automation immediately — and if the conversation goes quiet for 7 days (and not booked/DNC), auto-resumes at the next unsent step!
+            const { data: latestInbound } = await supabase
+              .from("lead_messages")
+              .select("id, created_at")
+              .eq("lead_id", lead.id)
+              .eq("direction", "INBOUND")
+              .gte("created_at", enrollment.enrolled_at || enrollment.created_at)
+--- Line 1079 ---
+  
+            if (latestInbound?.created_at) {
+              const silenceMs = nowMs - new Date(latestInbound.created_at).getTime();
+>             const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+              if (
+                lead.status === "Property Tours" ||
+                lead.status === "Active Offers" ||
+                lead.status === "Closed Deals"
+              ) {
+                await supabase
+--- Line 1091 ---
+                  .eq("id", enrollment.id);
+                continue;
+              }
+>             if (silenceMs < SEVEN_DAYS_MS) {
+                const resumeIso = getNextAllowedOutreachIso(
+                  new Date(new Date(latestInbound.created_at).getTime() + SEVEN_DAYS_MS)
+                );
+                await supabase
+                  .from("workflow_enrollments")
+                  .update({ next_run_at: resumeIso, updated_at: nowIso })
+--- Line 1093 ---
+              }
+              if (silenceMs < SEVEN_DAYS_MS) {
+                const resumeIso = getNextAllowedOutreachIso(
+>                 new Date(new Date(latestInbound.created_at).getTime() + SEVEN_DAYS_MS)
+                );
+                await supabase
+                  .from("workflow_enrollments")
+                  .update({ next_run_at: resumeIso, updated_at: nowIso })
+                  .eq("id", enrollment.id);
+                continue;
+--- Line 1103 ---
+              }
+            }
+  
+>           const steps = Array.isArray(wf.steps) ? wf.steps : [];
+            const stepIdx = Number(enrollment.current_step_index ?? 0);
+            const step = steps[stepIdx];
+  
+            if (!step) {
+              await supabase
+                .from("workflow_enrollments")
+--- Line 1104 ---
+            }
+  
+            const steps = Array.isArray(wf.steps) ? wf.steps : [];
+>           const stepIdx = Number(enrollment.current_step_index ?? 0);
+            const step = steps[stepIdx];
+  
+            if (!step) {
+              await supabase
+                .from("workflow_enrollments")
+                .update({ status: "completed", updated_at: nowIso })
+--- Line 1105 ---
+  
+            const steps = Array.isArray(wf.steps) ? wf.steps : [];
+            const stepIdx = Number(enrollment.current_step_index ?? 0);
+>           const step = steps[stepIdx];
+  
+            if (!step) {
+              await supabase
+                .from("workflow_enrollments")
+                .update({ status: "completed", updated_at: nowIso })
+                .eq("id", enrollment.id);
+--- Line 1107 ---
+            const stepIdx = Number(enrollment.current_step_index ?? 0);
+            const step = steps[stepIdx];
+  
+>           if (!step) {
+              await supabase
+                .from("workflow_enrollments")
+                .update({ status: "completed", updated_at: nowIso })
+                .eq("id", enrollment.id);
+              continue;
+            }
+--- Line 1125 ---
+                  process.env.TWILIO_PHONE_NUMBER
+              ) || "";
+            const safeRender = renderSafeDripTemplate({
+>             rawBody: String(step.message || ""),
+              rawSubject: String(step.subject || wf.title || ""),
+              ctx: { lead, tenant, siteUrl: SITE_URL },
+            });
+            if (!safeRender.ok) {
+              continue;
+            }
+--- Line 1126 ---
+              ) || "";
+            const safeRender = renderSafeDripTemplate({
+              rawBody: String(step.message || ""),
+>             rawSubject: String(step.subject || wf.title || ""),
+              ctx: { lead, tenant, siteUrl: SITE_URL },
+            });
+            if (!safeRender.ok) {
+              continue;
+            }
+            const rendered = safeRender.body;
+--- Line 1135 ---
+            const rendered = safeRender.body;
+  
+            let statusLabel = "queued_for_connected_email";
+>           if (String(step.channel || "").toLowerCase() === "call" && lead.phone && Number(lead.qualification_data?.call_attempts || 0) < 4) {
+              const dialRes = await fetch(`${SITE_URL}/api/call-center/dial`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  tenantId: enrollment.tenant_id,
+                  leadIds: [lead.id],
+--- Line 1139 ---
+              const dialRes = await fetch(`${SITE_URL}/api/call-center/dial`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+>               body: JSON.stringify({
+                  tenantId: enrollment.tenant_id,
+                  leadIds: [lead.id],
+                  sessionName: `Alex Workflow Call: ${wf.title}`,
+                }),
+              }).catch(() => null);
+              statusLabel = dialRes?.ok ? "alex_call_launched" : "call_skipped";
+--- Line 1148 ---
+              statusLabel = dialRes?.ok ? "alex_call_launched" : "call_skipped";
+            }
+            if (
+>             String(step.channel || "").toLowerCase() === "email" &&
+              lead.email &&
+              tenant?.mainline_config?.connected_email?.access_token
+            ) {
+              const wfEm = await sendConnectedEmail({
+                supabase,
+                tenant,
+--- Line 1157 ---
+                tenant,
+                toEmail: lead.email,
+                toName: lead.full_name || lead.name || "",
+>               subject: step.subject || `${wf.title} — ${String(tenant?.agent_name || "").trim() || workspaceName}`,
+                textBody: rendered,
+              });
+              statusLabel = wfEm.ok ? "sent_gmail" : "email_failed";
+              if (wfEm.ok) {
+                connectedEmailsSent++;
+                await Promise.all([
+--- Line 1158 ---
+                toEmail: lead.email,
+                toName: lead.full_name || lead.name || "",
+                subject: step.subject || `${wf.title} — ${String(tenant?.agent_name || "").trim() || workspaceName}`,
+>               textBody: rendered,
+              });
+              statusLabel = wfEm.ok ? "sent_gmail" : "email_failed";
+              if (wfEm.ok) {
+                connectedEmailsSent++;
+                await Promise.all([
+                  supabase.from("lead_messages").insert([
+--- Line 1168 ---
+                    {
+                      lead_id: lead.id,
+                      direction: "OUTBOUND",
+>                     body: `[Connected Gmail Sent • Workflow: ${wf.title}] To ${lead.email}: ${rendered}`,
+                    },
+                  ]),
+                  supabase
+                    .from("leads")
+                    .update({
+                      last_contacted_at: nowIso,
+--- Line 1182 ---
+                ]);
+              }
+            }
+>           const wfSmsCap = step.channel === "SMS" ? await canSendMarketingSmsUnderCap({ supabase, leadId: lead.id, nowMs }) : { allowed: true };
+            if (step.channel === "SMS" && wfSmsCap.allowed && lead.phone && fromPhone) {
+              const sent = await sendTwilioSms({
+                to: formatE164(lead.phone) || String(lead.phone).trim(),
+                from: fromPhone,
+                body: `${rendered} (Reply STOP to opt out)`,
+              });
+--- Line 1183 ---
+              }
+            }
+            const wfSmsCap = step.channel === "SMS" ? await canSendMarketingSmsUnderCap({ supabase, leadId: lead.id, nowMs }) : { allowed: true };
+>           if (step.channel === "SMS" && wfSmsCap.allowed && lead.phone && fromPhone) {
+              const sent = await sendTwilioSms({
+                to: formatE164(lead.phone) || String(lead.phone).trim(),
+                from: fromPhone,
+                body: `${rendered} (Reply STOP to opt out)`,
+              });
+              statusLabel = sent ? "sent_sms" : "sms_failed";
+--- Line 1187 ---
+              const sent = await sendTwilioSms({
+                to: formatE164(lead.phone) || String(lead.phone).trim(),
+                from: fromPhone,
+>               body: `${rendered} (Reply STOP to opt out)`,
+              });
+              statusLabel = sent ? "sent_sms" : "sms_failed";
+  
+              if (sent) {
+                await Promise.all([
+                  supabase.from("lead_messages").insert([
+--- Line 1197 ---
+                    {
+                      lead_id: lead.id,
+                      direction: "OUTBOUND",
+>                     body: `[Workflow: ${wf.title} - Step ${stepIdx + 1}] ${rendered}`,
+                    },
+                  ]),
+                  supabase
+                    .from("leads")
+                    .update({
+                      last_contacted_at: nowIso,
+--- Line 1218 ---
+                workflow_id: wf.id,
+                lead_id: lead.id,
+                lead_name: lead.full_name || lead.name || "Prospect",
+>               step_index: stepIdx + 1,
+                channel: step.channel,
+                message_sent: rendered,
+                status: statusLabel,
+              },
+            ]);
+  
+--- Line 1219 ---
+                lead_id: lead.id,
+                lead_name: lead.full_name || lead.name || "Prospect",
+                step_index: stepIdx + 1,
+>               channel: step.channel,
+                message_sent: rendered,
+                status: statusLabel,
+              },
+            ]);
+  
+            workflowStepsSent++;
+--- Line 1225 ---
+              },
+            ]);
+  
+>           workflowStepsSent++;
+  
+            const nextStep = steps[stepIdx + 1];
+            if (nextStep) {
+              const deltaDays = Math.max(
+                1,
+                Number(nextStep.day || stepIdx + 2) - Number(step.day || 0)
+--- Line 1227 ---
+  
+            workflowStepsSent++;
+  
+>           const nextStep = steps[stepIdx + 1];
+            if (nextStep) {
+              const deltaDays = Math.max(
+                1,
+                Number(nextStep.day || stepIdx + 2) - Number(step.day || 0)
+              );
+              const nextRunAt = getNextAllowedOutreachIso(
+--- Line 1228 ---
+            workflowStepsSent++;
+  
+            const nextStep = steps[stepIdx + 1];
+>           if (nextStep) {
+              const deltaDays = Math.max(
+                1,
+                Number(nextStep.day || stepIdx + 2) - Number(step.day || 0)
+              );
+              const nextRunAt = getNextAllowedOutreachIso(
+                new Date(nowMs + deltaDays * 24 * 60 * 60 * 1000)
+--- Line 1229 ---
+  
+            const nextStep = steps[stepIdx + 1];
+            if (nextStep) {
+>             const deltaDays = Math.max(
+                1,
+                Number(nextStep.day || stepIdx + 2) - Number(step.day || 0)
+              );
+              const nextRunAt = getNextAllowedOutreachIso(
+                new Date(nowMs + deltaDays * 24 * 60 * 60 * 1000)
+              );
+--- Line 1231 ---
+            if (nextStep) {
+              const deltaDays = Math.max(
+                1,
+>               Number(nextStep.day || stepIdx + 2) - Number(step.day || 0)
+              );
+              const nextRunAt = getNextAllowedOutreachIso(
+                new Date(nowMs + deltaDays * 24 * 60 * 60 * 1000)
+              );
+              await Promise.all([
+                supabase
+--- Line 1234 ---
+                Number(nextStep.day || stepIdx + 2) - Number(step.day || 0)
+              );
+              const nextRunAt = getNextAllowedOutreachIso(
+>               new Date(nowMs + deltaDays * 24 * 60 * 60 * 1000)
+              );
+              await Promise.all([
+                supabase
+                  .from("workflow_enrollments")
+                  .update({
+                    current_step_index: stepIdx + 1,
+--- Line 1240 ---
+                supabase
+                  .from("workflow_enrollments")
+                  .update({
+>                   current_step_index: stepIdx + 1,
+                    next_run_at: nextRunAt,
+                    updated_at: nowIso,
+                  })
+                  .eq("id", enrollment.id),
+                supabase
+                  .from("leads")
+--- Line 1250 ---
+                  .update({
+                    qualification_data: {
+                      ...(lead.qualification_data || {}),
+>                     next_step: {
+                        label: `${wf.title} (Step ${stepIdx + 2} ${nextStep.channel})`,
+                        channel: nextStep.channel,
+                        scheduled_at: nextRunAt,
+                      },
+                    },
+                  })
+--- Line 1251 ---
+                    qualification_data: {
+                      ...(lead.qualification_data || {}),
+                      next_step: {
+>                       label: `${wf.title} (Step ${stepIdx + 2} ${nextStep.channel})`,
+                        channel: nextStep.channel,
+                        scheduled_at: nextRunAt,
+                      },
+                    },
+                  })
+                  .eq("id", lead.id),
+--- Line 1252 ---
+                      ...(lead.qualification_data || {}),
+                      next_step: {
+                        label: `${wf.title} (Step ${stepIdx + 2} ${nextStep.channel})`,
+>                       channel: nextStep.channel,
+                        scheduled_at: nextRunAt,
+                      },
+                    },
+                  })
+                  .eq("id", lead.id),
+              ]);
+--- Line 1271 ---
+  
+      return NextResponse.json({
+        success: true,
+>       canSendSmsNow: globalCanSendSmsNow,
+        pauseReason: contactWindow.reason || null,
+        totalLeadsScanned: leads.length,
+        queuedRevivalSmsSent,
+        scheduledNextStepSmsSent,
+        recalibratedTracks,
+        ghostDripsSent,
+--- Line 1272 ---
+      return NextResponse.json({
+        success: true,
+        canSendSmsNow: globalCanSendSmsNow,
+>       pauseReason: contactWindow.reason || null,
+        totalLeadsScanned: leads.length,
+        queuedRevivalSmsSent,
+        scheduledNextStepSmsSent,
+        recalibratedTracks,
+        ghostDripsSent,
+        propertyAlertsSent,
+--- Line 1275 ---
+        pauseReason: contactWindow.reason || null,
+        totalLeadsScanned: leads.length,
+        queuedRevivalSmsSent,
+>       scheduledNextStepSmsSent,
+        recalibratedTracks,
+        ghostDripsSent,
+        propertyAlertsSent,
+        workflowStepsSent,
+        smsSendFailures,
+        connectedEmailsSent,
+--- Line 1279 ---
+        recalibratedTracks,
+        ghostDripsSent,
+        propertyAlertsSent,
+>       workflowStepsSent,
+        smsSendFailures,
+        connectedEmailsSent,
+        skippedPastDueSample,
+        checkedAt: nowIso,
+      });
+    } catch (err: unknown) {
+--- Line 1286 ---
+        checkedAt: nowIso,
+      });
+    } catch (err: unknown) {
+>     const msg = err instanceof Error ? err.message : "Cron drip failed";
+      return NextResponse.json({ error: msg }, { status: 500 });
+    }
+  }
+
+================ src\app\api\cron\run-scheduled-blitz\route.ts ================
+--- Line 7 ---
+  import { canContactLeadNow } from "@/lib/complianceSchedule";
+  import {
+    resolveLeadDripTrack,
+>   buildNextTrackStep,
+    DRIP_TRACK_LABELS,
+  } from "@/lib/dripTracks";
+  import { POST as dialLeadsPost } from "@/app/api/call-center/dial/route";
+  
+  export const dynamic = "force-dynamic";
+  export const maxDuration = 60;
+--- Line 46 ---
+    const req = new Request("https://operreach.com/api/call-center/dial", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+>     body: JSON.stringify(payload),
+    });
+    const res = await dialLeadsPost(req);
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  }
+  
+--- Line 79 ---
+    nowMs: number
+  ): { due: boolean; reason: string; hasPastSchedule: boolean } {
+    const qd = lead?.qualification_data || {};
+>   const nextStep = qd.next_step;
+    const schedMs = nextStep?.scheduled_at
+      ? new Date(nextStep.scheduled_at).getTime()
+      : NaN;
+    const hasPastSchedule = !Number.isNaN(schedMs) && schedMs <= nowMs;
+  
+    if (isDncOrPaused(lead)) {
+--- Line 80 ---
+  ): { due: boolean; reason: string; hasPastSchedule: boolean } {
+    const qd = lead?.qualification_data || {};
+    const nextStep = qd.next_step;
+>   const schedMs = nextStep?.scheduled_at
+      ? new Date(nextStep.scheduled_at).getTime()
+      : NaN;
+    const hasPastSchedule = !Number.isNaN(schedMs) && schedMs <= nowMs;
+  
+    if (isDncOrPaused(lead)) {
+      return { due: false, reason: "dnc_or_paused", hasPastSchedule };
+--- Line 81 ---
+    const qd = lead?.qualification_data || {};
+    const nextStep = qd.next_step;
+    const schedMs = nextStep?.scheduled_at
+>     ? new Date(nextStep.scheduled_at).getTime()
+      : NaN;
+    const hasPastSchedule = !Number.isNaN(schedMs) && schedMs <= nowMs;
+  
+    if (isDncOrPaused(lead)) {
+      return { due: false, reason: "dnc_or_paused", hasPastSchedule };
+    }
+--- Line 110 ---
+      }
+    }
+  
+>   if (!nextStep || !nextStep.scheduled_at) {
+      return { due: false, reason: "no_scheduled_next_step", hasPastSchedule: false };
+    }
+  
+    const stepStatus = String(nextStep.status || "").toLowerCase();
+    if (
+      stepStatus === "completed" ||
+--- Line 111 ---
+    }
+  
+    if (!nextStep || !nextStep.scheduled_at) {
+>     return { due: false, reason: "no_scheduled_next_step", hasPastSchedule: false };
+    }
+  
+    const stepStatus = String(nextStep.status || "").toLowerCase();
+    if (
+      stepStatus === "completed" ||
+      stepStatus === "dialed" ||
+--- Line 114 ---
+      return { due: false, reason: "no_scheduled_next_step", hasPastSchedule: false };
+    }
+  
+>   const stepStatus = String(nextStep.status || "").toLowerCase();
+    if (
+      stepStatus === "completed" ||
+      stepStatus === "dialed" ||
+      stepStatus === "sent" ||
+      stepStatus === "cancelled" ||
+      stepStatus === "stopped" ||
+--- Line 116 ---
+  
+    const stepStatus = String(nextStep.status || "").toLowerCase();
+    if (
+>     stepStatus === "completed" ||
+      stepStatus === "dialed" ||
+      stepStatus === "sent" ||
+      stepStatus === "cancelled" ||
+      stepStatus === "stopped" ||
+      stepStatus === "paused" ||
+      stepStatus === "failed"
+--- Line 117 ---
+    const stepStatus = String(nextStep.status || "").toLowerCase();
+    if (
+      stepStatus === "completed" ||
+>     stepStatus === "dialed" ||
+      stepStatus === "sent" ||
+      stepStatus === "cancelled" ||
+      stepStatus === "stopped" ||
+      stepStatus === "paused" ||
+      stepStatus === "failed"
+    ) {
+--- Line 118 ---
+    if (
+      stepStatus === "completed" ||
+      stepStatus === "dialed" ||
+>     stepStatus === "sent" ||
+      stepStatus === "cancelled" ||
+      stepStatus === "stopped" ||
+      stepStatus === "paused" ||
+      stepStatus === "failed"
+    ) {
+      return { due: false, reason: `status_${stepStatus}`, hasPastSchedule };
+--- Line 119 ---
+      stepStatus === "completed" ||
+      stepStatus === "dialed" ||
+      stepStatus === "sent" ||
+>     stepStatus === "cancelled" ||
+      stepStatus === "stopped" ||
+      stepStatus === "paused" ||
+      stepStatus === "failed"
+    ) {
+      return { due: false, reason: `status_${stepStatus}`, hasPastSchedule };
+    }
+--- Line 120 ---
+      stepStatus === "dialed" ||
+      stepStatus === "sent" ||
+      stepStatus === "cancelled" ||
+>     stepStatus === "stopped" ||
+      stepStatus === "paused" ||
+      stepStatus === "failed"
+    ) {
+      return { due: false, reason: `status_${stepStatus}`, hasPastSchedule };
+    }
+  
+--- Line 121 ---
+      stepStatus === "sent" ||
+      stepStatus === "cancelled" ||
+      stepStatus === "stopped" ||
+>     stepStatus === "paused" ||
+      stepStatus === "failed"
+    ) {
+      return { due: false, reason: `status_${stepStatus}`, hasPastSchedule };
+    }
+  
+    if (Number.isNaN(schedMs) || schedMs > nowMs) {
+--- Line 122 ---
+      stepStatus === "cancelled" ||
+      stepStatus === "stopped" ||
+      stepStatus === "paused" ||
+>     stepStatus === "failed"
+    ) {
+      return { due: false, reason: `status_${stepStatus}`, hasPastSchedule };
+    }
+  
+    if (Number.isNaN(schedMs) || schedMs > nowMs) {
+      return { due: false, reason: "scheduled_in_future", hasPastSchedule: false };
+--- Line 124 ---
+      stepStatus === "paused" ||
+      stepStatus === "failed"
+    ) {
+>     return { due: false, reason: `status_${stepStatus}`, hasPastSchedule };
+    }
+  
+    if (Number.isNaN(schedMs) || schedMs > nowMs) {
+      return { due: false, reason: "scheduled_in_future", hasPastSchedule: false };
+    }
+  
+--- Line 131 ---
+      return { due: false, reason: "scheduled_in_future", hasPastSchedule: false };
+    }
+  
+>   const channel = String(nextStep.channel || "").toLowerCase();
+    const label = String(nextStep.label || "").toLowerCase();
+  
+    if (
+      channel === "agent" ||
+      channel === "manual" ||
+      channel === "none" ||
+--- Line 132 ---
+    }
+  
+    const channel = String(nextStep.channel || "").toLowerCase();
+>   const label = String(nextStep.label || "").toLowerCase();
+  
+    if (
+      channel === "agent" ||
+      channel === "manual" ||
+      channel === "none" ||
+      /confirm showing|operdeal|co-broke|archived|blocked|paused|transferred live/i.test(
+--- Line 150 ---
+    }
+  
+    if (
+>     /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+        label
+      )
+    ) {
+      return {
+        due: true,
+        reason: "matched_call_or_wakeup_label",
+--- Line 198 ---
+        .order("created_at", { ascending: true })
+        .limit(50);
+  
+>     const tenantWindowMap = new Map<string, { allowed: boolean; reason?: string }>();
+      for (const t of tenants || []) {
+        const hrs = t?.mainline_config?.outreach_hours || {};
+        const tz = hrs.timeZone || t?.timezone || "America/New_York";
+        tenantWindowMap.set(t.id, canContactLeadNow(nowDate, tz, hrs));
+      }
+      const anyTenantOpen =
+--- Line 200 ---
+  
+      const tenantWindowMap = new Map<string, { allowed: boolean; reason?: string }>();
+      for (const t of tenants || []) {
+>       const hrs = t?.mainline_config?.outreach_hours || {};
+        const tz = hrs.timeZone || t?.timezone || "America/New_York";
+        tenantWindowMap.set(t.id, canContactLeadNow(nowDate, tz, hrs));
+      }
+      const anyTenantOpen =
+        tenantWindowMap.size === 0
+          ? canContactLeadNow(nowDate).allowed
+--- Line 202 ---
+      for (const t of tenants || []) {
+        const hrs = t?.mainline_config?.outreach_hours || {};
+        const tz = hrs.timeZone || t?.timezone || "America/New_York";
+>       tenantWindowMap.set(t.id, canContactLeadNow(nowDate, tz, hrs));
+      }
+      const anyTenantOpen =
+        tenantWindowMap.size === 0
+          ? canContactLeadNow(nowDate).allowed
+          : Array.from(tenantWindowMap.values()).some((w) => w.allowed);
+  
+--- Line 205 ---
+        tenantWindowMap.set(t.id, canContactLeadNow(nowDate, tz, hrs));
+      }
+      const anyTenantOpen =
+>       tenantWindowMap.size === 0
+          ? canContactLeadNow(nowDate).allowed
+          : Array.from(tenantWindowMap.values()).some((w) => w.allowed);
+  
+      if (!anyTenantOpen) {
+        const firstReason =
+          Array.from(tenantWindowMap.values())[0]?.reason || "Outside calling hours";
+--- Line 207 ---
+      const anyTenantOpen =
+        tenantWindowMap.size === 0
+          ? canContactLeadNow(nowDate).allowed
+>         : Array.from(tenantWindowMap.values()).some((w) => w.allowed);
+  
+      if (!anyTenantOpen) {
+        const firstReason =
+          Array.from(tenantWindowMap.values())[0]?.reason || "Outside calling hours";
+        return NextResponse.json({
+          ok: true,
+--- Line 211 ---
+  
+      if (!anyTenantOpen) {
+        const firstReason =
+>         Array.from(tenantWindowMap.values())[0]?.reason || "Outside calling hours";
+        return NextResponse.json({
+          ok: true,
+          paused: true,
+          reason: firstReason,
+          checkedAt: nowIso,
+        });
+--- Line 246 ---
+      }
+  
+      for (const session of dueSessions || []) {
+>       if (session.tenant_id && tenantWindowMap.get(session.tenant_id)?.allowed === false) continue;
+        const pendingLeadIds: string[] = Array.isArray(session.lead_ids)
+          ? session.lead_ids
+          : [];
+  
+        if (pendingLeadIds.length === 0) {
+          if (session.status === "scheduled") {
+--- Line 267 ---
+        // If this is a 4-minute delayed Speed-to-Lead call, skip any lead who ALREADY replied via SMS!
+        let filteredWaveIds = waveIds;
+        if (/speed-to-lead/i.test(String(session.name || "")) && waveIds.length > 0) {
+>         const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+          const { data: recentReplies } = await supabase
+            .from("lead_messages")
+            .select("lead_id")
+            .in("lead_id", waveIds)
+            .eq("direction", "INBOUND")
+            .gte("created_at", twoHoursAgo);
+--- Line 273 ---
+            .select("lead_id")
+            .in("lead_id", waveIds)
+            .eq("direction", "INBOUND")
+>           .gte("created_at", twoHoursAgo);
+          const repliedIds = new Set((recentReplies || []).map((r: any) => String(r.lead_id)));
+          if (repliedIds.size > 0) {
+            filteredWaveIds = waveIds.filter((id) => !repliedIds.has(String(id)));
+          }
+        }
+  
+--- Line 355 ---
+        const dueLeadMap = new Map<string, any[]>();
+        for (const lead of candidateLeads || []) {
+          const effectiveTenantId = lead.tenant_id || fallbackTenantId;
+>         if (effectiveTenantId && tenantWindowMap.get(effectiveTenantId)?.allowed === false) continue;
+          if (!effectiveTenantId) continue;
+  
+          const evalRes = evaluateLeadCallEligibility(lead, nowMs);
+          if (!evalRes.due) {
+            if (evalRes.hasPastSchedule && skippedPastDueSample.length < 15) {
+              skippedPastDueSample.push({
+--- Line 364 ---
+              skippedPastDueSample.push({
+                name: lead.full_name || lead.name || lead.id,
+                reason: evalRes.reason,
+>               label: lead.qualification_data?.next_step?.label || null,
+                channel: lead.qualification_data?.next_step?.channel || null,
+                scheduledAt: lead.qualification_data?.next_step?.scheduled_at || null,
+              });
+            }
+            continue;
+          }
+--- Line 365 ---
+                name: lead.full_name || lead.name || lead.id,
+                reason: evalRes.reason,
+                label: lead.qualification_data?.next_step?.label || null,
+>               channel: lead.qualification_data?.next_step?.channel || null,
+                scheduledAt: lead.qualification_data?.next_step?.scheduled_at || null,
+              });
+            }
+            continue;
+          }
+  
+--- Line 366 ---
+                reason: evalRes.reason,
+                label: lead.qualification_data?.next_step?.label || null,
+                channel: lead.qualification_data?.next_step?.channel || null,
+>               scheduledAt: lead.qualification_data?.next_step?.scheduled_at || null,
+              });
+            }
+            continue;
+          }
+  
+          const arr = dueLeadMap.get(effectiveTenantId) || [];
+--- Line 381 ---
+          const rawWave = tenantLeads.slice(0, 25);
+          const rawWaveIds = rawWave.map((l) => l.id);
+  
+>         // Skip any lead who ALREADY replied via SMS in the last 2 hours
+          const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+          const { data: recentInbound } = await supabase
+            .from("lead_messages")
+            .select("lead_id")
+            .in("lead_id", rawWaveIds)
+            .eq("direction", "INBOUND")
+--- Line 382 ---
+          const rawWaveIds = rawWave.map((l) => l.id);
+  
+          // Skip any lead who ALREADY replied via SMS in the last 2 hours
+>         const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+          const { data: recentInbound } = await supabase
+            .from("lead_messages")
+            .select("lead_id")
+            .in("lead_id", rawWaveIds)
+            .eq("direction", "INBOUND")
+            .gte("created_at", twoHoursAgo);
+--- Line 388 ---
+            .select("lead_id")
+            .in("lead_id", rawWaveIds)
+            .eq("direction", "INBOUND")
+>           .gte("created_at", twoHoursAgo);
+  
+          const repliedSet = new Set(
+            (recentInbound || []).map((r: any) => String(r.lead_id))
+          );
+  
+          const repliedLeads = rawWave.filter((l) => repliedSet.has(String(l.id)));
+--- Line 406 ---
+                    last_activity_at: nowIso,
+                    qualification_data: {
+                      ...oldQd,
+>                     next_step: {
+                        ...(oldQd.next_step || {}),
+                        label: "Skipped AI Call — Lead Replied via SMS",
+                        status: "completed",
+                        completed_at: nowIso,
+                      },
+                    },
+--- Line 407 ---
+                    qualification_data: {
+                      ...oldQd,
+                      next_step: {
+>                       ...(oldQd.next_step || {}),
+                        label: "Skipped AI Call — Lead Replied via SMS",
+                        status: "completed",
+                        completed_at: nowIso,
+                      },
+                    },
+                  })
+--- Line 432 ---
+              const track = resolveLeadDripTrack(l);
+              const prevAttempts = Number(oldQd.call_attempts || 0);
+              const isInitialUncalled = !l.last_called_at && prevAttempts === 0;
+>             const currentStepIdx = isInitialUncalled
+                ? -1
+                : Number(
+                    oldQd.next_step?.step_index ?? oldQd.drip_step_index ?? 0
+                  );
+  
+              const fallbackNext = buildNextTrackStep({
+--- Line 435 ---
+              const currentStepIdx = isInitialUncalled
+                ? -1
+                : Number(
+>                   oldQd.next_step?.step_index ?? oldQd.drip_step_index ?? 0
+                  );
+  
+              const fallbackNext = buildNextTrackStep({
+                lead: l,
+                track,
+                stepIndex: currentStepIdx < 0 ? 0 : currentStepIdx + 1,
+--- Line 438 ---
+                    oldQd.next_step?.step_index ?? oldQd.drip_step_index ?? 0
+                  );
+  
+>             const fallbackNext = buildNextTrackStep({
+                lead: l,
+                track,
+                stepIndex: currentStepIdx < 0 ? 0 : currentStepIdx + 1,
+                nowMs,
+                callAttempts: prevAttempts + 1,
+              });
+--- Line 441 ---
+              const fallbackNext = buildNextTrackStep({
+                lead: l,
+                track,
+>               stepIndex: currentStepIdx < 0 ? 0 : currentStepIdx + 1,
+                nowMs,
+                callAttempts: prevAttempts + 1,
+              });
+  
+              const updatedQd = {
+                ...oldQd,
+--- Line 450 ---
+                ...oldQd,
+                drip_track: track,
+                drip_track_label: DRIP_TRACK_LABELS[track],
+>               active_call_step_index: currentStepIdx,
+                drip_step_index: fallbackNext.step_index,
+                next_step: {
+                  ...fallbackNext,
+                  dial_launched_at: nowIso,
+                },
+                ...(oldQd.revival_queue
+--- Line 451 ---
+                drip_track: track,
+                drip_track_label: DRIP_TRACK_LABELS[track],
+                active_call_step_index: currentStepIdx,
+>               drip_step_index: fallbackNext.step_index,
+                next_step: {
+                  ...fallbackNext,
+                  dial_launched_at: nowIso,
+                },
+                ...(oldQd.revival_queue
+                  ? {
+--- Line 452 ---
+                drip_track_label: DRIP_TRACK_LABELS[track],
+                active_call_step_index: currentStepIdx,
+                drip_step_index: fallbackNext.step_index,
+>               next_step: {
+                  ...fallbackNext,
+                  dial_launched_at: nowIso,
+                },
+                ...(oldQd.revival_queue
+                  ? {
+                      revival_queue: {
+
+================ src\app\api\cron\social-autopost\route.ts ================
+--- Line 20 ---
+    title: string;
+    topicKey: string;
+    video_url: string;
+>   captionBody: string;
+  }> = [
+    {
+      id: "stock_staging_secrets",
+      title: "3 Staging Secrets That Make Any Living Room Look Bigger",
+      topicKey: "seller_mistakes",
+      video_url:
+--- Line 28 ---
+      topicKey: "seller_mistakes",
+      video_url:
+        "https://videos.pexels.com/video-files/7578552/7578552-hd_1080_1920_30fps.mp4",
+>     captionBody:
+        "Want your home to stand out in the first 3 seconds online? Open every blind, clear countertops, and pull furniture slightly off the walls to open up sightlines.",
+    },
+    {
+      id: "stock_kitchen_roi",
+      title: "Kitchen Updates That Actually Pay You Back at Closing",
+      topicKey: "seller_mistakes",
+--- Line 37 ---
+      topicKey: "seller_mistakes",
+      video_url:
+        "https://videos.pexels.com/video-files/7578544/7578544-hd_1080_1920_30fps.mp4",
+>     captionBody:
+        "Before spending $40k on a full kitchen gut-job, focus on cabinet hardware, under-cabinet LEDs, and a crisp neutral backsplash—buyers notice these immediately!",
+    },
+    {
+      id: "stock_buyer_walkthrough",
+      title: "First-Time Buyer Tip: What to Check on Every Home Tour",
+      topicKey: "what_money_buys",
+--- Line 46 ---
+      topicKey: "what_money_buys",
+      video_url:
+        "https://videos.pexels.com/video-files/7578546/7578546-hd_1080_1920_30fps.mp4",
+>     captionBody:
+        "Look past staging on your next home tour: check window seals, water pressure, HVAC age, natural light orientation, and street noise before writing your offer.",
+    },
+    {
+      id: "stock_local_dining",
+      title: "Why Neighborhood Lifestyle Matters Just as Much as Square Footage",
+      topicKey: "what_money_buys",
+--- Line 47 ---
+      video_url:
+        "https://videos.pexels.com/video-files/7578546/7578546-hd_1080_1920_30fps.mp4",
+      captionBody:
+>       "Look past staging on your next home tour: check window seals, water pressure, HVAC age, natural light orientation, and street noise before writing your offer.",
+    },
+    {
+      id: "stock_local_dining",
+      title: "Why Neighborhood Lifestyle Matters Just as Much as Square Footage",
+      topicKey: "what_money_buys",
+      video_url:
+--- Line 55 ---
+      topicKey: "what_money_buys",
+      video_url:
+        "https://videos.pexels.com/video-files/3298572/3298572-hd_1080_1920_25fps.mp4",
+>     captionBody:
+        "Buying the right home means picking the lifestyle you love coming home to—great local dining, parks, and strong neighborhood resale demand.",
+    },
+    {
+      id: "stock_coastal_outdoor",
+      title: "Outdoor & Waterfront Living: Finding Hidden-Value Pockets Locally",
+      topicKey: "down_payment",
+--- Line 64 ---
+      topicKey: "down_payment",
+      video_url:
+        "https://videos.pexels.com/video-files/1409899/1409899-hd_1080_1920_25fps.mp4",
+>     captionBody:
+        "You don't need 20% down to get into a great lifestyle community—comparing low-down-payment programs and seller credits opens doors faster than most buyers think.",
+    },
+    {
+      id: "stock_coffee_morning",
+      title: "Morning Coffee & Market Check: Know Your Real Buying Power",
+      topicKey: "credit_score",
+--- Line 73 ---
+      topicKey: "credit_score",
+      video_url:
+        "https://videos.pexels.com/video-files/2909914/2909914-hd_1080_1920_25fps.mp4",
+>     captionBody:
+        "Stop waiting for an 800 credit score to explore your home options. A 10-minute monthly comfort-zone breakdown shows exactly which neighborhoods fit your budget right now.",
+    },
+  ];
+  
+  const BUILTIN_HOLIDAYS: Array<{
+    id: string;
+--- Line 78 ---
+    },
+  ];
+  
+> const BUILTIN_HOLIDAYS: Array<{
+    id: string;
+    title: string;
+    badge: string;
+    topicKey: string;
+    caption: string;
+    color: string;
+--- Line 145 ---
+    },
+    {
+      id: "holiday-christmas",
+>     title: "Merry Christmas & Happy Holidays",
+      badge: "Dec 25",
+      topicKey: "holiday",
+      color: "#16A34A",
+      bgImage: "https://images.unsplash.com/photo-1512389142860-9c449e58a543?auto=format&fit=crop&w=1080&q=80",
+      caption:
+        "Merry Christmas & Happy Holidays! Wishing you and your loved ones peace, joy, and wonderful memories at home this holiday season.",
+--- Line 151 ---
+      color: "#16A34A",
+      bgImage: "https://images.unsplash.com/photo-1512389142860-9c449e58a543?auto=format&fit=crop&w=1080&q=80",
+      caption:
+>       "Merry Christmas & Happy Holidays! Wishing you and your loved ones peace, joy, and wonderful memories at home this holiday season.",
+      match: (m, d) => m === 12 && d === 25,
+    },
+  ];
+  
+  function getMatchingHolidayForDate(date: Date) {
+    const parts = new Intl.DateTimeFormat("en-US", {
+--- Line 169 ---
+    const day = Number(map.day);
+    const wMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    const weekday = wMap[map.weekday] ?? 0;
+>   return BUILTIN_HOLIDAYS.find((h) => h.match(month, day, weekday)) || null;
+  }
+  
+  const BUILTIN_TIPS: Array<{
+    id: string;
+    title: string;
+    badge: string;
+--- Line 199 ---
+      color: "#10B981",
+      bgImage: "https://images.unsplash.com/photo-1564013799919-ab600027ffc6?auto=format&fit=crop&w=1080&q=80",
+      caption:
+>       "Fall in love with the block—not just the kitchen countertops! Visit at morning commute and evening hours, compare HOA/CDD fees side-by-side, and check recent neighborhood price trends before writing your offer.",
+    },
+    {
+      id: "4-point-inspection",
+      title: "The 4-Point Inspection Checklist Every Buyer & Seller Needs",
+      badge: "Inspection Guide",
+      topicKey: "after_offer",
+--- Line 260 ---
+    const req = new Request(`${SITE_URL}/api/social/publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+>     body: JSON.stringify(payload),
+    });
+    const res = await publishSocialPost(req);
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+  }
+  
+--- Line 267 ---
+    return { ok: res.ok, status: res.status, data };
+  }
+  
+> function getNextAutoPostWindowIso(
+    now: Date,
+    lastPostedIso?: string | null,
+    minHours = 20,
+    startHour = 9,
+    endHour = 19
+  ): string {
+--- Line 270 ---
+  function getNextAutoPostWindowIso(
+    now: Date,
+    lastPostedIso?: string | null,
+>   minHours = 20,
+    startHour = 9,
+    endHour = 19
+  ): string {
+    const cooldownTarget = lastPostedIso
+      ? new Date(new Date(lastPostedIso).getTime() + minHours * 60 * 60 * 1000)
+      : now;
+--- Line 271 ---
+    now: Date,
+    lastPostedIso?: string | null,
+    minHours = 20,
+>   startHour = 9,
+    endHour = 19
+  ): string {
+    const cooldownTarget = lastPostedIso
+      ? new Date(new Date(lastPostedIso).getTime() + minHours * 60 * 60 * 1000)
+      : now;
+    const base = cooldownTarget > now ? cooldownTarget : now;
+--- Line 272 ---
+    lastPostedIso?: string | null,
+    minHours = 20,
+    startHour = 9,
+>   endHour = 19
+  ): string {
+    const cooldownTarget = lastPostedIso
+      ? new Date(new Date(lastPostedIso).getTime() + minHours * 60 * 60 * 1000)
+      : now;
+    const base = cooldownTarget > now ? cooldownTarget : now;
+  
+--- Line 274 ---
+    startHour = 9,
+    endHour = 19
+  ): string {
+>   const cooldownTarget = lastPostedIso
+      ? new Date(new Date(lastPostedIso).getTime() + minHours * 60 * 60 * 1000)
+      : now;
+    const base = cooldownTarget > now ? cooldownTarget : now;
+  
+    for (let i = 0; i <= 96; i++) {
+      const cand = new Date(base.getTime() + i * 30 * 60 * 1000);
+--- Line 275 ---
+    endHour = 19
+  ): string {
+    const cooldownTarget = lastPostedIso
+>     ? new Date(new Date(lastPostedIso).getTime() + minHours * 60 * 60 * 1000)
+      : now;
+    const base = cooldownTarget > now ? cooldownTarget : now;
+  
+    for (let i = 0; i <= 96; i++) {
+      const cand = new Date(base.getTime() + i * 30 * 60 * 1000);
+      const estHour = Number(
+--- Line 277 ---
+    const cooldownTarget = lastPostedIso
+      ? new Date(new Date(lastPostedIso).getTime() + minHours * 60 * 60 * 1000)
+      : now;
+>   const base = cooldownTarget > now ? cooldownTarget : now;
+  
+    for (let i = 0; i <= 96; i++) {
+      const cand = new Date(base.getTime() + i * 30 * 60 * 1000);
+      const estHour = Number(
+        new Intl.DateTimeFormat("en-US", {
+          timeZone: "America/New_York",
+--- Line 288 ---
+          hour12: false,
+        }).format(cand)
+      );
+>     if (estHour >= startHour && estHour < endHour) {
+        return cand.toISOString();
+      }
+    }
+    return new Date(base.getTime() + 12 * 60 * 60 * 1000).toISOString();
+  }
+  
+--- Line 388 ---
+          hour12: false,
+        }).format(now)
+      );
+>     const inPostingWindow = estHour >= 9 && estHour < 22;
+  
+      const tenantsQuery = supabase.from("tenants").select("*");
+      if (filterTenantId) tenantsQuery.eq("id", filterTenantId);
+      const { data: tenants } = await tenantsQuery;
+  
+      for (const tenant of tenants || []) {
+--- Line 400 ---
+        const studioAutoCfg = (cfg.social_autopost || {}) as Record<string, any>;
+  
+        if (studioAutoCfg.enabled === false && !forceNow) continue;
+>       const tenantStartHour = Number.isFinite(Number(studioAutoCfg.start_hour)) ? Number(studioAutoCfg.start_hour) : 9;
+        const tenantEndHour = Number.isFinite(Number(studioAutoCfg.end_hour)) ? Number(studioAutoCfg.end_hour) : 19;
+        const tenantInWindow = estHour >= tenantStartHour && estHour < tenantEndHour;
+  
+        const enabledPlatforms = (
+          ["facebook", "instagram", "youtube_shorts", "tiktok", "linkedin"] as const
+        ).filter((p) => {
+--- Line 401 ---
+  
+        if (studioAutoCfg.enabled === false && !forceNow) continue;
+        const tenantStartHour = Number.isFinite(Number(studioAutoCfg.start_hour)) ? Number(studioAutoCfg.start_hour) : 9;
+>       const tenantEndHour = Number.isFinite(Number(studioAutoCfg.end_hour)) ? Number(studioAutoCfg.end_hour) : 19;
+        const tenantInWindow = estHour >= tenantStartHour && estHour < tenantEndHour;
+  
+        const enabledPlatforms = (
+          ["facebook", "instagram", "youtube_shorts", "tiktok", "linkedin"] as const
+        ).filter((p) => {
+          if (autoChannels[p] !== undefined) return Boolean(autoChannels[p]);
+--- Line 402 ---
+        if (studioAutoCfg.enabled === false && !forceNow) continue;
+        const tenantStartHour = Number.isFinite(Number(studioAutoCfg.start_hour)) ? Number(studioAutoCfg.start_hour) : 9;
+        const tenantEndHour = Number.isFinite(Number(studioAutoCfg.end_hour)) ? Number(studioAutoCfg.end_hour) : 19;
+>       const tenantInWindow = estHour >= tenantStartHour && estHour < tenantEndHour;
+  
+        const enabledPlatforms = (
+          ["facebook", "instagram", "youtube_shorts", "tiktok", "linkedin"] as const
+        ).filter((p) => {
+          if (autoChannels[p] !== undefined) return Boolean(autoChannels[p]);
+          if (p === "tiktok") return Boolean(tenant.tiktok_access_token);
+--- Line 419 ---
+        if (enabledPlatforms.length === 0) continue;
+  
+        const configuredFreq = Number(studioAutoCfg.repost_frequency || 12);
+>       const cooldownHours = Number.isFinite(configuredFreq) && configuredFreq >= 4 ? Math.min(configuredFreq, 24) : 12;
+        const sinceCooldownIso = new Date(
+          now.getTime() - cooldownHours * 60 * 60 * 1000
+        ).toISOString();
+  
+        const [{ data: recentPosts }, { data: completedVideos }, { data: activeListings }] =
+          await Promise.all([
+--- Line 420 ---
+  
+        const configuredFreq = Number(studioAutoCfg.repost_frequency || 12);
+        const cooldownHours = Number.isFinite(configuredFreq) && configuredFreq >= 4 ? Math.min(configuredFreq, 24) : 12;
+>       const sinceCooldownIso = new Date(
+          now.getTime() - cooldownHours * 60 * 60 * 1000
+        ).toISOString();
+  
+        const [{ data: recentPosts }, { data: completedVideos }, { data: activeListings }] =
+          await Promise.all([
+            supabase
+--- Line 421 ---
+        const configuredFreq = Number(studioAutoCfg.repost_frequency || 12);
+        const cooldownHours = Number.isFinite(configuredFreq) && configuredFreq >= 4 ? Math.min(configuredFreq, 24) : 12;
+        const sinceCooldownIso = new Date(
+>         now.getTime() - cooldownHours * 60 * 60 * 1000
+        ).toISOString();
+  
+        const [{ data: recentPosts }, { data: completedVideos }, { data: activeListings }] =
+          await Promise.all([
+            supabase
+              .from("social_posts")
+--- Line 474 ---
+            video_url: String(v.video_url),
+            listing_id: v.listing_id || null,
+            topicKey: "default",
+>           captionBody: [
+              extractSpokenDialogueFromPrompt(String(v.script || "").trim()),
+              String(v.cta_text || "").trim(),
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
+            savedCtaText: String(v.cta_text || "").trim(),
+--- Line 490 ---
+          video_url: sv.video_url,
+          listing_id: null,
+          topicKey: sv.topicKey,
+>         captionBody: sv.captionBody,
+          savedCtaText: "",
+          isHeyGen: false,
+        }));
+  
+        const combinedVideoPool = [...heygenVideos, ...stockVideos];
+  
+--- Line 531 ---
+            continue;
+          }
+  
+>         // Only count prior AUTOMATED rotation posts toward the 20h daily auto-post cooldown (manual posts never block your daily auto-poster!)
+          const lastPublishedForPlatform = (recentPosts || []).find(
+            (p: any) =>
+              p.platform === platform &&
+              String(p.status || "").startsWith("published_") &&
+              String(p.content_angle || "").startsWith("auto_")
+          );
+--- Line 539 ---
+              String(p.content_angle || "").startsWith("auto_")
+          );
+  
+>         const nextWindowIso = getNextAutoPostWindowIso(
+            now,
+            lastPublishedForPlatform?.created_at || null,
+            cooldownHours
+          );
+  
+          const isVideoFirstChannel =
+--- Line 542 ---
+          const nextWindowIso = getNextAutoPostWindowIso(
+            now,
+            lastPublishedForPlatform?.created_at || null,
+>           cooldownHours
+          );
+  
+          const isVideoFirstChannel =
+            platform === "tiktok" || platform === "youtube_shorts";
+  
+          const usedUrlsOnPlatform = (recentPosts || [])
+--- Line 619 ---
+              ...(nextUnusedVideo ? [nextUnusedVideo] : []),
+              ...combinedVideoPool.filter((v) => v.id !== nextUnusedVideo?.id),
+            ];
+>           let slotIso = nextWindowIso;
+            let vidIdx = 0;
+            let listIdx = 0;
+            let tipIdx = 0;
+            for (let cycle = 0; cycle < 9; cycle++) {
+              const vidForCycle =
+                orderedVideos.length > 0
+--- Line 679 ---
+                hasVideo: Boolean(showVid && vidForCycle),
+              });
+  
+>             slotIso = getNextAutoPostWindowIso(
+                new Date(new Date(slotIso).getTime() + 60_000),
+                slotIso,
+                cooldownHours
+              );
+            }
+            continue;
+--- Line 682 ---
+              slotIso = getNextAutoPostWindowIso(
+                new Date(new Date(slotIso).getTime() + 60_000),
+                slotIso,
+>               cooldownHours
+              );
+            }
+            continue;
+          }
+  
+          if (!forceNow && !tenantInWindow) continue;
+--- Line 688 ---
+            continue;
+          }
+  
+>         if (!forceNow && !tenantInWindow) continue;
+  
+          const postedRecently =
+            !forceNow &&
+            Boolean(
+              lastPublishedForPlatform &&
+                lastPublishedForPlatform.created_at >= sinceCooldownIso
+--- Line 694 ---
+            !forceNow &&
+            Boolean(
+              lastPublishedForPlatform &&
+>               lastPublishedForPlatform.created_at >= sinceCooldownIso
+            );
+          if (postedRecently) continue;
+  
+          const agentName = tenant.agent_name || "";
+          const brokerage = tenant.brokerage || tenant.name || "";
+          const dayTag = new Intl.DateTimeFormat("en-US", {
+--- Line 786 ---
+              brokerageName: brokerage,
+              phone: tenant.mainline_phone_number || tenant.business_phone || tenant.twilio_phone_number || "",
+            });
+>           caption = `💡 ${nextTip.title}\n\n${nextTip.caption}\n\n👉 Grab the free step-by-step guide here:\n${captureUrl}\n\n${tipBrand}\n#RealEstateTips #HomeBuying #HomeSelling`;
+          }
+  
+          const pubRes = await dispatchInProcess({
+            tenantId: tenant.id,
+            listingId: chosenListing?.id || null,
+            platform,
+--- Line 869 ---
+        return NextResponse.json({
+          ok: true,
+          checkedAt: nowIso,
+>         inPostingWindow,
+          upcomingQueue,
+        });
+      }
+  
+      return NextResponse.json({
+        ok: true,
+
+================ src\app\api\webhooks\meta-leads\route.ts ================
+--- Line 14 ---
+  } from "@/lib/complianceSchedule";
+  import {
+    resolveLeadDripTrack,
+>   buildNextTrackStep,
+    DRIP_TRACK_LABELS,
+  } from "@/lib/dripTracks";
+  
+  export const dynamic = "force-dynamic";
+  export const maxDuration = 60;
+  
+--- Line 257 ---
+            ? resolveLeadDripTrack(syntheticAdLead, { timeline: formTimeline })
+            : "ad_speed";
+  
+>         const daytimeTrackNextStep = buildNextTrackStep({
+            lead: syntheticAdLead,
+            track: resolvedTrack,
+            stepIndex: 0,
+            nowMs,
+            timeZone: tz,
+            callAttempts: 0,
+--- Line 260 ---
+          const daytimeTrackNextStep = buildNextTrackStep({
+            lead: syntheticAdLead,
+            track: resolvedTrack,
+>           stepIndex: 0,
+            nowMs,
+            timeZone: tz,
+            callAttempts: 0,
+          });
+  
+          const nextStep = contactCheck.allowed
+--- Line 266 ---
+            callAttempts: 0,
+          });
+  
+>         const nextStep = contactCheck.allowed
+            ? daytimeTrackNextStep
+            : {
+                label: "Queued Ad Speed-to-Lead Morning Call & SMS",
+                channel: formattedPhone ? "Call" : "SMS",
+                scheduled_at: nextAllowedIso,
+                status: "scheduled",
+--- Line 267 ---
+          });
+  
+          const nextStep = contactCheck.allowed
+>           ? daytimeTrackNextStep
+            : {
+                label: "Queued Ad Speed-to-Lead Morning Call & SMS",
+                channel: formattedPhone ? "Call" : "SMS",
+                scheduled_at: nextAllowedIso,
+                status: "scheduled",
+                track: resolvedTrack,
+--- Line 274 ---
+                scheduled_at: nextAllowedIso,
+                status: "scheduled",
+                track: resolvedTrack,
+>               step_index: 0,
+              };
+  
+          const revivalQueue = !contactCheck.allowed && formattedPhone
+            ? {
+                sms_status: "queued",
+                call_status: "queued",
+--- Line 378 ---
+                    ? {
+                        drip_track: resolvedTrack,
+                        drip_track_label: DRIP_TRACK_LABELS[resolvedTrack],
+>                       drip_step_index: 0,
+                        next_step: nextStep,
+                        ...(revivalQueue ? { revival_queue: revivalQueue } : {}),
+                      }
+                    : {}),
+                },
+                notes: [intakeNote, existingLead.notes || ""]
+--- Line 379 ---
+                        drip_track: resolvedTrack,
+                        drip_track_label: DRIP_TRACK_LABELS[resolvedTrack],
+                        drip_step_index: 0,
+>                       next_step: nextStep,
+                        ...(revivalQueue ? { revival_queue: revivalQueue } : {}),
+                      }
+                    : {}),
+                },
+                notes: [intakeNote, existingLead.notes || ""]
+                  .filter(Boolean)
+--- Line 421 ---
+                ...(formBudget ? { budget: formBudget } : {}),
+                drip_track: resolvedTrack,
+                drip_track_label: DRIP_TRACK_LABELS[resolvedTrack],
+>               drip_step_index: 0,
+                routing_lane: "NURTURE_DRIP",
+                next_step: nextStep,
+                ...(revivalQueue ? { revival_queue: revivalQueue } : {}),
+              },
+              notes: intakeNote,
+            };
+--- Line 423 ---
+                drip_track_label: DRIP_TRACK_LABELS[resolvedTrack],
+                drip_step_index: 0,
+                routing_lane: "NURTURE_DRIP",
+>               next_step: nextStep,
+                ...(revivalQueue ? { revival_queue: revivalQueue } : {}),
+              },
+              notes: intakeNote,
+            };
+  
+            const { data: created, error: insErr } = await supabase
+--- Line 464 ---
+          let welcomeSmsSent = false;
+          let autoCallLaunched = false;
+  
+>         // 4A. Instant Speed-to-Lead Welcome SMS (Business Hours)
+          if (
+            savedLeadId &&
+            !isDnc &&
+            contactCheck.allowed &&
+            tenant.automation_enabled !== false &&
+            fromPhone &&
+--- Line 531 ---
+            welcomeSmsSent = await sendTwilioSms({
+              to: toLeadPhone,
+              from: fromPhone,
+>             body: welcomeSms,
+            });
+  
+            if (welcomeSmsSent) {
+              await Promise.all([
+                supabase
+                  .from("leads")
+--- Line 549 ---
+                  {
+                    lead_id: savedLeadId,
+                    direction: "OUTBOUND",
+>                   body: `[Meta Ad Speed-to-Lead SMS] ${welcomeSms}`,
+                  },
+                ]),
+                recordActivityLog({
+                  tenantId: tenant.id,
+                  leadId: savedLeadId,
+                  leadName: displayFullName,
+--- Line 575 ---
+                leadRole === "Seller"
+                  ? `Your ${cleanAreaForEmail} Home Value & Sold Comps — ${agentName}`
+                  : `${cleanAreaForEmail} Homes & Off-Market Matches — ${agentName}`;
+>             const emailBody = [
+                `Hi ${firstName},`,
+                "",
+                leadRole === "Seller"
+                  ? `Thanks for requesting an updated look at home values in ${cleanAreaForEmail}! I'm pulling together the closest recent neighborhood sales so you have an accurate pricing baseline.`
+                  : `Thanks for checking out our ${cleanAreaForEmail} listings! Whether you're actively house-hunting or just keeping an eye on prices, we'd love to send you only the homes that actually fit what you want.`,
+                "",
+--- Line 598 ---
+                toEmail: email,
+                toName: displayFullName,
+                subject: emailSubj,
+>               textBody: emailBody,
+              });
+              if (emRes.ok) {
+                await Promise.all([
+                  supabase.from("lead_messages").insert([
+                    {
+                      lead_id: savedLeadId,
+--- Line 606 ---
+                    {
+                      lead_id: savedLeadId,
+                      direction: "OUTBOUND",
+>                     body: `[Connected Gmail Sent • Speed-to-Lead] To ${email}: ${emailBody}`,
+                    },
+                  ]),
+                  recordActivityLog({
+                    tenantId: tenant.id,
+                    leadId: savedLeadId,
+                    leadName: displayFullName,
+--- Line 624 ---
+            }
+          }
+  
+>         // 4B. Instant Speed-to-Lead Outbound AI Phone Call (Sub-60s during Business Hours)
+          const hasLiveVoice = Boolean(
+            (tenant.retell_api_key || process.env.RETELL_API_KEY) &&
+              (tenant.retell_agent_id ||
+                process.env.RETELL_MASTER_AGENT_ID ||
+                process.env.RETELL_AGENT_ID) &&
+              (tenant.mainline_phone_number ||
+--- Line 647 ---
+            const dialRes = await fetch(`${SITE_URL}/api/call-center/dial`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+>             body: JSON.stringify({
+                tenantId: tenant.id,
+                leadIds: [savedLeadId],
+                sessionName: `Auto Speed-to-Lead (Meta Ad: ${formName.slice(0, 32)})`,
+                scheduledFor: new Date(Date.now() + 4 * 60 * 1000).toISOString(),
+                simulate: false,
+              }),
+--- Line 667 ---
+            await sendTwilioSms({
+              to: agentPhone,
+              from: fromPhone,
+>             body: `[NEW META AD LEAD] ${displayFullName} (${
+                formattedPhone || email || "No phone"
+              }) from "${formName.slice(0, 45)}". ${
+                contactCheck.allowed
+                  ? autoCallLaunched
+                    ? "AI Speed-to-Lead call + welcome SMS launched!"
+                    : "AI welcome SMS sent!"
+--- Line 686 ---
+            dripTrack: resolvedTrack,
+            welcomeSmsSent,
+            autoCallLaunched,
+>           queuedFor: nextStep.scheduled_at,
+          });
+        }
+      }
+  
+      return NextResponse.json({ received: true, processed: results });
+    } catch (err: any) {
+
+================ src\app\api\webhooks\mls-drip\route.ts ================
+--- Line 34 ---
+  
+  export async function POST(req: Request) {
+    try {
+>     const body = await req.json();
+  
+      const allRecipients = [
+        body.to,
+        body.cc,
+        body.bcc,
+        body.recipient,
+--- Line 51 ---
+        body.leadId || extractLeadIdFromInboundAddress(allRecipients);
+  
+      const subject = body.subject || "New Properties Matching Your Search";
+>     const htmlBody = body.html || body.HtmlBody || "";
+      const textBody = body.text || body.TextBody || htmlBody;
+  
+      // 1. Look up lead by tagged drip+<leadId>@ address first, or fallback to email
+      let lead: any = null;
+  
+      if (taggedLeadId) {
+--- Line 52 ---
+  
+      const subject = body.subject || "New Properties Matching Your Search";
+      const htmlBody = body.html || body.HtmlBody || "";
+>     const textBody = body.text || body.TextBody || htmlBody;
+  
+      // 1. Look up lead by tagged drip+<leadId>@ address first, or fallback to email
+      let lead: any = null;
+  
+      if (taggedLeadId) {
+        const { data } = await supabaseAdmin
+--- Line 130 ---
+            Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+>         body: JSON.stringify({
+            from:
+              process.env.RESEND_FROM_EMAIL ||
+              `${senderName} <onboarding@resend.dev>`,
+            to: [lead.email],
+            subject,
+            html: wrappedHtml,
+--- Line 155 ---
+            lead_id: lead.id,
+            lead_name: lead.full_name || "Prospect",
+            channel: "Email",
+>           step_index: 1,
+            status: "MLS Drip Relayed",
+            message_sent: `MLS alert relayed to ${lead.email} • #1 Home: ${firstAddress}`,
+          },
+        ]),
+      ]);
+  
+
+================ src\app\api\webhooks\twilio\sms\route.ts ================
+--- Line 96 ---
+      const formData = await request.formData();
+      const rawFrom = String(formData.get("From") || "").trim();
+      const rawTo = String(formData.get("To") || "").trim();
+>     const incomingBody = String(formData.get("Body") || "").trim();
+  
+      const fromPhone = formatE164(rawFrom) || rawFrom;
+      const toPhone = formatE164(rawTo) || rawTo;
+  
+      if (!fromPhone || !incomingBody) {
+        return twimlResponse();
+--- Line 264 ---
+          {
+            lead_id: lead.id,
+            direction: "INBOUND",
+>           body: incomingBody,
+          },
+        ]);
+      }
+  
+      // 2b. Immediate Lead-Requested Opt-Out (DNC) — moves to Archived / DNC, stops workflows & labels Do Not Call
+      const preIntent = detectFulfillmentIntent(incomingBody);
+--- Line 287 ---
+        const confirmText =
+          "You have been unsubscribed and removed from our contact list. You will not receive further messages.";
+        await supabase.from("lead_messages").insert([
+>         { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
+        ]);
+        return twimlResponse(confirmText);
+      }
+  
+      // Handle explicit START / UNSTOP re-subscription
+      if (lead?.id && /^(start|unstop)$/i.test(incomingBody.trim())) {
+--- Line 354 ---
+          fulfillment.reply ||
+          "You have been unsubscribed and removed from our contact list.";
+        await supabase.from("lead_messages").insert([
+>         { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
+        ]);
+        return twimlResponse(confirmText);
+      }
+  
+      const currentScore = Number(
+        lead?.qualification_score ?? lead?.intent_score ?? 50
+--- Line 373 ---
+          ? Math.max(currentScore, 68)
+          : Math.max(currentScore, 52);
+  
+>     const currentStage = lead?.status || "New Leads";
+      const nextAutonomousStage =
+        fulfillment.intent === "APPOINTMENT_SET" &&
+        (currentStage === "New Leads" || currentStage === "Contacted")
+          ? "Property Tours"
+          : currentStage === "New Leads" || currentStage === "Archived / DNC"
+          ? "Contacted"
+--- Line 374 ---
+          : Math.max(currentScore, 52);
+  
+      const currentStage = lead?.status || "New Leads";
+>     const nextAutonomousStage =
+        fulfillment.intent === "APPOINTMENT_SET" &&
+        (currentStage === "New Leads" || currentStage === "Contacted")
+          ? "Property Tours"
+          : currentStage === "New Leads" || currentStage === "Archived / DNC"
+          ? "Contacted"
+          : currentStage;
+--- Line 376 ---
+      const currentStage = lead?.status || "New Leads";
+      const nextAutonomousStage =
+        fulfillment.intent === "APPOINTMENT_SET" &&
+>       (currentStage === "New Leads" || currentStage === "Contacted")
+          ? "Property Tours"
+          : currentStage === "New Leads" || currentStage === "Archived / DNC"
+          ? "Contacted"
+          : currentStage;
+  
+      const resolvedFulfillmentRole =
+--- Line 378 ---
+        fulfillment.intent === "APPOINTMENT_SET" &&
+        (currentStage === "New Leads" || currentStage === "Contacted")
+          ? "Property Tours"
+>         : currentStage === "New Leads" || currentStage === "Archived / DNC"
+          ? "Contacted"
+          : currentStage;
+  
+      const resolvedFulfillmentRole =
+        detectedRole ||
+        (fulfillment.intent === "VALUATION" || fulfillment.intent === "SOLD_COMPS"
+--- Line 380 ---
+          ? "Property Tours"
+          : currentStage === "New Leads" || currentStage === "Archived / DNC"
+          ? "Contacted"
+>         : currentStage;
+  
+      const resolvedFulfillmentRole =
+        detectedRole ||
+        (fulfillment.intent === "VALUATION" || fulfillment.intent === "SOLD_COMPS"
+          ? "Seller"
+          : fulfillment.intent === "ACTIVE_LISTINGS"
+--- Line 446 ---
+          .join("\n");
+  
+        const updateObj: Record<string, any> = {
+>         status: nextAutonomousStage,
+          ...(resolvedFulfillmentRole
+            ? { lead_role: resolvedFulfillmentRole }
+            : {}),
+          qualification_score: autonomousScore,
+          intent_score: autonomousScore,
+          ...(fulfillment.criteria.maxPrice && !lead.estimated_value
+--- Line 497 ---
+          .join("\n");
+  
+        const updateObj: Record<string, any> = {
+>         status: nextAutonomousStage,
+          ...(resolvedFulfillmentRole
+            ? { lead_role: resolvedFulfillmentRole }
+            : {}),
+          qualification_score: autonomousScore,
+          intent_score: autonomousScore,
+          notes: nextNotes,
+--- Line 532 ---
+        const conciergeRes = await fetch(`${origin}/api/concierge/respond`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+>         body: JSON.stringify({
+            leadId: lead.id,
+            tenantId: tenant.id,
+            message: incomingBody,
+          }),
+        }).catch(() => null);
+  
+--- Line 547 ---
+            data.routingLane === "OPERDEAL_OFFER"
+          ) {
+            conciergeEscalation =
+>             data.nextStep === "human" ? "HUMAN_REQUESTED" : "APPOINTMENT_SET";
+          }
+        }
+      }
+  
+      if (!replyText) {
+        replyText = `Thanks for reaching out to ${
+--- Line 564 ---
+          {
+            lead_id: lead.id,
+            direction: "OUTBOUND",
+>           body: replyText,
+          },
+        ]);
+      }
+  
+      // 6. Strict Agent Escalation — ONLY on Appointment Set or Explicit Human Request
+      const escalationReason = fulfillment.escalationReason || conciergeEscalation;
+
+================ src\app\api\leads\import-csv\route.ts ================
+--- Line 108 ---
+        null;
+      const hasConnectedAgentEmail = Boolean(connectedMailbox?.email);
+  
+>     // Check Business Hours + Major US Holiday compliance right now
+      const nowDate = new Date();
+      const nowIso = nowDate.toISOString();
+      const windowCheck = canContactLeadNow(nowDate);
+      const nextAllowedIso = getNextAllowedOutreachIso(nowDate);
+      const isAllowedRightNow = windowCheck.allowed;
+  
+--- Line 111 ---
+      // Check Business Hours + Major US Holiday compliance right now
+      const nowDate = new Date();
+      const nowIso = nowDate.toISOString();
+>     const windowCheck = canContactLeadNow(nowDate);
+      const nextAllowedIso = getNextAllowedOutreachIso(nowDate);
+      const isAllowedRightNow = windowCheck.allowed;
+  
+      const outreachRequested = Boolean(
+        sendRevivalEmail || sendRevivalSms || autoDialCallCenter
+      );
+--- Line 113 ---
+      const nowIso = nowDate.toISOString();
+      const windowCheck = canContactLeadNow(nowDate);
+      const nextAllowedIso = getNextAllowedOutreachIso(nowDate);
+>     const isAllowedRightNow = windowCheck.allowed;
+  
+      const outreachRequested = Boolean(
+        sendRevivalEmail || sendRevivalSms || autoDialCallCenter
+      );
+  
+      // Build all rows (supports 700, 1,500, or 5,000+ rows without cutting off at 500)
+--- Line 128 ---
+          : null;
+        const detectedRole = inferRoleFromCsvItem(item);
+  
+>       // First 35 SMS can go out immediately ONLY if within legal non-holiday hours;
+        // remaining rows (or off-hours uploads) queue cleanly for the cron worker
+        const willSendSmsImmediately =
+          sendRevivalSms &&
+          isAllowedRightNow &&
+          idx < IMMEDIATE_SMS_WAVE_CAP &&
+          Boolean(normalizedPhone);
+--- Line 129 ---
+        const detectedRole = inferRoleFromCsvItem(item);
+  
+        // First 35 SMS can go out immediately ONLY if within legal non-holiday hours;
+>       // remaining rows (or off-hours uploads) queue cleanly for the cron worker
+        const willSendSmsImmediately =
+          sendRevivalSms &&
+          isAllowedRightNow &&
+          idx < IMMEDIATE_SMS_WAVE_CAP &&
+          Boolean(normalizedPhone);
+  
+--- Line 130 ---
+  
+        // First 35 SMS can go out immediately ONLY if within legal non-holiday hours;
+        // remaining rows (or off-hours uploads) queue cleanly for the cron worker
+>       const willSendSmsImmediately =
+          sendRevivalSms &&
+          isAllowedRightNow &&
+          idx < IMMEDIATE_SMS_WAVE_CAP &&
+          Boolean(normalizedPhone);
+  
+        const willQueueSms =
+--- Line 137 ---
+          Boolean(normalizedPhone);
+  
+        const willQueueSms =
+>         sendRevivalSms && Boolean(normalizedPhone) && !willSendSmsImmediately;
+  
+        const willQueueEmail =
+          sendRevivalEmail && Boolean(item.email?.trim());
+  
+        let activityLabel = "CSV Imported (Unclassified)";
+        if (willSendSmsImmediately) {
+--- Line 143 ---
+          sendRevivalEmail && Boolean(item.email?.trim());
+  
+        let activityLabel = "CSV Imported (Unclassified)";
+>       if (willSendSmsImmediately) {
+          activityLabel = `Revival SMS Sent (${assistantName})`;
+        } else if (willQueueSms || (autoDialCallCenter && !isAllowedRightNow)) {
+          activityLabel = windowCheck.reason
+            ? `Queued (${windowCheck.reason})`
+            : "Queued in Daily Outreach Batch";
+        } else if (autoDialCallCenter) {
+--- Line 146 ---
+        if (willSendSmsImmediately) {
+          activityLabel = `Revival SMS Sent (${assistantName})`;
+        } else if (willQueueSms || (autoDialCallCenter && !isAllowedRightNow)) {
+>         activityLabel = windowCheck.reason
+            ? `Queued (${windowCheck.reason})`
+            : "Queued in Daily Outreach Batch";
+        } else if (autoDialCallCenter) {
+          activityLabel = "Queued in AI Call Center";
+        } else if (willQueueEmail) {
+          activityLabel = hasConnectedAgentEmail
+--- Line 147 ---
+          activityLabel = `Revival SMS Sent (${assistantName})`;
+        } else if (willQueueSms || (autoDialCallCenter && !isAllowedRightNow)) {
+          activityLabel = windowCheck.reason
+>           ? `Queued (${windowCheck.reason})`
+            : "Queued in Daily Outreach Batch";
+        } else if (autoDialCallCenter) {
+          activityLabel = "Queued in AI Call Center";
+        } else if (willQueueEmail) {
+          activityLabel = hasConnectedAgentEmail
+            ? "Queued for Daily Email Batch"
+--- Line 157 ---
+            : "Email Queued (Connect Gmail/Outlook in Settings)";
+        }
+  
+>       const nextStepChannel = autoDialCallCenter
+          ? "Call"
+          : sendRevivalSms
+          ? "SMS"
+          : "Email";
+  
+        const nextStepLabel = !isAllowedRightNow && outreachRequested
+--- Line 163 ---
+          ? "SMS"
+          : "Email";
+  
+>       const nextStepLabel = !isAllowedRightNow && outreachRequested
+          ? `Queued for Business Hours (${nextStepChannel})`
+          : willQueueSms
+          ? "Queued Revival SMS Wave"
+          : willQueueEmail
+          ? hasConnectedAgentEmail
+            ? "Queued Revival Email Wave"
+--- Line 164 ---
+          : "Email";
+  
+        const nextStepLabel = !isAllowedRightNow && outreachRequested
+>         ? `Queued for Business Hours (${nextStepChannel})`
+          : willQueueSms
+          ? "Queued Revival SMS Wave"
+          : willQueueEmail
+          ? hasConnectedAgentEmail
+            ? "Queued Revival Email Wave"
+            : "Connect Email in Settings to Send"
+--- Line 181 ---
+          location: item.location?.trim() || null,
+          estimated_value: Number(item.estimated_value) || 0,
+          lead_role: detectedRole,
+>         status: willSendSmsImmediately ? "Contacted" : "New Leads",
+          tag: detectedRole === "Unclassified" ? "Unclassified" : detectedRole,
+          source: sourceLabel.trim() || "CSV Cold Revival",
+          added_via: sourceLabel.trim() || "CSV Cold Revival",
+          lead_source: sourceLabel.trim() || "CSV Cold Revival",
+          qualification_score: 45,
+          intent_score: 45,
+--- Line 191 ---
+          notes: item.notes?.trim() || `Imported via ${sourceLabel}`,
+          tcpa_consent: Boolean(sendRevivalSms || autoDialCallCenter),
+          tcpa_consent_at: sendRevivalSms || autoDialCallCenter ? nowIso : null,
+>         last_contacted_at: willSendSmsImmediately ? nowIso : null,
+          last_activity_label: activityLabel,
+          last_activity_at: nowIso,
+          qualification_data: {
+            lead_role_confirmed: detectedRole !== "Unclassified",
+            routing_lane: outreachRequested ? "NURTURE_DRIP" : "UNCLASSIFIED",
+            revival_queue: {
+--- Line 198 ---
+            lead_role_confirmed: detectedRole !== "Unclassified",
+            routing_lane: outreachRequested ? "NURTURE_DRIP" : "UNCLASSIFIED",
+            revival_queue: {
+>             sms_status: willSendSmsImmediately
+                ? "sent"
+                : willQueueSms
+                ? "queued"
+                : "none",
+              // Resend is locked strictly to platform alerts; lead emails queue for connected agent mailbox
+              email_status: willQueueEmail ? "queued" : "none",
+--- Line 209 ---
+            },
+            ...(outreachRequested
+              ? {
+>                 next_step: {
+                    label: nextStepLabel,
+                    channel: nextStepChannel,
+                    scheduled_at: isAllowedRightNow
+                      ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+                      : nextAllowedIso,
+                    status: "scheduled",
+--- Line 210 ---
+            ...(outreachRequested
+              ? {
+                  next_step: {
+>                   label: nextStepLabel,
+                    channel: nextStepChannel,
+                    scheduled_at: isAllowedRightNow
+                      ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+                      : nextAllowedIso,
+                    status: "scheduled",
+                  },
+--- Line 211 ---
+              ? {
+                  next_step: {
+                    label: nextStepLabel,
+>                   channel: nextStepChannel,
+                    scheduled_at: isAllowedRightNow
+                      ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+                      : nextAllowedIso,
+                    status: "scheduled",
+                  },
+                }
+--- Line 302 ---
+              ? `${agentName}'s team at ${brokerageName}`
+              : brokerageName;
+  
+>           const smsRevivalBody = `Hey ${firstName}! It's ${assistantName} with ${teamPhrase}. Just checking in since it's been a while — are you thinking about buying, selling, or staying put around ${areaText} this year?${
+              bookingUrl
+                ? ` You can also grab a quick time here: ${bookingUrl}`
+                : " Text me back anytime!"
+            }`;
+  
+            const s = await fetch(
+--- Line 309 ---
+            }`;
+  
+            const s = await fetch(
+>             `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
+              {
+                method: "POST",
+                headers: {
+                  Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString(
+                    "base64"
+                  )}`,
+--- Line 318 ---
+                  )}`,
+                  "Content-Type": "application/x-www-form-urlencoded",
+                },
+>               body: new URLSearchParams({
+                  To: toPhoneE164,
+                  From: fromPhone,
+                  Body: `${smsRevivalBody} (Reply STOP to opt out)`,
+                }),
+              }
+            ).catch(() => null);
+--- Line 321 ---
+                body: new URLSearchParams({
+                  To: toPhoneE164,
+                  From: fromPhone,
+>                 Body: `${smsRevivalBody} (Reply STOP to opt out)`,
+                }),
+              }
+            ).catch(() => null);
+  
+            if (s?.ok) {
+              smsSent++;
+--- Line 332 ---
+                {
+                  lead_id: lead.id,
+                  direction: "OUTBOUND",
+>                 body: `[Cold Revival] ${smsRevivalBody}`,
+                },
+              ]);
+            }
+          })
+        );
+      }
+--- Line 340 ---
+        );
+      }
+  
+>     // 2. Auto-Enroll in AI Call Center (Respects Business Hours & Holidays automatically!)
+      if (autoDialCallCenter && tenantId && inserted.length > 0) {
+        const dialableIds = inserted
+          .filter((l: any) => l.phone && String(l.phone).trim().length >= 7)
+          .map((l: any) => l.id);
+  
+        if (dialableIds.length > 0) {
+--- Line 349 ---
+        if (dialableIds.length > 0) {
+          const origin = new URL(request.url).origin;
+  
+>         // If outside business hours or on a US holiday, pass scheduledFor = nextAllowedIso so dial/route.ts schedules it instead of ringing at night!
+          const dialRes = await fetch(`${origin}/api/call-center/dial`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId,
+              leadIds: dialableIds,
+--- Line 353 ---
+          const dialRes = await fetch(`${origin}/api/call-center/dial`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+>           body: JSON.stringify({
+              tenantId,
+              leadIds: dialableIds,
+              sessionName: `${sourceLabel.trim() || "CSV Blitz"} (${
+                dialableIds.length
+              } Leads)`,
+              scheduledFor: isAllowedRightNow ? null : nextAllowedIso,
+--- Line 393 ---
+        smsQueuedCount,
+        dialQueuedCount,
+        dialSessionId,
+>       queuedForBusinessHours: !isAllowedRightNow && outreachRequested,
+        nextOutreachWindow: !isAllowedRightNow ? nextAllowedIso : null,
+        pauseReason: windowCheck.reason || null,
+        leads: inserted,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to import CSV";
+--- Line 394 ---
+        dialQueuedCount,
+        dialSessionId,
+        queuedForBusinessHours: !isAllowedRightNow && outreachRequested,
+>       nextOutreachWindow: !isAllowedRightNow ? nextAllowedIso : null,
+        pauseReason: windowCheck.reason || null,
+        leads: inserted,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to import CSV";
+      return NextResponse.json({ error: msg }, { status: 500 });
+--- Line 395 ---
+        dialSessionId,
+        queuedForBusinessHours: !isAllowedRightNow && outreachRequested,
+        nextOutreachWindow: !isAllowedRightNow ? nextAllowedIso : null,
+>       pauseReason: windowCheck.reason || null,
+        leads: inserted,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to import CSV";
+      return NextResponse.json({ error: msg }, { status: 500 });
+    }
+--- Line 399 ---
+        leads: inserted,
+      });
+    } catch (err: unknown) {
+>     const msg = err instanceof Error ? err.message : "Failed to import CSV";
+      return NextResponse.json({ error: msg }, { status: 500 });
+    }
+  }
+
+================ src\app\api\leads\memory\route.ts ================
+--- Line 89 ---
+              Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+              "Content-Type": "application/json",
+            },
+>           body: JSON.stringify({
+              model: "gpt-4o-mini",
+              temperature: 0.2,
+              response_format: { type: "json_object" },
+              messages: [
+                {
+                  role: "system",
+--- Line 101 ---
+                },
+                {
+                  role: "user",
+>                 content: `Lead: ${lead.full_name}\nLocation: ${lead.location || "N/A"}\nEst Value: ${lead.estimated_value || 0}\nStage: ${lead.status}\nAgreement Signed: ${Boolean(lead.agreement_signed)}\nNotes:\n${lead.notes || "None"}\nSMS Thread:\n${transcript || "None"}`,
+                },
+              ],
+            }),
+          });
+  
+          if (aiRes.ok) {
+--- Line 134 ---
+  
+      return NextResponse.json({ success: true, client_memory: memory });
+    } catch (err: unknown) {
+>     const msg = err instanceof Error ? err.message : "Failed to refresh Client Memory";
+      return NextResponse.json({ error: msg }, { status: 500 });
+    }
+  }
+
+================ src\app\api\leads\messages\route.ts ================
+--- Line 59 ---
+            id: rc.id || `rc-${rc.sentAt}`,
+            lead_id: leadId,
+            direction: "OUTBOUND",
+>           body: `[${rc.milestoneLabel || "Deal Milestone"}] ${rc.body}`,
+            created_at: rc.sentAt || new Date().toISOString(),
+          });
+        }
+      }
+  
+      messages.sort(
+
+================ src\app\api\leads\tour-prep\route.ts ================
+--- Line 64 ---
+  </head>
+  <body>
+    <div class="no-print">
+>     <button class="btn" onclick="window.print()">Print / Save as PDF</button>
+    </div>
+    <div class="sheet">
+      <div class="header">
+        <div>
+          <div style="font-family:Arial,sans-serif;font-size:12px;font-weight:bold;color:#4f46e5;text-transform:uppercase;">${params.brokerageName}</div>
+          <h1 style="margin:6px 0 4px;font-size:22px;">${params.agreementType}</h1>
+--- Line 144 ---
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+>       body: JSON.stringify({
+          from: fromAddr,
+          to: recipients,
+          ...(params.replyTo ? { reply_to: params.replyTo } : {}),
+          ...(params.attachments ? { attachments: params.attachments } : {}),
+          subject: params.subject,
+          html: params.html,
+--- Line 270 ---
+  
+  export async function POST(request: Request) {
+    try {
+>     const body = await request.json();
+      const {
+        leadId,
+        buyerName,
+        buyerEmail,
+        propertyScope,
+        agreementType,
+--- Line 431 ---
+        ) || "";
+      const toPhone = formatE164(lead.phone) || "";
+      if (toPhone && fromPhone && !lead.sms_opted_out) {
+>       const smsBody = `Hi ${
+          agreementRecord.buyerName.split(" ")[0]
+        }! ${agentName} prepared your quick Buyer Touring Agreement so we're cleared to tour. Review & e-sign in 30 seconds here: ${signingUrl}`;
+        smsSent = await sendTwilioSms({
+          to: toPhone,
+          from: fromPhone,
+          body: smsBody,
+--- Line 437 ---
+        smsSent = await sendTwilioSms({
+          to: toPhone,
+          from: fromPhone,
+>         body: smsBody,
+        });
+        if (smsSent) {
+          await supabase.from("lead_messages").insert([
+            {
+              lead_id: leadId,
+              direction: "OUTBOUND",
+--- Line 444 ---
+            {
+              lead_id: leadId,
+              direction: "OUTBOUND",
+>             body: `[Buyer's Agreement Link] ${smsBody}`,
+            },
+          ]);
+        }
+      }
+  
+      return NextResponse.json({
+--- Line 469 ---
+  
+  export async function PATCH(request: Request) {
+    try {
+>     const body = await request.json();
+      const { leadId, agreementSigned, signedName, token } = body;
+  
+      if (!leadId) {
+        return NextResponse.json({ error: "Missing leadId" }, { status: 400 });
+      }
+  
+--- Line 725 ---
+          await sendTwilioSms({
+            to: agentPhone,
+            from: twilioFrom,
+>           body: `[${brokerageName} • AGREEMENT SIGNED] ${signedName} (${buyerPhone}) e-signed their Buyer's Agreement for ${propertyScope}. Download copy: ${downloadUrl}`,
+          });
+        }
+      }
+  
+      return NextResponse.json({
+        success: true,

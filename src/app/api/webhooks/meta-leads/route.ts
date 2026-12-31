@@ -508,7 +508,7 @@ export async function POST(req: NextRequest) {
           }
 
           const trackedPhotoUrl = matchedListingId
-            ? `${SITE_URL}/p/${matchedListingId}?lead=${savedLeadId}`
+            ? `${SITE_URL}/p/${matchedListingId}/photos?lead=${savedLeadId}`
             : "";
           const photoLine = trackedPhotoUrl
             ? ` Here are the photos & full details: ${trackedPhotoUrl}`
