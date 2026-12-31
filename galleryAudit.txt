@@ -1,0 +1,328 @@
+
+=== src\app\api\listings\track-view\route.ts (324 lines) ===
+1: import { NextRequest, NextResponse } from "next/server";
+2: import { createClient as createAdminClient } from "@supabase/supabase-js";
+3: import { createClient } from "@/lib/supabase/server";
+4: 
+5: export const dynamic = "force-dynamic";
+6: 
+7: function getAdminDb() {
+8:   if (
+9:     process.env.NEXT_PUBLIC_SUPABASE_URL &&
+10:     process.env.SUPABASE_SERVICE_ROLE_KEY
+11:   ) {
+12:     return createAdminClient(
+13:       process.env.NEXT_PUBLIC_SUPABASE_URL,
+14:       process.env.SUPABASE_SERVICE_ROLE_KEY
+15:     );
+16:   }
+17:   return null;
+18: }
+19: 
+20: // POST /api/listings/track-view -> Public landing page view counter
+21: export async function POST(req: NextRequest) {
+22:   try {
+23:     const ua = (req.headers.get("user-agent") || "").toLowerCase();
+24:     if (/bot|crawler|spider|facebookexternalhit|preview|headless/i.test(ua)) {
+25:       return NextResponse.json({ ok: true, skipped: "bot" });
+26:     }
+27: 
+28:     const body = await req.json().catch(() => ({}));
+29:     const listingId = String(body.listingId || "").trim();
+30:     const leadId = String(body.leadId || "").trim();
+31:     if (!listingId) {
+32:       return NextResponse.json({ error: "Missing listingId" }, { status: 400 });
+33:     }
+34: 
+35:     const db = getAdminDb();
+36:     if (!db) {
+37:       return NextResponse.json({ ok: false }, { status: 200 });
+38:     }
+39: 
+40:     const { data: row } = await db
+41:       .from("listings")
+42:       .select("id, tenant_id, address, views_count")
+43:       .eq("id", listingId)
+44:       .maybeSingle();
+45: 
+46:     if (!row) {
+47:       return NextResponse.json({ ok: false }, { status: 404 });
+48:     }
+49: 
+50:     const nextViews = Number(row.views_count || 0) + 1;
+51:     await db
+52:       .from("listings")
+53:       .update({ views_count: nextViews })
+54:       .eq("id", listingId);
+55: 
+56:     // If a tracked lead opened the property photos link, notify the CRM immediately
+57:     if (leadId) {
+58:       const nowIso = new Date().toISOString();
+59:       const { data: leadRow } = await db
+60:         .from("leads")
+61:         .select("id, tenant_id, full_name, phone, qualification_score, qualification_data")
+62:         .eq("id", leadId)
+63:         .maybeSingle();
+64: 
+65:       if (leadRow?.id) {
+66:         const nextScore = Math.max(Number(leadRow.qualification_score || 50), 72);
+67:         const propLabel = row.address || "Property Photos";
+68:         await Promise.all([
+69:           db
+70:             .from("leads")
+71:             .update({
+72:               qualification_score: nextScore,
+73:               intent_score: nextScore,
+74:               last_activity_label: `Opened Property Photos: ${propLabel.slice(0, 36)}`,
+75:               last_activity_at: nowIso,
+76:               qualification_data: {
+77:                 ...(leadRow.qualification_data || {}),
+78:                 photos_link_opened: true,
+79:                 photos_link_opened_at: nowIso,
+80:                 photos_listing_id: listingId,
+81:               },
+82:             })
+83:             .eq("id", leadRow.id),
+84:           db.from("lead_messages").insert([
+85:             {
+86:               lead_id: leadRow.id,
+87:               direction: "INBOUND",
+88:               body: `[Link Opened] Viewed property photos for ${propLabel}`,
+89:             },
+90:           ]),
+91:         ]);
+92:       }
+93:     }
+94: 
+95:     return NextResponse.json({ ok: true, viewsCount: nextViews, leadTracked: Boolean(leadId) });
+96:   } catch {
+97:     return NextResponse.json({ ok: false }, { status: 200 });
+98:   }
+99: }
+100: 
+101: // GET /api/listings/track-view -> Syncs live Views (Page Views + Meta Ad Impressions) & Leads per listing
+102: export async function GET() {
+103:   try {
+104:     const supabase = await createClient();
+105:     const {
+106:       data: { user },
+107:     } = await supabase.auth.getUser();
+108:     if (!user) {
+109:       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+110:     }
+111: 
+112:     const db = getAdminDb() || supabase;
+113: 
+114:     let tenantId = "";
+115:     const { data: profile } = await db
+116:       .from("users")
+117:       .select("tenant_id")
+118:       .eq("id", user.id)
+119:       .maybeSingle();
+120:     tenantId = profile?.tenant_id || "";
+121: 
+122:     if (!tenantId && user.email) {
+123:       const { data: byEmail } = await db
+124:         .from("users")
+125:         .select("tenant_id")
+126:         .eq("email", user.email)
+127:         .maybeSingle();
+128:       tenantId = byEmail?.tenant_id || "";
+129:     }
+130: 
+131:     if (!tenantId) {
+132:       return NextResponse.json({ stats: {} });
+133:     }
+134: 
+135:     const [
+136:       { data: listings },
+137:       { data: leads },
+138:       { data: campaigns },
+139:       { data: tenant },
+140:     ] = await Promise.all([
+141:       db
+142:         .from("listings")
+143:         .select("id, address, slug, views_count, leads_count")
+144:         .eq("tenant_id", tenantId),
+145:       db
+146:         .from("leads")
+147:         .select("id, location, source, notes, qualification_data")
+148:         .eq("tenant_id", tenantId),
+149:       db
+150:         .from("ad_campaigns")
+151:         .select(
+152:           "id, listing_id, name, billing_mode, meta_campaign_id, meta_adset_id, meta_form_id, impressions_count, leads_count"
+153:         )
+154:         .eq("tenant_id", tenantId),
+155:       db
+156:         .from("tenants")
+157:         .select("meta_access_token")
+158:         .eq("id", tenantId)
+159:         .maybeSingle(),
+160:     ]);
+161: 
+162:     // Pull live Meta impressions & leads for any campaign linked to a listing
+163:     const campaignMetrics: Record<
+164:       string,
+165:       { impressions: number; leads: number; formId?: string | null }
+166:     > = {};
+167: 
+168:     const extractRowStats = (row: any) => {
+169:       const rImp = Number(row?.impressions || 0);
+170:       let rLeads = 0;
+171:       if (Array.isArray(row?.actions)) {
+172:         const leadAct = row.actions.find(
+173:           (a: any) =>
+174:             a?.action_type === "lead" ||
+175:             a?.action_type === "onsite_conversion.lead_grouped" ||
+176:             a?.action_type === "leadgen_grouped"
+177:         );
+178:         if (leadAct) rLeads = Number(leadAct.value || 0);
+179:       }
+180:       return { rImp, rLeads };
+181:     };
+182: 
+183:     await Promise.all(
+184:       (campaigns || []).map(async (camp: any) => {
+185:         let imp = Number(camp.impressions_count || 0);
+186:         let lds = Number(camp.leads_count || 0);
+187:         const campToken =
+188:           camp.billing_mode === "ad_bank"
+189:             ? process.env.META_SYSTEM_USER_TOKEN || tenant?.meta_access_token || ""
+190:             : tenant?.meta_access_token || process.env.META_SYSTEM_USER_TOKEN || "";
+191: 
+192:         if (camp.meta_campaign_id && campToken) {
+193:           try {
+194:             const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(
+195:               String(camp.meta_campaign_id)
+196:             )}?fields=${encodeURIComponent(
+197:               "insights.date_preset(maximum){impressions,actions},adsets.limit(10){insights.date_preset(maximum){impressions,actions}}"
+198:             )}&access_token=${encodeURIComponent(campToken)}`;
+199:             const r = await fetch(url, { cache: "no-store" });
+200:             const j = await r.json().catch(() => ({}));
+201:             const row = j?.insights?.data?.[0];
+202:             if (row) {
+203:               const s = extractRowStats(row);
+204:               imp = Math.max(imp, s.rImp);
+205:               lds = Math.max(lds, s.rLeads);
+206:             }
+207:             const adSetRows = (j?.adsets?.data || [])
+208:               .map((s: any) => s?.insights?.data?.[0])
+209:               .filter(Boolean);
+210:             if (adSetRows.length > 0) {
+211:               let setImp = 0;
+212:               let setLeads = 0;
+213:               for (const sr of adSetRows) {
+214:                 const s = extractRowStats(sr);
+215:                 setImp += s.rImp;
+216:                 setLeads += s.rLeads;
+217:               }
+218:               imp = Math.max(imp, setImp);
+219:               lds = Math.max(lds, setLeads);
+220:             }
+221:             if (imp === 0) {
+222:               const todayUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(
+223:                 String(camp.meta_campaign_id)
+224:               )}/insights?date_preset=today&fields=impressions,actions&access_token=${encodeURIComponent(
+225:                 campToken
+226:               )}`;
+227:               const tr = await fetch(todayUrl, { cache: "no-store" });
+228:               const tj = await tr.json().catch(() => ({}));
+229:               const trow = tj?.data?.[0];
+230:               if (trow) {
+231:                 const s = extractRowStats(trow);
+232:                 imp = Math.max(imp, s.rImp);
+233:                 lds = Math.max(lds, s.rLeads);
+234:               }
+235:             }
+236:           } catch {}
+237:         }
+238: 
+239:         campaignMetrics[camp.id] = {
+240:           impressions: imp,
+241:           leads: lds,
+242:           formId: camp.meta_form_id,
+243:         };
+244:       })
+245:     );
+246: 
+247:     const stats: Record<string, { views: number; leads: number }> = {};
+248: 
+249:     for (const item of listings || []) {
+250:       const streetOnly = String(item.address || "")
+251:         .split(",")[0]
+252:         .trim()
+253:         .toLowerCase();
+254:       const fullAddr = String(item.address || "").trim().toLowerCase();
+255: 
+256:       // Sum Meta impressions & form IDs from campaigns tied to this listing
+257:       const linkedCamps = (campaigns || []).filter(
+258:         (c: any) =>
+259:           c.listing_id === item.id ||
+260:           (streetOnly.length >= 5 &&
+261:             String(c.name || "").toLowerCase().includes(streetOnly))
+262:       );
+263: 
+264:       let adImpressions = 0;
+265:       let adLeads = 0;
+266:       const linkedFormIds = new Set<string>();
+267: 
+268:       for (const c of linkedCamps) {
+269:         const m = campaignMetrics[c.id];
+270:         if (m) {
+271:           adImpressions += m.impressions;
+272:           adLeads += m.leads;
+273:           if (m.formId) linkedFormIds.add(String(m.formId));
+274:         }
+275:       }
+276: 
+277:       // Count CRM leads matching listing_id, slug, street address, or Meta Instant Form ID
+278:       let crmLeadMatches = 0;
+279:       for (const l of leads || []) {
+280:         const q = (l.qualification_data as any) || {};
+281:         const qListingId = String(q.listing_id || q.listingId || "");
+282:         const qSlug = String(q.listing_slug || q.slug || "");
+283:         const qFormId = String(q.form_id || q.meta_form_id || "");
+284:         const hay = [
+285:           q.property_address,
+286:           q.address,
+287:           l.location,
+288:           l.notes,
+289:           l.source,
+290:         ]
+291:           .filter(Boolean)
+292:           .join(" ")
+293:           .toLowerCase();
+294: 
+295:         if (
+296:           qListingId === item.id ||
+297:           (item.slug && qSlug === item.slug) ||
+298:           (qFormId && linkedFormIds.has(qFormId)) ||
+299:           (fullAddr && hay.includes(fullAddr)) ||
+300:           (streetOnly.length >= 6 && hay.includes(streetOnly))
+301:         ) {
+302:           crmLeadMatches += 1;
+303:         }
+304:       }
+305: 
+306:       const pageViews = Number(item.views_count || 0);
+307:       const totalViews = pageViews + adImpressions;
+308:       const totalLeads = Math.max(
+309:         crmLeadMatches,
+310:         adLeads,
+311:         Number(item.leads_count || 0)
+312:       );
+313: 
+314:       stats[item.id] = { views: totalViews, leads: totalLeads };
+315:     }
+316: 
+317:     return NextResponse.json({ ok: true, stats });
+318:   } catch (err: any) {
+319:     return NextResponse.json(
+320:       { ok: false, error: err?.message || "Sync failed" },
+321:       { status: 500 }
+322:     );
+323:   }
+324: }
+=== REFERENCES TO track-view / Opened Property Photos / gallery ===
+[C:\Projects\close-flow\src\app\listings\ListingsClient.tsx:852]       fetch("/api/listings/track-view", { cache: "no-store" })

@@ -514,16 +514,21 @@ export async function POST(req: NextRequest) {
             ? ` Here are the photos & full details: ${trackedPhotoUrl}`
             : "";
 
+          const platformLabel = /instagram|\big\b/i.test(String(formName || "")) ? "Instagram" : "Facebook";
           const welcomeSms =
             leadRole === "Seller"
-              ? `Hi ${firstName}! Thanks for reaching out about your property. This is ${assistantName} with ${agentName}'s team${
+              ? `Hi ${firstName}! Thanks for reaching out about your property! This is ${assistantName} with ${agentName}'s team${
                   brokerage ? ` at ${brokerage}` : ""
-                }. I wanted to make sure we received your request correctly. Were you mainly curious about what your home might be worth, or are you considering selling? (Reply STOP to opt out)`
+                }. I'd be happy to help you get a better idea of what your home could be worth. Are you mainly curious about its current value, or have you been thinking about selling? Reply STOP to opt out.`
               : `Hi ${firstName}! Thanks for checking out ${
-                  matchedListingAddress ? matchedListingAddress : "our real estate information"
-                } on Facebook. This is ${assistantName} with ${agentName}'s team${
+                  matchedListingAddress ? matchedListingAddress : "our property"
+                } on ${platformLabel}! This is ${assistantName} with ${agentName}'s team${
                   brokerage ? ` at ${brokerage}` : ""
-                }.${photoLine} I wanted to make sure you got what you were looking for — was there a particular home or area that caught your attention? (Reply STOP to opt out)`;
+                }.${
+                  trackedPhotoUrl
+                    ? ` Here's the full photo gallery and property details: ${trackedPhotoUrl}.`
+                    : ""
+                } Quick question: Would you like to know more about this home, or are you looking at a few different options? Reply STOP to opt out.`;
 
           welcomeSmsSent = await sendTwilioSms({
             to: toLeadPhone,
