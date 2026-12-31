@@ -1,0 +1,840 @@
+
+=== SocialMediaClient.tsx (900..953) ===
+900:   const [autoPostStartHour, setAutoPostStartHour] = useState<number>(Number(initialTenant?.mainline_config?.social_autopost?.start_hour ?? 9));
+901:   const [autoPostEndHour, setAutoPostEndHour] = useState<number>(Number(initialTenant?.mainline_config?.social_autopost?.end_hour ?? 19));
+902:   const [uploadingMedia, setUploadingMedia] = useState(false);
+903:   const [publishing, setPublishing] = useState(false);
+904:   const [tiktokCreatorInfo, setTiktokCreatorInfo] = useState<{
+905:     creator_nickname: string;
+906:     creator_username: string;
+907:     privacy_level_options: string[];
+908:     comment_disabled: boolean;
+909:     duet_disabled: boolean;
+910:     stitch_disabled: boolean;
+911:     max_video_post_duration_sec: number;
+912:   } | null>(null);
+913:   const [tiktokPrivacy, setTiktokPrivacy] = useState("");
+914:   const [tiktokAllowComment, setTiktokAllowComment] = useState(false);
+915:   const [tiktokAllowDuet, setTiktokAllowDuet] = useState(false);
+916:   const [tiktokAllowStitch, setTiktokAllowStitch] = useState(false);
+917:   const [tiktokCommercial, setTiktokCommercial] = useState(false);
+918:   const [tiktokBrandOrganic, setTiktokBrandOrganic] = useState(false);
+919:   const [tiktokBrandedContent, setTiktokBrandedContent] = useState(false);
+920: 
+921:   useEffect(() => {
+922:     if (!platforms.tiktok || !hasTikTok || !tenantId || tiktokCreatorInfo) return;
+923:     fetch(`/api/social/tiktok/creator-info?tenantId=${encodeURIComponent(tenantId)}`)
+924:       .then((r) => r.json())
+925:       .then((d) => {
+926:         if (d?.connected) setTiktokCreatorInfo(d);
+927:       })
+928:       .catch(() => {});
+929:   }, [platforms.tiktok, hasTikTok, tenantId, tiktokCreatorInfo]);
+930:   const [statusBanner, setStatusBanner] = useState("");
+931:   const [errorBanner, setErrorBanner] = useState("");
+932:   const [recentPosts, setRecentPosts] = useState<
+933:     Array<{
+934:       id: string;
+935:       theme: string;
+936:       caption: string;
+937:       mediaUrl: string;
+938:       platforms: string[];
+939:       createdAt: string;
+940:     }>
+941:   >(savedAutoConfig.recent_posts || []);
+942: 
+943:   const selectedListing = useMemo(
+944:     () => initialListings.find((l) => l.id === selectedListingId) || null,
+945:     [initialListings, selectedListingId]
+946:   );
+947: 
+948:   const visibleTips = useMemo(() => {
+949:     const unposted = TIPS_LIBRARY.filter((t) => !postedTipIds.includes(t.id));
+950:     const pool = unposted.length >= 6 ? unposted : [...TIPS_LIBRARY];
+951:     const start = tipPageOffset % pool.length;
+952:     const rotated = [...pool.slice(start), ...pool.slice(0, start)];
+953:     return rotated.slice(0, 6);
+
+=== SocialMediaClient.tsx (906..959) ===
+906:     creator_username: string;
+907:     privacy_level_options: string[];
+908:     comment_disabled: boolean;
+909:     duet_disabled: boolean;
+910:     stitch_disabled: boolean;
+911:     max_video_post_duration_sec: number;
+912:   } | null>(null);
+913:   const [tiktokPrivacy, setTiktokPrivacy] = useState("");
+914:   const [tiktokAllowComment, setTiktokAllowComment] = useState(false);
+915:   const [tiktokAllowDuet, setTiktokAllowDuet] = useState(false);
+916:   const [tiktokAllowStitch, setTiktokAllowStitch] = useState(false);
+917:   const [tiktokCommercial, setTiktokCommercial] = useState(false);
+918:   const [tiktokBrandOrganic, setTiktokBrandOrganic] = useState(false);
+919:   const [tiktokBrandedContent, setTiktokBrandedContent] = useState(false);
+920: 
+921:   useEffect(() => {
+922:     if (!platforms.tiktok || !hasTikTok || !tenantId || tiktokCreatorInfo) return;
+923:     fetch(`/api/social/tiktok/creator-info?tenantId=${encodeURIComponent(tenantId)}`)
+924:       .then((r) => r.json())
+925:       .then((d) => {
+926:         if (d?.connected) setTiktokCreatorInfo(d);
+927:       })
+928:       .catch(() => {});
+929:   }, [platforms.tiktok, hasTikTok, tenantId, tiktokCreatorInfo]);
+930:   const [statusBanner, setStatusBanner] = useState("");
+931:   const [errorBanner, setErrorBanner] = useState("");
+932:   const [recentPosts, setRecentPosts] = useState<
+933:     Array<{
+934:       id: string;
+935:       theme: string;
+936:       caption: string;
+937:       mediaUrl: string;
+938:       platforms: string[];
+939:       createdAt: string;
+940:     }>
+941:   >(savedAutoConfig.recent_posts || []);
+942: 
+943:   const selectedListing = useMemo(
+944:     () => initialListings.find((l) => l.id === selectedListingId) || null,
+945:     [initialListings, selectedListingId]
+946:   );
+947: 
+948:   const visibleTips = useMemo(() => {
+949:     const unposted = TIPS_LIBRARY.filter((t) => !postedTipIds.includes(t.id));
+950:     const pool = unposted.length >= 6 ? unposted : [...TIPS_LIBRARY];
+951:     const start = tipPageOffset % pool.length;
+952:     const rotated = [...pool.slice(start), ...pool.slice(0, start)];
+953:     return rotated.slice(0, 6);
+954:   }, [postedTipIds, tipPageOffset]);
+955: 
+956:   const buildBrandedGraphicUrl = (params: {
+957:     id: string;
+958:     title: string;
+959:     body: string;
+
+=== SocialMediaClient.tsx (1726..1779) ===
+1726: 
+1727:     if (!caption.trim()) {
+1728:       setErrorBanner("Please enter a caption for your social post.");
+1729:       return;
+1730:     }
+1731: 
+1732:     if (platforms.tiktok && hasTikTok) {
+1733:       if (!tiktokPrivacy) {
+1734:         setErrorBanner("Please select a TikTok Privacy Level before publishing.");
+1735:         return;
+1736:       }
+1737:       if (tiktokCommercial && !tiktokBrandOrganic && !tiktokBrandedContent) {
+1738:         setErrorBanner("Please select Your Brand or Branded Content for TikTok commercial disclosure.");
+1739:         return;
+1740:       }
+1741:       if (tiktokBrandedContent && tiktokPrivacy === "SELF_ONLY") {
+1742:         setErrorBanner("TikTok Branded Content cannot be set to Private (Only Me). Choose Public or Friends.");
+1743:         return;
+1744:       }
+1745:     }
+1746: 
+1747:     const finalCaption = appendCourtesyIfBorrowed(
+1748:       caption.trim(),
+1749:       selectedListing
+1750:     );
+1751: 
+1752:     setPublishing(true);
+1753:     try {
+1754:       const res = await fetch("/api/social/post", {
+1755:         method: "POST",
+1756:         headers: { "Content-Type": "application/json" },
+1757:         body: JSON.stringify({
+1758:           tenantId,
+1759:           listingId: selectedListing?.id || null,
+1760:           caption: finalCaption,
+1761:           imageUrl: mediaUrl || null,
+1762:           videoUrl: isVideoUrl(mediaUrl) ? mediaUrl : null,
+1763:           mediaType: isVideoUrl(mediaUrl) ? "video" : "image",
+1764:           platforms: chosenPlatforms,
+1765:           repostCount: Number(repostFrequency) || 1,
+1766:           transition: postTheme,
+1767:           autoFormatPerPlatform: true,
+1768:           tiktokSettings: platforms.tiktok ? { privacyLevel: tiktokPrivacy, allowComment: tiktokAllowComment, allowDuet: tiktokAllowDuet, allowStitch: tiktokAllowStitch, commercialContent: tiktokCommercial, brandOrganic: tiktokBrandOrganic, brandedContent: tiktokBrandedContent } : undefined,
+1769:         }),
+1770:       });
+1771: 
+1772:       const data = await res.json().catch(() => ({}));
+1773:       if (!res.ok) {
+1774:         throw new Error(
+1775:           data.error ||
+1776:             "Connect your social accounts in Settings -> Social Accounts before publishing."
+1777:         );
+1778:       }
+1779: 
+
+=== SocialMediaClient.tsx (1731..1784) ===
+1731: 
+1732:     if (platforms.tiktok && hasTikTok) {
+1733:       if (!tiktokPrivacy) {
+1734:         setErrorBanner("Please select a TikTok Privacy Level before publishing.");
+1735:         return;
+1736:       }
+1737:       if (tiktokCommercial && !tiktokBrandOrganic && !tiktokBrandedContent) {
+1738:         setErrorBanner("Please select Your Brand or Branded Content for TikTok commercial disclosure.");
+1739:         return;
+1740:       }
+1741:       if (tiktokBrandedContent && tiktokPrivacy === "SELF_ONLY") {
+1742:         setErrorBanner("TikTok Branded Content cannot be set to Private (Only Me). Choose Public or Friends.");
+1743:         return;
+1744:       }
+1745:     }
+1746: 
+1747:     const finalCaption = appendCourtesyIfBorrowed(
+1748:       caption.trim(),
+1749:       selectedListing
+1750:     );
+1751: 
+1752:     setPublishing(true);
+1753:     try {
+1754:       const res = await fetch("/api/social/post", {
+1755:         method: "POST",
+1756:         headers: { "Content-Type": "application/json" },
+1757:         body: JSON.stringify({
+1758:           tenantId,
+1759:           listingId: selectedListing?.id || null,
+1760:           caption: finalCaption,
+1761:           imageUrl: mediaUrl || null,
+1762:           videoUrl: isVideoUrl(mediaUrl) ? mediaUrl : null,
+1763:           mediaType: isVideoUrl(mediaUrl) ? "video" : "image",
+1764:           platforms: chosenPlatforms,
+1765:           repostCount: Number(repostFrequency) || 1,
+1766:           transition: postTheme,
+1767:           autoFormatPerPlatform: true,
+1768:           tiktokSettings: platforms.tiktok ? { privacyLevel: tiktokPrivacy, allowComment: tiktokAllowComment, allowDuet: tiktokAllowDuet, allowStitch: tiktokAllowStitch, commercialContent: tiktokCommercial, brandOrganic: tiktokBrandOrganic, brandedContent: tiktokBrandedContent } : undefined,
+1769:         }),
+1770:       });
+1771: 
+1772:       const data = await res.json().catch(() => ({}));
+1773:       if (!res.ok) {
+1774:         throw new Error(
+1775:           data.error ||
+1776:             "Connect your social accounts in Settings -> Social Accounts before publishing."
+1777:         );
+1778:       }
+1779: 
+1780:       const newEntry = {
+1781:         id: String(Date.now()),
+1782:         theme: postTheme,
+1783:         caption: finalCaption,
+1784:         mediaUrl,
+
+=== SocialMediaClient.tsx (1734..1787) ===
+1734:         setErrorBanner("Please select a TikTok Privacy Level before publishing.");
+1735:         return;
+1736:       }
+1737:       if (tiktokCommercial && !tiktokBrandOrganic && !tiktokBrandedContent) {
+1738:         setErrorBanner("Please select Your Brand or Branded Content for TikTok commercial disclosure.");
+1739:         return;
+1740:       }
+1741:       if (tiktokBrandedContent && tiktokPrivacy === "SELF_ONLY") {
+1742:         setErrorBanner("TikTok Branded Content cannot be set to Private (Only Me). Choose Public or Friends.");
+1743:         return;
+1744:       }
+1745:     }
+1746: 
+1747:     const finalCaption = appendCourtesyIfBorrowed(
+1748:       caption.trim(),
+1749:       selectedListing
+1750:     );
+1751: 
+1752:     setPublishing(true);
+1753:     try {
+1754:       const res = await fetch("/api/social/post", {
+1755:         method: "POST",
+1756:         headers: { "Content-Type": "application/json" },
+1757:         body: JSON.stringify({
+1758:           tenantId,
+1759:           listingId: selectedListing?.id || null,
+1760:           caption: finalCaption,
+1761:           imageUrl: mediaUrl || null,
+1762:           videoUrl: isVideoUrl(mediaUrl) ? mediaUrl : null,
+1763:           mediaType: isVideoUrl(mediaUrl) ? "video" : "image",
+1764:           platforms: chosenPlatforms,
+1765:           repostCount: Number(repostFrequency) || 1,
+1766:           transition: postTheme,
+1767:           autoFormatPerPlatform: true,
+1768:           tiktokSettings: platforms.tiktok ? { privacyLevel: tiktokPrivacy, allowComment: tiktokAllowComment, allowDuet: tiktokAllowDuet, allowStitch: tiktokAllowStitch, commercialContent: tiktokCommercial, brandOrganic: tiktokBrandOrganic, brandedContent: tiktokBrandedContent } : undefined,
+1769:         }),
+1770:       });
+1771: 
+1772:       const data = await res.json().catch(() => ({}));
+1773:       if (!res.ok) {
+1774:         throw new Error(
+1775:           data.error ||
+1776:             "Connect your social accounts in Settings -> Social Accounts before publishing."
+1777:         );
+1778:       }
+1779: 
+1780:       const newEntry = {
+1781:         id: String(Date.now()),
+1782:         theme: postTheme,
+1783:         caption: finalCaption,
+1784:         mediaUrl,
+1785:         platforms: chosenPlatforms,
+1786:         createdAt: new Date().toISOString(),
+1787:       };
+
+=== SocialMediaClient.tsx (1735..1788) ===
+1735:         return;
+1736:       }
+1737:       if (tiktokCommercial && !tiktokBrandOrganic && !tiktokBrandedContent) {
+1738:         setErrorBanner("Please select Your Brand or Branded Content for TikTok commercial disclosure.");
+1739:         return;
+1740:       }
+1741:       if (tiktokBrandedContent && tiktokPrivacy === "SELF_ONLY") {
+1742:         setErrorBanner("TikTok Branded Content cannot be set to Private (Only Me). Choose Public or Friends.");
+1743:         return;
+1744:       }
+1745:     }
+1746: 
+1747:     const finalCaption = appendCourtesyIfBorrowed(
+1748:       caption.trim(),
+1749:       selectedListing
+1750:     );
+1751: 
+1752:     setPublishing(true);
+1753:     try {
+1754:       const res = await fetch("/api/social/post", {
+1755:         method: "POST",
+1756:         headers: { "Content-Type": "application/json" },
+1757:         body: JSON.stringify({
+1758:           tenantId,
+1759:           listingId: selectedListing?.id || null,
+1760:           caption: finalCaption,
+1761:           imageUrl: mediaUrl || null,
+1762:           videoUrl: isVideoUrl(mediaUrl) ? mediaUrl : null,
+1763:           mediaType: isVideoUrl(mediaUrl) ? "video" : "image",
+1764:           platforms: chosenPlatforms,
+1765:           repostCount: Number(repostFrequency) || 1,
+1766:           transition: postTheme,
+1767:           autoFormatPerPlatform: true,
+1768:           tiktokSettings: platforms.tiktok ? { privacyLevel: tiktokPrivacy, allowComment: tiktokAllowComment, allowDuet: tiktokAllowDuet, allowStitch: tiktokAllowStitch, commercialContent: tiktokCommercial, brandOrganic: tiktokBrandOrganic, brandedContent: tiktokBrandedContent } : undefined,
+1769:         }),
+1770:       });
+1771: 
+1772:       const data = await res.json().catch(() => ({}));
+1773:       if (!res.ok) {
+1774:         throw new Error(
+1775:           data.error ||
+1776:             "Connect your social accounts in Settings -> Social Accounts before publishing."
+1777:         );
+1778:       }
+1779: 
+1780:       const newEntry = {
+1781:         id: String(Date.now()),
+1782:         theme: postTheme,
+1783:         caption: finalCaption,
+1784:         mediaUrl,
+1785:         platforms: chosenPlatforms,
+1786:         createdAt: new Date().toISOString(),
+1787:       };
+1788:       const updatedRecent = [newEntry, ...recentPosts].slice(0, 12);
+
+=== SocialMediaClient.tsx (1761..1814) ===
+1761:           imageUrl: mediaUrl || null,
+1762:           videoUrl: isVideoUrl(mediaUrl) ? mediaUrl : null,
+1763:           mediaType: isVideoUrl(mediaUrl) ? "video" : "image",
+1764:           platforms: chosenPlatforms,
+1765:           repostCount: Number(repostFrequency) || 1,
+1766:           transition: postTheme,
+1767:           autoFormatPerPlatform: true,
+1768:           tiktokSettings: platforms.tiktok ? { privacyLevel: tiktokPrivacy, allowComment: tiktokAllowComment, allowDuet: tiktokAllowDuet, allowStitch: tiktokAllowStitch, commercialContent: tiktokCommercial, brandOrganic: tiktokBrandOrganic, brandedContent: tiktokBrandedContent } : undefined,
+1769:         }),
+1770:       });
+1771: 
+1772:       const data = await res.json().catch(() => ({}));
+1773:       if (!res.ok) {
+1774:         throw new Error(
+1775:           data.error ||
+1776:             "Connect your social accounts in Settings -> Social Accounts before publishing."
+1777:         );
+1778:       }
+1779: 
+1780:       const newEntry = {
+1781:         id: String(Date.now()),
+1782:         theme: postTheme,
+1783:         caption: finalCaption,
+1784:         mediaUrl,
+1785:         platforms: chosenPlatforms,
+1786:         createdAt: new Date().toISOString(),
+1787:       };
+1788:       const updatedRecent = [newEntry, ...recentPosts].slice(0, 12);
+1789:       setRecentPosts(updatedRecent);
+1790: 
+1791:       let updatedPostedTips = postedTipIds;
+1792:       if (activeTipId) {
+1793:         const nextSet = Array.from(new Set([...postedTipIds, activeTipId]));
+1794:         updatedPostedTips =
+1795:           nextSet.length >= TIPS_LIBRARY.length ? [] : nextSet;
+1796:         setPostedTipIds(updatedPostedTips);
+1797:         setActiveTipId(null);
+1798:       }
+1799: 
+1800:       handleSaveAutoPostRules({
+1801:         recent_posts: updatedRecent,
+1802:         posted_tip_ids: updatedPostedTips,
+1803:         silent: true,
+1804:       });
+1805: 
+1806:       setStatusBanner(
+1807:         `Published your ${postTheme} post to ${chosenPlatforms
+1808:           .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+1809:           .join(", ")}!${
+1810:           platforms.tiktok
+1811:             ? " Your TikTok video is now processing and may take a few minutes to appear on your TikTok profile."
+1812:             : ""
+1813:         }`
+1814:       );
+
+=== SocialMediaClient.tsx (2780..2833) ===
+2780:                     </div>
+2781: 
+2782:                     <div>
+2783:                       <label className="block text-xs font-semibold text-slate-700 mb-1">
+2784:                         Who can view this video (Privacy Level) *
+2785:                       </label>
+2786:                       <select
+2787:                         value={tiktokPrivacy}
+2788:                         onChange={(e) => setTiktokPrivacy(e.target.value)}
+2789:                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+2790:                       >
+2791:                         <option value="">-- Select privacy level --</option>
+2792:                         {(tiktokCreatorInfo?.privacy_level_options || ["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY"]).map((opt) => (
+2793:                           <option
+2794:                             key={opt}
+2795:                             value={opt}
+2796:                             disabled={opt === "SELF_ONLY" && tiktokBrandedContent}
+2797:                           >
+2798:                             {opt === "PUBLIC_TO_EVERYONE"
+2799:                               ? "Public (Everyone)"
+2800:                               : opt === "MUTUAL_FOLLOW_FRIENDS"
+2801:                               ? "Friends (Mutual Followers)"
+2802:                               : opt === "FOLLOWER_OF_CREATOR"
+2803:                               ? "Followers"
+2804:                               : "Private (Only Me)"}
+2805:                           </option>
+2806:                         ))}
+2807:                       </select>
+2808:                     </div>
+2809: 
+2810:                     <div>
+2811:                       <p className="text-xs font-semibold text-slate-700 mb-1.5">Allow users to:</p>
+2812:                       <div className="flex flex-wrap gap-4 text-xs text-slate-800">
+2813:                         <label className="inline-flex items-center gap-1.5">
+2814:                           <input
+2815:                             type="checkbox"
+2816:                             checked={tiktokAllowComment}
+2817:                             disabled={Boolean(tiktokCreatorInfo?.comment_disabled)}
+2818:                             onChange={(e) => setTiktokAllowComment(e.target.checked)}
+2819:                           />
+2820:                           Comment
+2821:                         </label>
+2822:                         <label className="inline-flex items-center gap-1.5">
+2823:                           <input
+2824:                             type="checkbox"
+2825:                             checked={tiktokAllowDuet}
+2826:                             disabled={Boolean(tiktokCreatorInfo?.duet_disabled)}
+2827:                             onChange={(e) => setTiktokAllowDuet(e.target.checked)}
+2828:                           />
+2829:                           Duet
+2830:                         </label>
+2831:                         <label className="inline-flex items-center gap-1.5">
+2832:                           <input
+2833:                             type="checkbox"
+
+=== SocialMediaClient.tsx (2781..2834) ===
+2781: 
+2782:                     <div>
+2783:                       <label className="block text-xs font-semibold text-slate-700 mb-1">
+2784:                         Who can view this video (Privacy Level) *
+2785:                       </label>
+2786:                       <select
+2787:                         value={tiktokPrivacy}
+2788:                         onChange={(e) => setTiktokPrivacy(e.target.value)}
+2789:                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+2790:                       >
+2791:                         <option value="">-- Select privacy level --</option>
+2792:                         {(tiktokCreatorInfo?.privacy_level_options || ["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY"]).map((opt) => (
+2793:                           <option
+2794:                             key={opt}
+2795:                             value={opt}
+2796:                             disabled={opt === "SELF_ONLY" && tiktokBrandedContent}
+2797:                           >
+2798:                             {opt === "PUBLIC_TO_EVERYONE"
+2799:                               ? "Public (Everyone)"
+2800:                               : opt === "MUTUAL_FOLLOW_FRIENDS"
+2801:                               ? "Friends (Mutual Followers)"
+2802:                               : opt === "FOLLOWER_OF_CREATOR"
+2803:                               ? "Followers"
+2804:                               : "Private (Only Me)"}
+2805:                           </option>
+2806:                         ))}
+2807:                       </select>
+2808:                     </div>
+2809: 
+2810:                     <div>
+2811:                       <p className="text-xs font-semibold text-slate-700 mb-1.5">Allow users to:</p>
+2812:                       <div className="flex flex-wrap gap-4 text-xs text-slate-800">
+2813:                         <label className="inline-flex items-center gap-1.5">
+2814:                           <input
+2815:                             type="checkbox"
+2816:                             checked={tiktokAllowComment}
+2817:                             disabled={Boolean(tiktokCreatorInfo?.comment_disabled)}
+2818:                             onChange={(e) => setTiktokAllowComment(e.target.checked)}
+2819:                           />
+2820:                           Comment
+2821:                         </label>
+2822:                         <label className="inline-flex items-center gap-1.5">
+2823:                           <input
+2824:                             type="checkbox"
+2825:                             checked={tiktokAllowDuet}
+2826:                             disabled={Boolean(tiktokCreatorInfo?.duet_disabled)}
+2827:                             onChange={(e) => setTiktokAllowDuet(e.target.checked)}
+2828:                           />
+2829:                           Duet
+2830:                         </label>
+2831:                         <label className="inline-flex items-center gap-1.5">
+2832:                           <input
+2833:                             type="checkbox"
+2834:                             checked={tiktokAllowStitch}
+
+=== SocialMediaClient.tsx (2785..2838) ===
+2785:                       </label>
+2786:                       <select
+2787:                         value={tiktokPrivacy}
+2788:                         onChange={(e) => setTiktokPrivacy(e.target.value)}
+2789:                         className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
+2790:                       >
+2791:                         <option value="">-- Select privacy level --</option>
+2792:                         {(tiktokCreatorInfo?.privacy_level_options || ["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY"]).map((opt) => (
+2793:                           <option
+2794:                             key={opt}
+2795:                             value={opt}
+2796:                             disabled={opt === "SELF_ONLY" && tiktokBrandedContent}
+2797:                           >
+2798:                             {opt === "PUBLIC_TO_EVERYONE"
+2799:                               ? "Public (Everyone)"
+2800:                               : opt === "MUTUAL_FOLLOW_FRIENDS"
+2801:                               ? "Friends (Mutual Followers)"
+2802:                               : opt === "FOLLOWER_OF_CREATOR"
+2803:                               ? "Followers"
+2804:                               : "Private (Only Me)"}
+2805:                           </option>
+2806:                         ))}
+2807:                       </select>
+2808:                     </div>
+2809: 
+2810:                     <div>
+2811:                       <p className="text-xs font-semibold text-slate-700 mb-1.5">Allow users to:</p>
+2812:                       <div className="flex flex-wrap gap-4 text-xs text-slate-800">
+2813:                         <label className="inline-flex items-center gap-1.5">
+2814:                           <input
+2815:                             type="checkbox"
+2816:                             checked={tiktokAllowComment}
+2817:                             disabled={Boolean(tiktokCreatorInfo?.comment_disabled)}
+2818:                             onChange={(e) => setTiktokAllowComment(e.target.checked)}
+2819:                           />
+2820:                           Comment
+2821:                         </label>
+2822:                         <label className="inline-flex items-center gap-1.5">
+2823:                           <input
+2824:                             type="checkbox"
+2825:                             checked={tiktokAllowDuet}
+2826:                             disabled={Boolean(tiktokCreatorInfo?.duet_disabled)}
+2827:                             onChange={(e) => setTiktokAllowDuet(e.target.checked)}
+2828:                           />
+2829:                           Duet
+2830:                         </label>
+2831:                         <label className="inline-flex items-center gap-1.5">
+2832:                           <input
+2833:                             type="checkbox"
+2834:                             checked={tiktokAllowStitch}
+2835:                             disabled={Boolean(tiktokCreatorInfo?.stitch_disabled)}
+2836:                             onChange={(e) => setTiktokAllowStitch(e.target.checked)}
+2837:                           />
+2838:                           Stitch
+
+=== SocialMediaClient.tsx (2867..2920) ===
+2867:                           </label>
+2868:                           <label className="flex items-center gap-2">
+2869:                             <input
+2870:                               type="checkbox"
+2871:                               checked={tiktokBrandedContent}
+2872:                               onChange={(e) => {
+2873:                                 setTiktokBrandedContent(e.target.checked);
+2874:                                 if (e.target.checked && tiktokPrivacy === "SELF_ONLY") {
+2875:                                   setTiktokPrivacy("");
+2876:                                 }
+2877:                               }}
+2878:                             />
+2879:                             Branded Content (paid partnership with a third party)
+2880:                           </label>
+2881:                         </div>
+2882:                       )}
+2883:                     </div>
+2884: 
+2885:                     <p className="text-[11px] text-slate-600 leading-relaxed border-t border-slate-200 pt-2">
+2886:                       By posting, you agree to TikTok&apos;s{" "}
+2887:                       {tiktokBrandedContent ? (
+2888:                         <>
+2889:                           <a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noreferrer" className="underline">
+2890:                             Branded Content Policy
+2891:                           </a>{" "}
+2892:                           and{" "}
+2893:                         </>
+2894:                       ) : null}
+2895:                       <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noreferrer" className="underline">
+2896:                         Music Usage Confirmation
+2897:                       </a>
+2898:                       .
+2899:                     </p>
+2900:                   </div>
+2901:                 )}
+2902: <button
+2903:             type="submit"
+2904:             disabled={publishing}
+2905:             className="w-full py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
+2906:           >
+2907:             {publishing ? (
+2908:               <Loader2 size={16} className="animate-spin" />
+2909:             ) : (
+2910:               <Send size={15} />
+2911:             )}
+2912:             <span>
+2913:               {publishing
+2914:                 ? "Publishing to Connected Accounts..."
+2915:                 : `Publish ${postTheme} Post Now`}
+2916:             </span>
+2917:           </button>
+2918:         </form>
+2919: 
+2920:         <div className="lg:col-span-5 lg:sticky lg:top-6 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
+
+=== SocialMediaClient.tsx (2868..2921) ===
+2868:                           <label className="flex items-center gap-2">
+2869:                             <input
+2870:                               type="checkbox"
+2871:                               checked={tiktokBrandedContent}
+2872:                               onChange={(e) => {
+2873:                                 setTiktokBrandedContent(e.target.checked);
+2874:                                 if (e.target.checked && tiktokPrivacy === "SELF_ONLY") {
+2875:                                   setTiktokPrivacy("");
+2876:                                 }
+2877:                               }}
+2878:                             />
+2879:                             Branded Content (paid partnership with a third party)
+2880:                           </label>
+2881:                         </div>
+2882:                       )}
+2883:                     </div>
+2884: 
+2885:                     <p className="text-[11px] text-slate-600 leading-relaxed border-t border-slate-200 pt-2">
+2886:                       By posting, you agree to TikTok&apos;s{" "}
+2887:                       {tiktokBrandedContent ? (
+2888:                         <>
+2889:                           <a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noreferrer" className="underline">
+2890:                             Branded Content Policy
+2891:                           </a>{" "}
+2892:                           and{" "}
+2893:                         </>
+2894:                       ) : null}
+2895:                       <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noreferrer" className="underline">
+2896:                         Music Usage Confirmation
+2897:                       </a>
+2898:                       .
+2899:                     </p>
+2900:                   </div>
+2901:                 )}
+2902: <button
+2903:             type="submit"
+2904:             disabled={publishing}
+2905:             className="w-full py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
+2906:           >
+2907:             {publishing ? (
+2908:               <Loader2 size={16} className="animate-spin" />
+2909:             ) : (
+2910:               <Send size={15} />
+2911:             )}
+2912:             <span>
+2913:               {publishing
+2914:                 ? "Publishing to Connected Accounts..."
+2915:                 : `Publish ${postTheme} Post Now`}
+2916:             </span>
+2917:           </button>
+2918:         </form>
+2919: 
+2920:         <div className="lg:col-span-5 lg:sticky lg:top-6 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
+2921:           <div className="flex items-center justify-between">
+
+=== SocialMediaClient.tsx (2872..2925) ===
+2872:                               onChange={(e) => {
+2873:                                 setTiktokBrandedContent(e.target.checked);
+2874:                                 if (e.target.checked && tiktokPrivacy === "SELF_ONLY") {
+2875:                                   setTiktokPrivacy("");
+2876:                                 }
+2877:                               }}
+2878:                             />
+2879:                             Branded Content (paid partnership with a third party)
+2880:                           </label>
+2881:                         </div>
+2882:                       )}
+2883:                     </div>
+2884: 
+2885:                     <p className="text-[11px] text-slate-600 leading-relaxed border-t border-slate-200 pt-2">
+2886:                       By posting, you agree to TikTok&apos;s{" "}
+2887:                       {tiktokBrandedContent ? (
+2888:                         <>
+2889:                           <a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noreferrer" className="underline">
+2890:                             Branded Content Policy
+2891:                           </a>{" "}
+2892:                           and{" "}
+2893:                         </>
+2894:                       ) : null}
+2895:                       <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noreferrer" className="underline">
+2896:                         Music Usage Confirmation
+2897:                       </a>
+2898:                       .
+2899:                     </p>
+2900:                   </div>
+2901:                 )}
+2902: <button
+2903:             type="submit"
+2904:             disabled={publishing}
+2905:             className="w-full py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
+2906:           >
+2907:             {publishing ? (
+2908:               <Loader2 size={16} className="animate-spin" />
+2909:             ) : (
+2910:               <Send size={15} />
+2911:             )}
+2912:             <span>
+2913:               {publishing
+2914:                 ? "Publishing to Connected Accounts..."
+2915:                 : `Publish ${postTheme} Post Now`}
+2916:             </span>
+2917:           </button>
+2918:         </form>
+2919: 
+2920:         <div className="lg:col-span-5 lg:sticky lg:top-6 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
+2921:           <div className="flex items-center justify-between">
+2922:             <span className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
+2923:               Live Social Post Preview
+2924:             </span>
+2925:             {selectedListing && (
+
+=== SocialMediaClient.tsx (2883..2936) ===
+2883:                     </div>
+2884: 
+2885:                     <p className="text-[11px] text-slate-600 leading-relaxed border-t border-slate-200 pt-2">
+2886:                       By posting, you agree to TikTok&apos;s{" "}
+2887:                       {tiktokBrandedContent ? (
+2888:                         <>
+2889:                           <a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noreferrer" className="underline">
+2890:                             Branded Content Policy
+2891:                           </a>{" "}
+2892:                           and{" "}
+2893:                         </>
+2894:                       ) : null}
+2895:                       <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noreferrer" className="underline">
+2896:                         Music Usage Confirmation
+2897:                       </a>
+2898:                       .
+2899:                     </p>
+2900:                   </div>
+2901:                 )}
+2902: <button
+2903:             type="submit"
+2904:             disabled={publishing}
+2905:             className="w-full py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
+2906:           >
+2907:             {publishing ? (
+2908:               <Loader2 size={16} className="animate-spin" />
+2909:             ) : (
+2910:               <Send size={15} />
+2911:             )}
+2912:             <span>
+2913:               {publishing
+2914:                 ? "Publishing to Connected Accounts..."
+2915:                 : `Publish ${postTheme} Post Now`}
+2916:             </span>
+2917:           </button>
+2918:         </form>
+2919: 
+2920:         <div className="lg:col-span-5 lg:sticky lg:top-6 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
+2921:           <div className="flex items-center justify-between">
+2922:             <span className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
+2923:               Live Social Post Preview
+2924:             </span>
+2925:             {selectedListing && (
+2926:               <a
+2927:                 href={`${origin}/p/${selectedListing.slug || selectedListing.id}`}
+2928:                 target="_blank"
+2929:                 rel="noreferrer"
+2930:                 className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:underline"
+2931:               >
+2932:                 <span>View details link</span>
+2933:                 <ExternalLink size={11} />
+2934:               </a>
+2935:             )}
+2936:           </div>
+
+=== SocialMediaClient.tsx (2889..2942) ===
+2889:                           <a href="https://www.tiktok.com/legal/page/global/bc-policy/en" target="_blank" rel="noreferrer" className="underline">
+2890:                             Branded Content Policy
+2891:                           </a>{" "}
+2892:                           and{" "}
+2893:                         </>
+2894:                       ) : null}
+2895:                       <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en" target="_blank" rel="noreferrer" className="underline">
+2896:                         Music Usage Confirmation
+2897:                       </a>
+2898:                       .
+2899:                     </p>
+2900:                   </div>
+2901:                 )}
+2902: <button
+2903:             type="submit"
+2904:             disabled={publishing}
+2905:             className="w-full py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
+2906:           >
+2907:             {publishing ? (
+2908:               <Loader2 size={16} className="animate-spin" />
+2909:             ) : (
+2910:               <Send size={15} />
+2911:             )}
+2912:             <span>
+2913:               {publishing
+2914:                 ? "Publishing to Connected Accounts..."
+2915:                 : `Publish ${postTheme} Post Now`}
+2916:             </span>
+2917:           </button>
+2918:         </form>
+2919: 
+2920:         <div className="lg:col-span-5 lg:sticky lg:top-6 bg-[#24282B] border border-gray-800 rounded-xl p-5 text-white space-y-4">
+2921:           <div className="flex items-center justify-between">
+2922:             <span className="text-xs uppercase tracking-wider text-gray-400 font-semibold">
+2923:               Live Social Post Preview
+2924:             </span>
+2925:             {selectedListing && (
+2926:               <a
+2927:                 href={`${origin}/p/${selectedListing.slug || selectedListing.id}`}
+2928:                 target="_blank"
+2929:                 rel="noreferrer"
+2930:                 className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:underline"
+2931:               >
+2932:                 <span>View details link</span>
+2933:                 <ExternalLink size={11} />
+2934:               </a>
+2935:             )}
+2936:           </div>
+2937: 
+2938:           <div className="bg-white text-slate-900 rounded-xl overflow-hidden border border-gray-300 shadow-xl max-w-md mx-auto">
+2939:             <div className="p-3 flex items-center gap-2.5">
+2940:               {agentHeadshot ? (
+2941:                 <div className="w-10 h-10 rounded-full overflow-hidden ring-1 ring-slate-200 shrink-0">
+2942:                   <img

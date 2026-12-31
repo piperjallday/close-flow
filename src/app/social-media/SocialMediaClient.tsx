@@ -2878,6 +2878,19 @@ export default function SocialMediaClient({
                             />
                             Branded Content (paid partnership with a third party)
                           </label>
+                          {tiktokBrandedContent ? (
+                            <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                              Your video will be labeled as <strong>&ldquo;Paid partnership&rdquo;</strong>.
+                            </p>
+                          ) : tiktokBrandOrganic ? (
+                            <p className="text-[11px] text-sky-700 bg-sky-50 border border-sky-200 rounded px-2.5 py-1.5">
+                              Your video will be labeled as <strong>&ldquo;Promotional content&rdquo;</strong>.
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-red-600">
+                              You need to indicate if your content promotes yourself, a third party, or both.
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2901,7 +2914,23 @@ export default function SocialMediaClient({
                 )}
 <button
             type="submit"
-            disabled={publishing}
+            disabled={
+              publishing ||
+              (platforms.tiktok &&
+                hasTikTok &&
+                tiktokCommercial &&
+                !tiktokBrandOrganic &&
+                !tiktokBrandedContent)
+            }
+            title={
+              platforms.tiktok &&
+              hasTikTok &&
+              tiktokCommercial &&
+              !tiktokBrandOrganic &&
+              !tiktokBrandedContent
+                ? "Select Your Brand or Branded Content before publishing to TikTok"
+                : undefined
+            }
             className="w-full py-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition"
           >
             {publishing ? (
