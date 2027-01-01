@@ -108,18 +108,38 @@ export async function POST(request: Request) {
         process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
     );
 
-    // 1. Resolve tenant by Twilio number (exact or last 10 digits), then fallback to first workspace
+    // 1. Resolve tenant by Twilio number — if multiple workspaces ever share a number,
+    //    prefer the workspace that already owns this lead's phone number (or has a configured brokerage)!
     const toDigits10 = toPhone.replace(/\D/g, "").slice(-10);
-    let { data: tenant } = await supabase
+    const fromDigits10 = fromPhone.replace(/\D/g, "").slice(-10);
+    const { data: candidateTenants } = await supabase
       .from("tenants")
       .select("*")
       .or(
         toDigits10
           ? `twilio_phone_number.eq.${toPhone},twilio_phone_number.ilike.%${toDigits10}`
           : `twilio_phone_number.eq.${toPhone}`
-      )
-      .limit(1)
-      .maybeSingle();
+      );
+
+    let tenant = candidateTenants?.[0] || null;
+    if (candidateTenants && candidateTenants.length > 1 && fromDigits10.length === 10) {
+      const candIds = candidateTenants.map((t: any) => t.id);
+      const { data: ownerLead } = await supabase
+        .from("leads")
+        .select("tenant_id")
+        .in("tenant_id", candIds)
+        .or(`phone.eq.${fromPhone},phone.ilike.%${fromDigits10}`)
+        .order("created_at", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+
+      if (ownerLead?.tenant_id) {
+        tenant = candidateTenants.find((t: any) => t.id === ownerLead.tenant_id) || tenant;
+      } else {
+        tenant =
+          candidateTenants.find((t: any) => Boolean(t.brokerage)) || tenant;
+      }
+    }
 
     if (!tenant) {
       const { data: defaultTenant } = await supabase

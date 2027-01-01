@@ -1,0 +1,370 @@
+Supabase URL present: true | Service key present: true
+
+=== TENANTS === [
+  {
+    "id": "0e32300e-b1a5-4c61-a013-38c7d745cd4e",
+    "name": "frankieguerrido's Workspace",
+    "brokerage": null,
+    "twilio_phone_number": "+19045670787",
+    "mainline_phone_number": null
+  },
+  {
+    "id": "c108de5a-d47b-4b01-9353-0a07b94522a8",
+    "name": "REMAX Specialists",
+    "brokerage": "REMAX Specialists",
+    "twilio_phone_number": "+19045670787",
+    "mainline_phone_number": "+19045591723"
+  },
+  {
+    "id": "60db9ac9-88fd-477e-8686-2a27c7fbdd28",
+    "name": "cheyzelle's Workspace",
+    "brokerage": null,
+    "twilio_phone_number": null,
+    "mainline_phone_number": null
+  }
+]
+
+=== LAST 1000 lead_messages BY DIRECTION === {
+  "OUTBOUND": 821,
+  "INBOUND": 87
+}
+
+=== TOTAL INBOUND IN lead_messages === {
+  "inboundTotal": 87,
+  "inbErr": null,
+  "sample": [
+    {
+      "id": "68f6d3ac-4f5d-41b5-822a-7ba451dfe79b",
+      "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+      "direction": "INBOUND",
+      "body": "🙏🦋",
+      "created_at": "2026-12-31T19:45:05.224717+00:00"
+    },
+    {
+      "id": "9538b4b1-26cb-4ed9-b0c3-9d46e64e0c7f",
+      "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+      "direction": "INBOUND",
+      "body": "Same here.",
+      "created_at": "2026-12-31T19:44:40.000645+00:00"
+    },
+    {
+      "id": "d6a3a66b-3306-4725-aabd-e2fac5af8080",
+      "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+      "direction": "INBOUND",
+      "body": "You too God Bless you and your family",
+      "created_at": "2026-12-31T19:44:12.034943+00:00"
+    },
+    {
+      "id": "2de6ea2b-3c4e-4d6d-ac88-2639cda7d39c",
+      "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+      "direction": "INBOUND",
+      "body": "And surrounding areas",
+      "created_at": "2026-12-31T19:43:34.351334+00:00"
+    },
+    {
+      "id": "b2a46a60-859b-49c1-9c02-347419faf412",
+      "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+      "direction": "INBOUND",
+      "body": "I don't want to go look at anything in person but if you want to send me pictures of the cheapest fixer uppers in Palatka , Interlochen keystone and surrounding areas like Bostwick,Frances .I'll look at the pictures and then I will contact you .Thank you .God Bless you",
+      "created_at": "2026-12-31T19:42:39.177425+00:00"
+    },
+    {
+      "id": "997c3886-f69a-481e-931d-02423dd6668c",
+      "lead_id": "f34f3dc0-af38-4261-b5e3-96b46cb6b50d",
+      "direction": "INBOUND",
+      "body": "START",
+      "created_at": "2026-12-31T13:23:28.749214+00:00"
+    },
+    {
+      "id": "cb3f1a32-f29a-4393-b1ce-a8de5628135d",
+      "lead_id": "8e47acc0-1d48-42b2-ae27-3f1838dbd810",
+      "direction": "INBOUND",
+      "body": "STOP",
+      "created_at": "2026-12-30T23:41:31.006886+00:00"
+    },
+    {
+      "id": "909fc09c-b436-4a78-9a58-70cb06d49c29",
+      "lead_id": "4e1cd0af-4b00-43ad-87db-583bdc3296bd",
+      "direction": "INBOUND",
+      "body": "Okay thank you",
+      "created_at": "2026-12-30T21:01:46.577676+00:00"
+    },
+    {
+      "id": "1b29b7c5-d759-44f7-9564-f00400fb6f1c",
+      "lead_id": "4e1cd0af-4b00-43ad-87db-583bdc3296bd",
+      "direction": "INBOUND",
+      "body": "I don't own a house I rent and I'm not contacting you guys so please take my phone number off of your color index",
+      "created_at": "2026-12-30T21:01:16.549449+00:00"
+    },
+    {
+      "id": "d028204c-f88e-4108-b988-21dca8f3d766",
+      "lead_id": "0117242f-9878-4524-8845-b83bcbc61290",
+      "direction": "INBOUND",
+      "body": "Stop",
+      "created_at": "2026-12-29T04:09:29.742853+00:00"
+    },
+    {
+      "id": "45f53db1-f3c9-4d8c-810e-563cc9777e78",
+      "lead_id": "41a3977a-c2d0-48ab-a41c-424c79ebce1e",
+      "direction": "INBOUND",
+      "body": "STOP",
+      "created_at": "2026-12-29T01:12:24.579578+00:00"
+    },
+    {
+      "id": "6f423300-99c3-4624-90f7-d4d6236e2260",
+      "lead_id": "a1551363-c1ae-4b32-acb4-64f730ef3a08",
+      "direction": "INBOUND",
+      "body": "STOP",
+      "created_at": "2026-12-28T14:07:59.081512+00:00"
+    },
+    {
+      "id": "dfb0afcc-85c2-41c2-b1a5-acfbbcc62a8e",
+      "lead_id": "5caef94a-39c8-4df0-8689-7eec7b62d858",
+      "direction": "INBOUND",
+      "body": "Stop",
+      "created_at": "2026-12-27T23:59:01.890963+00:00"
+    },
+    {
+      "id": "947f33bd-8b57-469c-96ac-bb8b856ab808",
+      "lead_id": "01e615e3-a17c-4d7e-8b13-763e41e92c95",
+      "direction": "INBOUND",
+      "body": "Stop",
+      "created_at": "2026-12-27T23:35:01.429725+00:00"
+    },
+    {
+      "id": "2b48e3ec-fd54-43fb-a114-25c6b6c775d7",
+      "lead_id": "591910e5-ff98-490c-ad87-2083dd02d893",
+      "direction": "INBOUND",
+      "body": "Disliked “Hi John! Alex with Frankie Guerrido's team at REMAX Specialists checking in on your your area real estate plans. Let me know if you'd like fresh listings, recent sold comps, or a quick strategy call! Grab a quick slot here: https://calendar.google.com/calendar/u/0/r (Reply STOP to opt out)”",
+      "created_at": "2026-12-27T22:05:45.856422+00:00"
+    }
+  ]
+}
+
+=== LEADS WHO TEXTED IN TWILIO === [
+  {
+    "id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "tenant_id": "0e32300e-b1a5-4c61-a013-38c7d745cd4e",
+    "full_name": "SMS Lead (+19047135195)",
+    "phone": "+19047135195",
+    "status": "Contacted",
+    "created_at": "2026-12-23T19:18:32.649272+00:00",
+    "last_contacted_at": "2026-12-31T19:45:06.971+00:00",
+    "last_activity_label": "Inbound SMS Reply",
+    "history_turns": 20,
+    "history_sample": [
+      {
+        "role": "user",
+        "content": "🙏🦋",
+        "timestamp": "2026-12-31T19:45:06.971Z"
+      },
+      {
+        "role": "assistant",
+        "content": "😊🦋 Talk soon!",
+        "timestamp": "2026-12-31T19:45:06.971Z"
+      }
+    ]
+  },
+  {
+    "id": "faf429e1-a4e8-42e8-88bf-13b20e5894e2",
+    "tenant_id": "0e32300e-b1a5-4c61-a013-38c7d745cd4e",
+    "full_name": "Hear Now (SMS Lead)",
+    "phone": "+15188793208",
+    "status": "Archived / DNC",
+    "created_at": "2026-12-22T14:45:46.006609+00:00",
+    "last_contacted_at": "2026-12-27T16:04:53.911+00:00",
+    "last_activity_label": "Auto Property Alert Sent",
+    "history_turns": 14,
+    "history_sample": [
+      {
+        "role": "user",
+        "content": "Thank you",
+        "timestamp": "2026-12-22T14:53:50.444Z"
+      },
+      {
+        "role": "assistant",
+        "content": "You’re welcome! I’ll get that shortlist together for you. If you have any questions in the meantime, just reach out!",
+        "timestamp": "2026-12-22T14:53:50.444Z"
+      }
+    ]
+  },
+  {
+    "id": "723be5c1-46bb-41d2-9de6-d353e6ccf0e8",
+    "tenant_id": "c108de5a-d47b-4b01-9353-0a07b94522a8",
+    "full_name": "ray miller",
+    "phone": "+15188793208",
+    "status": "Contacted",
+    "created_at": "2026-12-22T14:43:05.369093+00:00",
+    "last_contacted_at": "2026-12-27T16:01:21.546+00:00",
+    "last_activity_label": "AI Conversion SMS Follow-Up Sent",
+    "history_turns": 1,
+    "history_sample": [
+      {
+        "role": "assistant",
+        "content": "[AI Call - Missed / Silent Call] AI qualification call completed.",
+        "timestamp": "2026-12-22T14:46:31.779Z"
+      }
+    ]
+  },
+  {
+    "id": "1a263926-9451-4e7c-b844-689ec45bb4f7",
+    "tenant_id": "0e32300e-b1a5-4c61-a013-38c7d745cd4e",
+    "full_name": "SMS Lead (+13048205711)",
+    "phone": "+13048205711",
+    "status": "Contacted",
+    "created_at": "2026-12-27T16:13:31.029737+00:00",
+    "last_contacted_at": "2026-12-27T16:19:42.187+00:00",
+    "last_activity_label": null,
+    "history_turns": 14,
+    "history_sample": [
+      {
+        "role": "user",
+        "content": "Ok",
+        "timestamp": "2026-12-27T16:19:42.187Z"
+      },
+      {
+        "role": "assistant",
+        "content": "I’ll be in touch soon with the details! If anything else comes to mind, feel free to reach out.",
+        "timestamp": "2026-12-27T16:19:42.187Z"
+      }
+    ]
+  },
+  {
+    "id": "00fdf766-34fa-47f9-8e74-c7a5f466a44b",
+    "tenant_id": "0e32300e-b1a5-4c61-a013-38c7d745cd4e",
+    "full_name": "SMS Lead (+19042074756)",
+    "phone": "+19042074756",
+    "status": "Contacted",
+    "created_at": "2026-12-27T16:05:43.728969+00:00",
+    "last_contacted_at": "2026-12-27T16:10:10.713+00:00",
+    "last_activity_label": null,
+    "history_turns": 12,
+    "history_sample": [
+      {
+        "role": "user",
+        "content": "Ok thank you",
+        "timestamp": "2026-12-27T16:10:10.713Z"
+      },
+      {
+        "role": "assistant",
+        "content": "You're welcome! I’ll get that info to you soon. If you have any other questions in the meantime, just let me know!",
+        "timestamp": "2026-12-27T16:10:10.713Z"
+      }
+    ]
+  },
+  {
+    "id": "f32be407-0144-426e-940d-9e0630b64fb3",
+    "tenant_id": "c108de5a-d47b-4b01-9353-0a07b94522a8",
+    "full_name": "Danny McDermott",
+    "phone": "+19042074756",
+    "status": "Contacted",
+    "created_at": "2026-12-22T14:43:05.369093+00:00",
+    "last_contacted_at": "2026-12-27T16:00:22.373+00:00",
+    "last_activity_label": "AI Conversion SMS Follow-Up Sent",
+    "history_turns": 1,
+    "history_sample": [
+      {
+        "role": "assistant",
+        "content": "[AI Call - Missed / Silent Call] AI qualification call completed.",
+        "timestamp": "2026-12-22T14:46:58.393Z"
+      }
+    ]
+  },
+  {
+    "id": "31f262b2-87e9-4c9b-8bfa-2d7d5e215958",
+    "tenant_id": "c108de5a-d47b-4b01-9353-0a07b94522a8",
+    "full_name": "Doug Sams",
+    "phone": "+13048205711",
+    "status": "Contacted",
+    "created_at": "2026-12-22T14:43:05.369093+00:00",
+    "last_contacted_at": "2026-12-27T16:06:21.408+00:00",
+    "last_activity_label": "AI Nurture SMS Check-In Sent",
+    "history_turns": 0,
+    "history_sample": []
+  },
+  {
+    "id": "323aee0a-ef4b-4493-94eb-284c7b474c9d",
+    "tenant_id": "c108de5a-d47b-4b01-9353-0a07b94522a8",
+    "full_name": "Penny Carthy",
+    "phone": "+19047135195",
+    "status": "Contacted",
+    "created_at": "2026-12-23T10:50:42.963302+00:00",
+    "last_contacted_at": "2027-01-01T15:39:12.984+00:00",
+    "last_activity_label": "Workflow Email Sent (Old-Lead Revival (14-Day Re-Engagement))",
+    "history_turns": 0,
+    "history_sample": []
+  }
+]
+
+=== lead_messages FOR FIRST MATCHED LEAD === [
+  {
+    "id": "cc6c6e8a-560d-4032-a426-935aedead464",
+    "created_at": "2026-12-31T19:45:07.397008+00:00",
+    "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "direction": "OUTBOUND",
+    "body": "😊🦋 Talk soon!"
+  },
+  {
+    "id": "68f6d3ac-4f5d-41b5-822a-7ba451dfe79b",
+    "created_at": "2026-12-31T19:45:05.224717+00:00",
+    "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "direction": "INBOUND",
+    "body": "🙏🦋"
+  },
+  {
+    "id": "aaafa96d-6c5b-4a74-9508-c43473dcaa5f",
+    "created_at": "2026-12-31T19:44:45.026599+00:00",
+    "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "direction": "OUTBOUND",
+    "body": "I appreciate that! Take care, and I’ll be in touch with those photos soon!"
+  },
+  {
+    "id": "9538b4b1-26cb-4ed9-b0c3-9d46e64e0c7f",
+    "created_at": "2026-12-31T19:44:40.000645+00:00",
+    "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "direction": "INBOUND",
+    "body": "Same here."
+  },
+  {
+    "id": "4c0a0248-c5b9-4b36-a059-4a72b1efd85f",
+    "created_at": "2026-12-31T19:44:13.95008+00:00",
+    "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "direction": "OUTBOUND",
+    "body": "Thank you! Wishing you and your family the same. If you need anything, just let me know!"
+  },
+  {
+    "id": "d6a3a66b-3306-4725-aabd-e2fac5af8080",
+    "created_at": "2026-12-31T19:44:12.034943+00:00",
+    "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "direction": "INBOUND",
+    "body": "You too God Bless you and your family"
+  },
+  {
+    "id": "76fca013-0f0d-420c-a06c-d151e5a6bdfa",
+    "created_at": "2026-12-31T19:43:36.870168+00:00",
+    "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "direction": "OUTBOUND",
+    "body": "Got it! I’ll include surrounding areas as well. I’ll get those photos together for you. Reach out anytime you want to chat. God bless!"
+  },
+  {
+    "id": "2de6ea2b-3c4e-4d6d-ac88-2639cda7d39c",
+    "created_at": "2026-12-31T19:43:34.351334+00:00",
+    "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "direction": "INBOUND",
+    "body": "And surrounding areas"
+  },
+  {
+    "id": "3b20b2ab-f502-453c-b63a-e22bdcc86cb5",
+    "created_at": "2026-12-31T19:42:43.031316+00:00",
+    "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "direction": "OUTBOUND",
+    "body": "Absolutely, I’ll send you pictures of the cheapest fixer-uppers in Palatka, Interlachen, Keystone, Bostwick, and Frances. Take your time looking through them, and reach out whenever you’re ready. Thank you, and God bless you too!"
+  },
+  {
+    "id": "b2a46a60-859b-49c1-9c02-347419faf412",
+    "created_at": "2026-12-31T19:42:39.177425+00:00",
+    "lead_id": "659a59c2-f46b-4354-9c4d-78b5d298f40a",
+    "direction": "INBOUND",
+    "body": "I don't want to go look at anything in person but if you want to send me pictures of the cheapest fixer uppers in Palatka , Interlochen keystone and surrounding areas like Bostwick,Frances .I'll look at the pictures and then I will contact you .Thank you .God Bless you"
+  }
+]
