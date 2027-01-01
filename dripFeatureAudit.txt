@@ -1,0 +1,801 @@
+=== GIT STATUS & LAST COMMITS ===
+## main...origin/main
+350b822 Prefer lead-owning brokerage workspace in Twilio SMS webhook to prevent duplicate-tenant split
+5ea5f4a Eliminate Twilio Error 21610 STOP replies, ignore tapbacks, auto-archive 21408/30006/30005/30003, fix calendar link & your your area, and fix Reports SMS reply count
+
+=== AppShell.tsx : 658 ===
+          </div>
+
+          <div className="flex items-center gap-3">
+            {headerActions}
+
+            <Link
+              href="/vendors"
+              style={
+                pathname === "/logs"
+                  ? {
+                      backgroundColor: `${brandColor}1f`,
+                      color: brandColor,
+                      borderColor: `${brandColor}4d`,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors border ${
+                pathname === "/logs"
+                  ? "border-current"
+                  : isLight
+                  ? "border-transparent text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                  : "border-transparent text-gray-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <Briefcase size={16} />
+              <span>Vendor List</span>
+            </Link>
+
+
+            {/* Global Synced Notification Bell */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={handleOpenBell}
+                className={`relative p-2 rounded-xl border cursor-pointer transition-colors ${
+                  isLight
+                    ? "bg-slate-100 border-slate-200 text-slate-600 hover:text-slate-900"
+                    : "bg-[#111315] border-gray-800 text-gray-300 hover:text-white"
+                }`}
+                aria-label="Notifications"
+              >
+                <Bell size={17} />
+                {unreadCount > 0 && (
+                  <span
+                    style={{ backgroundColor: brandColor }}
+                    className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center"
+                  >
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+
+=== AppShell.tsx : 767 ===
+                            <span className="text-[10px] text-gray-400">
+                              {n.time}
+                            </span>
+                          </div>
+                          <p
+                            className={`text-[11px] mt-0.5 line-clamp-2 ${
+                              isLight ? "text-slate-500" : "text-gray-400"
+                            }`}
+                          >
+                            {n.detail}
+                          </p>
+                        </Link>
+                      ))
+                    )}
+                  </div>
+                  <Link
+                    href="/vendors"
+                    onClick={() => setBellOpen(false)}
+                    style={{ color: brandColor }}
+                    className={`block px-4 py-2.5 text-center text-xs font-semibold border-t transition-colors ${
+                      isLight
+                        ? "border-slate-200 bg-slate-50 hover:bg-slate-100"
+                        : "border-gray-800 bg-[#1A1D1F] hover:bg-white/5"
+                    }`}
+                  >
+                    View All Vendor List →
+                  </Link>
+                </div>
+              )}
+            </div>
+
+            <div
+              className={`flex items-center gap-2.5 pl-2 border-l ${
+                isLight ? "border-slate-200" : "border-gray-800"
+              }`}
+            >
+              <div
+                style={{
+                  backgroundColor: `${brandColor}22`,
+                  borderColor: `${brandColor}55`,
+                  color: brandColor,
+                }}
+                className="w-8 h-8 rounded-full border flex items-center justify-center text-xs font-bold uppercase"
+              >
+                {avatarInitial}
+              </div>
+              <div className="hidden sm:block text-left">
+                <div className="text-xs font-medium truncate max-w-[140px]">
+                  {headerDisplayName}
+                </div>
+                <div className="text-[10px] text-gray-400">{userRoleLabel}</div>
+
+=== src\lib\autonomous-fulfillment.ts (110..380 of 778) ===
+110:           channel: "None",
+111:           scheduled_at: null,
+112:           status: "stopped",
+113:         },
+114:       };
+115: 
+116:       const combinedNotes = [noteLine, lead.notes || ""]
+117:         .filter(Boolean)
+118:         .join("\n");
+119: 
+120:       const fullPayload: Record<string, any> = {
+121:         status: "Archived / DNC",
+122:         tag,
+123:         opted_out: true,
+124:         sms_opted_out: true,
+125:         opted_out_at: nowIso,
+126:         opt_out_channel: channel,
+127:         opt_out_reason: reason,
+128:         outreach_track: "paused",
+129:         qualification_score: 0,
+130:         intent_score: 0,
+131:         last_activity_label: `Archived / DNC: ${tag}`,
+132:         last_activity_at: nowIso,
+133:         qualification_data: nextQual,
+134:         notes: combinedNotes,
+135:       };
+136: 
+137:       await recordActivityLog({ tenantId: lead.tenant_id || tenantId, leadId: lead.id, leadName: lead.full_name || "Lead", leadPhone: lead.phone || phone, category: "dnc_optout", title: `Archived / DNC (${channel}): ${lead.full_name || phone || "Lead"}`, detail: reason, status: "archived", href: "/leads" });
+138:       const { error } = await supabase
+139:         .from("leads")
+140:         .update(fullPayload)
+141:         .eq("id", lead.id);
+142: 
+143:       if (error) {
+144:         await supabase
+145:           .from("leads")
+146:           .update({
+147:             status: "Archived / DNC",
+148:             tag,
+149:             sms_opted_out: true,
+150:             qualification_data: nextQual,
+151:             notes: combinedNotes,
+152:           })
+153:           .eq("id", lead.id);
+154:       }
+155:     })
+156:   );
+157: }
+158: 
+159: export function extractCriteriaFromText(text: string): ExtractedCriteria {
+160:   const cleaned = String(text || "").trim();
+161:   const criteria: ExtractedCriteria = {};
+162: 
+163:   const zipMatch = cleaned.match(/\b(\d{5})\b/);
+164:   if (zipMatch) criteria.zipCode = zipMatch[1];
+165: 
+166:   const addrMatch = cleaned.match(
+167:     /\b\d{1,6}\s+[A-Za-z0-9.'-]+(?:\s+[A-Za-z0-9.'-]+){0,5}\s+(?:St|Street|Ave|Avenue|Rd|Road|Dr|Drive|Ln|Lane|Ct|Court|Blvd|Boulevard|Way|Pl|Place|Cir|Circle|Ter|Terrace|Pkwy|Parkway)\b(?:,?\s*[A-Za-z .'-]{2,30})?/i
+168:   );
+169:   if (addrMatch) criteria.address = addrMatch[0].trim();
+170: 
+171:   const bedsMatch = cleaned.match(
+172:     /\b(\d)\s*\+?\s*(?:bed|beds|bedroom|bedrooms|br|bd)\b/i
+173:   );
+174:   if (bedsMatch) criteria.minBeds = Number(bedsMatch[1]);
+175: 
+176:   const priceMatch = cleaned.match(
+177:     /(?:under|below|up to|max|around|budget(?: of| is)?)\s*\$?\s*(\d+(?:\.\d+)?)\s*(k|m|million)?\b|\$\s*(\d{3}(?:,\d{3})+|\d+(?:\.\d+)?\s*(?:k|m))\b/i
+178:   );
+179:   if (priceMatch) {
+180:     const rawNum = (priceMatch[1] || priceMatch[3] || "")
+181:       .replace(/,/g, "")
+182:       .trim();
+183:     const suffix = (priceMatch[2] || "").toLowerCase();
+184:     const num = Number.parseFloat(rawNum);
+185:     if (Number.isFinite(num)) {
+186:       if (suffix === "m" || suffix === "million" || /m$/i.test(rawNum)) {
+187:         criteria.maxPrice = Math.round(num * 1_000_000);
+188:       } else if (suffix === "k" || /k$/i.test(rawNum) || num < 2000) {
+189:         criteria.maxPrice = Math.round(num * 1_000);
+190:       } else {
+191:         criteria.maxPrice = Math.round(num);
+192:       }
+193:     }
+194:   }
+195: 
+196:   const cityMatch = cleaned.match(
+197:     /\b(?:in|around|near)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b/
+198:   );
+199:   if (cityMatch && !/^(person|the|this|my|your|a)$/i.test(cityMatch[1])) {
+200:     criteria.city = cityMatch[1].trim();
+201:   }
+202: 
+203:   if (
+204:     /\b(sold|comps|comparable|recently sold|closed sales|past sales)\b/i.test(
+205:       cleaned
+206:     )
+207:   ) {
+208:     criteria.listingType = "sold";
+209:   } else if (
+210:     /\b(for sale|active|available|listings|homes|properties|send me)\b/i.test(
+211:       cleaned
+212:     )
+213:   ) {
+214:     criteria.listingType = "active";
+215:   }
+216: 
+217:   return criteria;
+218: }
+219: 
+220: export function detectFulfillmentIntent(text: string): {
+221:   intent: FulfillmentIntent;
+222:   appointmentDetail?: string;
+223: } {
+224:   const lower = String(text || "").toLowerCase().trim();
+225: 
+226:   const isExactStopKeyword =
+227:     /^(stop|stopall|unsubscribe|opt\s*out|remove\s*me|do\s*not\s*contact|cancel|end|quit)[.! ]*$/i.test(
+228:       lower
+229:     );
+230: 
+231:   const isNaturalOptOutPhrase =
+232:     !/\bdon'?t\s+stop\b/i.test(lower) &&
+233:     /\b(stop\s+(?:texting|messaging|calling|contacting)|take\s+me\s+off|remove\s+(?:me|my\s+number)|do\s+not\s+(?:call|text|contact|message)|don'?t\s+(?:call|text|contact|message)\s+me|put\s+me\s+on\s+(?:the\s+|your\s+)?dnc|unsubscribe\s+me|opt\s+me\s+out|leave\s+me\s+alone)\b/i.test(
+234:       lower
+235:     );
+236: 
+237:   if (isExactStopKeyword || isNaturalOptOutPhrase) {
+238:     return { intent: "OPT_OUT" };
+239:   }
+240: 
+241:   if (
+242:     /\b(speak|talk|connect|transfer)\s+(?:me\s+)?(?:to|with)\s+(?:a\s+|an\s+|the\s+)?(human|real person|live agent|agent|realtor|someone real)\b|\breal person\b|\bhuman please\b|\bcall me directly\b/i.test(
+243:       lower
+244:     )
+245:   ) {
+246:     return { intent: "HUMAN_REQUESTED" };
+247:   }
+248: 
+249:   const apptMatch = lower.match(
+250:     /\b(today|tomorrow|this weekend|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening))?(?:\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?\b/i
+251:   );
+252:   const hasBookingVerb =
+253:     /\b(book|schedule|set up|confirm|appointment|tour|showing|meet|walkthrough|let'?s do|works for me|see it)\b/i.test(
+254:       lower
+255:     );
+256:   if (apptMatch && hasBookingVerb) {
+257:     return { intent: "APPOINTMENT_SET", appointmentDetail: apptMatch[0] };
+258:   }
+259: 
+260:   if (
+261:     /\b(what(?:'s| is) my (?:home|house|property) worth|home value|home valuation|property value|cma|market analysis|net sheet|equity|how much (?:is|could) my (?:home|house) (?:worth|sell for))\b/i.test(
+262:       lower
+263:     )
+264:   ) {
+265:     return { intent: "VALUATION" };
+266:   }
+267: 
+268:   if (
+269:     /\b(sold properties|sold homes|recently sold|list of sold|recent sales|closed sales|neighborhood comps|pull comps|send (?:me )?comps)\b/i.test(
+270:       lower
+271:     )
+272:   ) {
+273:     return { intent: "SOLD_COMPS" };
+274:   }
+275: 
+276:   if (
+277:     /\b(send (?:me )?(?:a list|homes|listings|properties)|homes for sale|active listings|what(?:'s| is) available|looking for \d\+? bed|under \$?\d+)\b/i.test(
+278:       lower
+279:     )
+280:   ) {
+281:     return { intent: "ACTIVE_LISTINGS" };
+282:   }
+283: 
+284:   return { intent: "GENERAL" };
+285: }
+286: 
+287: export async function runAutonomousFulfillment(params: {
+288:   supabase: SupabaseClient;
+289:   tenant: any;
+290:   lead: any;
+291:   messageText: string;
+292:   reportUrl?: string;
+293:   estimateRange?: { low: number; mid: number; high: number };
+294: }): Promise<FulfillmentResult> {
+295:   const { supabase, tenant, lead, messageText, reportUrl, estimateRange } =
+296:     params;
+297:   const rawName = String(lead?.full_name || lead?.name || "").trim();
+298:   const isGenericName = /^(sms lead|inbound caller|new inquiry|prospect)/i.test(
+299:     rawName
+300:   );
+301:   const firstName = !rawName || isGenericName ? "there" : rawName.split(" ")[0];
+302:   const brokerageName =
+303:     tenant?.brokerage?.trim() || tenant?.name?.trim() || "our real estate team";
+304:   const tenantId = tenant?.id || lead?.tenant_id;
+305: 
+306:   const { intent, appointmentDetail } = detectFulfillmentIntent(messageText);
+307:   const criteria = extractCriteriaFromText(messageText);
+308: 
+309:   const fallbackArea =
+310:     criteria.address ||
+311:     criteria.zipCode ||
+312:     criteria.city ||
+313:     lead?.qualification_data?.location ||
+314:     lead?.location ||
+315:     "";
+316: 
+317:   if (intent === "OPT_OUT") {
+318:     return {
+319:       intent,
+320:       handledAutonomously: true,
+321:       criteria,
+322:       shouldEscalateAgent: false,
+323:       reply: `Understood, ${firstName} — you have been removed from our contact list and won't receive any further messages.`,
+324:     };
+325:   }
+326: 
+327:   if (intent === "HUMAN_REQUESTED") {
+328:     return {
+329:       intent,
+330:       handledAutonomously: true,
+331:       criteria,
+332:       shouldEscalateAgent: true,
+333:       escalationReason: "HUMAN_REQUESTED",
+334:       reply: `Of course, ${firstName}. I've let ${
+335:         tenant?.agent_name || "our lead agent"
+336:       } with ${brokerageName} know right away with your details so they can reach out to you directly.`,
+337:     };
+338:   }
+339: 
+340:   if (intent === "APPOINTMENT_SET") {
+341:     return {
+342:       intent,
+343:       handledAutonomously: true,
+344:       criteria,
+345:       shouldEscalateAgent: true,
+346:       escalationReason: "APPOINTMENT_SET",
+347:       appointmentDetail,
+348:       reply: `Got it, ${firstName}! I've noted your appointment request${
+349:         appointmentDetail ? ` for ${appointmentDetail}` : ""
+350:       } and alerted ${
+351:         tenant?.agent_name || "our agent"
+352:       } to lock it in with you right away.${
+353:         tenant?.booking_url
+354:           ? ` You can also pick an exact calendar slot here: ${tenant.booking_url}`
+355:           : ""
+356:       }`,
+357:     };
+358:   }
+359: 
+360:   // 1. AUTONOMOUS HOME VALUATION FULFILLMENT
+361:   if (intent === "VALUATION") {
+362:     const valuationUrl =
+363:       reportUrl ||
+364:       (tenantId && fallbackArea
+365:         ? `${SITE_URL}/valuation/${tenantId}?report=1&address=${encodeURIComponent(
+366:             fallbackArea
+367:           )}${estimateRange?.mid ? `&mid=${estimateRange.mid}` : ""}`
+368:         : tenantId
+369:         ? `${SITE_URL}/valuation/${tenantId}`
+370:         : `${SITE_URL}`);
+371: 
+372:     let compSnippet = "";
+373:     if (estimateRange && estimateRange.low > 0 && estimateRange.high > 0) {
+374:       compSnippet = ` Your preliminary value range is $${estimateRange.low.toLocaleString()}–$${estimateRange.high.toLocaleString()}.`;
+375:     } else if (tenantId && (criteria.zipCode || criteria.city)) {
+376:       const { data: localListings } = await supabase
+377:         .from("listings")
+378:         .select("address, price, beds, baths, sqft, status")
+379:         .eq("tenant_id", tenantId)
+380:         .order("created_at", { ascending: false })
+
+=== src\app\api\concierge\respond\route.ts (1..180 of 1616) ===
+1: import { NextResponse } from "next/server";
+2: import { createClient } from "@supabase/supabase-js";
+3: import { formatE164 } from "@/lib/formatE164";
+4: import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+5: 
+6: /**
+7:  * OperReach natural qualification concierge.
+8:  *
+9:  * Design rule: code owns truth, routing, scoring, consent, lender rotation,
+10:  * and memory. The model only turns an already-decided conversational goal into
+11:  * natural language.
+12:  */
+13: 
+14: type RoutingLane =
+15:   | "AI_SMS_QUALIFY"
+16:   | "LENDER_WARM_TRANSFER"
+17:   | "NURTURE_DRIP"
+18:   | "HUMAN_CALL_NOW"
+19:   | "OPERDEAL_OFFER";
+20: 
+21: type Intent = "Buyer" | "Seller" | "Investor" | "Buyer + Seller" | "Unclassified";
+22: type MeetingFormat = "In-Person" | "Google Meet / Zoom" | "Phone Call" | "";
+23: 
+24: type SlotKey =
+25:   | "intent"
+26:   | "location"
+27:   | "criteria"
+28:   | "motivation"
+29:   | "budget"
+30:   | "monthly_comfort"
+31:   | "financing"
+32:   | "price_expectation"
+33:   | "timeline"
+34:   | "agent_status"
+35:   | "email"
+36:   | "lender_permission"
+37:   | "lender_delivered"
+38:   | "next_step"
+39:   | "meeting_format"
+40:   | "meeting_time"
+41:   | "confirmed"
+42:   | "objection"
+43:   | "question"
+44:   | "opt_out"
+45:   | "human"
+46:   | "offer";
+47: 
+48: interface Slots {
+49:   intent: Intent;
+50:   location: string;
+51:   criteria: string;
+52:   motivation: string;
+53:   budget: string;
+54:   monthlyComfort: string;
+55:   financing: string;
+56:   priceExpectation: string;
+57:   timeline: string;
+58:   agentStatus: string;
+59:   email: string;
+60:   meetingFormat: MeetingFormat;
+61:   meetingTime: string;
+62:   appointmentRequested: boolean;
+63:   lenderPermission: boolean;
+64:   lenderDeclined: boolean;
+65:   meetingDeclined: boolean;
+66:   wantsHuman: boolean;
+67:   wantsOffer: boolean;
+68:   optedOut: boolean;
+69:   objection: string;
+70:   askedQuestion: boolean;
+71: }
+72: 
+73: interface ConversationState {
+74:   version: 2;
+75:   turnCount: number;
+76:   lastQuestionKey: SlotKey | "";
+77:   asked: Partial<Record<SlotKey, number>>;
+78:   unknown: SlotKey[];
+79:   objections: string[];
+80:   stage: "opening" | "discovery" | "value" | "permission" | "close" | "nurture" | "handoff" | "closed";
+81:   updatedAt: string;
+82: }
+83: 
+84: interface ScoreResult {
+85:   seriousness: number;
+86:   confidence: number;
+87:   urgency: number;
+88:   tier: "Ready now" | "Warm" | "Nurture" | "Not enough evidence";
+89:   hot: boolean;
+90:   reasons: string[];
+91:   unknowns: string[];
+92:   breakdown: Record<string, number>;
+93: }
+94: 
+95: interface Plan {
+96:   key: SlotKey;
+97:   goal: string;
+98:   why: string;
+99:   valueOffer: string;
+100:   fallback: string;
+101:   forceExactFallback?: boolean;
+102: }
+103: 
+104: const MAX_MESSAGE_LENGTH = 2_000;
+105: const MAX_HISTORY_ITEMS = 60;
+106: 
+107: const FLORIDA_PLACES = [
+108:   "Miami", "South Miami", "Miami Beach", "Coral Gables", "Kendall", "Doral",
+109:   "Hialeah", "Fort Lauderdale", "Hollywood", "Pembroke Pines", "Miramar",
+110:   "Boca Raton", "West Palm Beach", "Palm Beach", "Delray Beach", "Boynton Beach",
+111:   "Jupiter", "Orlando", "Kissimmee", "Winter Park", "Tampa", "St. Petersburg",
+112:   "Clearwater", "Jacksonville", "Tallahassee", "Gainesville", "Daytona Beach",
+113:   "Naples", "Fort Myers", "Cape Coral", "Sarasota", "Bradenton", "Lakeland",
+114:   "Port St. Lucie", "Stuart", "Vero Beach", "Melbourne", "Pensacola",
+115:   "Destin", "Panama City", "Key West", "Homestead", "Aventura", "Plantation",
+116:   "Sunrise", "Weston", "Coral Springs", "Pompano Beach", "Deerfield Beach",
+117: ];
+118: 
+119: function clean(value: unknown): string {
+120:   return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+121: }
+122: 
+123: function isPlaceholder(value: unknown): boolean {
+124:   const normalized = clean(value).toLowerCase();
+125:   return !normalized || ["unknown", "n/a", "none", "tbd", "pending", "pending...", "not sure"].includes(normalized);
+126: }
+127: 
+128: function firstNameOf(lead: any): string {
+129:   const name = clean(lead?.full_name || lead?.name);
+130:   if (!name || isPlaceholder(name)) return "";
+131:   if (/^(sms lead|inbound caller|new inquiry|prospect)/i.test(name)) return "";
+132:   const first = name.split(" ")[0];
+133:   return first.charAt(0).toUpperCase() + first.slice(1);
+134: }
+135: 
+136: function normalizeHistory(value: unknown): Array<{ role: string; content: string; timestamp?: string }> {
+137:   if (!Array.isArray(value)) return [];
+138:   return value
+139:     .filter((item: any) => item && ["user", "assistant"].includes(item.role) && clean(item.content))
+140:     .slice(-MAX_HISTORY_ITEMS)
+141:     .map((item: any) => ({
+142:       role: item.role,
+143:       content: clean(item.content).slice(0, MAX_MESSAGE_LENGTH),
+144:       timestamp: typeof item.timestamp === "string" ? item.timestamp : undefined,
+145:     }));
+146: }
+147: 
+148: function defaultState(): ConversationState {
+149:   return {
+150:     version: 2,
+151:     turnCount: 0,
+152:     lastQuestionKey: "",
+153:     asked: {},
+154:     unknown: [],
+155:     objections: [],
+156:     stage: "opening",
+157:     updatedAt: new Date().toISOString(),
+158:   };
+159: }
+160: 
+161: function readState(lead: any): ConversationState {
+162:   const raw = lead?.qualification_data?.conversation_state;
+163:   if (!raw || typeof raw !== "object") return defaultState();
+164:   return {
+165:     ...defaultState(),
+166:     ...raw,
+167:     version: 2,
+168:     asked: raw.asked && typeof raw.asked === "object" ? raw.asked : {},
+169:     unknown: Array.isArray(raw.unknown) ? raw.unknown : [],
+170:     objections: Array.isArray(raw.objections) ? raw.objections : [],
+171:   };
+172: }
+173: 
+174: function latestFirst(messages: string[]): string[] {
+175:   return [...messages].reverse();
+176: }
+177: 
+178: function formatLenderContact(lender: any): string {
+179:   const name = clean(lender?.full_name || lender?.name) || "our preferred lender";
+180:   const company = clean(lender?.company || lender?.brokerage);
+
+=== suggested-courtesy FUNCTIONS ===
+60: function isBuilderFloorplanListing(params: {
+111: function normalizeBrokerKey(name: string): string {
+129: function isBrokerageMatch(courtesyText: string, targetOffice: string): boolean {
+155: function buildBrokerageSearchVariants(officeName: string): string[] {
+174: function parseLocationTokens(raw: string): string[] {
+212: function toTitleCaseName(str: string): string {
+231: function cleanAttributionPart(val: any): string {
+258: function formatCourtesyCredit(agentRaw: any, brokerRaw: any): string {
+278: function isValidPropertyDescription(
+308: function normalizeAddrKey(addr: string): string {
+322: function stripRedfinPrefix(raw: string): string {
+326: function unwrapVal(field: any): string {
+334: function htmlToCleanText(html: string): string {
+347: async function fetchHtmlWithStatus(
+393: async function fetchStingrayJson(
+421: async function fetchStingrayCsv(
+444: function parseCsvRows(csvText: string): Array<Record<string, string>> {
+491: function buildRedfinUiptParam(propertyTypesRaw: string): string {
+507: async function resolveRedfinRegionAndPoly(locQuery: string): Promise<{
+651: async function searchWebFromCloudIp(query: string): Promise<string> {
+679: function extractPhotosFromHomesComHtml(html: string): string[] {
+713: async function fetchDirectRealMlsIdxByMlsNumber(
+807: async function fetchCloudSafePropertyAttributionAndRemarks(params: {
+1019: async function fetchTargetedOfficeListings(params: {
+1137: function scoreLeadPotential(params: {
+1170: async function fetchUncappedMlsForLocation(params: {
+1586: async function probeMlsCdnPhotos(params: {
+1658: function parseAddressPartsFromZillowUrl(url: string) {
+1715: async function uploadPhotosToSupabase(
+1778: export async function GET(req: NextRequest) {
+2007: export async function POST(req: NextRequest) {
+
+=== src\app\api\listings\suggested-courtesy\route.ts (1850..2050 of 2230) ===
+1850:       ? fetchTargetedOfficeListings({
+1851:           officeName: officeToPin,
+1852:           locations: locationTokens,
+1853:         })
+1854:       : Promise.resolve([]),
+1855:     Promise.all(
+1856:       locationTokens.map((locQuery) =>
+1857:         fetchUncappedMlsForLocation({
+1858:           locQuery,
+1859:           officeName: officeToPin,
+1860:           propertyTypes,
+1861:           statuses,
+1862:           minBeds,
+1863:           minBaths,
+1864:           minPrice,
+1865:           maxPrice,
+1866:         })
+1867:       )
+1868:     ),
+1869:   ]);
+1870: 
+1871:   const seenKeys = new Set<string>(existingKeys);
+1872:   const interleaved: CourtesySuggestion[] = [];
+1873: 
+1874:   const pushUnique = (item: CourtesySuggestion) => {
+1875:     if (isBuilderFloorplanListing({ street: item.street, mlsId: item.mlsNumber })) {
+1876:       return;
+1877:     }
+1878:     if (minPrice > 0 && item.price < minPrice) return;
+1879:     if (maxPrice > 0 && item.price > maxPrice) return;
+1880:     if (minBeds > 0 && item.beds < minBeds) return;
+1881:     if (minBaths > 0 && item.baths < minBaths) return;
+1882: 
+1883:     const k = normalizeAddrKey(item.address);
+1884:     const streetZipKey = normalizeAddrKey(`${item.street}${item.zipCode}`);
+1885:     if (seenKeys.has(k) || seenKeys.has(streetZipKey)) return;
+1886:     seenKeys.add(k);
+1887:     seenKeys.add(streetZipKey);
+1888:     interleaved.push(item);
+1889:   };
+1890: 
+1891:   for (const item of targetedOfficeListings) {
+1892:     pushUnique(item);
+1893:   }
+1894: 
+1895:   // Uncapped round-robin across all entered ZIP codes / cities (no 25-per-zip cap; supports up to 1,000+ active properties!)
+1896:   const maxBatchLen = Math.max(0, ...batchReports.map((r) => r.items.length));
+1897:   for (let rowIdx = 0; rowIdx < maxBatchLen; rowIdx++) {
+1898:     for (let bIdx = 0; bIdx < batchReports.length; bIdx++) {
+1899:       const item = batchReports[bIdx]?.items?.[rowIdx];
+1900:       if (!item) continue;
+1901:       pushUnique(item);
+1902:       if (interleaved.length >= 1000) break;
+1903:     }
+1904:     if (interleaved.length >= 1000) break;
+1905:   }
+1906: 
+1907:   // Pre-enrich up to 100 MLS listings when office-pinning is active so office listings deeper in the ZIP feed jump straight to Page 1!
+1908:   const enrichLimit = shouldPinOffice ? 100 : 35;
+1909:   const candidatesToEnrich = interleaved
+1910:     .filter((it) => it.mlsNumber && !it.courtesyOf && !it.isRedfinListing)
+1911:     .slice(0, enrichLimit);
+1912: 
+1913:   const waveSize = 25;
+1914:   for (let start = 0; start < candidatesToEnrich.length; start += waveSize) {
+1915:     const wave = candidatesToEnrich.slice(start, start + waveSize);
+1916:     await Promise.all(
+1917:       wave.map(async (item) => {
+1918:         if (!item.mlsNumber) return;
+1919:         const idxInfo = await fetchDirectRealMlsIdxByMlsNumber(
+1920:           item.mlsNumber,
+1921:           item.street
+1922:         );
+1923:         if (idxInfo.courtesyOf) {
+1924:           item.courtesyOf = idxInfo.courtesyOf;
+1925:         }
+1926:         if (idxInfo.description && !item.description) {
+1927:           item.description = idxInfo.description;
+1928:         }
+1929:       })
+1930:     );
+1931:   }
+1932: 
+1933:   for (const item of interleaved) {
+1934:     if (shouldPinOffice && officeToPin) {
+1935:       item.isSameOffice = isBrokerageMatch(item.courtesyOf, officeToPin);
+1936:       if (item.isSameOffice) {
+1937:         item.leadScore = Math.max(item.leadScore, 98);
+1938:         item.whyGoodLeadMagnet = `Matches your brokerage office (${item.courtesyOf})`;
+1939:       }
+1940:     } else {
+1941:       item.isSameOffice = false;
+1942:     }
+1943:   }
+1944: 
+1945:   let finalResults = interleaved;
+1946:   if (shouldPinOffice) {
+1947:     const officeMatches = interleaved.filter((i) => i.isSameOffice);
+1948:     const others = interleaved.filter((i) => !i.isSameOffice);
+1949:     finalResults = [...officeMatches, ...others];
+1950:   }
+1951: 
+1952:   // Verify/heal guessed cover thumbnails for top 30 results lacking photoKeys (fixes broken office/CSV thumbnails)
+1953:   const needsThumbCheck = finalResults
+1954:     .slice(0, 30)
+1955:     .filter((it: CourtesySuggestion) => it.mlsNumber && (!it.photoKeys || it.photoKeys.length === 0));
+1956: 
+1957:   await Promise.all(
+1958:     needsThumbCheck.map(async (item: CourtesySuggestion) => {
+1959:       const ds = item.dataSourceId || 149;
+1960:       const mls = String(item.mlsNumber || "").trim();
+1961:       if (!mls || mls.length < 3) return;
+1962:       const subDir = mls.slice(-3);
+1963:       const candidates = [
+1964:         `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${mls}_0.jpg`,
+1965:         `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${mls}_0_0.jpg`,
+1966:         `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${mls}_1_0.jpg`,
+1967:         `https://ssl.cdn-redfin.com/photo/${ds}/bigphoto/${subDir}/${mls}_1.jpg`,
+1968:       ];
+1969:       for (const url of candidates) {
+1970:         try {
+1971:           const ctrl = new AbortController();
+1972:           const t = setTimeout(() => ctrl.abort(), 1600);
+1973:           const r = await fetch(url, {
+1974:             method: "HEAD",
+1975:             signal: ctrl.signal,
+1976:             headers: { "User-Agent": MOBILE_SAFARI_UA },
+1977:           });
+1978:           clearTimeout(t);
+1979:           if (r.ok) {
+1980:             item.imageUrl = url;
+1981:             return;
+1982:           }
+1983:         } catch {}
+1984:       }
+1985:     })
+1986:   );
+1987: 
+1988:   return NextResponse.json({
+1989:     engineVersion: "2026-12-21-courtesy-uncapped-v10",
+1990:     configuredBrokerage: tenantBrokerage || null,
+1991:     parsedLocations: locationTokens,
+1992:     pinOfficeActive: shouldPinOffice,
+1993:     officeMatchCount: finalResults.filter((i) => i.isSameOffice).length,
+1994:     totalFound: finalResults.length,
+1995:     diagnostics: batchReports.map((r) => ({
+1996:       location: r.loc,
+1997:       regionId: r.regionId || "poly",
+1998:       mlsGisRaw: r.mlsGisRaw,
+1999:       csvRaw: r.csvRaw,
+2000:       keptForZip: r.keptForZip,
+2001:     })),
+2002:     suggestions: finalResults,
+2003:   });
+2004: }
+2005: 
+2006: // POST: Background batch enricher (`mode: "enrich_batch"`) + single-listing 68-photo & full remarks extractor
+2007: export async function POST(req: NextRequest) {
+2008:   const supabase = await createClient();
+2009:   const {
+2010:     data: { user },
+2011:   } = await supabase.auth.getUser();
+2012:   if (!user) {
+2013:     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+2014:   }
+2015: 
+2016:   const body = await req.json().catch(() => ({}));
+2017: 
+2018:   const { data: profile } = await supabase
+2019:     .from("users")
+2020:     .select("tenant_id")
+2021:     .eq("id", user.id)
+2022:     .maybeSingle();
+2023: 
+2024:   let tenantBrokerage = "";
+2025:   if (profile?.tenant_id) {
+2026:     const { data: tenantRow } = await supabase
+2027:       .from("tenants")
+2028:       .select("name, brokerage")
+2029:       .eq("id", profile.tenant_id)
+2030:       .maybeSingle();
+2031:     tenantBrokerage = String(
+2032:       tenantRow?.brokerage || tenantRow?.name || ""
+2033:     ).trim();
+2034:   }
+2035: 
+2036:   if (body.mode === "enrich_batch" && Array.isArray(body.items)) {
+2037:     const pinOfficeRequested = Boolean(String(body.office || "").trim());
+2038:     const officeTarget = pinOfficeRequested
+2039:       ? tenantBrokerage || String(body.office || "").trim()
+2040:       : "";
+2041:     const slice = body.items.slice(0, 25);
+2042:     const enriched: Record<
+2043:       string,
+2044:       {
+2045:         courtesyOf: string;
+2046:         description: string | null;
+2047:         isSameOffice: boolean;
+2048:       }
+2049:     > = {};
+2050: 

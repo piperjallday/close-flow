@@ -1,0 +1,408 @@
+=== src\components\AppShell.tsx (1..55 of 847) ===
+1: "use client";
+2: 
+3: import { useState, useEffect, useMemo } from "react";
+4: import Link from "next/link";
+5: import { usePathname, useRouter } from "next/navigation";
+6: import OperReachLogo from "./OperReachLogo";
+7: import {
+8:   LayoutDashboard,
+9:   Users,
+10:   PhoneCall,
+11:   Building2,
+12:   Megaphone,
+13:   Share2,
+14:   Globe,
+15:   DollarSign,
+16:   Contact2,
+17:   CheckSquare,
+18:   Workflow,
+19:   BarChart3,
+20:   Settings,
+21:   LogOut,
+22:   Search,
+23:   Bell,
+24:   Sparkles,
+25:   BookOpen,
+26:   Briefcase,
+27:   ScrollText,
+28:   X,
+29: } from "lucide-react";
+30: import { createClient } from "../lib/supabase/client";
+31: 
+32: const TEAM_LEAD_ONLY_HREFS = new Set(["/ads", "/social-media", "/landing-pages"]);
+33: 
+34: const NAV_ITEMS = [
+35: { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+36:   { label: "Leads", href: "/leads", icon: Users },
+37:   { label: "AI Call Center", href: "/call-center", icon: PhoneCall },
+38:   { label: "Listings", href: "/listings", icon: Building2 },
+39:   { label: "Ad Studio", href: "/ads", icon: Megaphone },
+40:   { label: "Social Media", href: "/social-media", icon: Share2 },
+41:   { label: "Landing Pages", href: "/landing-pages", icon: Globe },
+42:   { label: "Deals", href: "/deals", icon: DollarSign },
+43:   { label: "Contacts", href: "/contacts", icon: Contact2 },
+44:   { label: "Tasks", href: "/tasks", icon: CheckSquare },
+45:   { label: "Workflows", href: "/workflows", icon: Workflow },
+46:   { label: "Reports", href: "/reports", icon: BarChart3 },
+47: ];
+48: 
+49: export default function AppShell({
+50:   userEmail,
+51:   searchPlaceholder = "Search leads by name or tag...",
+52:   searchValue,
+53:   searchQuery,
+54:   notificationCount,
+55:   onSearchChange,
+
+=== src\app\api\listings\suggested-courtesy\route.ts (1775..1855 of 2230) ===
+1775:   return uploaded.filter(Boolean);
+1776: }
+1777: 
+1778: export async function GET(req: NextRequest) {
+1779:   const supabase = await createClient();
+1780:   const {
+1781:     data: { user },
+1782:   } = await supabase.auth.getUser();
+1783: 
+1784:   if (!user) {
+1785:     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+1786:   }
+1787: 
+1788:   const sp = req.nextUrl.searchParams;
+1789:   const rawLocations = String(
+1790:     sp.get("locations") || sp.get("area") || ""
+1791:   ).trim();
+1792:   const officeParam = String(sp.get("office") || "").trim();
+1793:   const shouldPinOffice = Boolean(officeParam);
+1794: 
+1795:   const propertyTypes = String(sp.get("propertyTypes") || "all").trim();
+1796:   const statuses = String(sp.get("statuses") || "all").trim();
+1797:   const minBeds = Number(sp.get("minBeds") || 0);
+1798:   const minBaths = Number(sp.get("minBaths") || 0);
+1799:   const minPrice = Number(sp.get("minPrice") || 0);
+1800:   const maxPrice = Number(sp.get("maxPrice") || 0);
+1801: 
+1802:   const existingKeys = new Set<string>();
+1803:   let tenantBrokerage = "";
+1804: 
+1805:   const { data: profile } = await supabase
+1806:     .from("users")
+1807:     .select("tenant_id")
+1808:     .eq("id", user.id)
+1809:     .maybeSingle();
+1810: 
+1811:   if (profile?.tenant_id) {
+1812:     const [{ data: existingRows }, { data: tenantRow }] = await Promise.all([
+1813:       supabase
+1814:         .from("listings")
+1815:         .select("address")
+1816:         .eq("tenant_id", profile.tenant_id),
+1817:       supabase
+1818:         .from("tenants")
+1819:         .select("name, brokerage")
+1820:         .eq("id", profile.tenant_id)
+1821:         .maybeSingle(),
+1822:     ]);
+1823: 
+1824:     (existingRows || []).forEach((r) => {
+1825:       if (r.address) existingKeys.add(normalizeAddrKey(r.address));
+1826:     });
+1827: 
+1828:     tenantBrokerage = String(
+1829:       tenantRow?.brokerage || tenantRow?.name || ""
+1830:     ).trim();
+1831:   }
+1832: 
+1833:   // Strictly read the user's Settings brokerage whenever the "Pin [Brokerage] listings first" checkbox is checked
+1834:   const officeToPin = shouldPinOffice ? tenantBrokerage || officeParam : "";
+1835:   const locationTokens = parseLocationTokens(rawLocations);
+1836: 
+1837:   if (locationTokens.length === 0) {
+1838:     return NextResponse.json({
+1839:       engineVersion: "2026-12-21-courtesy-uncapped-v10",
+1840:       configuredBrokerage: tenantBrokerage || null,
+1841:       parsedLocations: [],
+1842:       totalFound: 0,
+1843:       diagnostics: [],
+1844:       suggestions: [],
+1845:     });
+1846:   }
+1847: 
+1848:   const [targetedOfficeListings, batchReports] = await Promise.all([
+1849:     shouldPinOffice && officeToPin
+1850:       ? fetchTargetedOfficeListings({
+1851:           officeName: officeToPin,
+1852:           locations: locationTokens,
+1853:         })
+1854:       : Promise.resolve([]),
+1855:     Promise.all(
+
+=== src\app\api\concierge\respond\route.ts (1350..1616 of 1616) ===
+1350:       routingLane = "NURTURE_DRIP";
+1351:       routingReason = slots.meetingDeclined
+1352:         ? "Lead declined a meeting; continue with useful, low-pressure updates."
+1353:         : "Longer timeline with limited evidence so far; nurture with relevant updates.";
+1354:     }
+1355: 
+1356:     let nextStatus = lead.status || "New Leads";
+1357:     if (routingLane === "OPERDEAL_OFFER" && nextStatus !== "Closed Deals") {
+1358:       nextStatus = "Active Offers";
+1359:     } else if (
+1360:       routingLane === "HUMAN_CALL_NOW" &&
+1361:       ["New Leads", "Contacted"].includes(nextStatus)
+1362:     ) {
+1363:       nextStatus = "Property Tours";
+1364:     } else if (nextStatus === "New Leads") {
+1365:       nextStatus = "Contacted";
+1366:     }
+1367: 
+1368:     const historyWithUser = [...baseHistory];
+1369:     const last = historyWithUser[historyWithUser.length - 1];
+1370:     if (!last || last.role !== "user" || last.content !== message) {
+1371:       historyWithUser.push({ role: "user", content: message, timestamp: new Date().toISOString() });
+1372:     }
+1373:     const updatedHistory = [
+1374:       ...historyWithUser,
+1375:       { role: "assistant", content: reply, timestamp: new Date().toISOString() },
+1376:     ].slice(-MAX_HISTORY_ITEMS);
+1377: 
+1378:     const summary = summaryFor(slots, score);
+1379:     const qualificationData = {
+1380:       ...(lead.qualification_data || {}),
+1381:       ...(slots.intent !== "Unclassified" ? { asset_type: slots.intent } : {}),
+1382:       ...(slots.location ? { location: slots.location } : {}),
+1383:       ...(slots.criteria ? { criteria: slots.criteria } : {}),
+1384:       ...(slots.motivation ? { motivation: slots.motivation } : {}),
+1385:       ...(slots.budget ? { budget: slots.budget } : {}),
+1386:       ...(slots.monthlyComfort ? { monthly_comfort: slots.monthlyComfort } : {}),
+1387:       ...(slots.priceExpectation ? { price_expectation: slots.priceExpectation } : {}),
+1388:       ...(slots.timeline ? { timeline: slots.timeline } : {}),
+1389:       ...(slots.financing ? { financing_status: slots.financing } : {}),
+1390:       ...(slots.agentStatus ? { agent_status: slots.agentStatus } : {}),
+1391:       ...(slots.email ? { email: slots.email } : {}),
+1392:       ...(slots.meetingFormat ? { meeting_format: slots.meetingFormat } : {}),
+1393:       ...(slots.meetingTime ? { meeting_time_requested: slots.meetingTime } : {}),
+1394:       lender_permission: slots.lenderPermission,
+1395:       lender_declined: slots.lenderDeclined,
+1396:       lender_sent: lenderAlreadySent || deliveredLenderThisTurn,
+1397:       ...(deliveredLenderThisTurn && partnerLender
+1398:         ? {
+1399:             lender_sent_at: new Date().toISOString(),
+1400:             lender_sent_id: partnerLender.id,
+1401:             lender_sent_name: partnerLender.full_name,
+1402:           }
+1403:         : {}),
+1404:       lender_missing_alerted: lenderMissingAlerted || missingLenderThisTurn,
+1405:       meeting_declined: slots.meetingDeclined,
+1406:       opted_out: slots.optedOut,
+1407:       routing_lane: routingLane,
+1408:       routing_reason: routingReason,
+1409:       summary,
+1410:       score_breakdown: score.breakdown,
+1411:       score_reasons: score.reasons,
+1412:       score_unknowns: score.unknowns,
+1413:       confidence_score: score.confidence,
+1414:       urgency_score: score.urgency,
+1415:       qualification_tier: score.tier,
+1416:       is_hot: score.hot,
+1417:       next_step: plan.key,
+1418:       conversation_state: nextState,
+1419:     };
+1420: 
+1421:     const leadUpdate: Record<string, any> = {
+1422:       tag:
+1423:         routingLane === "NURTURE_DRIP"
+1424:           ? "Auto-Nurture"
+1425:           : slots.intent !== "Unclassified"
+1426:             ? slots.intent
+1427:             : lead.tag,
+1428:       qualification_score: score.seriousness,
+1429:       intent_score: score.seriousness,
+1430:       status: nextStatus,
+1431:       qualification_data: qualificationData,
+1432:       conversation_history: updatedHistory,
+1433:       notes: mergeSummaryIntoNotes(lead.notes, summary),
+1434:       last_contacted_at: new Date().toISOString(),
+1435:     };
+1436: 
+1437:     const lenderToAssign =
+1438:       deliveredLenderThisTurn && partnerLender && !lead.assigned_lender_id
+1439:         ? partnerLender
+1440:         : null;
+1441:     if (lenderToAssign) {
+1442:       leadUpdate.assigned_lender_id = lenderToAssign.id;
+1443:       leadUpdate.lender_routing_status = `Sent Lender -> ${lenderToAssign.full_name}`;
+1444:     }
+1445: 
+1446:     let { error: updateError } = await supabase.from("leads").update(leadUpdate).eq("id", leadId);
+1447:     if (updateError && lenderToAssign) {
+1448:       delete leadUpdate.assigned_lender_id;
+1449:       delete leadUpdate.lender_routing_status;
+1450:       const retry = await supabase.from("leads").update(leadUpdate).eq("id", leadId);
+1451:       updateError = retry.error;
+1452:     }
+1453:     if (updateError) throw updateError;
+1454: 
+1455:     // Rotate lender queue by incrementing referrals_count once when delivered
+1456:     if (deliveredLenderThisTurn && partnerLender) {
+1457:       await supabase
+1458:         .from("partner_lenders")
+1459:         .update({ referrals_count: Number(partnerLender.referrals_count || 0) + 1 })
+1460:         .eq("id", partnerLender.id);
+1461:     }
+1462: 
+1463:     // If NO preferred lender is configured in Settings, alert the agent in OperReach (Task + SMS/Email)
+1464:     if (missingLenderThisTurn && activeTenantId) {
+1465:       const leadDisplay = clean(lead.full_name || lead.name) || "Lead";
+1466:       const leadPhone = formatE164(lead.phone) || lead.phone || "No phone";
+1467:       const agentEmail = lead.assigned_agent_email || tenant?.agent_alert_email || ownerProfile?.email || "";
+1468:       const agentPhone = formatE164(tenant?.agent_alert_phone || tenant?.agent_transfer_phone) || "";
+1469:       const twilioFrom = formatE164(tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER) || "";
+1470: 
+1471:       const { data: existingSetupTask } = await supabase
+1472:         .from("tasks")
+1473:         .select("id")
+1474:         .eq("tenant_id", activeTenantId)
+1475:         .eq("lead_id", leadId)
+1476:         .eq("task_type", "Lender Setup")
+1477:         .eq("completed", false)
+1478:         .maybeSingle();
+1479: 
+1480:       if (!existingSetupTask) {
+1481:         await supabase.from("tasks").insert([
+1482:           {
+1483:             tenant_id: activeTenantId,
+1484:             lead_id: leadId,
+1485:             title: `Add Preferred Lender in Settings & text lender info to ${leadDisplay} (${leadPhone})`,
+1486:             task_type: "Lender Setup",
+1487:             priority: "High",
+1488:             due_date: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+1489:             assigned_to_email: agentEmail || null,
+1490:             created_by_email: "ai-concierge@operreach.com",
+1491:             completed: false,
+1492:           },
+1493:         ]);
+1494:       }
+1495: 
+1496:       if (agentPhone && twilioFrom) {
+1497:         await sendTwilioSms({
+1498:           to: agentPhone,
+1499:           from: twilioFrom,
+1500:           body: `[OperReach] ${leadDisplay} (${leadPhone}) asked for a lender, but you have no preferred lender added in Settings. Add one under Settings -> Partner Lenders, or text them your preferred lender directly.`,
+1501:         });
+1502:       }
+1503: 
+1504:       if (agentEmail && process.env.RESEND_API_KEY) {
+1505:         await fetch("https://api.resend.com/emails", {
+1506:           method: "POST",
+1507:           headers: {
+1508:             Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+1509:             "Content-Type": "application/json",
+1510:           },
+1511:           body: JSON.stringify({
+1512:             from: process.env.RESEND_FROM_EMAIL || `${brokerageName} <concierge@operreach.com>`,
+1513:             to: [agentEmail],
+1514:             subject: `Action Needed: Add a Preferred Lender for ${leadDisplay}`,
+1515:             html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;">
+1516:               <h2 style="margin:0 0 12px;color:#ea580c;">Preferred Lender Needed</h2>
+1517:               <p><strong>${leadDisplay}</strong> (${leadPhone}) just asked for a lender introduction, but no active preferred lenders are configured in your OperReach Settings.</p>
+1518:               <p>Please add your preferred lender(s) in <strong>Settings &rarr; Partner Lenders</strong> so OperReach can rotate and text them automatically, or text ${leadDisplay} your preferred lender directly.</p>
+1519:             </div>`,
+1520:           }),
+1521:         }).catch(() => null);
+1522:       }
+1523:     }
+1524: 
+1525:     let escalatedTask: any = null;
+1526:     const needsHumanTask =
+1527:       ["OPERDEAL_OFFER", "HUMAN_CALL_NOW", "LENDER_WARM_TRANSFER"].includes(routingLane) &&
+1528:       activeTenantId &&
+1529:       nextStatus !== "Closed Deals";
+1530: 
+1531:     if (needsHumanTask) {
+1532:       const taskType =
+1533:         routingLane === "OPERDEAL_OFFER"
+1534:           ? "OperDeal Handoff"
+1535:           : routingLane === "LENDER_WARM_TRANSFER"
+1536:             ? "Lender Intro"
+1537:             : slots.meetingFormat === "In-Person"
+1538:               ? "Showing"
+1539:               : "Follow-Up";
+1540: 
+1541:       const { data: existingTasks } = await supabase
+1542:         .from("tasks")
+1543:         .select("id, title, task_type")
+1544:         .eq("tenant_id", activeTenantId)
+1545:         .eq("lead_id", leadId)
+1546:         .eq("task_type", taskType)
+1547:         .eq("completed", false)
+1548:         .limit(1);
+1549: 
+1550:       if (!existingTasks?.length) {
+1551:         const leadDisplay = clean(lead.full_name || lead.name) || "Lead";
+1552:         const title =
+1553:           routingLane === "OPERDEAL_OFFER"
+1554:             ? `OperDeal Offer Package: ${leadDisplay}${slots.location ? ` - ${slots.location}` : ""}`
+1555:             : routingLane === "LENDER_WARM_TRANSFER"
+1556:               ? `Preferred Lender Sent: ${leadDisplay}${partnerLender ? ` -> ${partnerLender.full_name}` : ""}`
+1557:               : slots.wantsHuman
+1558:                 ? `Human Handoff Requested: ${leadDisplay}`
+1559:                 : `${slots.meetingFormat || "Follow-Up"} Requested: ${leadDisplay}${slots.meetingTime ? ` - ${slots.meetingTime}` : ""}`;
+1560: 
+1561:         const hoursAhead = routingLane === "OPERDEAL_OFFER" ? 24 : 4;
+1562:         const { data: created, error: taskError } = await supabase
+1563:           .from("tasks")
+1564:           .insert([
+1565:             {
+1566:               tenant_id: activeTenantId,
+1567:               lead_id: leadId,
+1568:               title,
+1569:               task_type: taskType,
+1570:               priority: score.hot || routingLane !== "LENDER_WARM_TRANSFER" ? "High" : "Medium",
+1571:               due_date: new Date(Date.now() + hoursAhead * 60 * 60 * 1000).toISOString(),
+1572:               assigned_to_email: lead.assigned_agent_email || ownerProfile?.email || null,
+1573:               created_by_email: "ai-concierge@operreach.com",
+1574:               is_clearclose_handoff: routingLane === "OPERDEAL_OFFER",
+1575:               completed: false,
+1576:             },
+1577:           ])
+1578:           .select("id, title, task_type, is_clearclose_handoff")
+1579:           .single();
+1580:         if (!taskError) escalatedTask = created;
+1581:       } else {
+1582:         escalatedTask = existingTasks[0];
+1583:       }
+1584:     }
+1585: 
+1586:     return NextResponse.json({
+1587:       reply,
+1588:       brokerageName,
+1589:       routingLane,
+1590:       routingReason,
+1591:       classification: slots.intent,
+1592:       qualification_score: score.seriousness,
+1593:       intent_score: score.seriousness,
+1594:       confidence_score: score.confidence,
+1595:       urgency_score: score.urgency,
+1596:       qualification_tier: score.tier,
+1597:       is_hot: score.hot,
+1598:       score_breakdown: score.breakdown,
+1599:       score_reasons: score.reasons,
+1600:       score_unknowns: score.unknowns,
+1601:       nextStep: plan.key,
+1602:       status: nextStatus,
+1603:       qualificationData,
+1604:       conversation_history: updatedHistory,
+1605:       lenderRouted: routingLane === "LENDER_WARM_TRANSFER",
+1606:       autoConvertMode:
+1607:         routingLane === "OPERDEAL_OFFER" || routingLane === "HUMAN_CALL_NOW"
+1608:           ? "ESCALATED_TO_HUMAN"
+1609:           : "AI_HANDLING",
+1610:       escalatedTask,
+1611:     });
+1612:   } catch (err: unknown) {
+1613:     console.error("Natural qualification concierge error", err);
+1614:     return NextResponse.json({ error: "AI Concierge error" }, { status: 500 });
+1615:   }
+1616: }

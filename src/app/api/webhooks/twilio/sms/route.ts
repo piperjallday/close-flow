@@ -2,6 +2,7 @@ import { recordActivityLog } from "@/lib/activityLogger";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
+import { analyzeTextForLeadProfile } from "@/lib/zipDripEngine";
 import {
   runAutonomousFulfillment,
   escalateToAgentOnlyWhenNeeded,
@@ -57,6 +58,8 @@ function extractNameAndEmailFromSms(text: string): {
 }
 
 function inferLeadRoleFromSms(text: string): string | null {
+  const prof = analyzeTextForLeadProfile(text);
+  if (prof.role) return prof.role;
   const cleaned = String(text || "").trim();
   if (!cleaned) return null;
 

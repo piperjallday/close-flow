@@ -636,6 +636,29 @@ export default function AppShell({
             {headerActions}
 
             <Link
+              href="/drip"
+              style={
+                pathname === "/drip"
+                  ? {
+                      backgroundColor: `${brandColor}1f`,
+                      color: brandColor,
+                      borderColor: `${brandColor}4d`,
+                    }
+                  : undefined
+              }
+              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold transition-colors border ${
+                pathname === "/drip"
+                  ? "border-current"
+                  : isLight
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20"
+                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:text-white hover:bg-emerald-500/25"
+              }`}
+            >
+              <Sparkles size={15} />
+              <span>Drip</span>
+            </Link>
+
+            <Link
               href="/vendors"
               style={
                 pathname === "/logs"

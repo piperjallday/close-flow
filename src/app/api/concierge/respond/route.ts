@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+import { analyzeTextForLeadProfile } from "@/lib/zipDripEngine";
 
 /**
  * OperReach natural qualification concierge.
@@ -105,6 +106,10 @@ const MAX_MESSAGE_LENGTH = 2_000;
 const MAX_HISTORY_ITEMS = 60;
 
 const FLORIDA_PLACES = [
+  "Palatka", "Interlachen", "Keystone Heights", "Bostwick", "Orange Park", "Middleburg",
+  "Green Cove Springs", "Fleming Island", "Ponte Vedra", "Nocatee", "St. Augustine",
+  "Jacksonville Beach", "Yulee", "Fernandina Beach", "Macclenny", "Starke", "Hawthorne",
+  "Old Town", "Ocala", "Palm Coast", "Brooksville", "Spring Hill", "Clay County",
   "Miami", "South Miami", "Miami Beach", "Coral Gables", "Kendall", "Doral",
   "Hialeah", "Fort Lauderdale", "Hollywood", "Pembroke Pines", "Miramar",
   "Boca Raton", "West Palm Beach", "Palm Beach", "Delray Beach", "Boynton Beach",
@@ -1414,17 +1419,71 @@ export async function POST(request: Request) {
       urgency_score: score.urgency,
       qualification_tier: score.tier,
       is_hot: score.hot,
-      next_step: plan.key,
+      concierge_next_slot: plan.key,
       conversation_state: nextState,
     };
 
+    const fullThreadText = updatedHistory
+      .filter((h) => h.role === "user")
+      .map((h) => h.content)
+      .join("\n");
+    const smsProfile = analyzeTextForLeadProfile(fullThreadText);
+    const resolvedRole =
+      slots.intent !== "Unclassified"
+        ? slots.intent === "Buyer + Seller"
+          ? "Buyer & Seller"
+          : slots.intent
+        : smsProfile.role ||
+          (lead.lead_role && lead.lead_role !== "Unclassified" ? lead.lead_role : null);
+
+    const resolvedLocation =
+      slots.location ||
+      (smsProfile.towns.length > 0 ? smsProfile.towns.join(", ") : "") ||
+      (smsProfile.zipCodes.length > 0 ? `ZIP ${smsProfile.zipCodes.join(", ")}` : "") ||
+      lead.location ||
+      "";
+
+    if (resolvedRole) {
+      (qualificationData as any).asset_type = resolvedRole;
+      (qualificationData as any).lead_role_confirmed = true;
+    }
+    if (resolvedLocation) {
+      (qualificationData as any).location = resolvedLocation;
+    }
+    if (smsProfile.zipCodes.length > 0 || smsProfile.towns.length > 0) {
+      const existingDrip = (lead.qualification_data?.zip_drip || {}) as Record<string, any>;
+      (qualificationData as any).zip_drip = {
+        ...existingDrip,
+        enabled: existingDrip.enabled ?? true,
+        confirmed: Boolean(existingDrip.confirmed),
+        towns: smsProfile.towns.length > 0 ? smsProfile.towns : existingDrip.towns || [],
+        zipCodes:
+          smsProfile.zipCodes.length > 0 ? smsProfile.zipCodes : existingDrip.zipCodes || [],
+        maxPrice: smsProfile.maxPrice || existingDrip.maxPrice || null,
+        minBeds: smsProfile.minBeds || existingDrip.minBeds || null,
+        minBaths: smsProfile.minBaths || existingDrip.minBaths || null,
+        sortCheapest: Boolean(smsProfile.sortCheapest || existingDrip.sortCheapest),
+        keywords:
+          smsProfile.keywords.length > 0 ? smsProfile.keywords : existingDrip.keywords || [],
+        updatedAt: new Date().toISOString(),
+      };
+      (qualificationData as any).next_step = {
+        label: existingDrip.confirmed
+          ? `Active Zip Property Drip (${smsProfile.zipCodes.slice(0, 3).join(", ")})`
+          : `Ready for Zip Listing Drip (${(smsProfile.zipCodes.length > 0 ? smsProfile.zipCodes : smsProfile.towns).slice(0, 3).join(", ")})`,
+        channel: "SMS",
+        scheduled_at: existingDrip.next_send_at || null,
+        status: "scheduled",
+      };
+    }
+
     const leadUpdate: Record<string, any> = {
-      tag:
-        routingLane === "NURTURE_DRIP"
-          ? "Auto-Nurture"
-          : slots.intent !== "Unclassified"
-            ? slots.intent
-            : lead.tag,
+      ...(resolvedRole ? { lead_role: resolvedRole } : {}),
+      ...(resolvedLocation ? { location: resolvedLocation } : {}),
+      ...(smsProfile.maxPrice && !lead.estimated_value
+        ? { estimated_value: smsProfile.maxPrice }
+        : {}),
+      tag: resolvedRole || (routingLane === "NURTURE_DRIP" ? "Auto-Nurture" : lead.tag),
       qualification_score: score.seriousness,
       intent_score: score.seriousness,
       status: nextStatus,
@@ -1432,6 +1491,10 @@ export async function POST(request: Request) {
       conversation_history: updatedHistory,
       notes: mergeSummaryIntoNotes(lead.notes, summary),
       last_contacted_at: new Date().toISOString(),
+      last_activity_label: resolvedRole
+        ? `Inbound SMS (${resolvedRole}${resolvedLocation ? ` • ${resolvedLocation}` : ""})`
+        : "Inbound SMS Reply",
+      last_activity_at: new Date().toISOString(),
     };
 
     const lenderToAssign =
