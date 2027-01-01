@@ -28,6 +28,53 @@ export default function MatchGalleryClient({
 }) {
   const [confirmed, setConfirmed] = useState(initialConfirmed);
   const [clickedIds, setClickedIds] = useState<Record<string, boolean>>({});
+  const [liveMatches, setLiveMatches] = useState<any[]>(matches || []);
+  const [liveZips, setLiveZips] = useState<string[]>(zipCodes || []);
+  const [liveTowns, setLiveTowns] = useState<string[]>(towns || []);
+  const [showAreaEditor, setShowAreaEditor] = useState(false);
+  const [cityInput, setCityInput] = useState("");
+  const [stateInput, setStateInput] = useState("FL");
+  const [zipsInput, setZipsInput] = useState((zipCodes || []).join(", "));
+  const [updatingArea, setUpdatingArea] = useState(false);
+  const [areaError, setAreaError] = useState("");
+
+  const US_STATES = [
+    "AL","AK","AZ","AR","CA","CO","CT","DE","FL","GA","HI","ID","IL","IN","IA",
+    "KS","KY","LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ",
+    "NM","NY","NC","ND","OH","OK","OR","PA","RI","SC","SD","TN","TX","UT","VT",
+    "VA","WA","WV","WI","WY","DC"
+  ];
+
+  const handleUpdateArea = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUpdatingArea(true);
+    setAreaError("");
+    try {
+      const res = await fetch("/api/drip/update-location", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          leadId,
+          city: cityInput.trim(),
+          state: stateInput,
+          zipCodesRaw: cityInput.trim() ? "" : zipsInput,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAreaError(data.error || "Could not update search area.");
+        return;
+      }
+      setLiveMatches(data.matches || []);
+      setLiveZips(data.zipCodes || []);
+      setLiveTowns(data.towns || []);
+      setZipsInput((data.zipCodes || []).join(", "));
+      setConfirmed(true);
+      setShowAreaEditor(false);
+    } finally {
+      setUpdatingArea(false);
+    }
+  };
 
   useEffect(() => {
     fetch("/api/drip/track", {
@@ -69,7 +116,7 @@ export default function MatchGalleryClient({
               Personalized Home Search {firstName ? `for ${firstName}` : ""}
             </p>
             <h1 className="text-xl sm:text-2xl font-bold text-white mt-0.5">
-              Homes for Sale in {towns.length > 0 ? towns.join(", ") : `ZIP ${zipCodes.join(", ")}`}
+              Homes for Sale in {liveTowns.length > 0 ? liveTowns.join(", ") : `ZIP ${liveZips.join(", ")}`}
             </h1>
             <p className="text-xs text-gray-300 mt-1">
               Prepared by <span className="font-semibold text-white">{agentName}</span> • {brokerageName}
@@ -94,7 +141,7 @@ export default function MatchGalleryClient({
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-bold text-white">Target ZIP Codes:</span>
-              {zipCodes.map((z) => (
+              {liveZips.map((z) => (
                 <span
                   key={z}
                   className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
@@ -110,26 +157,83 @@ export default function MatchGalleryClient({
             </p>
           </div>
 
-          {confirmed ? (
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-4 py-2 rounded-xl">
-              <CheckCircle2 size={15} /> ZIP Watchlist Confirmed
-            </span>
-          ) : (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleConfirmZips}
-              className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2.5 rounded-xl cursor-pointer transition"
+              onClick={() => setShowAreaEditor((v) => !v)}
+              className="bg-[#11151E] hover:bg-gray-800 border border-gray-600 text-gray-200 text-xs font-semibold px-3.5 py-2.5 rounded-xl cursor-pointer transition"
             >
-              ✓ Confirm These ZIP Codes
+              {showAreaEditor ? "Close Area Picker" : "Not Sure on ZIPs? Choose City & State"}
             </button>
+            {confirmed ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-4 py-2 rounded-xl">
+                <CheckCircle2 size={15} /> Search Area Confirmed
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={handleConfirmZips}
+                className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2.5 rounded-xl cursor-pointer transition"
+              >
+                ✓ Confirm These ZIP Codes
+              </button>
+            )}
+          </div>
+
+          {showAreaEditor && (
+            <form
+              onSubmit={handleUpdateArea}
+              className="w-full pt-4 mt-2 border-t border-gray-700/80 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
+            >
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-gray-300 mb-1">
+                  City Name (anywhere in the US)
+                </label>
+                <input
+                  type="text"
+                  value={cityInput}
+                  onChange={(e) => setCityInput(e.target.value)}
+                  placeholder="e.g. Palatka, Miami, Austin, Dallas"
+                  className="w-full bg-[#0E121A] border border-gray-600 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-300 mb-1">
+                  State
+                </label>
+                <select
+                  value={stateInput}
+                  onChange={(e) => setStateInput(e.target.value)}
+                  className="w-full bg-[#0E121A] border border-gray-600 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                >
+                  {US_STATES.map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <button
+                  type="submit"
+                  disabled={updatingArea}
+                  className="w-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2 rounded-xl cursor-pointer transition disabled:opacity-50"
+                >
+                  {updatingArea ? "Updating Homes..." : "Update Search Area"}
+                </button>
+              </div>
+              {areaError && (
+                <div className="sm:col-span-4 text-xs text-red-400">{areaError}</div>
+              )}
+            </form>
           )}
         </div>
 
         {/* Property Grid */}
-        {matches.length === 0 ? (
+        {liveMatches.length === 0 ? (
           <div className="bg-[#161B26] border border-gray-800 rounded-2xl p-10 text-center space-y-2">
             <p className="text-base font-semibold text-white">
-              Refreshing inventory for ZIPs {zipCodes.join(", ")}...
+              Refreshing inventory for ZIPs {liveZips.join(", ")}...
             </p>
             <p className="text-xs text-gray-400">
               Reply to our text message anytime if you want us to widen the price range or add nearby towns!
@@ -137,7 +241,7 @@ export default function MatchGalleryClient({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {matches.map((m) => {
+            {liveMatches.map((m) => {
               const isClicked = Boolean(clickedIds[m.id]);
               return (
                 <div

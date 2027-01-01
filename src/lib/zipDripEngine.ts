@@ -208,42 +208,76 @@ async function verifyRedfinCoverPhoto(
   return "";
 }
 
-async function fetchLiveZipFromRedfinGis(
-  zip: string,
+async function resolveRedfinRegion(
+  query: string
+): Promise<{ regionId: string; regionType: string } | null> {
+  try {
+    const url = `https://www.redfin.com/stingray/do/location-autocomplete?location=${encodeURIComponent(
+      query
+    )}&start=0&count=5&v=2`;
+    const r = await fetch(url, {
+      headers: {
+        "User-Agent": MOBILE_UA,
+        Accept: "*/*",
+        Referer: "https://www.redfin.com/",
+      },
+      cache: "no-store",
+    });
+    if (!r.ok) return null;
+    const raw = (await r.text()).replace(/^\{\}&&/, "");
+    const parsed = JSON.parse(raw);
+    const exact = parsed?.payload?.exactMatch;
+    if (exact?.id && exact?.type) {
+      return {
+        regionId: String(exact.id).replace(/^\d+_/, ""),
+        regionType: String(exact.type),
+      };
+    }
+    const sections = Array.isArray(parsed?.payload?.sections)
+      ? parsed.payload.sections
+      : [];
+    for (const sec of sections) {
+      const row = Array.isArray(sec?.rows) ? sec.rows[0] : null;
+      if (row?.id && row?.type) {
+        return {
+          regionId: String(row.id).replace(/^\d+_/, ""),
+          regionType: String(row.type),
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchLiveLocationFromRedfinGis(
+  locationQuery: string,
   wantLand = false
 ): Promise<DripPropertyMatch[]> {
   try {
-    let poly = "";
-    const nomRes = await fetch(
-      `https://nominatim.openstreetmap.org/search?postalcode=${encodeURIComponent(
-        zip
-      )}&country=US&format=json&limit=1`,
-      { headers: { "User-Agent": "OperReachCRM/1.0" } }
-    ).catch(() => null);
+    const cleanQuery = String(locationQuery || "").trim();
+    if (!cleanQuery) return [];
+    const isZip = /^\d{5}$/.test(cleanQuery);
 
-    if (nomRes?.ok) {
-      const nomJson = await nomRes.json().catch(() => []);
-      const bb = nomJson?.[0]?.boundingbox;
-      if (Array.isArray(bb) && bb.length === 4) {
-        const south = Number(bb[0]);
-        const north = Number(bb[1]);
-        const west = Number(bb[2]);
-        const east = Number(bb[3]);
-        poly = `${west}%20${north}%2C${east}%20${north}%2C${east}%20${south}%2C${west}%20${south}%2C${west}%20${north}`;
-      }
-    }
-
-    if (!poly) return [];
+    const region = await resolveRedfinRegion(cleanQuery);
+    if (!region) return [];
 
     // Exclude vacant land (uipt=5) unless the buyer specifically asked for land
     const uipt = wantLand ? "1,2,3,4,5,6" : "1,2,3,4,6";
-    const gisUrl = `https://www.redfin.com/stingray/api/gis?al=1&num_homes=80&ord=redfin-recommended-asc&page_number=1&poly=${poly}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8`;
+    const gisUrl = `https://www.redfin.com/stingray/api/gis?al=1&num_homes=60&ord=redfin-recommended-asc&page_number=1&region_id=${encodeURIComponent(
+      region.regionId
+    )}&region_type=${encodeURIComponent(
+      region.regionType
+    )}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8`;
+
     const r = await fetch(gisUrl, {
       headers: {
         "User-Agent": MOBILE_UA,
         Accept: "*/*",
         Referer: "https://www.redfin.com/",
       },
+      cache: "no-store",
     }).catch(() => null);
 
     if (!r || !r.ok) return [];
@@ -264,10 +298,9 @@ async function fetchLiveZipFromRedfinGis(
       }
 
       const city = String(h?.city || "").trim();
-      const state = String(h?.state || "FL").trim();
-      const homeZip = String(h?.zip || "").trim();
-      // Strictly keep listings inside the requested ZIP code
-      if (homeZip && homeZip !== zip) continue;
+      const state = String(h?.state || "").trim();
+      const homeZip = String(h?.zip || (isZip ? cleanQuery : "")).trim();
+      if (isZip && homeZip && homeZip !== cleanQuery) continue;
 
       const price = Number(h?.price?.value ?? h?.price ?? 0);
       if (!price || price < (wantLand ? 10000 : 25000)) continue;
@@ -279,10 +312,10 @@ async function fetchLiveZipFromRedfinGis(
 
       const mls = String(h?.mlsId?.value || h?.mlsId || h?.listingId || "").trim();
       const ds = Number(h?.dataSourceId || 149);
-      const propId = String(h?.propertyId || h?.listingId || mls || `${street}-${homeZip || zip}`);
+      const propId = String(h?.propertyId || h?.listingId || mls || `${street}-${homeZip}`);
 
       const relUrl = String(h?.url || "").trim();
-      const fullAddress = [street, city, `${state} ${homeZip || zip}`]
+      const fullAddress = [street, city, [state, homeZip].filter(Boolean).join(" ")]
         .filter(Boolean)
         .join(", ");
       const listingUrl = relUrl
@@ -314,7 +347,7 @@ async function fetchLiveZipFromRedfinGis(
         street,
         city,
         state,
-        zipCode: homeZip || zip,
+        zipCode: homeZip,
         price,
         beds,
         baths,
@@ -334,7 +367,8 @@ async function fetchLiveZipFromRedfinGis(
 export async function pullLiveMatchesForZipDrip(params: {
   supabase?: any;
   tenantId?: string;
-  zipCodes: string[];
+  zipCodes?: string[];
+  cityStateQueries?: string[];
   maxPrice?: number;
   minBeds?: number;
   minBaths?: number;
@@ -345,7 +379,8 @@ export async function pullLiveMatchesForZipDrip(params: {
   const {
     supabase,
     tenantId,
-    zipCodes,
+    zipCodes = [],
+    cityStateQueries = [],
     maxPrice = 0,
     minBeds = 0,
     minBaths = 0,
@@ -357,6 +392,12 @@ export async function pullLiveMatchesForZipDrip(params: {
   const cleanZips = Array.from(
     new Set(zipCodes.map((z) => String(z || "").trim()).filter((z) => /^\d{5}$/.test(z)))
   ).slice(0, 6);
+
+  const cleanCityStates = Array.from(
+    new Set(cityStateQueries.map((c) => String(c || "").trim()).filter((c) => c.length >= 3))
+  ).slice(0, 4);
+
+  const searchTargets = cleanZips.length > 0 ? cleanZips : cleanCityStates;
 
   const combined: DripPropertyMatch[] = [];
   const seenAddr = new Set<string>();
@@ -372,7 +413,12 @@ export async function pullLiveMatchesForZipDrip(params: {
     for (const row of ownRows || []) {
       if (/sold|closed|under contract|pending/i.test(String(row.status || ""))) continue;
       const addr = String(row.address || "");
-      if (cleanZips.length > 0 && !cleanZips.some((z) => addr.includes(z))) continue;
+      const matchesZip = cleanZips.length > 0 && cleanZips.some((z) => addr.includes(z));
+      const matchesCity =
+        cleanCityStates.length > 0 &&
+        cleanCityStates.some((cs) => addr.toLowerCase().includes(cs.split(",")[0].trim().toLowerCase()));
+      if (searchTargets.length > 0 && !matchesZip && !matchesCity) continue;
+
       const price = Number(row.price || 0);
       if (maxPrice > 0 && price > maxPrice) continue;
       if (minBeds > 0 && Number(row.beds || 0) < minBeds) continue;
@@ -386,26 +432,32 @@ export async function pullLiveMatchesForZipDrip(params: {
         address: addr,
         street: addr.split(",")[0] || addr,
         city: String(row.city || ""),
-        state: "FL",
+        state: String(row.state || ""),
         zipCode: cleanZips.find((z) => addr.includes(z)) || "",
         price,
         beds: Number(row.beds || 0),
         baths: Number(row.baths || 0),
         sqft: Number(row.sqft || 0),
         imageUrl: String(row.image_url || row.photos?.[0] || ""),
-        listingUrl: String(row.source_url || row.listing_url || row.zillow_url || `https://www.google.com/search?q=${encodeURIComponent(addr)}`),
+        listingUrl: String(
+          row.source_url ||
+            row.listing_url ||
+            row.zillow_url ||
+            `https://www.google.com/search?q=${encodeURIComponent(addr)}`
+        ),
       });
     }
   }
 
-  // 2. Pull live IDX/GIS inventory across all target zip codes in parallel
-  const zipBatches = await Promise.all(cleanZips.map((z) => fetchLiveZipFromRedfinGis(z, wantLand)));
-  for (const batch of zipBatches) {
+  // 2. Pull live nationwide inventory across all target ZIPs or City, State queries
+  const batches = await Promise.all(
+    searchTargets.map((target) => fetchLiveLocationFromRedfinGis(target, wantLand))
+  );
+  for (const batch of batches) {
     for (const item of batch) {
       if (maxPrice > 0 && item.price > maxPrice) continue;
       if (!wantLand && minBeds > 0 && item.beds < minBeds) continue;
       if (!wantLand && minBaths > 0 && item.baths < minBaths) continue;
-      if (!wantLand && item.beds === 0 && item.sqft === 0) continue;
 
       const key = item.address.toLowerCase().replace(/[^a-z0-9]/g, "");
       if (seenAddr.has(key)) continue;
@@ -420,7 +472,7 @@ export async function pullLiveMatchesForZipDrip(params: {
     combined.sort((a, b) => b.beds - a.beds || a.price - b.price);
   }
 
-    const topSlice = combined.slice(0, limit);
+  const topSlice = combined.slice(0, limit);
   await Promise.all(
     topSlice.map(async (item) => {
       if (item.mlsNumber) {
