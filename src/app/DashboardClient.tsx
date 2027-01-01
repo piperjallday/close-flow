@@ -291,27 +291,53 @@ export default function DashboardClient({
     if (!tenantId) return;
 
     const refreshLiveDashboard = async () => {
-      const [{ data: freshLeads }, { data: freshWorkflows }, { data: freshListings }] =
-        await Promise.all([
-          supabase
-            .from("leads")
-            .select("*")
-            .eq("tenant_id", tenantId)
-            .order("created_at", { ascending: false }),
-          supabase
-            .from("workflows")
-            .select("*")
-            .eq("tenant_id", tenantId)
-            .order("created_at", { ascending: false }),
-          supabase
-            .from("listings")
-            .select("*")
-            .eq("tenant_id", tenantId)
-            .order("created_at", { ascending: false }),
-        ]);
+      const [
+        { data: freshLeads },
+        { data: freshWorkflows },
+        { data: freshListings },
+        { data: freshEnrolls },
+      ] = await Promise.all([
+        supabase
+          .from("leads")
+          .select("*")
+          .eq("tenant_id", tenantId)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("workflows")
+          .select("*")
+          .eq("tenant_id", tenantId)
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("listings")
+          .select("*")
+          .eq("tenant_id", tenantId)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("workflow_enrollments")
+          .select("workflow_id")
+          .eq("tenant_id", tenantId),
+      ]);
 
       if (freshLeads) setLeads(freshLeads.map(normalizeLeadStage));
-      if (freshWorkflows) setWorkflows(freshWorkflows);
+      if (freshWorkflows) {
+        const countMap = new Map<string, number>();
+        for (const e of freshEnrolls || []) {
+          if (e?.workflow_id) {
+            countMap.set(e.workflow_id, (countMap.get(e.workflow_id) || 0) + 1);
+          }
+        }
+        setWorkflows(
+          freshWorkflows.map((wf: any) => {
+            const enrolled = countMap.get(wf.id) || 0;
+            const sent = Number(wf.triggers_count || 0);
+            return {
+              ...wf,
+              enrolled_count: enrolled,
+              triggers_count: Math.max(sent, enrolled),
+            };
+          })
+        );
+      }
       if (freshListings) setListings(freshListings);
     };
 
@@ -1440,12 +1466,8 @@ export default function DashboardClient({
                   title={wf.title}
                   icon={getWorkflowIcon(wf.icon_name)}
                   status={!automationEnabled ? "Paused" : wf.status}
-                  triggers={String(wf.triggers_count || 0)}
-                  subtext={
-                    wf.trigger_stage
-                      ? `Auto-fires on "${wf.trigger_stage}"`
-                      : wf.subtext || "Active sequence"
-                  }
+                  triggers={String(Math.max(Number(wf.enrolled_count || 0), Number(wf.triggers_count || 0)))}
+                  subtext={`${wf.enrolled_count || 0} enrolled • Stage: ${wf.trigger_stage || "Active"}`}
                   data={
                     wf.status === "Paused" || !automationEnabled
                       ? sparkDataPaused
@@ -1474,13 +1496,13 @@ export default function DashboardClient({
                   Click any map pin to launch neighborhood seller/buyer prospecting or FB/IG ads
                 </p>
               </div>
-              <button
-                onClick={() => setIsListingModalOpen(true)}
+              <a
+                href="/listings"
                 className="flex items-center gap-1.5 bg-green-600 hover:bg-green-500 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
               >
                 <Plus size={14} />
                 <span>Add Listing</span>
-              </button>
+              </a>
             </div>
 
             {selectedListing && (

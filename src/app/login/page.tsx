@@ -76,6 +76,8 @@ function LoginContent() {
     const authErr = searchParams.get("error");
     if (authErr === "auth_callback_failed") {
       setErrorMsg("Sign-in session could not be verified. Please try again.");
+    } else if (authErr === "invite_only") {
+      setErrorMsg("OperReach is currently in private invite-only beta. Only invited accounts can sign in.");
     }
 
     const modeParam = searchParams.get("mode");
@@ -104,6 +106,20 @@ function LoginContent() {
         }
         triggerWorkspaceTransition("/dashboard");
       } else {
+        const invRes = await fetch("/api/auth/check-invite", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: email.trim() }),
+        });
+        const invData = await invRes.json().catch(() => ({ allowed: false }));
+        if (!invData.allowed) {
+          setErrorMsg(
+            invData.reason ||
+              "OperReach is currently invite-only. Ask the admin to add your email before signing up."
+          );
+          setLoading(false);
+          return;
+        }
         const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
           password,

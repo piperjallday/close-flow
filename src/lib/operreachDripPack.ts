@@ -482,6 +482,10 @@ const LEGACY_DUPLICATE_TITLES = new Set([
   "nurture campaign",
   "closed deal review & referral check-in",
   "showing confirmation & agreement prep",
+  "property alert",
+  "lead follow-up",
+  "new app workflow",
+  "review request",
 ]);
 
 export async function ensureOperReachDripPackInstalled(params: {

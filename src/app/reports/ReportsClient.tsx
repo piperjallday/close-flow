@@ -53,6 +53,7 @@ export default function ReportsClient({
   const [roleFilter, setRoleFilter] = useState<string>("all");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [agentFilter, setAgentFilter] = useState<string>("all");
+  const [cohortFilter, setCohortFilter] = useState<"all" | "fresh_inbound" | "bulk_import">("all");
 
   const sourceOptions = useMemo(() => {
     const set = new Set<string>();
@@ -100,9 +101,15 @@ export default function ReportsClient({
         const ag = String(l.assigned_agent_email || l.assigned_to || "").trim();
         if (ag !== agentFilter) return false;
       }
+      if (cohortFilter !== "all") {
+        const hay = `${l.source || ""} ${l.added_via || ""} ${l.tag || ""}`.toLowerCase();
+        const isBulk = /\b(csv|import|bulk|revival|cold|spreadsheet)\b/.test(hay);
+        if (cohortFilter === "fresh_inbound" && isBulk) return false;
+        if (cohortFilter === "bulk_import" && !isBulk) return false;
+      }
       return true;
     });
-  }, [leads, dateRange, roleFilter, sourceFilter, agentFilter]);
+  }, [leads, dateRange, roleFilter, sourceFilter, agentFilter, cohortFilter]);
 
   const funnel = useMemo(() => {
     const leadIdSet = new Set(filteredLeads.map((l) => l.id));
@@ -479,14 +486,17 @@ export default function ReportsClient({
             </p>
           </div>
         </div>
-        <BarChart
-          className="h-64"
-          data={funnel.funnelChartData}
-          index="stage"
-          categories={["Count"]}
-          colors={["emerald"]}
-          showGridLines={false}
-        />
+        <div className="[&_text]:!fill-gray-200 [&_.recharts-cartesian-axis-tick-value]:!fill-gray-200 [&_.recharts-legend-item-text]:!text-gray-200">
+          <BarChart
+            className="h-64"
+            data={funnel.funnelChartData}
+            index="stage"
+            categories={["Count"]}
+            colors={["emerald"]}
+            yAxisWidth={52}
+            showGridLines={false}
+          />
+        </div>
       </div>
 
       {/* Gallery Engagement vs. Non-Open Conversion Tile */}
@@ -600,15 +610,22 @@ export default function ReportsClient({
           <p className="text-xs text-gray-400 mb-6">
             Estimated deal volume across each Kanban stage
           </p>
-          <BarChart
-            className="h-72"
-            data={pipelineChartData}
-            index="stage"
-            categories={["Pipeline Value ($)"]}
-            colors={["green"]}
-            valueFormatter={(number) => `$${Intl.NumberFormat("us").format(number)}`}
-            showGridLines={false}
-          />
+          <div className="[&_text]:!fill-gray-200 [&_.recharts-cartesian-axis-tick-value]:!fill-gray-200 [&_.recharts-legend-item-text]:!text-gray-200">
+            <BarChart
+              className="h-72"
+              data={pipelineChartData}
+              index="stage"
+              categories={["Pipeline Value ($)"]}
+              colors={["emerald"]}
+              yAxisWidth={72}
+              valueFormatter={(num) => {
+                if (num >= 1_000_000) return `$${(num / 1_000_000).toFixed(1)}M`;
+                if (num >= 1_000) return `$${Math.round(num / 1_000)}k`;
+                return `$${num}`;
+              }}
+              showGridLines={false}
+            />
+          </div>
         </div>
 
         <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6 flex flex-col justify-between">
@@ -617,13 +634,15 @@ export default function ReportsClient({
             <p className="text-xs text-gray-400 mb-6">
               Distribution by property status
             </p>
-            <DonutChart
-              className="h-52"
-              data={listingStatusData}
-              category="count"
-              index="status"
-              colors={["emerald", "amber", "blue"]}
-            />
+            <div className="[&_text]:!fill-white [&_.recharts-text]:!fill-white">
+              <DonutChart
+                className="h-52"
+                data={listingStatusData}
+                category="count"
+                index="status"
+                colors={["emerald", "amber", "blue"]}
+              />
+            </div>
           </div>
           <div className="mt-6 space-y-2 text-xs">
             {listingStatusData.map((row) => (

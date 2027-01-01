@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "../../lib/supabase/server";
 import { resolveUserWorkspace } from "@/lib/resolveWorkspace";
+import { ensureOperReachDripPackInstalled } from "@/lib/operreachDripPack";
 import DashboardClient from "../DashboardClient";
 
 const ADMIN_EMAILS = ["frankieguerridoworks@gmail.com", "frankieguerridworks@gmail.com"];
@@ -32,7 +33,7 @@ export default async function DashboardPage() {
   ] = await Promise.all([
     adminDb
       .from("tenants")
-      .select("theme_mode, brand_color, has_clearclose_ai")
+      .select("id, theme_mode, brand_color, has_clearclose_ai, twilio_phone_number, mainline_phone_number")
       .eq("id", tenantId)
       .maybeSingle(),
     adminDb
@@ -61,6 +62,7 @@ export default async function DashboardPage() {
       .eq("tenant_id", tenantId),
   ]);
 
+  if (tenant) { await ensureOperReachDripPackInstalled({ supabase: adminDb, tenant }).catch(() => null); }
   const wfCountMap = new Map<string, number>();
   for (const row of wfEnrollments || []) {
     if (row?.workflow_id) {
@@ -70,7 +72,7 @@ export default async function DashboardPage() {
   const enrichedWorkflows = (workflows || []).map((wf: any) => {
     const enrolled = wfCountMap.get(wf.id) || 0;
     const bestCount = Math.max(Number(wf.triggers_count || 0), Number(wf.runs_count || 0), enrolled);
-    return { ...wf, triggers_count: bestCount, runs_count: bestCount };
+    return { ...wf, enrolled_count: enrolled, triggers_count: bestCount, runs_count: bestCount };
   });
 
   const isAdmin = ADMIN_EMAILS.includes(email);

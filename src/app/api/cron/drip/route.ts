@@ -1,4 +1,5 @@
 import { recordActivityLog } from "@/lib/activityLogger";
+import { runDailyCourtesyListingCheck } from "@/lib/courtesyVerifier";
 import { runScheduledOperDealSyncAndQueueDrain } from "@/lib/operdealSync";
 import { NextRequest, NextResponse } from "next/server";
 import { GET as runSocialAutopostGet } from "@/app/api/cron/social-autopost/route";
@@ -161,6 +162,7 @@ export async function GET(request: Request) {
       );
     }
 
+    await runDailyCourtesyListingCheck({ supabase }).catch((err) => console.warn("Courtesy verify note:", err));
     const tenantMap = new Map((tenants || []).map((t) => [t.id, t]));
     for (const t of tenants || []) {
       await ensureOperReachDripPackInstalled({ supabase, tenant: t }).catch(() => null);

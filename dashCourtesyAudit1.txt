@@ -1,0 +1,1559 @@
+=== LISTINGS API FILES ===
+src\app\api\listings\photos\route.ts
+src\app\api\listings\prospect\route.ts
+src\app\api\listings\suggested-courtesy\route.ts
+src\app\api\listings\track-view\route.ts
+
+=== src\app\dashboard\page.tsx (1..93 of 93) ===
+1: import { redirect } from "next/navigation";
+2: import { createClient } from "../../lib/supabase/server";
+3: import { resolveUserWorkspace } from "@/lib/resolveWorkspace";
+4: import DashboardClient from "../DashboardClient";
+5: 
+6: const ADMIN_EMAILS = ["frankieguerridoworks@gmail.com", "frankieguerridworks@gmail.com"];
+7: 
+8: export default async function DashboardPage() {
+9:   const supabase = await createClient();
+10:   const {
+11:     data: { user },
+12:   } = await supabase.auth.getUser();
+13: 
+14:   if (!user) {
+15:     redirect("/login");
+16:   }
+17: 
+18:   const email = (user.email || "").trim().toLowerCase();
+19:   const { adminDb, tenantId, userRole } = await resolveUserWorkspace({
+20:     userId: user.id,
+21:     userEmail: email,
+22:     fallbackSupabase: supabase,
+23:   });
+24: 
+25:   const [
+26:     { data: tenant },
+27:     { data: leads },
+28:     { data: listings },
+29:     { data: workflows },
+30:     { data: partnerLenders },
+31:     { data: wfEnrollments },
+32:   ] = await Promise.all([
+33:     adminDb
+34:       .from("tenants")
+35:       .select("theme_mode, brand_color, has_clearclose_ai")
+36:       .eq("id", tenantId)
+37:       .maybeSingle(),
+38:     adminDb
+39:       .from("leads")
+40:       .select("*")
+41:       .eq("tenant_id", tenantId)
+42:       .order("created_at", { ascending: false }),
+43:     adminDb
+44:       .from("listings")
+45:       .select("*")
+46:       .eq("tenant_id", tenantId)
+47:       .order("created_at", { ascending: false }),
+48:     adminDb
+49:       .from("workflows")
+50:       .select("*")
+51:       .eq("tenant_id", tenantId)
+52:       .order("created_at", { ascending: true }),
+53:     adminDb
+54:       .from("partner_lenders")
+55:       .select("*")
+56:       .eq("tenant_id", tenantId)
+57:       .order("created_at", { ascending: true }),
+58:     adminDb
+59:       .from("workflow_enrollments")
+60:       .select("workflow_id")
+61:       .eq("tenant_id", tenantId),
+62:   ]);
+63: 
+64:   const wfCountMap = new Map<string, number>();
+65:   for (const row of wfEnrollments || []) {
+66:     if (row?.workflow_id) {
+67:       wfCountMap.set(row.workflow_id, (wfCountMap.get(row.workflow_id) || 0) + 1);
+68:     }
+69:   }
+70:   const enrichedWorkflows = (workflows || []).map((wf: any) => {
+71:     const enrolled = wfCountMap.get(wf.id) || 0;
+72:     const bestCount = Math.max(Number(wf.triggers_count || 0), Number(wf.runs_count || 0), enrolled);
+73:     return { ...wf, triggers_count: bestCount, runs_count: bestCount };
+74:   });
+75: 
+76:   const isAdmin = ADMIN_EMAILS.includes(email);
+77:   const hasOperDealSubscription = isAdmin || Boolean(tenant?.has_clearclose_ai);
+78: 
+79:   return (
+80:     <DashboardClient
+81:       userEmail={user.email || ""}
+82:       userRole={userRole}
+83:       tenantId={tenantId}
+84:       themeMode={tenant?.theme_mode || "dark"}
+85:       brandColor={tenant?.brand_color || "#22c55e"}
+86:       leads={leads || []}
+87:       listings={listings || []}
+88:       workflows={enrichedWorkflows}
+89:       partnerLenders={partnerLenders || []}
+90:       hasOperDealSubscription={hasOperDealSubscription}
+91:     />
+92:   );
+93: }
+
+=== DashboardClient.tsx : 136 ===
+  tenantId: string;
+  themeMode?: string;
+  brandColor?: string;
+  leads: any[];
+  listings: any[];
+  workflows: any[];
+  partnerLenders?: any[];
+  hasOperDealSubscription?: boolean;
+}
+
+export default function DashboardClient({
+  userEmail,
+  agentName: initialAgentName = "",
+  tenantId,
+  leads: initialLeads,
+  listings: initialListings,
+  workflows: initialWorkflows,
+  hasOperDealSubscription = false,
+}: DashboardProps) {
+  const supabase = useMemo(() => createClient(), []);
+  const [today, setToday] = useState("");
+  const [agentName, setAgentName] = useState<string>(initialAgentName);
+  const [leads, setLeads] = useState<any[]>(
+    (initialLeads || []).map(normalizeLeadStage)
+  );
+  const [listings, setListings] = useState<any[]>(initialListings);
+  const [workflows, setWorkflows] = useState<any[]>(initialWorkflows);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const [automationEnabled, setAutomationEnabled] = useState<boolean>(true);
+
+
+=== DashboardClient.tsx : 147 ===
+  userEmail,
+  agentName: initialAgentName = "",
+  tenantId,
+  leads: initialLeads,
+  listings: initialListings,
+  workflows: initialWorkflows,
+  hasOperDealSubscription = false,
+}: DashboardProps) {
+  const supabase = useMemo(() => createClient(), []);
+  const [today, setToday] = useState("");
+  const [agentName, setAgentName] = useState<string>(initialAgentName);
+  const [leads, setLeads] = useState<any[]>(
+    (initialLeads || []).map(normalizeLeadStage)
+  );
+  const [listings, setListings] = useState<any[]>(initialListings);
+  const [workflows, setWorkflows] = useState<any[]>(initialWorkflows);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const [automationEnabled, setAutomationEnabled] = useState<boolean>(true);
+
+  const [monthlyQuota, setMonthlyQuota] = useState<number>(500000);
+  const [isEditingQuota, setIsEditingQuota] = useState(false);
+  const [quotaInput, setQuotaInput] = useState("500000");
+  const [quotaError, setQuotaError] = useState("");
+
+  const [instantLeadToast, setInstantLeadToast] = useState<any | null>(null);
+  const [mlsDripToast, setMlsDripToast] = useState<string>("");
+  const [workflowToast, setWorkflowToast] = useState<string>("");
+  const [runningWorkflowId, setRunningWorkflowId] = useState<string | null>(
+    null
+  );
+
+=== DashboardClient.tsx : 157 ===
+  const [agentName, setAgentName] = useState<string>(initialAgentName);
+  const [leads, setLeads] = useState<any[]>(
+    (initialLeads || []).map(normalizeLeadStage)
+  );
+  const [listings, setListings] = useState<any[]>(initialListings);
+  const [workflows, setWorkflows] = useState<any[]>(initialWorkflows);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const [automationEnabled, setAutomationEnabled] = useState<boolean>(true);
+
+  const [monthlyQuota, setMonthlyQuota] = useState<number>(500000);
+  const [isEditingQuota, setIsEditingQuota] = useState(false);
+  const [quotaInput, setQuotaInput] = useState("500000");
+  const [quotaError, setQuotaError] = useState("");
+
+  const [instantLeadToast, setInstantLeadToast] = useState<any | null>(null);
+  const [mlsDripToast, setMlsDripToast] = useState<string>("");
+  const [workflowToast, setWorkflowToast] = useState<string>("");
+  const [runningWorkflowId, setRunningWorkflowId] = useState<string | null>(
+    null
+  );
+
+  const [activeConciergeLead, setActiveConciergeLead] =
+    useState<LeadRecord | null>(null);
+  const [isConciergeOpen, setIsConciergeOpen] = useState(false);
+
+  const [operDealOfferLead, setOperDealOfferLead] = useState<any | null>(null);
+
+  const [socialListing, setSocialListing] = useState<any | null>(null);
+  const [adKitModal, setAdKitModal] = useState<any | null>(null);
+  const [blastingMapListingId, setBlastingMapListingId] = useState<
+
+=== DashboardClient.tsx : 289 ===
+    setIsEditingQuota(false);
+    setMlsDripToast(`Monthly quota updated to $${parsed.toLocaleString()}!`);
+    setTimeout(() => setMlsDripToast(""), 3500);
+  };
+
+  // Real-time Team Sync + immediate mount & focus refresh across Leads, Listings & Workflows
+  useEffect(() => {
+    if (!tenantId) return;
+
+    const refreshLiveDashboard = async () => {
+      const [{ data: freshLeads }, { data: freshWorkflows }, { data: freshListings }] =
+        await Promise.all([
+          supabase
+            .from("leads")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("workflows")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("listings")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+        ]);
+
+      if (freshLeads) setLeads(freshLeads.map(normalizeLeadStage));
+      if (freshWorkflows) setWorkflows(freshWorkflows);
+
+=== DashboardClient.tsx : 294 ===
+  // Real-time Team Sync + immediate mount & focus refresh across Leads, Listings & Workflows
+  useEffect(() => {
+    if (!tenantId) return;
+
+    const refreshLiveDashboard = async () => {
+      const [{ data: freshLeads }, { data: freshWorkflows }, { data: freshListings }] =
+        await Promise.all([
+          supabase
+            .from("leads")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("workflows")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("listings")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+        ]);
+
+      if (freshLeads) setLeads(freshLeads.map(normalizeLeadStage));
+      if (freshWorkflows) setWorkflows(freshWorkflows);
+      if (freshListings) setListings(freshListings);
+    };
+
+    refreshLiveDashboard();
+
+
+=== DashboardClient.tsx : 302 ===
+            .from("leads")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("workflows")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("listings")
+            .select("*")
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+        ]);
+
+      if (freshLeads) setLeads(freshLeads.map(normalizeLeadStage));
+      if (freshWorkflows) setWorkflows(freshWorkflows);
+      if (freshListings) setListings(freshListings);
+    };
+
+    refreshLiveDashboard();
+
+    const channelName = `dashboard-live-${tenantId}`;
+    const existingChannel = supabase
+      .getChannels()
+      .find((ch) => ch.topic === `realtime:${channelName}`);
+    if (existingChannel) {
+      supabase.removeChannel(existingChannel);
+    }
+
+
+=== DashboardClient.tsx : 314 ===
+            .eq("tenant_id", tenantId)
+            .order("created_at", { ascending: false }),
+        ]);
+
+      if (freshLeads) setLeads(freshLeads.map(normalizeLeadStage));
+      if (freshWorkflows) setWorkflows(freshWorkflows);
+      if (freshListings) setListings(freshListings);
+    };
+
+    refreshLiveDashboard();
+
+    const channelName = `dashboard-live-${tenantId}`;
+    const existingChannel = supabase
+      .getChannels()
+      .find((ch) => ch.topic === `realtime:${channelName}`);
+    if (existingChannel) {
+      supabase.removeChannel(existingChannel);
+    }
+
+    const channel = supabase
+      .channel(channelName)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "tenants",
+          filter: `id=eq.${tenantId}`,
+        },
+        (payload) => {
+          const nextAgent = (payload.new as any)?.agent_name;
+
+=== DashboardClient.tsx : 388 ===
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "workflows",
+          filter: `tenant_id=eq.${tenantId}`,
+        },
+        () => refreshLiveDashboard()
+      )
+      .subscribe();
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        refreshLiveDashboard();
+      }
+    }, 15000);
+
+    const onFocus = () => refreshLiveDashboard();
+    window.addEventListener("focus", onFocus);
+
+    return () => {
+      supabase.removeChannel(channel);
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [tenantId, supabase]);
+
+  // Add Lead Modal State
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+=== DashboardClient.tsx : 445 ===
+    status: "Active",
+    trigger_stage: "New Leads",
+    subtext: "triggered today",
+  });
+
+  // Add Listing Modal State
+  const [isListingModalOpen, setIsListingModalOpen] = useState(false);
+  const [isSavingListing, setIsSavingListing] = useState(false);
+  const [listingError, setListingError] = useState("");
+  const [newListing, setNewListing] = useState({
+    address: "",
+    price: "",
+    beds: "3",
+    baths: "2",
+    sqft: "",
+    status: "For Sale",
+    tag: "New",
+    image_url: "",
+    description: "",
+    autoLaunchMarketing: true,
+    repostCount: "3",
+  });
+
+  useEffect(() => {
+    setToday(
+      new Date().toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      })
+    );
+
+=== DashboardClient.tsx : 641 ===
+      setLeads(previousLeads);
+      return;
+    }
+
+    if (automationEnabled) {
+      fetch("/api/workflows/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          leadId,
+          stage: newStatus,
+        }),
+      })
+        .then(async (r) => {
+          if (!r.ok) return;
+          const d = await r.json();
+          if (d.triggered > 0) {
+            setWorkflows((prev) =>
+              prev.map((wf) =>
+                wf.trigger_stage === newStatus && wf.status === "Active"
+                  ? {
+                      ...wf,
+                      triggers_count: Number(wf.triggers_count || 0) + 1,
+                    }
+                  : wf
+              )
+            );
+          }
+        })
+        .catch(() => {});
+
+=== DashboardClient.tsx : 654 ===
+      })
+        .then(async (r) => {
+          if (!r.ok) return;
+          const d = await r.json();
+          if (d.triggered > 0) {
+            setWorkflows((prev) =>
+              prev.map((wf) =>
+                wf.trigger_stage === newStatus && wf.status === "Active"
+                  ? {
+                      ...wf,
+                      triggers_count: Number(wf.triggers_count || 0) + 1,
+                    }
+                  : wf
+              )
+            );
+          }
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleDeleteLead = async (leadId: string) => {
+    const previousLeads = [...leads];
+    setLeads((prev) => prev.filter((l) => l.id !== leadId));
+
+    const { error } = await supabase.from("leads").delete().eq("id", leadId);
+    if (error) {
+      setLeads(previousLeads);
+    }
+  };
+
+
+=== DashboardClient.tsx : 685 ===
+  const handleToggleWorkflow = async (
+    workflowId: string,
+    currentStatus: string
+  ) => {
+    const nextStatus = currentStatus === "Active" ? "Paused" : "Active";
+    const previousWorkflows = [...workflows];
+
+    setWorkflows((prev) =>
+      prev.map((wf) =>
+        wf.id === workflowId ? { ...wf, status: nextStatus } : wf
+      )
+    );
+
+    const { error } = await supabase
+      .from("workflows")
+      .update({ status: nextStatus })
+      .eq("id", workflowId);
+
+    if (error) {
+      setWorkflows(previousWorkflows);
+    }
+  };
+
+  const handleCleanDuplicateWorkflows = async () => {
+    const seenTitles = new Set<string>();
+    const duplicateIds: string[] = [];
+
+    for (const wf of workflows) {
+      const key = String(wf.title || "").trim().toLowerCase();
+      if (seenTitles.has(key)) {
+        duplicateIds.push(wf.id);
+
+=== DashboardClient.tsx : 687 ===
+    currentStatus: string
+  ) => {
+    const nextStatus = currentStatus === "Active" ? "Paused" : "Active";
+    const previousWorkflows = [...workflows];
+
+    setWorkflows((prev) =>
+      prev.map((wf) =>
+        wf.id === workflowId ? { ...wf, status: nextStatus } : wf
+      )
+    );
+
+    const { error } = await supabase
+      .from("workflows")
+      .update({ status: nextStatus })
+      .eq("id", workflowId);
+
+    if (error) {
+      setWorkflows(previousWorkflows);
+    }
+  };
+
+  const handleCleanDuplicateWorkflows = async () => {
+    const seenTitles = new Set<string>();
+    const duplicateIds: string[] = [];
+
+    for (const wf of workflows) {
+      const key = String(wf.title || "").trim().toLowerCase();
+      if (seenTitles.has(key)) {
+        duplicateIds.push(wf.id);
+      } else {
+        seenTitles.add(key);
+
+=== DashboardClient.tsx : 694 ===
+        wf.id === workflowId ? { ...wf, status: nextStatus } : wf
+      )
+    );
+
+    const { error } = await supabase
+      .from("workflows")
+      .update({ status: nextStatus })
+      .eq("id", workflowId);
+
+    if (error) {
+      setWorkflows(previousWorkflows);
+    }
+  };
+
+  const handleCleanDuplicateWorkflows = async () => {
+    const seenTitles = new Set<string>();
+    const duplicateIds: string[] = [];
+
+    for (const wf of workflows) {
+      const key = String(wf.title || "").trim().toLowerCase();
+      if (seenTitles.has(key)) {
+        duplicateIds.push(wf.id);
+      } else {
+        seenTitles.add(key);
+      }
+    }
+
+    if (duplicateIds.length === 0) {
+      setWorkflowToast("No duplicate workflows found.");
+      setTimeout(() => setWorkflowToast(""), 3000);
+      return;
+
+=== DashboardClient.tsx : 699 ===
+      .from("workflows")
+      .update({ status: nextStatus })
+      .eq("id", workflowId);
+
+    if (error) {
+      setWorkflows(previousWorkflows);
+    }
+  };
+
+  const handleCleanDuplicateWorkflows = async () => {
+    const seenTitles = new Set<string>();
+    const duplicateIds: string[] = [];
+
+    for (const wf of workflows) {
+      const key = String(wf.title || "").trim().toLowerCase();
+      if (seenTitles.has(key)) {
+        duplicateIds.push(wf.id);
+      } else {
+        seenTitles.add(key);
+      }
+    }
+
+    if (duplicateIds.length === 0) {
+      setWorkflowToast("No duplicate workflows found.");
+      setTimeout(() => setWorkflowToast(""), 3000);
+      return;
+    }
+
+    setWorkflows((prev) => prev.filter((wf) => !duplicateIds.includes(wf.id)));
+    await supabase.from("workflows").delete().in("id", duplicateIds);
+    setWorkflowToast(
+
+=== DashboardClient.tsx : 703 ===
+    if (error) {
+      setWorkflows(previousWorkflows);
+    }
+  };
+
+  const handleCleanDuplicateWorkflows = async () => {
+    const seenTitles = new Set<string>();
+    const duplicateIds: string[] = [];
+
+    for (const wf of workflows) {
+      const key = String(wf.title || "").trim().toLowerCase();
+      if (seenTitles.has(key)) {
+        duplicateIds.push(wf.id);
+      } else {
+        seenTitles.add(key);
+      }
+    }
+
+    if (duplicateIds.length === 0) {
+      setWorkflowToast("No duplicate workflows found.");
+      setTimeout(() => setWorkflowToast(""), 3000);
+      return;
+    }
+
+    setWorkflows((prev) => prev.filter((wf) => !duplicateIds.includes(wf.id)));
+    await supabase.from("workflows").delete().in("id", duplicateIds);
+    setWorkflowToast(
+      `Cleaned up ${duplicateIds.length} duplicate seeded workflows!`
+    );
+    setTimeout(() => setWorkflowToast(""), 4000);
+  };
+
+=== DashboardClient.tsx : 707 ===
+
+  const handleCleanDuplicateWorkflows = async () => {
+    const seenTitles = new Set<string>();
+    const duplicateIds: string[] = [];
+
+    for (const wf of workflows) {
+      const key = String(wf.title || "").trim().toLowerCase();
+      if (seenTitles.has(key)) {
+        duplicateIds.push(wf.id);
+      } else {
+        seenTitles.add(key);
+      }
+    }
+
+    if (duplicateIds.length === 0) {
+      setWorkflowToast("No duplicate workflows found.");
+      setTimeout(() => setWorkflowToast(""), 3000);
+      return;
+    }
+
+    setWorkflows((prev) => prev.filter((wf) => !duplicateIds.includes(wf.id)));
+    await supabase.from("workflows").delete().in("id", duplicateIds);
+    setWorkflowToast(
+      `Cleaned up ${duplicateIds.length} duplicate seeded workflows!`
+    );
+    setTimeout(() => setWorkflowToast(""), 4000);
+  };
+
+  const handleRunWorkflow = async (wf: any) => {
+    setRunningWorkflowId(wf.id);
+    setWorkflowToast("");
+
+=== DashboardClient.tsx : 717 ===
+        seenTitles.add(key);
+      }
+    }
+
+    if (duplicateIds.length === 0) {
+      setWorkflowToast("No duplicate workflows found.");
+      setTimeout(() => setWorkflowToast(""), 3000);
+      return;
+    }
+
+    setWorkflows((prev) => prev.filter((wf) => !duplicateIds.includes(wf.id)));
+    await supabase.from("workflows").delete().in("id", duplicateIds);
+    setWorkflowToast(
+      `Cleaned up ${duplicateIds.length} duplicate seeded workflows!`
+    );
+    setTimeout(() => setWorkflowToast(""), 4000);
+  };
+
+  const handleRunWorkflow = async (wf: any) => {
+    setRunningWorkflowId(wf.id);
+    setWorkflowToast("");
+    try {
+      const res = await fetch("/api/workflows/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          workflowId: wf.id,
+          manualRun: true,
+        }),
+      });
+
+=== DashboardClient.tsx : 722 ===
+      setWorkflowToast("No duplicate workflows found.");
+      setTimeout(() => setWorkflowToast(""), 3000);
+      return;
+    }
+
+    setWorkflows((prev) => prev.filter((wf) => !duplicateIds.includes(wf.id)));
+    await supabase.from("workflows").delete().in("id", duplicateIds);
+    setWorkflowToast(
+      `Cleaned up ${duplicateIds.length} duplicate seeded workflows!`
+    );
+    setTimeout(() => setWorkflowToast(""), 4000);
+  };
+
+  const handleRunWorkflow = async (wf: any) => {
+    setRunningWorkflowId(wf.id);
+    setWorkflowToast("");
+    try {
+      const res = await fetch("/api/workflows/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          workflowId: wf.id,
+          manualRun: true,
+        }),
+      });
+      const data = await res.json();
+      const firedCount = Number(data?.triggered || 0);
+
+      if (!res.ok) {
+        setWorkflowToast(`Error: ${data.error || "Could not run workflow"}`);
+
+=== DashboardClient.tsx : 723 ===
+      setTimeout(() => setWorkflowToast(""), 3000);
+      return;
+    }
+
+    setWorkflows((prev) => prev.filter((wf) => !duplicateIds.includes(wf.id)));
+    await supabase.from("workflows").delete().in("id", duplicateIds);
+    setWorkflowToast(
+      `Cleaned up ${duplicateIds.length} duplicate seeded workflows!`
+    );
+    setTimeout(() => setWorkflowToast(""), 4000);
+  };
+
+  const handleRunWorkflow = async (wf: any) => {
+    setRunningWorkflowId(wf.id);
+    setWorkflowToast("");
+    try {
+      const res = await fetch("/api/workflows/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          workflowId: wf.id,
+          manualRun: true,
+        }),
+      });
+      const data = await res.json();
+      const firedCount = Number(data?.triggered || 0);
+
+      if (!res.ok) {
+        setWorkflowToast(`Error: ${data.error || "Could not run workflow"}`);
+        return;
+
+=== DashboardClient.tsx : 725 ===
+    }
+
+    setWorkflows((prev) => prev.filter((wf) => !duplicateIds.includes(wf.id)));
+    await supabase.from("workflows").delete().in("id", duplicateIds);
+    setWorkflowToast(
+      `Cleaned up ${duplicateIds.length} duplicate seeded workflows!`
+    );
+    setTimeout(() => setWorkflowToast(""), 4000);
+  };
+
+  const handleRunWorkflow = async (wf: any) => {
+    setRunningWorkflowId(wf.id);
+    setWorkflowToast("");
+    try {
+      const res = await fetch("/api/workflows/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          workflowId: wf.id,
+          manualRun: true,
+        }),
+      });
+      const data = await res.json();
+      const firedCount = Number(data?.triggered || 0);
+
+      if (!res.ok) {
+        setWorkflowToast(`Error: ${data.error || "Could not run workflow"}`);
+        return;
+      }
+
+
+=== DashboardClient.tsx : 734 ===
+
+  const handleRunWorkflow = async (wf: any) => {
+    setRunningWorkflowId(wf.id);
+    setWorkflowToast("");
+    try {
+      const res = await fetch("/api/workflows/trigger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          workflowId: wf.id,
+          manualRun: true,
+        }),
+      });
+      const data = await res.json();
+      const firedCount = Number(data?.triggered || 0);
+
+      if (!res.ok) {
+        setWorkflowToast(`Error: ${data.error || "Could not run workflow"}`);
+        return;
+      }
+
+      const bump = Math.max(1, firedCount);
+      const nextCount = Number(wf.triggers_count || 0) + bump;
+
+      await supabase
+        .from("workflows")
+        .update({ triggers_count: nextCount })
+        .eq("id", wf.id);
+
+      setWorkflows((prev) =>
+
+=== DashboardClient.tsx : 755 ===
+
+      const bump = Math.max(1, firedCount);
+      const nextCount = Number(wf.triggers_count || 0) + bump;
+
+      await supabase
+        .from("workflows")
+        .update({ triggers_count: nextCount })
+        .eq("id", wf.id);
+
+      setWorkflows((prev) =>
+        prev.map((item) =>
+          item.id === wf.id ? { ...item, triggers_count: nextCount } : item
+        )
+      );
+
+      setWorkflowToast(
+        firedCount > 0
+          ? `Ran "${wf.title}" across ${firedCount} matching lead(s)!`
+          : `Executed "${wf.title}" test run (+1 logged).`
+      );
+      setTimeout(() => setWorkflowToast(""), 4000);
+    } finally {
+      setRunningWorkflowId(null);
+    }
+  };
+
+  const handleAddWorkflow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newWorkflow.title.trim()) return;
+
+    setIsSavingWorkflow(true);
+
+=== DashboardClient.tsx : 759 ===
+      await supabase
+        .from("workflows")
+        .update({ triggers_count: nextCount })
+        .eq("id", wf.id);
+
+      setWorkflows((prev) =>
+        prev.map((item) =>
+          item.id === wf.id ? { ...item, triggers_count: nextCount } : item
+        )
+      );
+
+      setWorkflowToast(
+        firedCount > 0
+          ? `Ran "${wf.title}" across ${firedCount} matching lead(s)!`
+          : `Executed "${wf.title}" test run (+1 logged).`
+      );
+      setTimeout(() => setWorkflowToast(""), 4000);
+    } finally {
+      setRunningWorkflowId(null);
+    }
+  };
+
+  const handleAddWorkflow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newWorkflow.title.trim()) return;
+
+    setIsSavingWorkflow(true);
+    setWorkflowError("");
+
+    const { data, error } = await supabase
+      .from("workflows")
+
+=== DashboardClient.tsx : 784 ===
+
+    setIsSavingWorkflow(true);
+    setWorkflowError("");
+
+    const { data, error } = await supabase
+      .from("workflows")
+      .insert([
+        {
+          tenant_id: tenantId,
+          title: newWorkflow.title.trim(),
+          icon_name: newWorkflow.icon_name,
+          status: newWorkflow.status,
+          trigger_stage: newWorkflow.trigger_stage,
+          triggers_count: 0,
+          subtext:
+            newWorkflow.subtext.trim() || `On "${newWorkflow.trigger_stage}"`,
+          steps: [
+            {
+              day: 0,
+              channel: "SMS",
+              delay_label: "Instant (0m)",
+              message:
+                "Hi {{first_name}}, thanks for connecting with {{workspace_name}}! How can we help with your property search?",
+            },
+          ],
+        },
+      ])
+      .select()
+      .single();
+
+    setIsSavingWorkflow(false);
+
+=== DashboardClient.tsx : 817 ===
+      setWorkflowError(error.message);
+      return;
+    }
+
+    if (data) {
+      setWorkflows((prev) => [...prev, data]);
+      setNewWorkflow({
+        title: "",
+        icon_name: "mail",
+        status: "Active",
+        trigger_stage: "New Leads",
+        subtext: "triggered today",
+      });
+      setIsWorkflowModalOpen(false);
+    }
+  };
+
+  const launchListingProspecting = async (
+    listingObj: any,
+    mode: "organic_and_matched_buyers" | "buyer_blast_only" | "fb_ig_ad_kit",
+    repostCount = 3
+  ) => {
+    const localBlastPref =
+      typeof window !== "undefined" && tenantId
+        ? localStorage.getItem(`operreach_buyerblast_${tenantId}`)
+        : null;
+    const isBuyerBlastOff = localBlastPref === "false";
+
+    if (
+      (mode === "buyer_blast_only" || mode === "organic_and_matched_buyers") &&
+      isBuyerBlastOff
+
+=== DashboardClient.tsx : 1092 ===
+    listings.find((item) => item.id === selectedListingId) || listings[0];
+
+  const duplicateWorkflowCount = (() => {
+    const seen = new Set<string>();
+    let dupes = 0;
+    for (const wf of workflows) {
+      const k = String(wf.title || "").trim().toLowerCase();
+      if (seen.has(k)) dupes++;
+      else seen.add(k);
+    }
+    return dupes;
+  })();
+
+  const getWorkflowIcon = (iconName: string) => {
+    switch (iconName) {
+      case "home":
+        return <Home size={16} />;
+      case "users":
+        return <Users size={16} />;
+      case "star":
+        return <Star size={16} />;
+      default:
+        return <Mail size={16} />;
+    }
+  };
+
+  return (
+    <AppShell
+      userEmail={userEmail}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+
+=== DashboardClient.tsx : 1398 ===
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Row: Workflows & Listings */}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 text-white">
+            <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+              <div>
+                <h2 className="text-lg font-medium text-gray-200">
+                  Automated Stage &amp; Drip Workflows
+                </h2>
+                <p className="text-[11px] text-gray-500">
+                  Fires automatically when leads enter a stage or when you click Run
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {duplicateWorkflowCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCleanDuplicateWorkflows}
+                    className="text-xs bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 px-2.5 py-1.5 rounded-lg cursor-pointer"
+                  >
+                    Clean {duplicateWorkflowCount} Duplicates
+                  </button>
+                )}
+                <button
+                  onClick={() => setIsWorkflowModalOpen(true)}
+                  className="flex items-center gap-1.5 bg-[#1A1D1F] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                >
+
+=== DashboardClient.tsx : 1404 ===
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <div className="bg-[#24282B] rounded-xl p-6 border border-gray-800 text-white">
+            <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+              <div>
+                <h2 className="text-lg font-medium text-gray-200">
+                  Automated Stage &amp; Drip Workflows
+                </h2>
+                <p className="text-[11px] text-gray-500">
+                  Fires automatically when leads enter a stage or when you click Run
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {duplicateWorkflowCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCleanDuplicateWorkflows}
+                    className="text-xs bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 px-2.5 py-1.5 rounded-lg cursor-pointer"
+                  >
+                    Clean {duplicateWorkflowCount} Duplicates
+                  </button>
+                )}
+                <button
+                  onClick={() => setIsWorkflowModalOpen(true)}
+                  className="flex items-center gap-1.5 bg-[#1A1D1F] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>Workflow</span>
+                </button>
+              </div>
+            </div>
+
+
+=== DashboardClient.tsx : 1414 ===
+              </div>
+              <div className="flex items-center gap-2">
+                {duplicateWorkflowCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCleanDuplicateWorkflows}
+                    className="text-xs bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 px-2.5 py-1.5 rounded-lg cursor-pointer"
+                  >
+                    Clean {duplicateWorkflowCount} Duplicates
+                  </button>
+                )}
+                <button
+                  onClick={() => setIsWorkflowModalOpen(true)}
+                  className="flex items-center gap-1.5 bg-[#1A1D1F] hover:bg-gray-800 border border-gray-700 text-gray-200 text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>Workflow</span>
+                </button>
+              </div>
+            </div>
+
+            {workflowToast && (
+              <div className="mb-4 text-xs bg-green-500/15 border border-green-500/30 text-green-400 px-3 py-2 rounded-lg">
+                {workflowToast}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-h-[380px] overflow-y-auto pr-1">
+              {workflows.map((wf) => (
+                <WorkflowCard
+                  key={wf.id}
+
+=== DashboardClient.tsx : 1437 ===
+                {workflowToast}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-h-[380px] overflow-y-auto pr-1">
+              {workflows.map((wf) => (
+                <WorkflowCard
+                  key={wf.id}
+                  title={wf.title}
+                  icon={getWorkflowIcon(wf.icon_name)}
+                  status={!automationEnabled ? "Paused" : wf.status}
+                  triggers={String(wf.triggers_count || 0)}
+                  subtext={
+                    wf.trigger_stage
+                      ? `Auto-fires on "${wf.trigger_stage}"`
+                      : wf.subtext || "Active sequence"
+                  }
+                  data={
+                    wf.status === "Paused" || !automationEnabled
+                      ? sparkDataPaused
+                      : sparkDataActive
+                  }
+                  color={
+                    wf.status === "Paused" || !automationEnabled
+                      ? "slate"
+                      : "green"
+                  }
+                  isRunning={runningWorkflowId === wf.id}
+                  onToggle={() => handleToggleWorkflow(wf.id, wf.status)}
+                  onRun={() => handleRunWorkflow(wf)}
+                />
+
+=== DashboardClient.tsx : 1482 ===
+              <button
+                onClick={() => setIsListingModalOpen(true)}
+                className="flex items-center gap-1.5 bg-green-600 hover:bg-green-500 text-white text-xs font-medium px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+              >
+                <Plus size={14} />
+                <span>Add Listing</span>
+              </button>
+            </div>
+
+            {selectedListing && (
+              <div className="mb-4 bg-[#1A1D1F] border border-gray-700 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <MapPin size={14} className="text-green-400 shrink-0" />
+                  <span className="truncate font-medium text-gray-200">
+                    Map Focus: {selectedListing.address}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={blastingMapListingId === selectedListing.id}
+                    onClick={() =>
+                      launchListingProspecting(
+                        selectedListing,
+                        "buyer_blast_only"
+                      )
+                    }
+                    className="px-2.5 py-1 rounded bg-green-600/20 hover:bg-green-600/30 border border-green-500/40 text-green-300 text-[11px] font-medium cursor-pointer"
+                  >
+                    {blastingMapListingId === selectedListing.id
+                      ? "Texting..."
+
+=== DashboardClient.tsx : 2115 ===
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Listing Modal */}
+      {isListingModalOpen && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex justify-between items-center mb-5">
+              <h3 className="text-lg font-semibold text-white">
+                Add Property Listing
+              </h3>
+              <button
+                onClick={() => setIsListingModalOpen(false)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {listingError && (
+              <div className="bg-red-500/10 border border-red-500/40 text-red-400 text-xs p-3 rounded-lg mb-4">
+                {listingError}
+              </div>
+            )}
+
+            <form onSubmit={handleAddListing} className="space-y-4">
+              <div>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Property Address *
+
+=== DashboardClient.tsx : 2121 ===
+      {isListingModalOpen && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-[#24282B] border border-gray-700 rounded-xl w-full max-w-md p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="flex justify-between items-center mb-5">
+              <h3 className="text-lg font-semibold text-white">
+                Add Property Listing
+              </h3>
+              <button
+                onClick={() => setIsListingModalOpen(false)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {listingError && (
+              <div className="bg-red-500/10 border border-red-500/40 text-red-400 text-xs p-3 rounded-lg mb-4">
+                {listingError}
+              </div>
+            )}
+
+            <form onSubmit={handleAddListing} className="space-y-4">
+              <div>
+                <label className="block text-xs text-gray-400 mb-1">
+                  Property Address *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newListing.address}
+                  onChange={(e) =>
+
+=== SettingsClient.tsx : 177 ===
+  initialPlanTier,
+  initialSubscriptionStatus,
+  initialTrialEndsAt,
+  isUnlimited = false,
+  initialThemeMode = "dark",
+  initialBrandColor = "#22c55e",
+  initialOpeningScript,
+  initialFacebookUrl = "",
+  initialXUrl = "",
+  initialInstagramUrl = "",
+  initialYoutubeUrl = "",
+  initialLinkedinUrl = "",
+  initialTiktokUrl = "",
+  initialMetaPageId = "",
+  initialMetaAccessToken = "",
+  initialLinkedinAccessToken = "",
+  initialTiktokAccessToken = "",
+  initialSocialWebhookUrl = "",
+  initialMembers,
+  initialInvites,
+  initialLenders,
+}: {
+  currentUserId: string;
+
+=== SettingsClient.tsx : 209 ===
+  initialPlanTier: string;
+  initialSubscriptionStatus: string;
+  initialTrialEndsAt: string | null;
+  isUnlimited?: boolean;
+  initialThemeMode?: string;
+  initialBrandColor?: string;
+  initialOpeningScript: string;
+  initialFacebookUrl?: string;
+  initialXUrl?: string;
+  initialInstagramUrl?: string;
+  initialYoutubeUrl?: string;
+  initialLinkedinUrl?: string;
+  initialTiktokUrl?: string;
+  initialMetaPageId?: string;
+  initialMetaAccessToken?: string;
+  initialLinkedinAccessToken?: string;
+  initialTiktokAccessToken?: string;
+  initialSocialWebhookUrl?: string;
+  initialMembers: any[];
+  initialInvites: any[];
+  initialLenders: any[];
+}) {
+  const router = useRouter();
+
+=== SettingsClient.tsx : 244 ===
+  const [brokerageLogoUrl, setBrokerageLogoUrl] = useState(
+    initialBrokerageLogoUrl
+  );
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [themeMode, setThemeMode] = useState(initialThemeMode || "dark");
+  const [brandColor, setBrandColor] = useState(initialBrandColor || "#22c55e");
+  const [openingScript, setOpeningScript] = useState(initialOpeningScript);
+
+  // Public Social URLs (Auto-filled from OAuth connections unless manually overridden)
+  const [facebookUrl, setFacebookUrl] = useState(initialFacebookUrl);
+  const [instagramUrl, setInstagramUrl] = useState(initialInstagramUrl);
+  const [youtubeUrl, setYoutubeUrl] = useState(initialYoutubeUrl);
+  const [linkedinUrl, setLinkedinUrl] = useState(initialLinkedinUrl);
+  const [tiktokUrl, setTiktokUrl] = useState(initialTiktokUrl);
+  const [showPublicProfileOverrides, setShowPublicProfileOverrides] =
+    useState(false);
+
+  // Connected Social Account Status (Read-only from OAuth — no manual token inputs)
+  const [metaPageId, setMetaPageId] = useState(initialMetaPageId);
+  const [metaPageName, setMetaPageName] = useState("");
+  const [metaInstagramUsername, setMetaInstagramUsername] = useState("");
+  const [metaUserName, setMetaUserName] = useState("");
+  const [hasMetaConnected, setHasMetaConnected] = useState(Boolean(initialMetaAccessToken));
+
+=== SettingsClient.tsx : 792 ===
+            agent_name: agentName.trim() || null,
+            agent_slogan: agentSlogan.trim(),
+            agent_headshot_url: agentHeadshotUrl.trim() || null,
+            brokerage_logo_url: brokerageLogoUrl.trim() || null,
+            theme_mode: themeMode,
+            brand_color: brandColor,
+            ai_opening_script: openingScript.trim(),
+            social_facebook_url: autoFacebookUrl || null,
+            social_x_url: initialXUrl.trim() || null,
+            social_instagram_url: autoInstagramUrl || null,
+            social_youtube_url: youtubeUrl.trim() || null,
+            social_linkedin_url: linkedinUrl.trim() || null,
+            social_tiktok_url: tiktokUrl.trim() || null,
+          },
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setWorkspaceErrorMsg(
+          data.error || "Could not save workspace settings."
+        );
+      } else {
+
+=== SettingsClient.tsx : 2040 ===
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs text-gray-400 flex items-center gap-1.5">
+                <MessageSquareText size={14} className="text-purple-400" />
+                <span>Custom OperReach AI SMS Opening Greeting</span>
+              </label>
+              <span className="text-[11px] text-gray-400">
+                Placeholders: <code>{"{{first_name}}"}</code>,{" "}
+                <code>{"{{source_label}}"}</code>
+              </span>
+            </div>
+            <textarea
+              rows={3}
+              disabled={!isAdmin}
+              value={openingScript}
+              onChange={(e) => setOpeningScript(e.target.value)}
+              className={`w-full border rounded-lg px-3.5 py-2.5 text-xs outline-none leading-relaxed ${inputSurface}`}
+            />
+          </div>
+
+          {workspaceErrorMsg && (
+
+=== SettingsClient.tsx : 2050 ===
+                <code>{"{{source_label}}"}</code>
+              </span>
+            </div>
+            <textarea
+              rows={3}
+              disabled={!isAdmin}
+              value={openingScript}
+              onChange={(e) => setOpeningScript(e.target.value)}
+              className={`w-full border rounded-lg px-3.5 py-2.5 text-xs outline-none leading-relaxed ${inputSurface}`}
+            />
+          </div>
+
+          {workspaceErrorMsg && (
+            <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/30 rounded-lg px-3.5 py-2.5">
+              {workspaceErrorMsg}
+            </div>
+          )}
+
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={isSavingWorkspace}
+              style={{ backgroundColor: brandColor }}
+
+=== SettingsClient.tsx : 2051 ===
+              </span>
+            </div>
+            <textarea
+              rows={3}
+              disabled={!isAdmin}
+              value={openingScript}
+              onChange={(e) => setOpeningScript(e.target.value)}
+              className={`w-full border rounded-lg px-3.5 py-2.5 text-xs outline-none leading-relaxed ${inputSurface}`}
+            />
+          </div>
+
+          {workspaceErrorMsg && (
+            <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/30 rounded-lg px-3.5 py-2.5">
+              {workspaceErrorMsg}
+            </div>
+          )}
+
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={isSavingWorkspace}
+              style={{ backgroundColor: brandColor }}
+              className="text-white text-sm font-semibold px-6 py-2 rounded-lg transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-50"
+
+=== src\app\api\listings\suggested-courtesy\route.ts (1..160 of 2230) ===
+1: import { NextRequest, NextResponse } from "next/server";
+2: import { createClient } from "@/lib/supabase/server";
+3: import { createClient as createAdminClient } from "@supabase/supabase-js";
+4: 
+5: export const dynamic = "force-dynamic";
+6: export const revalidate = 0;
+7: 
+8: export interface CourtesySuggestion {
+9:   id: string;
+10:   propertyId?: string;
+11:   listingId?: string;
+12:   dataSourceId?: number;
+13:   photoKeys?: string[];
+14:   isRedfinListing?: boolean;
+15:   address: string;
+16:   street: string;
+17:   city: string;
+18:   state: string;
+19:   zipCode: string;
+20:   latitude?: number;
+21:   longitude?: number;
+22:   mlsNumber?: string;
+23:   propertyType?: string;
+24:   daysOnMarket?: number;
+25:   listedDate?: string;
+26:   yearBuilt?: number;
+27:   lotSize?: string;
+28:   price: number;
+29:   beds: number;
+30:   baths: number;
+31:   sqft: number;
+32:   courtesyOf: string;
+33:   description?: string | null;
+34:   imageUrl: string | null;
+35:   imageUrls: string[];
+36:   listingUrl: string;
+37:   zillowUrl: string;
+38:   sourceSite: "MLS" | "Homes.com" | "Compass" | "IDX";
+39:   leadScore: number;
+40:   whyGoodLeadMagnet: string;
+41:   isSameOffice: boolean;
+42: }
+43: 
+44: const DESKTOP_UA =
+45:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+46: 
+47: const MOBILE_SAFARI_UA =
+48:   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+49: 
+50: const INVALID_BROKER_WORDS =
+51:   /^(active|for sale|new|coming soon|pending|contingent|under contract|sold|mls|unknown|none|null|undefined|hide|report|source|zillow|trulia|homes\.com|realtor\.com|realty\.com|contact agent|find a home)$/i;
+52: 
+53: const JUNK_DESCRIPTION_PATTERNS =
+54:   /\b(wikipedia|encyclopedia|plumber|burst pipe|emergency plumbing|history's summaries|famous births|major events|anniversaries|cookie policy|terms of use|all rights reserved|javascript is disabled|verify you are human|captcha|not currently displayed as for sale|access denied|reference #)\b/i;
+55: 
+56: const BLOCKED_NON_IDX_DOMAINS =
+57:   /\b(duckduckgo\.com|yahoo\.com|bing\.com|google\.com|facebook\.com|instagram\.com|linkedin\.com|tiktok\.com|youtube\.com|twitter\.com|x\.com|yelp\.com|bbb\.org|wikipedia\.org|voyagejacksonville\.com|mapquest\.com|whitepages\.com|spokeo\.com)\b/i;
+58: 
+59: // Blocks unbuilt builder floorplans & community model placeholders (e.g. "PARKVIEW Plan", "HYDE Plan", "CRESTWOOD II Plan", "Lot 14 Plan", "/plan/")
+60: function isBuilderFloorplanListing(params: {
+61:   street: string;
+62:   relUrl?: string;
+63:   mlsId?: string;
+64:   rawHome?: any;
+65: }): boolean {
+66:   const s = String(params.street || "").trim();
+67:   if (!s) return true;
+68: 
+69:   // Reject anything ending in "Plan", "Plans", "Model", "Collection", or "Series", or starting with "Plan " / "The ... Plan"
+70:   if (
+71:     /\b(?:plan|plans|floorplan|floor\s+plan|elevation)\s*$/i.test(s) ||
+72:     /^plan\b/i.test(s) ||
+73:     /\b[A-Z0-9]+\s+(?:I|II|III|IV|V)?\s*Plan\b/i.test(s) ||
+74:     /\bModel\s+Home\b/i.test(s) ||
+75:     /\bTo\s+Be\s+Built\b/i.test(s)
+76:   ) {
+77:     return true;
+78:   }
+79: 
+80:   // Real courtesy-ready residential addresses must start with a numeric street/house number (rejects "PINEHURST", "GULFPORT", "TBD", "Lot 4")
+81:   if (!/^\d+\s+[A-Za-z0-9]/.test(s)) {
+82:     return true;
+83:   }
+84: 
+85:   const url = String(params.relUrl || "").toLowerCase();
+86:   if (
+87:     url.includes("/plan/") ||
+88:     url.includes("/community/") ||
+89:     url.includes("floorplan")
+90:   ) {
+91:     return true;
+92:   }
+93: 
+94:   // Redfin builder-community virtual plan records have isBuilder / floorplan flags or synthetic non-MLS IDs starting with "PLAN"
+95:   const h = params.rawHome;
+96:   if (h) {
+97:     if (Boolean(h?.isFloorplan || h?.isBuilderPlan || h?.communityId)) {
+98:       // Only block communityId if there is NO real MLS number attached
+99:       const mls = String(params.mlsId || "").trim();
+100:       if (!mls || /^plan/i.test(mls)) return true;
+101:     }
+102:   }
+103: 
+104:   if (params.mlsId && /^plan/i.test(params.mlsId.trim())) {
+105:     return true;
+106:   }
+107: 
+108:   return false;
+109: }
+110: 
+111: function normalizeBrokerKey(name: string): string {
+112:   return String(name || "")
+113:     .toLowerCase()
+114:     .replace(/re\s*\/\s*max/g, "remax")
+115:     .replace(/century\s*21/g, "c21")
+116:     .replace(/coldwell\s*banker/g, "coldwellbanker")
+117:     .replace(/keller\s*williams/g, "kellerwilliams")
+118:     .replace(/berkshire\s*hathaway/g, "berkshirehathaway")
+119:     .replace(
+120:       /\b(llc|inc|corp|corporation|company|co|pa|plc|pllc|ltd|pv|realty|real\s+estate|brokerage|properties|group|associates|services|mortgage|mtg)\b/g,
+121:       ""
+122:     )
+123:     .replace(/[^a-z0-9]/g, "")
+124:     .trim();
+125: }
+126: 
+127: // Universal Settings Brokerage Matcher:
+128: // Works for ANY brokerage saved in Settings (Watson, RE/MAX Specialists, REMAX Specialists, Keller Williams, eXp, Coldwell Banker Vanguard, Florida Homes Realty, Compass, etc.)
+129: function isBrokerageMatch(courtesyText: string, targetOffice: string): boolean {
+130:   if (!courtesyText || !targetOffice) return false;
+131:   const rawA = String(courtesyText)
+132:     .toLowerCase()
+133:     .replace(/re\s*\/\s*max/g, "remax")
+134:     .replace(/[^a-z0-9\s]/g, " ")
+135:     .replace(/\s+/g, " ")
+136:     .trim();
+137:   const rawB = String(targetOffice)
+138:     .toLowerCase()
+139:     .replace(/re\s*\/\s*max/g, "remax")
+140:     .replace(/[^a-z0-9\s]/g, " ")
+141:     .replace(/\s+/g, " ")
+142:     .trim();
+143: 
+144:   if (!rawA || !rawB) return false;
+145:   if (rawA.includes(rawB) || (rawB.length >= 6 && rawB.includes(rawA))) {
+146:     return true;
+147:   }
+148: 
+149:   const keyA = normalizeBrokerKey(courtesyText);
+150:   const keyB = normalizeBrokerKey(targetOffice);
+151:   if (!keyA || !keyB || keyB.length < 3) return false;
+152:   return keyA.includes(keyB) || (keyA.length >= 4 && keyB.includes(keyA));
+153: }
+154: 
+155: function buildBrokerageSearchVariants(officeName: string): string[] {
+156:   const clean = String(officeName || "").trim();
+157:   if (!clean) return [];
+158:   const variants = new Set<string>([clean]);
+159: 
+160:   if (/\bremax\b/i.test(clean)) {

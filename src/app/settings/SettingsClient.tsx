@@ -2033,25 +2033,7 @@ export default function SettingsClient({
             </div>
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs text-gray-400 flex items-center gap-1.5">
-                <MessageSquareText size={14} className="text-purple-400" />
-                <span>Custom OperReach AI SMS Opening Greeting</span>
-              </label>
-              <span className="text-[11px] text-gray-400">
-                Placeholders: <code>{"{{first_name}}"}</code>,{" "}
-                <code>{"{{source_label}}"}</code>
-              </span>
-            </div>
-            <textarea
-              rows={3}
-              disabled={!isAdmin}
-              value={openingScript}
-              onChange={(e) => setOpeningScript(e.target.value)}
-              className={`w-full border rounded-lg px-3.5 py-2.5 text-xs outline-none leading-relaxed ${inputSurface}`}
-            />
-          </div>
+
 
           {workspaceErrorMsg && (
             <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/30 rounded-lg px-3.5 py-2.5">

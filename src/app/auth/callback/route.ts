@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "../../../lib/supabase/server";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 
-const UNLIMITED_TEAM_EMAILS = ["frankieguerridoworks@gmail.com"];
+const UNLIMITED_TEAM_EMAILS = ["frankieguerridoworks@gmail.com", "frankieguerridworks@gmail.com"];
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
@@ -96,6 +96,11 @@ export async function GET(request: Request) {
                   : "accepted",
             })
             .eq("id", matchedInvite.id);
+        } else if (!isInternalFounder && process.env.ALLOW_PUBLIC_SIGNUPS !== "true") {
+          // Invite-only private access: block uninvited Google/Email sign-ups from creating new workspaces
+          await supabase.auth.signOut().catch(() => {});
+          await adminSupabase.auth.admin.deleteUser(data.user.id).catch(() => {});
+          return NextResponse.redirect(`${origin}/login?error=invite_only`);
         } else {
           const fullNameFromMeta =
             data.user.user_metadata?.full_name?.trim() || "";
