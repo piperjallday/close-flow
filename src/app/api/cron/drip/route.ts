@@ -1,3 +1,4 @@
+import { runZipDripConfirmationReminders } from "@/lib/zipDripReminder";
 import { recordActivityLog } from "@/lib/activityLogger";
 import { runDailyCourtesyListingCheck } from "@/lib/courtesyVerifier";
 import { runScheduledOperDealSyncAndQueueDrain } from "@/lib/operdealSync";
@@ -1417,6 +1418,9 @@ export async function GET(request: Request) {
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Cron drip failed";
-    return NextResponse.json({ error: msg }, { status: 500 });
+      const zipConfirmationReminders = await runZipDripConfirmationReminders().catch(() => ({ checked: 0, sent: 0, skipped: 0 }));
+  console.log('[cron/drip] zipConfirmationReminders:', zipConfirmationReminders);
+
+  return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
