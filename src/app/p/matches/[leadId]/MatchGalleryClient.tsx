@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { MapPin, Bed, Bath, Maximize, CheckCircle2, MessageSquare, Phone } from "lucide-react";
+import { MapPin, Bed, Bath, Maximize, CheckCircle2, MessageSquare, Phone, ExternalLink, Home } from "lucide-react";
 
 export default function MatchGalleryClient({
   leadId,
@@ -66,10 +66,10 @@ export default function MatchGalleryClient({
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-              Curated Property Watchlist {firstName ? `for ${firstName}` : ""}
+              Personalized Home Search {firstName ? `for ${firstName}` : ""}
             </p>
             <h1 className="text-xl sm:text-2xl font-bold text-white mt-0.5">
-              {towns.length > 0 ? towns.join(" • ") : "Selected Area"} Homes &amp; Deals
+              Homes for Sale in {towns.length > 0 ? towns.join(", ") : `ZIP ${zipCodes.join(", ")}`}
             </h1>
             <p className="text-xs text-gray-300 mt-1">
               Prepared by <span className="font-semibold text-white">{agentName}</span> • {brokerageName}
@@ -145,19 +145,28 @@ export default function MatchGalleryClient({
                   className="bg-[#161B26] border border-gray-800 rounded-2xl overflow-hidden flex flex-col justify-between shadow-lg"
                 >
                   <div>
-                    <div className="relative h-52 bg-gray-900">
+                    <a
+                      href={m.listingUrl || `https://www.google.com/search?q=${encodeURIComponent(m.address || "")}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block relative h-52 bg-gradient-to-br from-slate-800 to-slate-900 group overflow-hidden"
+                    >
                       {m.imageUrl ? (
                         <img
                           src={m.imageUrl}
                           alt={m.street}
-                          className="w-full h-full object-cover"
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).style.display = "none";
+                          }}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center text-xs text-gray-500">
-                          Photo Updating
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-xs text-gray-400">
+                          <Home size={24} className="text-gray-500" />
+                          <span>Click to View Listing Photos</span>
                         </div>
                       )}
-                      <div className="absolute top-3 left-3 bg-black/75 backdrop-blur-xs px-3 py-1 rounded-lg text-base font-extrabold text-white">
+                      <div className="absolute top-3 left-3 bg-black/80 backdrop-blur-xs px-3 py-1 rounded-lg text-base font-extrabold text-white">
                         ${Number(m.price || 0).toLocaleString()}
                       </div>
                       {m.zipCode && (
@@ -165,13 +174,19 @@ export default function MatchGalleryClient({
                           ZIP {m.zipCode}
                         </div>
                       )}
-                    </div>
+                    </a>
 
                     <div className="p-4 space-y-2.5">
-                      <div className="flex items-start gap-1.5 text-sm font-semibold text-white">
+                      <a
+                        href={m.listingUrl || `https://www.google.com/search?q=${encodeURIComponent(m.address || "")}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-start gap-1.5 text-sm font-semibold text-white hover:text-emerald-300 transition-colors"
+                      >
                         <MapPin size={15} className="text-emerald-400 shrink-0 mt-0.5" />
                         <span>{m.address}</span>
-                      </div>
+                        <ExternalLink size={13} className="text-gray-400 shrink-0 mt-0.5 ml-auto" />
+                      </a>
 
                       <div className="flex items-center gap-4 text-xs text-gray-300">
                         {m.beds > 0 && (
