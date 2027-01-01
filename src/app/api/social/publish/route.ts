@@ -252,6 +252,7 @@ export async function POST(request: Request) {
       videoScript,
       captureUrl,
       mediaUrl,
+      imageUrl: rawImageUrl,
       videoUrl: rawVideoUrl,
       youtubeAccessToken,
       contentAngle,
@@ -269,9 +270,12 @@ export async function POST(request: Request) {
     const normalizedPlatform = String(platform).toLowerCase().trim();
     const resolvedVideoUrl =
       rawVideoUrl || (isVideoUrl(mediaUrl) ? mediaUrl : null);
+    const candidateImage = rawImageUrl || mediaUrl || null;
     const resolvedImageUrl =
-      !isVideoUrl(mediaUrl) && mediaUrl && !isUnsupportedImageAttachment(mediaUrl)
-        ? String(mediaUrl)
+      candidateImage &&
+      !isVideoUrl(candidateImage) &&
+      !isUnsupportedImageAttachment(candidateImage)
+        ? String(candidateImage)
         : null;
 
     const supabase = createClient(
@@ -298,17 +302,26 @@ export async function POST(request: Request) {
         ""
     ).trim();
 
-    // Sanitize placeholders/punctuation/CTA line breaks & normalize +1XXXXXXXXXX phones
-    let compliantCaption = sanitizeSocialCaption(String(caption)).replace(
-      /\+1(\d{3})(\d{3})(\d{4})\b/g,
-      "\uD83D\uDCDE $1-$2-$3"
-    );
+    const agentSlogan = String(
+      (tenant?.mainline_config as any)?.agent_slogan || ""
+    ).trim();
+
+    // Sanitize placeholders/punctuation/CTA line breaks, strip same-office courtesy & normalize phones
+    let compliantCaption = sanitizeSocialCaption(
+      String(caption),
+      brokerageName
+    ).replace(/\+1(\d{3})(\d{3})(\d{4})\b/g, "\uD83D\uDCDE $1-$2-$3");
 
     const dashedPhone = formatDashedPhone(agentPhone);
     const brandFooter = formatAgentBrandFooter({
       agentName,
       brokerageName,
       phone: dashedPhone,
+      slogan:
+        agentSlogan &&
+        !compliantCaption.toLowerCase().includes(agentSlogan.toLowerCase())
+          ? agentSlogan
+          : "",
     });
 
     const hasAgent =
@@ -720,28 +733,71 @@ export async function POST(request: Request) {
           }`;
         }
       } else if (resolvedImageUrl) {
-        const fbPhotoRes = await fetch(
-          `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/photos`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              url: resolvedImageUrl,
-              caption: compliantCaption,
-              published: true,
-              access_token: pageToken,
-            }),
+        let fbPhotoOk = false;
+        let fbPhotoId = "";
+        let fbErrMsg = "";
+
+        // Pre-fetch dynamic card images (or fallback) as binary so Facebook never fails scraping dynamic query URLs
+        const isDynamicCard = /\/api\/social\/render-card/i.test(resolvedImageUrl);
+        if (isDynamicCard) {
+          const imgFetch = await fetch(resolvedImageUrl, { cache: "no-store" }).catch(() => null);
+          if (imgFetch && imgFetch.ok) {
+            const imgBytes = await imgFetch.arrayBuffer();
+            const fd = new FormData();
+            fd.append(
+              "source",
+              new Blob([imgBytes], {
+                type: imgFetch.headers.get("content-type") || "image/png",
+              }),
+              "social-card.png"
+            );
+            fd.append("caption", compliantCaption);
+            fd.append("published", "true");
+            fd.append("access_token", pageToken);
+
+            const binRes = await fetch(
+              `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/photos`,
+              { method: "POST", body: fd }
+            );
+            const binJson = await binRes.json().catch(() => ({}));
+            if (binRes.ok && binJson?.id) {
+              fbPhotoOk = true;
+              fbPhotoId = String(binJson.post_id || binJson.id);
+            } else {
+              fbErrMsg = binJson?.error?.message || `HTTP ${binRes.status}`;
+            }
           }
-        );
-        const fbPhotoJson = await fbPhotoRes.json().catch(() => ({}));
-        if (fbPhotoRes.ok && fbPhotoJson?.id) {
+        }
+
+        if (!fbPhotoOk) {
+          const fbPhotoRes = await fetch(
+            `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/photos`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                url: resolvedImageUrl,
+                caption: compliantCaption,
+                published: true,
+                access_token: pageToken,
+              }),
+            }
+          );
+          const fbPhotoJson = await fbPhotoRes.json().catch(() => ({}));
+          if (fbPhotoRes.ok && fbPhotoJson?.id) {
+            fbPhotoOk = true;
+            fbPhotoId = String(fbPhotoJson.post_id || fbPhotoJson.id);
+          } else {
+            fbErrMsg = fbPhotoJson?.error?.message || fbErrMsg || `HTTP ${fbPhotoRes.status}`;
+          }
+        }
+
+        if (fbPhotoOk) {
           deliveryMode = "published_direct";
-          externalPostId = String(fbPhotoJson.post_id || fbPhotoJson.id);
+          externalPostId = fbPhotoId;
           apiDetail = "Photo published directly to your Facebook Page!";
         } else {
-          apiDetail = `Facebook photo error: ${
-            fbPhotoJson?.error?.message || `HTTP ${fbPhotoRes.status}`
-          }`;
+          apiDetail = `Facebook photo error: ${fbErrMsg}`;
         }
       } else {
         const fbRes = await fetch(

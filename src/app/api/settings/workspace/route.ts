@@ -33,6 +33,18 @@ export async function POST(request: Request) {
     if ("agent_name" in updates) {
       payload.agent_name = updates.agent_name?.trim() || null;
     }
+    if ("agent_slogan" in updates) {
+      const { data: curRow } = await supabase
+        .from("tenants")
+        .select("mainline_config")
+        .eq("id", tenantId)
+        .maybeSingle();
+      const curCfg = ((curRow?.mainline_config || {}) as Record<string, any>);
+      payload.mainline_config = {
+        ...curCfg,
+        agent_slogan: String(updates.agent_slogan || "").trim(),
+      };
+    }
     if ("agent_headshot_url" in updates) {
       payload.agent_headshot_url = updates.agent_headshot_url?.trim() || null;
     }

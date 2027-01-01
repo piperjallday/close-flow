@@ -1,9 +1,28 @@
 const PLACEHOLDER_BRAND_RE =
-  /^(?:your\s+local\s+specialist|your\s+listing\s+specialist|operreach\s+real\s+estate|real\s+estate)$/i;
+  /^(?:your\s+local\s+specialist|your\s+listing\s+specialist|operreach\s+real\s+estate|operreach\s+workspace|real\s+estate)$/i;
 
 function isPlaceholderBrand(val?: string | null): boolean {
   const cleaned = String(val || "").trim();
   return !cleaned || PLACEHOLDER_BRAND_RE.test(cleaned);
+}
+
+function normalizeBrokerageKey(val?: string | null): string {
+  return String(val || "")
+    .toLowerCase()
+    .replace(/listing\s+courtesy\s+of/gi, "")
+    .replace(/\b(realty|real\s*estate|inc|llc|corp|co|company|group|team|the)\b/g, "")
+    .replace(/[^a-z0-9]/g, "")
+    .trim();
+}
+
+export function isSameBrokerage(
+  candidate?: string | null,
+  ownBrokerage?: string | null
+): boolean {
+  const a = normalizeBrokerageKey(candidate);
+  const b = normalizeBrokerageKey(ownBrokerage);
+  if (!a || !b || a.length < 4 || b.length < 4) return false;
+  return a === b || a.includes(b) || b.includes(a);
 }
 
 export function formatDashedPhone(raw?: string | null): string {
@@ -21,6 +40,7 @@ export function formatAgentBrandFooter(params: {
   agentName?: string | null;
   brokerageName?: string | null;
   phone?: string | null;
+  slogan?: string | null;
 }): string {
   const agent = isPlaceholderBrand(params.agentName)
     ? ""
@@ -29,12 +49,19 @@ export function formatAgentBrandFooter(params: {
     ? ""
     : String(params.brokerageName || "").trim();
   const dashed = formatDashedPhone(params.phone);
+  const slogan = String(params.slogan || "").trim();
+
   const nameAndBrok = [agent, brokerage].filter(Boolean).join(" \u2022 ");
   const phoneBit = dashed ? `\uD83D\uDCDE ${dashed}` : "";
-  return [nameAndBrok, phoneBit].filter(Boolean).join(" \u2022 ");
+  const contactLine = [nameAndBrok, phoneBit].filter(Boolean).join(" \u2022 ");
+
+  return [slogan, contactLine].filter(Boolean).join("\n");
 }
 
-export function sanitizeSocialCaption(raw?: string | null): string {
+export function sanitizeSocialCaption(
+  raw?: string | null,
+  ownBrokerage?: string | null
+): string {
   let text = String(raw || "");
 
   // Strip leaked placeholder branding lines
@@ -48,7 +75,20 @@ export function sanitizeSocialCaption(raw?: string | null): string {
       ""
     )
     .replace(/\s*[\u2022\-\|,]?\s*OperReach\s+Real\s+Estate\.?/gi, "");
-  text = text.replace(/[ \t]*(?:Listed\/Marketed|Marketed)\s+by\s*\.?(?=[ \t]*(?:\n|$))/gi, "");
+  text = text.replace(
+    /[ \t]*(?:Listed\/Marketed|Marketed)\s+by\s*\.?(?=[ \t]*(?:\n|$))/gi,
+    ""
+  );
+
+  // Strip accidental same-brokerage courtesy lines if present in raw caption
+  if (ownBrokerage && !isPlaceholderBrand(ownBrokerage)) {
+    text = text.replace(
+      /^[ \t]*Listing courtesy of[ \t]+([^\n]+)$/gim,
+      (fullMatch, capturedOffice) => {
+        return isSameBrokerage(capturedOffice, ownBrokerage) ? "" : fullMatch;
+      }
+    );
+  }
 
   // Remove trailing punctuation glued onto URLs so links stay clickable
   text = text.replace(/(https?:\/\/[^\s"'<>]+?)[.,;:!?]+(?=\s|$)/gi, "$1");
@@ -74,7 +114,40 @@ export function extractListingCourtesyLine(
 ): string | null {
   if (!listing) return null;
 
-  // 1. Explicit courtesy text inside description/remarks/notes
+  const formatIfOutsideOffice = (rawCredit: string): string | null => {
+    const cleaned = String(rawCredit || "")
+      .replace(/^listing\s+courtesy\s+of\s+/i, "")
+      .replace(/\.$/, "")
+      .trim();
+    if (!cleaned || isPlaceholderBrand(cleaned)) return null;
+    // Never label listings from the agent's own brokerage office as courtesy listings
+    if (isSameBrokerage(cleaned, ownBrokerage)) return null;
+    return `Listing courtesy of ${cleaned}`;
+  };
+
+  // 1. Explicit courtesy columns on the listing row (highest priority)
+  const explicitCandidates = [
+    listing.courtesy_of,
+    listing.listing_courtesy_of,
+    listing.listing_courtesy,
+    listing.courtesy_brokerage,
+    listing.listing_office_name,
+    listing.mls_office_name,
+    listing.listing_brokerage,
+    listing.listing_agent_brokerage,
+    listing.office_name,
+    listing.brokerage_name,
+    listing.qualification_data?.courtesy_of,
+    listing.qualification_data?.listing_brokerage,
+    listing.qualification_data?.office_name,
+  ];
+
+  for (const cand of explicitCandidates) {
+    const res = formatIfOutsideOffice(String(cand || ""));
+    if (res) return res;
+  }
+
+  // 2. Explicit "Listing courtesy of ..." inside description/remarks/notes
   const textFields = [
     listing.courtesy_text,
     listing.mls_attribution,
@@ -89,59 +162,138 @@ export function extractListingCourtesyLine(
       /Listing courtesy of\s+([^\n.]+(?:\.\s*(?:Inc|LLC|Co|Corp))?)/i
     );
     if (match?.[1]?.trim()) {
-      const cleaned = match[1].trim().replace(/\.$/, "");
-      if (!isPlaceholderBrand(cleaned)) {
-        return `Listing courtesy of ${cleaned}`;
-      }
+      const res = formatIfOutsideOffice(match[1]);
+      if (res) return res;
     }
   }
 
-  // 2. Explicit courtesy columns on the listing row
-  const explicitCourtesy = String(
-    listing.courtesy_of ||
-      listing.listing_courtesy_of ||
-      listing.listing_courtesy ||
-      listing.courtesy_brokerage ||
-      listing.listing_office_name ||
-      listing.mls_office_name ||
-      listing.listing_brokerage ||
-      listing.qualification_data?.courtesy_of ||
-      ""
-  ).trim();
-
-  if (explicitCourtesy && !isPlaceholderBrand(explicitCourtesy)) {
-    if (/^listing courtesy of/i.test(explicitCourtesy)) {
-      return explicitCourtesy.replace(/\.$/, "");
-    }
-    return `Listing courtesy of ${explicitCourtesy.replace(/\.$/, "")}`;
-  }
-
-  // 3. Boolean courtesy flag or courtesy_ uploaded photo filename
+  // 3. Listing agent name fallback ONLY when marked courtesy AND not the agent's own office
   const isCourtesyFlag =
     Boolean(listing.is_courtesy) ||
     Boolean(listing.is_courtesy_listing) ||
     /\/courtesy_/i.test(String(listing.image_url || ""));
 
-  if (isCourtesyFlag) {
-    const safeOwn = isPlaceholderBrand(ownBrokerage) ? "" : ownBrokerage;
-    const listingAgentOrOffice = String(
-      listing.listing_agent_brokerage ||
-        listing.brokerage_name ||
-        listing.office_name ||
-        safeOwn ||
-        ""
+  if (isCourtesyFlag && listing.listing_agent_name) {
+    const officePart = String(
+      listing.listing_office_name || listing.listing_brokerage || ""
     ).trim();
-    if (listingAgentOrOffice && !isPlaceholderBrand(listingAgentOrOffice)) {
-      return `Listing courtesy of ${listingAgentOrOffice}`;
+    if (officePart && isSameBrokerage(officePart, ownBrokerage)) {
+      return null;
     }
+    const combined = [listing.listing_agent_name, officePart]
+      .filter(Boolean)
+      .join(", ");
+    return formatIfOutsideOffice(combined);
   }
 
   return null;
 }
 
+export function buildContextualHashtags(params: {
+  category: "listing" | "tip" | "holiday" | "video";
+  cityOrArea?: string | null;
+  topicKey?: string | null;
+  statusBadge?: string | null;
+  isShortVideo?: boolean;
+}): string {
+  const rawCity = String(params.cityOrArea || "Jacksonville")
+    .split(",")[0]
+    .replace(/[^A-Za-z0-9]/g, "")
+    .trim();
+  const city = rawCity || "NortheastFlorida";
+
+  const tags: string[] = [];
+  const add = (...items: string[]) => {
+    for (const t of items) {
+      const clean = t.startsWith("#") ? t : `#${t}`;
+      if (
+        /^#[A-Za-z0-9_]+$/.test(clean) &&
+        !tags.some((x) => x.toLowerCase() === clean.toLowerCase())
+      ) {
+        tags.push(clean);
+      }
+    }
+  };
+
+  if (params.category === "listing") {
+    const st = String(params.statusBadge || "For Sale").toLowerCase();
+    if (st.includes("under contract") || st.includes("pending")) {
+      add("#UnderContract", "#PendingSale");
+    } else if (st.includes("sold")) {
+      add("#JustSold", "#ClosedDeal");
+    } else if (st.includes("coming soon")) {
+      add("#ComingSoon", "#SneakPeek");
+    } else {
+      add("#ForSale", "#JustListed");
+    }
+    add(
+      `#${city}RealEstate`,
+      `#${city}Homes`,
+      `#${city}FL`,
+      "#HomesForSale",
+      "#FloridaRealEstate",
+      "#DreamHome",
+      "#HouseHunting",
+      "#HomeTour",
+      "#MoveToFlorida"
+    );
+  } else if (params.category === "holiday") {
+    add(
+      `#${city}Community`,
+      `#${city}RealEstate`,
+      "#HappyHolidays",
+      "#CommunityFirst",
+      "#HomeSweetHome",
+      "#FloridaLiving",
+      "#LocalRealtor",
+      "#RealEstateLife"
+    );
+  } else {
+    const tk = String(params.topicKey || "").toLowerCase();
+    if (tk.includes("seller")) {
+      add(
+        "#HomeSellingTips",
+        "#SellYourHome",
+        "#HomeEquity",
+        "#ListingPrep",
+        "#HomeValue"
+      );
+    } else if (tk.includes("credit") || tk.includes("down_payment")) {
+      add(
+        "#FirstTimeHomeBuyer",
+        "#HomeFinancing",
+        "#MortgageTips",
+        "#BuyerTips",
+        "#HomeOwnership"
+      );
+    } else {
+      add(
+        "#RealEstateTips",
+        "#HomeBuyingTips",
+        "#SmartHomeBuyer",
+        "#MarketUpdate",
+        "#HomeOwnership"
+      );
+    }
+    add(
+      `#${city}RealEstate`,
+      `#${city}Homes`,
+      "#FloridaRealEstate",
+      "#RealtorAdvice",
+      "#RealEstateGoals"
+    );
+  }
+
+  if (params.isShortVideo) {
+    add("#Shorts", "#RealEstateReels", "#PropertyTour");
+  }
+
+  return tags.slice(0, 11).join(" ");
+}
+
 export function extractEngagingListingSnippet(
   listing: any,
-  maxChars = 190
+  maxChars = 135
 ): string {
   const raw = String(
     listing?.description || listing?.public_remarks || listing?.remarks || ""
@@ -152,7 +304,7 @@ export function extractEngagingListingSnippet(
     .trim();
 
   if (!raw || raw.length < 15) {
-    return "Bright open living spaces, standout curb appeal, and a layout built for effortless everyday living.";
+    return "Bright open living spaces, standout curb appeal, and an inviting layout ready for your private tour.";
   }
   if (raw.length <= maxChars) return raw;
 
@@ -161,11 +313,11 @@ export function extractEngagingListingSnippet(
     clipped.lastIndexOf(". "),
     clipped.lastIndexOf("! ")
   );
-  if (sentenceEnd > 70) {
+  if (sentenceEnd > 55) {
     return clipped.slice(0, sentenceEnd + 1).trim();
   }
   const lastSpace = clipped.lastIndexOf(" ");
-  return `${(lastSpace > 60 ? clipped.slice(0, lastSpace) : clipped).trim()}...`;
+  return `${(lastSpace > 50 ? clipped.slice(0, lastSpace) : clipped).trim()}...`;
 }
 
 export function buildEngagingAutoListingCaption(params: {
@@ -174,43 +326,129 @@ export function buildEngagingAutoListingCaption(params: {
   agentName?: string | null;
   brokerageName?: string | null;
   phone?: string | null;
+  slogan?: string | null;
 }): string {
-  const { listing, captureUrl, agentName, brokerageName, phone } = params;
-  const address = String(listing?.address || "Featured Local Home").trim();
+  const { listing, captureUrl, agentName, brokerageName, phone, slogan } = params;
+  const fullAddress = String(listing?.address || "Featured Local Home").trim();
+  const addressParts = fullAddress.split(",").map((s) => s.trim());
+  const streetOnly = addressParts[0] || fullAddress;
+  const cityName =
+    listing?.city ||
+    (addressParts.length >= 2 ? addressParts[1] : "Northeast Florida");
+
+  const statusRaw = String(listing?.status || "For Sale").trim();
+  const statusHeadline = /under contract|pending/i.test(statusRaw)
+    ? "UNDER CONTRACT"
+    : /coming soon/i.test(statusRaw)
+    ? "COMING SOON"
+    : /new/i.test(statusRaw)
+    ? "JUST LISTED"
+    : "FOR SALE";
+
   const priceStr = listing?.price
     ? `$${Number(listing.price).toLocaleString()}`
     : "";
+
   const specs = [
-    listing?.beds ? `\uD83D\uDECF\uFE0F ${listing.beds} Beds` : "",
-    listing?.baths ? `\uD83D\uDEC1 ${listing.baths} Baths` : "",
-    listing?.sqft
-      ? `\uD83D\uDCD0 ${Number(listing.sqft).toLocaleString()} SqFt`
-      : "",
+    listing?.beds ? `${listing.beds} Beds` : "",
+    listing?.baths ? `${listing.baths} Baths` : "",
+    listing?.sqft ? `${Number(listing.sqft).toLocaleString()} SqFt` : "",
   ]
     .filter(Boolean)
-    .join("  \u2022  ");
+    .join("  |  ");
 
-  const snippet = extractEngagingListingSnippet(listing, 195);
-  const brandLine = formatAgentBrandFooter({ agentName, brokerageName, phone });
+  const snippet = extractEngagingListingSnippet(listing, 135);
+  const galleryUrl = /\/p\/[^/]+$/i.test(captureUrl)
+    ? `${captureUrl}/photos`
+    : captureUrl;
+
+  const brandBlock = formatAgentBrandFooter({
+    agentName,
+    brokerageName,
+    phone,
+    slogan,
+  });
   const courtesyLine = extractListingCourtesyLine(listing, brokerageName);
-
-  const cityMatch = address.match(/,\s*([^,]+),\s*[A-Z]{2}/);
-  const cityClean = cityMatch?.[1]?.replace(/[^A-Za-z0-9]/g, "") || "Local";
+  const hashtags = buildContextualHashtags({
+    category: "listing",
+    cityOrArea: cityName,
+    statusBadge: statusRaw,
+  });
 
   return [
-    `\uD83C\uDFE1\u2728 Take a look inside ${address}${
-      priceStr ? ` \u2014 Offered at ${priceStr}!` : "!"
-    }`,
-    specs ? `${specs}` : "",
+    `\uD83C\uDFE1 ${statusHeadline} in ${cityName}!${priceStr ? ` \u2022 ${priceStr}` : ""}`,
+    `\uD83D\uDCCD ${streetOnly}${specs ? `  \u2014  ${specs}` : ""}`,
     "",
-    `${snippet}`,
+    snippet,
     "",
-    `\uD83D\uDC49 Tap for all photos, full details & private tour times:`,
-    `${captureUrl}`,
+    `\uD83D\uDCF8 For instant photos, price details & tour times:`,
+    galleryUrl,
     "",
-    brandLine ? `${brandLine}` : "",
-    courtesyLine ? `${courtesyLine}` : "",
-    `#RealEstate #${cityClean}Homes #HomeTour #JustListed #HouseHunting`,
+    brandBlock,
+    courtesyLine || "",
+    "",
+    hashtags,
+  ]
+    .filter((line, idx, arr) => {
+      if (line !== "") return true;
+      return arr[idx - 1] !== "" && idx > 0 && idx < arr.length - 1;
+    })
+    .join("\n");
+}
+
+export function buildCleanTipOrHolidayCaption(params: {
+  title: string;
+  body: string;
+  isHoliday?: boolean;
+  topicKey?: string;
+  captureUrl: string;
+  agentName?: string | null;
+  brokerageName?: string | null;
+  phone?: string | null;
+  slogan?: string | null;
+  cityOrArea?: string | null;
+}): string {
+  const brandBlock = formatAgentBrandFooter({
+    agentName: params.agentName,
+    brokerageName: params.brokerageName,
+    phone: params.phone,
+    slogan: params.slogan,
+  });
+
+  const hashtags = buildContextualHashtags({
+    category: params.isHoliday ? "holiday" : "tip",
+    cityOrArea: params.cityOrArea || "Jacksonville",
+    topicKey: params.topicKey,
+  });
+
+  if (params.isHoliday) {
+    return [
+      `\u2728 ${params.title}!`,
+      "",
+      params.body.trim(),
+      "",
+      brandBlock,
+      "",
+      hashtags,
+    ]
+      .filter((line, idx, arr) => {
+        if (line !== "") return true;
+        return arr[idx - 1] !== "" && idx > 0 && idx < arr.length - 1;
+      })
+      .join("\n");
+  }
+
+  return [
+    `\uD83D\uDCA1 ${params.title}`,
+    "",
+    params.body.trim(),
+    "",
+    `\uD83D\uDC49 See the full local breakdown & free guide:`,
+    params.captureUrl,
+    "",
+    brandBlock,
+    "",
+    hashtags,
   ]
     .filter((line, idx, arr) => {
       if (line !== "") return true;

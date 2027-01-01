@@ -1,0 +1,608 @@
+=== src\app\api\social\publish\route.ts (661..980 of 1075) ===
+661:         } else if (attempt.errCode.includes("spam_risk")) {
+662:           apiDetail =
+663:             attempt.errCode === "spam_risk_too_many_pending_share"
+664:               ? "TikTok paused uploads because 5+ un-posted drafts are sitting in your TikTok app Inbox. Delete those old drafts in the TikTok app to resume."
+665:               : `TikTok temporary 24h anti-spam rate-limit (${attempt.errCode}) — resets automatically after 24h cooldown.`;
+666:         } else {
+667:           apiDetail = attempt.errCode === "access_token_invalid" ? "TikTok session expired — open Settings and click Connect/Reconnect TikTok once to refresh your Direct Post token." : `TikTok Direct Post error (${attempt.errCode || "init_failed"}): ${
+668:             attempt.data?.error?.message ||
+669:             "Reconnect TikTok in Settings to authorize Direct Post (video.publish)."
+670:           }`;
+671:         }
+672:       }
+673:     } else if (normalizedPlatform === "tiktok" && !scheduledFor) {
+674:       const reasons: string[] = [];
+675:       if (!tenant?.tiktok_access_token) reasons.push("TikTok not connected");
+676:       if (!resolvedVideoUrl || String(resolvedVideoUrl).startsWith("blob:")) {
+677:         reasons.push("TikTok requires an MP4 video (photos are not supported)");
+678:       }
+679:       apiDetail = `TikTok skipped: ${reasons.join(", ")}.`;
+680:     }
+681: 
+682:     // 3. DIRECT FACEBOOK PAGE PUBLISH (Uses Page Access Token!)
+683:     if (
+684:       normalizedPlatform === "facebook" &&
+685:       tenant?.meta_page_id &&
+686:       tenant?.meta_access_token &&
+687:       !scheduledFor
+688:     ) {
+689:       const pageToken = await resolvePageToken(
+690:         tenant.meta_access_token,
+691:         tenant.meta_page_id,
+692:         tenant.meta_page_access_token,
+693:         supabase,
+694:         tenantId
+695:       );
+696: 
+697:       if (resolvedVideoUrl) {
+698:         const fbVidParams = new URLSearchParams();
+699:         fbVidParams.set("file_url", String(resolvedVideoUrl));
+700:         fbVidParams.set("description", compliantCaption);
+701:         fbVidParams.set("published", "true");
+702:         fbVidParams.set("access_token", pageToken);
+703: 
+704:         const fbVidRes = await fetch(
+705:           `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/videos`,
+706:           {
+707:             method: "POST",
+708:             headers: { "Content-Type": "application/x-www-form-urlencoded" },
+709:             body: fbVidParams.toString(),
+710:           }
+711:         );
+712:         const fbVidJson = await fbVidRes.json().catch(() => ({}));
+713:         if (fbVidRes.ok && fbVidJson?.id) {
+714:           deliveryMode = "published_direct";
+715:           externalPostId = String(fbVidJson.id);
+716:           apiDetail = "Video published directly to your Facebook Page!";
+717:         } else {
+718:           apiDetail = `Facebook video error: ${
+719:             fbVidJson?.error?.message || `HTTP ${fbVidRes.status}`
+720:           }`;
+721:         }
+722:       } else if (resolvedImageUrl) {
+723:         const fbPhotoRes = await fetch(
+724:           `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/photos`,
+725:           {
+726:             method: "POST",
+727:             headers: { "Content-Type": "application/json" },
+728:             body: JSON.stringify({
+729:               url: resolvedImageUrl,
+730:               caption: compliantCaption,
+731:               published: true,
+732:               access_token: pageToken,
+733:             }),
+734:           }
+735:         );
+736:         const fbPhotoJson = await fbPhotoRes.json().catch(() => ({}));
+737:         if (fbPhotoRes.ok && fbPhotoJson?.id) {
+738:           deliveryMode = "published_direct";
+739:           externalPostId = String(fbPhotoJson.post_id || fbPhotoJson.id);
+740:           apiDetail = "Photo published directly to your Facebook Page!";
+741:         } else {
+742:           apiDetail = `Facebook photo error: ${
+743:             fbPhotoJson?.error?.message || `HTTP ${fbPhotoRes.status}`
+744:           }`;
+745:         }
+746:       } else {
+747:         const fbRes = await fetch(
+748:           `https://graph.facebook.com/${GRAPH_VERSION}/${tenant.meta_page_id}/feed`,
+749:           {
+750:             method: "POST",
+751:             headers: { "Content-Type": "application/json" },
+752:             body: JSON.stringify({
+753:               message: compliantCaption,
+754:               link: captureUrl,
+755:               access_token: pageToken,
+756:             }),
+757:           }
+758:         );
+759:         const fbJson = await fbRes.json().catch(() => ({}));
+760:         if (fbRes.ok && fbJson?.id) {
+761:           deliveryMode = "published_direct";
+762:           externalPostId = String(fbJson.id);
+763:           apiDetail = "Published directly to your Facebook Page!";
+764:         } else {
+765:           apiDetail = `Facebook feed error: ${
+766:             fbJson?.error?.message || `HTTP ${fbRes.status}`
+767:           }`;
+768:         }
+769:       }
+770:     }
+771: 
+772:     // 4. DIRECT INSTAGRAM REELS OR IMAGE PUBLISH (Uses meta_instagram_id + polling!)
+773:     if (
+774:       normalizedPlatform === "instagram" &&
+775:       tenant?.meta_page_id &&
+776:       tenant?.meta_access_token &&
+777:       !scheduledFor
+778:     ) {
+779:       if (!resolvedVideoUrl && !resolvedImageUrl) {
+780:         apiDetail = "Instagram requires a photo or MP4 video to publish.";
+781:       } else {
+782:         const igToken = String(tenant.meta_access_token).trim();
+783:         const igId = await resolveInstagramAccountId(
+784:           igToken,
+785:           tenant.meta_page_id,
+786:           tenant.meta_instagram_id
+787:         );
+788: 
+789:         if (!igId) {
+790:           apiDetail =
+791:             "No Instagram Business Account linked to your Facebook Page.";
+792:         } else {
+793:           const containerPayload = resolvedVideoUrl
+794:             ? {
+795:                 media_type: "REELS",
+796:                 video_url: resolvedVideoUrl,
+797:                 caption: compliantCaption,
+798:                 access_token: igToken,
+799:               }
+800:             : {
+801:                 image_url: resolvedImageUrl,
+802:                 caption: compliantCaption,
+803:                 access_token: igToken,
+804:               };
+805: 
+806:           const containerRes = await fetch(
+807:             `https://graph.facebook.com/${GRAPH_VERSION}/${igId}/media`,
+808:             {
+809:               method: "POST",
+810:               headers: { "Content-Type": "application/json" },
+811:               body: JSON.stringify(containerPayload),
+812:             }
+813:           );
+814:           const containerData = await containerRes.json().catch(() => ({}));
+815: 
+816:           if (containerRes.ok && containerData?.id) {
+817:             const waitRes = await waitForInstagramContainer(
+818:               String(containerData.id),
+819:               igToken,
+820:               Boolean(resolvedVideoUrl)
+821:             );
+822: 
+823:             if (!waitRes.ready) {
+824:               apiDetail = `Instagram processing error: ${waitRes.error}`;
+825:             } else {
+826:               const pubRes = await fetch(
+827:                 `https://graph.facebook.com/${GRAPH_VERSION}/${igId}/media_publish`,
+828:                 {
+829:                   method: "POST",
+830:                   headers: { "Content-Type": "application/json" },
+831:                   body: JSON.stringify({
+832:                     creation_id: containerData.id,
+833:                     access_token: igToken,
+834:                   }),
+835:                 }
+836:               );
+837:               const pubJson = await pubRes.json().catch(() => ({}));
+838:               if (pubRes.ok && pubJson?.id) {
+839:                 deliveryMode = "published_direct";
+840:                 externalPostId = String(pubJson.id);
+841:                 apiDetail = resolvedVideoUrl
+842:                   ? "Reel published directly to Instagram!"
+843:                   : "Photo published directly to Instagram!";
+844:               } else {
+845:                 apiDetail = `Instagram publish error: ${
+846:                   pubJson?.error?.message || `HTTP ${pubRes.status}`
+847:                 }`;
+848:               }
+849:             }
+850:           } else {
+851:             apiDetail = `Instagram media container error: ${
+852:               containerData?.error?.message || `HTTP ${containerRes.status}`
+853:             }`;
+854:           }
+855:         }
+856:       }
+857:     }
+858: 
+859:     // 5. DIRECT LINKEDIN POST PUBLISH
+860:     if (
+861:       normalizedPlatform === "linkedin" &&
+862:       tenant?.linkedin_access_token &&
+863:       !scheduledFor
+864:     ) {
+865:       const meRes = await fetch("https://api.linkedin.com/v2/userinfo", {
+866:         headers: { Authorization: `Bearer ${tenant.linkedin_access_token}` },
+867:       }).catch(() => null);
+868:       const meData = meRes ? await meRes.json().catch(() => ({})) : {};
+869: 
+870:       if (meData?.sub) {
+871:         const authorUrn = `urn:li:person:${meData.sub}`;
+872:         const liToken = String(tenant.linkedin_access_token).trim();
+873:         let uploadedVideoUrn: string | null = null;
+874:         let videoUploadErr: string | null = null;
+875: 
+876:         if (resolvedVideoUrl && !String(resolvedVideoUrl).startsWith("blob:")) {
+877:           try {
+878:             const vidRes = await fetch(String(resolvedVideoUrl));
+879:             if (!vidRes.ok) {
+880:               throw new Error(`Failed to fetch video (${vidRes.status})`);
+881:             }
+882:             const videoBuffer = await vidRes.arrayBuffer();
+883: 
+884:             const regRes = await fetch(
+885:               "https://api.linkedin.com/v2/assets?action=registerUpload",
+886:               {
+887:                 method: "POST",
+888:                 headers: {
+889:                   Authorization: `Bearer ${liToken}`,
+890:                   "Content-Type": "application/json",
+891:                   "X-Restli-Protocol-Version": "2.0.0",
+892:                 },
+893:                 body: JSON.stringify({
+894:                   registerUploadRequest: {
+895:                     recipes: ["urn:li:digitalmediaRecipe:feedshare-video"],
+896:                     owner: authorUrn,
+897:                     serviceRelationships: [
+898:                       {
+899:                         relationshipType: "OWNER",
+900:                         identifier: "urn:li:userGeneratedContent",
+901:                       },
+902:                     ],
+903:                   },
+904:                 }),
+905:               }
+906:             );
+907:             const regData = await regRes.json().catch(() => ({}));
+908:             const uploadUrl =
+909:               regData?.value?.uploadMechanism?.[
+910:                 "com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest"
+911:               ]?.uploadUrl;
+912:             const assetUrn = regData?.value?.asset;
+913: 
+914:             if (!regRes.ok || !uploadUrl || !assetUrn) {
+915:               throw new Error(
+916:                 regData?.message || `LinkedIn registerUpload HTTP ${regRes.status}`
+917:               );
+918:             }
+919: 
+920:             const putRes = await fetch(uploadUrl, {
+921:               method: "PUT",
+922:               headers: {
+923:                 Authorization: `Bearer ${liToken}`,
+924:                 "Content-Type": "application/octet-stream",
+925:               },
+926:               body: videoBuffer,
+927:             });
+928:             if (!putRes.ok) {
+929:               throw new Error(`LinkedIn video binary upload HTTP ${putRes.status}`);
+930:             }
+931: 
+932:             uploadedVideoUrn = assetUrn;
+933:           } catch (err: any) {
+934:             videoUploadErr = err?.message || "Video upload failed";
+935:           }
+936:         }
+937: 
+938:         const shareContent = uploadedVideoUrn
+939:           ? {
+940:               shareCommentary: { text: compliantCaption },
+941:               shareMediaCategory: "VIDEO",
+942:               media: [
+943:                 {
+944:                   status: "READY",
+945:                   media: uploadedVideoUrn,
+946:                   title: {
+947:                     text:
+948:                       compliantCaption.split("\n")[0]?.slice(0, 120) ||
+949:                       "Property Video",
+950:                   },
+951:                 },
+952:               ],
+953:             }
+954:           : {
+955:               shareCommentary: { text: compliantCaption },
+956:               shareMediaCategory: "ARTICLE",
+957:               media: [
+958:                 {
+959:                   status: "READY",
+960:                   originalUrl: captureUrl,
+961:                 },
+962:               ],
+963:             };
+964: 
+965:         const liRes = await fetch("https://api.linkedin.com/v2/ugcPosts", {
+966:           method: "POST",
+967:           headers: {
+968:             Authorization: `Bearer ${liToken}`,
+969:             "Content-Type": "application/json",
+970:             "X-Restli-Protocol-Version": "2.0.0",
+971:           },
+972:           body: JSON.stringify({
+973:             author: authorUrn,
+974:             lifecycleState: "PUBLISHED",
+975:             specificContent: {
+976:               "com.linkedin.ugc.ShareContent": shareContent,
+977:             },
+978:             visibility: {
+979:               "com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC",
+980:             },
+
+=== src\app\guide\[tenantId]\page.tsx (1..43 of 43) ===
+1: import { createClient } from "@supabase/supabase-js";
+2: import GuideCaptureClient from "./GuideCaptureClient";
+3: 
+4: export const dynamic = "force-dynamic";
+5: 
+6: export default async function GuidePage({
+7:   params,
+8:   searchParams,
+9: }: {
+10:   params: Promise<{ tenantId: string }>;
+11:   searchParams: Promise<{ topic?: string; area?: string }>;
+12: }) {
+13:   const { tenantId } = await params;
+14:   const sp = await searchParams;
+15: 
+16:   const supabase = createClient(
+17:     process.env.NEXT_PUBLIC_SUPABASE_URL!,
+18:     process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+19:   );
+20: 
+21:   const { data: tenant } = await supabase
+22:     .from("tenants")
+23:     .select("name, brokerage, agent_name, agent_headshot_url, brand_color, booking_url")
+24:     .eq("id", tenantId)
+25:     .maybeSingle();
+26: 
+27:   const agentName = tenant?.agent_name || "Your Local Real Estate Specialist";
+28:   const brokerageName = tenant?.brokerage || tenant?.name || "Real Estate Team";
+29:   const brandColor = tenant?.brand_color || "#0EA5E9";
+30: 
+31:   return (
+32:     <GuideCaptureClient
+33:       tenantId={tenantId}
+34:       agentName={agentName}
+35:       brokerageName={brokerageName}
+36:       agentHeadshotUrl={tenant?.agent_headshot_url || ""}
+37:       brandColor={brandColor}
+38:       topicKey={String(sp?.topic || "default")}
+39:       defaultArea={String(sp?.area || "Jacksonville, FL")}
+40:       bookingUrl={tenant?.booking_url || ""}
+41:     />
+42:   );
+43: }
+
+=== src\app\api\settings\workspace\route.ts (1..140 of 166) ===
+1: import { NextResponse } from "next/server";
+2: import { createClient } from "@supabase/supabase-js";
+3: 
+4: function getAdminSupabase() {
+5:   return createClient(
+6:     process.env.NEXT_PUBLIC_SUPABASE_URL!,
+7:     process.env.SUPABASE_SERVICE_ROLE_KEY ||
+8:       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+9:   );
+10: }
+11: 
+12: export async function POST(request: Request) {
+13:   try {
+14:     const body = await request.json();
+15:     const { tenantId, updates } = body;
+16: 
+17:     if (!tenantId || !updates) {
+18:       return NextResponse.json(
+19:         { error: "tenantId and updates are required." },
+20:         { status: 400 }
+21:       );
+22:     }
+23: 
+24:     const supabase = getAdminSupabase();
+25: 
+26:     // Build payload dynamically so partial saves (like headshot upload) never wipe other fields
+27:     const payload: Record<string, any> = {};
+28: 
+29:     if ("name" in updates && updates.name) {
+30:       payload.name = updates.name;
+31:       payload.brokerage = updates.name;
+32:     }
+33:     if ("agent_name" in updates) {
+34:       payload.agent_name = updates.agent_name?.trim() || null;
+35:     }
+36:     if ("agent_headshot_url" in updates) {
+37:       payload.agent_headshot_url = updates.agent_headshot_url?.trim() || null;
+38:     }
+39:     if ("brokerage_logo_url" in updates) {
+40:       payload.brokerage_logo_url = updates.brokerage_logo_url?.trim() || null;
+41:     }
+42:     if ("theme_mode" in updates) {
+43:       payload.theme_mode = updates.theme_mode || "dark";
+44:     }
+45:     if ("brand_color" in updates) {
+46:       payload.brand_color = updates.brand_color || "#22c55e";
+47:     }
+48:     if ("ai_opening_script" in updates) {
+49:       payload.ai_opening_script = updates.ai_opening_script ?? null;
+50:     }
+51:     if ("social_facebook_url" in updates) {
+52:       payload.social_facebook_url = updates.social_facebook_url || null;
+53:     }
+54:     if ("social_x_url" in updates) {
+55:       payload.social_x_url = updates.social_x_url || null;
+56:     }
+57:     if ("social_instagram_url" in updates) {
+58:       payload.social_instagram_url = updates.social_instagram_url || null;
+59:     }
+60:     if ("social_youtube_url" in updates) {
+61:       payload.social_youtube_url = updates.social_youtube_url || null;
+62:     }
+63:     if ("social_linkedin_url" in updates) {
+64:       payload.social_linkedin_url = updates.social_linkedin_url || null;
+65:     }
+66:     if ("social_tiktok_url" in updates) {
+67:       payload.social_tiktok_url = updates.social_tiktok_url || null;
+68:     }
+69:     if ("meta_page_id" in updates && updates.meta_page_id) {
+70:       payload.meta_page_id = updates.meta_page_id;
+71:     }
+72:     if ("meta_access_token" in updates && updates.meta_access_token) {
+73:       payload.meta_access_token = updates.meta_access_token;
+74:     }
+75:     if ("linkedin_access_token" in updates) {
+76:       payload.linkedin_access_token = updates.linkedin_access_token || null;
+77:     }
+78:     if ("tiktok_access_token" in updates) {
+79:       payload.tiktok_access_token = updates.tiktok_access_token || null;
+80:     }
+81:     if ("social_webhook_url" in updates) {
+82:       payload.social_webhook_url = updates.social_webhook_url || null;
+83:     }
+84: 
+85:     const { data, error } = await supabase
+86:       .from("tenants")
+87:       .update(payload)
+88:       .eq("id", tenantId)
+89:       .select()
+90:       .single();
+91: 
+92:     if (error) {
+93:       return NextResponse.json({ error: error.message }, { status: 400 });
+94:     }
+95: 
+96:     return NextResponse.json({ success: true, tenant: data });
+97:   } catch (err: unknown) {
+98:     const msg =
+99:       err instanceof Error ? err.message : "Failed to save workspace settings";
+100:     return NextResponse.json({ error: msg }, { status: 500 });
+101:   }
+102: }
+103: 
+104: // Brokerage Logo & High-Res Agent Headshot Upload Handler
+105: export async function PUT(request: Request) {
+106:   try {
+107:     const formData = await request.formData();
+108:     const file = formData.get("file") as File | null;
+109:     const tenantId = String(formData.get("tenantId") || "").trim();
+110:     const assetType = String(formData.get("assetType") || "logo").trim();
+111: 
+112:     if (!file || !tenantId) {
+113:       return NextResponse.json(
+114:         { error: "File and tenantId are required." },
+115:         { status: 400 }
+116:       );
+117:     }
+118: 
+119:     const supabase = getAdminSupabase();
+120:     const ext = file.name.split(".").pop()?.toLowerCase() || "png";
+121:     const prefix = assetType === "headshot" ? "agent-headshot" : "brokerage-logo";
+122:     const filePath = `${tenantId}/${prefix}-${Date.now()}.${ext}`;
+123:     const arrayBuffer = await file.arrayBuffer();
+124: 
+125:     const { error: uploadErr } = await supabase.storage
+126:       .from("branding")
+127:       .upload(filePath, Buffer.from(arrayBuffer), {
+128:         contentType: file.type || "image/png",
+129:         cacheControl: "31536000",
+130:         upsert: true,
+131:       });
+132: 
+133:     if (uploadErr) {
+134:       return NextResponse.json({ error: uploadErr.message }, { status: 400 });
+135:     }
+136: 
+137:     const { data: pub } = supabase.storage
+138:       .from("branding")
+139:       .getPublicUrl(filePath);
+140: 
+
+=== SettingsClient.tsx : 783 ===
+    try {
+      const res = await fetch("/api/settings/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tenantId,
+          updates: {
+            name: workspaceName.trim(),
+            agent_name: agentName.trim() || null,
+            agent_headshot_url: agentHeadshotUrl.trim() || null,
+            brokerage_logo_url: brokerageLogoUrl.trim() || null,
+            theme_mode: themeMode,
+            brand_color: brandColor,
+            ai_opening_script: openingScript.trim(),
+            social_facebook_url: autoFacebookUrl || null,
+            social_x_url: initialXUrl.trim() || null,
+            social_instagram_url: autoInstagramUrl || null,
+            social_youtube_url: youtubeUrl.trim() || null,
+            social_linkedin_url: linkedinUrl.trim() || null,
+            social_tiktok_url: tiktokUrl.trim() || null,
+          },
+        }),
+      });
+
+=== SettingsClient.tsx : 802 ===
+            social_tiktok_url: tiktokUrl.trim() || null,
+          },
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setWorkspaceErrorMsg(
+          data.error || "Could not save workspace settings."
+        );
+      } else {
+        broadcastLiveTheme(
+          themeMode,
+          brandColor,
+          workspaceName.trim(),
+          agentName.trim()
+        );
+        setWorkspaceSavedMsg(
+          "Workspace profile, agent headshot, brokerage logo & social settings saved!"
+        );
+        router.refresh();
+        setTimeout(() => setWorkspaceSavedMsg(""), 4000);
+      }
+
+=== SettingsClient.tsx : 1648 ===
+
+            <div className="pt-3 border-t border-gray-500/20 space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-medium text-gray-400">
+                  1-Click Brokerage Brand Presets (Applies Official Colors to
+                  CRM &amp; Property Sites)
+                </label>
+                <span className="text-[10px] text-gray-400">
+                  Click &ldquo;Save Workspace Settings&rdquo; below to lock in
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                {BROKERAGE_PRESETS.map((preset) => {
+                  const isSelected =
+                    brandColor.toLowerCase() ===
+                    preset.primaryColor.toLowerCase();
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={!canCustomizeBranding}
+                      onClick={() => handleApplyBrokeragePreset(preset)}
+                      style={
+
+=== SettingsClient.tsx : 2049 ===
+
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              disabled={isSavingWorkspace}
+              style={{ backgroundColor: brandColor }}
+              className="text-white text-sm font-semibold px-6 py-2 rounded-lg transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-50"
+            >
+              {isSavingWorkspace ? "Saving..." : "Save Workspace Settings"}
+            </button>
+            {workspaceSavedMsg && (
+              <span className="text-xs text-emerald-500 font-medium flex items-center gap-1">
+                <Check size={14} /> {workspaceSavedMsg}
+              </span>
+            )}
+          </div>
+        </form>
+
+        {/* Lead-Gen Email Signature Generator */}
+        <EmailSignatureGeneratorCard
+          tenantId={tenantId}
+          themeMode={themeMode}
+          brandColor={brandColor}

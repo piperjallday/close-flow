@@ -3,7 +3,7 @@ import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { createClient as createServerSupabase } from "@/lib/supabase/server";
 import { POST as publishSocialPost } from "@/app/api/social/publish/route";
 import { extractSpokenDialogueFromPrompt } from "@/lib/heygenTemplates";
-import { buildEngagingAutoListingCaption, formatAgentBrandFooter } from "@/lib/socialFormatting";
+import { buildEngagingAutoListingCaption, buildCleanTipOrHolidayCaption, buildContextualHashtags, formatAgentBrandFooter } from "@/lib/socialFormatting";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -353,7 +353,7 @@ export async function GET(request: NextRequest) {
           videoUrl:
             post.video_url ||
             (String(post.media_url || "").endsWith(".mp4") ? post.media_url : null),
-          imageUrl: !post.video_url ? post.media_url : null,
+          mediaUrl: !post.video_url ? post.media_url : null, imageUrl: !post.video_url ? post.media_url : null,
           captureUrl: post.capture_url,
           contentAngle: post.content_angle,
         });
@@ -708,13 +708,20 @@ export async function GET(request: NextRequest) {
         let contentAngle = "auto_tip_rotation";
         let themeLabel = "Auto-Queue Tip";
 
+        const tenantPhone =
+          tenant.mainline_phone_number ||
+          tenant.business_phone ||
+          tenant.twilio_phone_number ||
+          "";
+        const agentSlogan = String(cfg.agent_slogan || "").trim();
+
         if (chosenVideo) {
           const savedLinkMatch = String(chosenVideo.savedCtaText || "").match(/https?:\/\/\S+/i);
           const isListingVid = Boolean(chosenVideo.listing_id && chosenListing);
           captureUrl = savedLinkMatch
             ? savedLinkMatch[0]
             : isListingVid
-            ? `${SITE_URL}/p/${chosenListing.slug || chosenListing.id}`
+            ? `${SITE_URL}/p/${chosenListing.slug || chosenListing.id}/photos`
             : `${SITE_URL}/guide/${tenant.id}?topic=${encodeURIComponent(
                 chosenVideo.topicKey || "default"
               )}`;
@@ -723,15 +730,30 @@ export async function GET(request: NextRequest) {
             ? `AI Video: ${chosenVideo.title}`
             : `9:16 Short: ${chosenVideo.title}`;
 
+          const vidTags = buildContextualHashtags({
+            category: isListingVid ? "listing" : "tip",
+            cityOrArea: chosenListing?.city || "Jacksonville",
+            topicKey: chosenVideo.topicKey,
+            isShortVideo: true,
+          });
+          const vidBrand = formatAgentBrandFooter({
+            agentName,
+            brokerageName: brokerage,
+            phone: tenantPhone,
+            slogan: agentSlogan,
+          });
+
           if (chosenVideo.isHeyGen && chosenVideo.captionBody) {
             const hasUrlAlready = /https?:\/\/\S+/i.test(chosenVideo.captionBody);
-            caption = `${chosenVideo.captionBody}${hasUrlAlready ? "" : `\n${captureUrl}`}\n\n#RealEstate #HomeBuying #LocalMarket #Shorts`;
+            caption = `${chosenVideo.captionBody}${
+              hasUrlAlready ? "" : `\n\n\uD83D\uDC49 ${captureUrl}`
+            }\n\n${vidBrand}\n\n${vidTags}`;
           } else {
             caption = isListingVid
-              ? `${dayTag} Video Tour: ${chosenListing.address}!\n\nFull photos, specs & private tour times: ${captureUrl}\n\n#RealEstate #HomeTour #PropertyVideo #Shorts`
-              : `${chosenVideo.title}\n\n${
+              ? `\uD83C\uDFAC ${dayTag} Video Tour: ${chosenListing.address}!\n\n\uD83D\uDCF8 Instant photos, price & tour times:\n${captureUrl}\n\n${vidBrand}\n\n${vidTags}`
+              : `\uD83C\uDFAC ${chosenVideo.title}\n\n${
                   chosenVideo.captionBody ? `${chosenVideo.captionBody}\n\n` : ""
-                }Get our free local guide & current numbers right here: ${captureUrl}\n\n#RealEstateTips #HomeBuying #TikTokRealEstate #Shorts`;
+                }\uD83D\uDC49 Free local guide & current numbers:\n${captureUrl}\n\n${vidBrand}\n\n${vidTags}`;
           }
         } else if (chosenListing) {
           const listingPhotos = Array.isArray(chosenListing?.photos)
@@ -747,43 +769,60 @@ export async function GET(request: NextRequest) {
             listingPhotos.find((u: any) => /^https?:\/\//i.test(String(u || ""))) ||
             null;
           if (!imageUrl && platform === "instagram") continue;
-          captureUrl = `${SITE_URL}/p/${chosenListing.slug || chosenListing.id}`;
+          captureUrl = `${SITE_URL}/p/${chosenListing.slug || chosenListing.id}/photos`;
           contentAngle = "auto_listing_spotlight";
           themeLabel = "Auto Listing Spotlight";
-          const tenantPhone =
-            tenant.mainline_phone_number ||
-            tenant.business_phone ||
-            tenant.twilio_phone_number ||
-            "";
           caption = buildEngagingAutoListingCaption({
             listing: chosenListing,
             captureUrl,
             agentName,
             brokerageName: brokerage,
             phone: tenantPhone,
+            slogan: agentSlogan,
           });
         } else {
+          const isHolidayCard = nextTip.topicKey === "holiday";
           captureUrl = `${SITE_URL}/guide/${tenant.id}?topic=${encodeURIComponent(
             nextTip.topicKey
           )}`;
+          const paletteIdMap: Record<string, string> = {
+            "holiday-new-year": "new_years",
+            "holiday-christmas": "christmas",
+            "holiday-thanksgiving": "thanksgiving",
+            "holiday-july-4": "independence_day",
+            "holiday-memorial-day": "memorial_day",
+            "holiday-labor-day": "labor_day",
+          };
           const cardUrl = new URL(`${SITE_URL}/api/social/render-card`);
-          cardUrl.searchParams.set("id", nextTip.id);
+          cardUrl.searchParams.set("id", paletteIdMap[nextTip.id] || nextTip.id);
           cardUrl.searchParams.set("title", nextTip.title);
           cardUrl.searchParams.set("body", nextTip.caption);
-          cardUrl.searchParams.set("badge", nextTip.badge);
+          cardUrl.searchParams.set("badge", isHolidayCard ? `${nextTip.badge} • ${nextTip.title}` : nextTip.badge);
           cardUrl.searchParams.set("bgImage", nextTip.bgImage);
-          cardUrl.searchParams.set("agent", agentName);
+          cardUrl.searchParams.set("agentName", agentName);
           cardUrl.searchParams.set("brokerage", brokerage);
+          cardUrl.searchParams.set("phone", tenantPhone);
+          cardUrl.searchParams.set("brandColor", tenant.brand_color || nextTip.color || "#0EA5E9");
+          if (tenant.agent_headshot_url) {
+            cardUrl.searchParams.set("headshotUrl", tenant.agent_headshot_url);
+          }
           imageUrl = cardUrl.toString();
-          contentAngle = "auto_tip_rotation";
+          contentAngle = isHolidayCard ? "auto_holiday_greeting" : "auto_tip_rotation";
           themeLabel = nextTip.badge;
-          newlyPostedTipId = nextTip.id;
-                    const tipBrand = formatAgentBrandFooter({
+          if (!isHolidayCard) newlyPostedTipId = nextTip.id;
+
+          caption = buildCleanTipOrHolidayCaption({
+            title: nextTip.title,
+            body: nextTip.caption,
+            isHoliday: isHolidayCard,
+            topicKey: nextTip.topicKey,
+            captureUrl,
             agentName,
             brokerageName: brokerage,
-            phone: tenant.mainline_phone_number || tenant.business_phone || tenant.twilio_phone_number || "",
+            phone: tenantPhone,
+            slogan: agentSlogan,
+            cityOrArea: listings[0]?.city || "Jacksonville",
           });
-          caption = `💡 ${nextTip.title}\n\n${nextTip.caption}\n\n👉 Grab the free step-by-step guide here:\n${captureUrl}\n\n${tipBrand}\n#RealEstateTips #HomeBuying #HomeSelling`;
         }
 
         const pubRes = await dispatchInProcess({
@@ -792,6 +831,7 @@ export async function GET(request: NextRequest) {
           platform,
           caption,
           videoUrl: chosenVideo?.video_url || null,
+          mediaUrl: !chosenVideo ? imageUrl : null,
           imageUrl: !chosenVideo ? imageUrl : null,
           captureUrl,
           contentAngle,

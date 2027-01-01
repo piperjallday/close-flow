@@ -1,0 +1,23 @@
+=== SOCIAL AUTO-POSTER FILES ===
+src\app\ads\AdsStudioClient.tsx
+src\app\api\cron\social-autopost\route.ts
+src\app\api\listings\prospect\route.ts
+src\app\api\listings\suggested-courtesy\route.ts
+src\app\api\social\generate\route.ts
+src\app\api\social\heygen\route.ts
+src\app\api\social\post\delete\route.ts
+src\app\api\social\publish\route.ts
+src\app\api\social\render-card\route.tsx
+src\app\guide\GuideClient.tsx
+src\app\guide\page.tsx
+src\app\listings\ListingsClient.tsx
+src\app\p\[listingId]\photos\PhotosGalleryClient.tsx
+src\app\p\[listingId]\PropertySiteClient.tsx
+src\app\settings\SettingsClient.tsx
+src\app\social-media\SocialMediaClient.tsx
+src\app\support\page.tsx
+src\app\DashboardClient.tsx
+src\app\page.tsx
+src\components\SocialAutoposterModal.tsx
+src\lib\heygenTemplates.ts
+src\lib\socialFormatting.ts

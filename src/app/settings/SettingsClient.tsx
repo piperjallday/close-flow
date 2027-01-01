@@ -165,6 +165,7 @@ export default function SettingsClient({
   initialWorkspaceName,
   initialAgentName = "",
   initialAgentHeadshotUrl = "",
+  initialAgentSlogan = "",
   initialBrokerageLogoUrl = "",
   initialOperDealBundle = false,
   initialPlanTier,
@@ -196,6 +197,7 @@ export default function SettingsClient({
   initialWorkspaceName: string;
   initialAgentName?: string;
   initialAgentHeadshotUrl?: string;
+  initialAgentSlogan?: string;
   initialBrokerageLogoUrl?: string;
   initialOperDealBundle?: boolean;
   initialPlanTier: string;
@@ -232,6 +234,7 @@ export default function SettingsClient({
   );
   const [uploadingHeadshot, setUploadingHeadshot] = useState(false);
   const [workspaceName, setWorkspaceName] = useState(initialWorkspaceName);
+  const [agentSlogan, setAgentSlogan] = useState(initialAgentSlogan);
   const [brokerageLogoUrl, setBrokerageLogoUrl] = useState(
     initialBrokerageLogoUrl
   );
@@ -781,6 +784,7 @@ export default function SettingsClient({
           updates: {
             name: workspaceName.trim(),
             agent_name: agentName.trim() || null,
+            agent_slogan: agentSlogan.trim(),
             agent_headshot_url: agentHeadshotUrl.trim() || null,
             brokerage_logo_url: brokerageLogoUrl.trim() || null,
             theme_mode: themeMode,
@@ -1636,6 +1640,22 @@ export default function SettingsClient({
                   </div>
                 </div>
               </div>
+            </div>
+
+            <div className="pt-3 border-t border-gray-500/20 space-y-1.5">
+              <label className="block text-xs font-medium text-gray-400">
+                Agent Slogan / Tagline (Auto-included on Social Media Posts)
+              </label>
+              <input
+                type="text"
+                value={agentSlogan}
+                onChange={(e) => setAgentSlogan(e.target.value)}
+                placeholder='e.g. "Thinking about making a move? Real Talk. Real Results."'
+                className="w-full rounded-lg border border-gray-500/30 bg-transparent px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              <p className="text-[11px] text-gray-400">
+                Appears above your contact footer on automated &amp; manual Facebook, Instagram, LinkedIn, YouTube Shorts, and TikTok posts.
+              </p>
             </div>
 
             <div className="pt-3 border-t border-gray-500/20 space-y-2">

@@ -1,0 +1,1315 @@
+=== ROUTES ===
+src\app\layout.tsx
+src\app\api\guide\submit\route.ts
+src\app\guide\GuideClient.tsx
+src\app\guide\page.tsx
+src\app\guide\[tenantId]\GuideCaptureClient.tsx
+src\app\guide\[tenantId]\page.tsx
+src\app\p\[listingId]\layout.tsx
+src\app\valuation\[tenantID]\layout.tsx
+
+=== src\app\api\social\publish\route.ts (281..660 of 1075) ===
+281:     );
+282: 
+283:     const { data: tenant } = await supabase
+284:       .from("tenants")
+285:       .select(
+286:         "name, brokerage, agent_name, mainline_phone_number, business_phone, twilio_phone_number, brokerage_logo_url, social_webhook_url, meta_page_id, meta_instagram_id, meta_access_token, meta_page_access_token, linkedin_access_token, tiktok_access_token, mainline_config"
+287:       )
+288:       .eq("id", tenantId)
+289:       .maybeSingle();
+290: 
+291:     const brokerageName =
+292:       tenant?.brokerage?.trim() || tenant?.name?.trim() || "";
+293:     const agentName = tenant?.agent_name?.trim() || "";
+294:     const agentPhone = String(
+295:       tenant?.mainline_phone_number ||
+296:         tenant?.business_phone ||
+297:         tenant?.twilio_phone_number ||
+298:         ""
+299:     ).trim();
+300: 
+301:     // Sanitize placeholders/punctuation/CTA line breaks & normalize +1XXXXXXXXXX phones
+302:     let compliantCaption = sanitizeSocialCaption(String(caption)).replace(
+303:       /\+1(\d{3})(\d{3})(\d{4})\b/g,
+304:       "\uD83D\uDCDE $1-$2-$3"
+305:     );
+306: 
+307:     const dashedPhone = formatDashedPhone(agentPhone);
+308:     const brandFooter = formatAgentBrandFooter({
+309:       agentName,
+310:       brokerageName,
+311:       phone: dashedPhone,
+312:     });
+313: 
+314:     const hasAgent =
+315:       !agentName ||
+316:       compliantCaption.toLowerCase().includes(agentName.toLowerCase());
+317:     const hasBrokerage =
+318:       !brokerageName ||
+319:       compliantCaption.toLowerCase().includes(brokerageName.toLowerCase());
+320:     const phoneDigits10 = dashedPhone.replace(/\D/g, "").slice(-10);
+321:     const hasPhone =
+322:       !phoneDigits10 ||
+323:       compliantCaption.replace(/\D/g, "").includes(phoneDigits10);
+324: 
+325:     // If tied to a courtesy listing, resolve "Listing courtesy of ..."
+326:     let courtesyLine: string | null = null;
+327:     if (listingId && !/listing courtesy of/i.test(compliantCaption)) {
+328:       const { data: listingRow } = await supabase
+329:         .from("listings")
+330:         .select("*")
+331:         .eq("id", listingId)
+332:         .maybeSingle();
+333:       courtesyLine = extractListingCourtesyLine(listingRow, brokerageName);
+334:     }
+335: 
+336:     const needsBrandFooter = Boolean(
+337:       brandFooter && (!hasAgent || !hasBrokerage || !hasPhone)
+338:     );
+339:     if (needsBrandFooter && agentName) {
+340:       const escapedAgent = agentName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+341:       const escapedBrok = brokerageName
+342:         ? brokerageName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+343:         : "";
+344:       // Remove redundant partial "Marketed by <agent>" line before inserting the complete footer with phone
+345:       compliantCaption = compliantCaption.replace(
+346:         new RegExp(
+347:           `[ \\t]*(?:Listed\\/Marketed|Marketed)\\s+by\\s+[^\\n]*${escapedAgent}[^\\n]*\\.?`,
+348:           "gi"
+349:         ),
+350:         ""
+351:       );
+352:       if (escapedBrok) {
+353:         compliantCaption = compliantCaption.replace(
+354:           new RegExp(
+355:             `^[ \\t]*${escapedAgent}\\s*(?:\\u2022|\\||-|,)\\s*${escapedBrok}\\.?[ \\t]*$`,
+356:             "gim"
+357:           ),
+358:           ""
+359:         );
+360:       }
+361:       compliantCaption = compliantCaption.replace(/\n{3,}/g, "\n\n").trim();
+362:     }
+363: 
+364:     const footerLines = [
+365:       needsBrandFooter ? brandFooter : "",
+366:       courtesyLine || "",
+367:     ].filter(Boolean);
+368: 
+369:     if (footerLines.length > 0) {
+370:       const footerBlock = footerLines.join("\n");
+371:       const captionLines = compliantCaption.split("\n");
+372:       let lastIdx = captionLines.length - 1;
+373:       while (lastIdx >= 0 && captionLines[lastIdx].trim() === "") lastIdx--;
+374:       const lastLine = lastIdx >= 0 ? captionLines[lastIdx].trim() : "";
+375: 
+376:       if (lastLine && /^(#[A-Za-z0-9_]+\s*)+$/.test(lastLine)) {
+377:         const bodyPart = captionLines.slice(0, lastIdx).join("\n").trimEnd();
+378:         compliantCaption = `${bodyPart}\n\n${footerBlock}\n\n${lastLine}`;
+379:       } else {
+380:         compliantCaption = `${compliantCaption}\n\n${footerBlock}`;
+381:       }
+382:     }
+383:     let deliveryMode = "logged_ready";
+384:     let apiDetail = "Could not publish directly — verify account connection.";
+385:     let externalPostId: string | null = null;
+386: 
+387:     // 1. DIRECT YOUTUBE SHORTS AUTO-POST
+388:     if (
+389:       (normalizedPlatform === "youtube_shorts" ||
+390:         normalizedPlatform === "youtube") &&
+391:       !scheduledFor
+392:     ) {
+393:       const ytOauth = tenant?.mainline_config?.youtube_oauth;
+394:       const ytToken =
+395:         youtubeAccessToken || (await getFreshYouTubeToken(ytOauth));
+396: 
+397:       if (
+398:         ytToken &&
+399:         resolvedVideoUrl &&
+400:         !String(resolvedVideoUrl).startsWith("blob:")
+401:       ) {
+402:         const firstLineTitle =
+403:           compliantCaption.split("\n")[0]?.trim() ||
+404:           `Featured Property • ${brokerageName || "Real Estate"}`;
+405: 
+406:         const ytResult = await uploadVideoToYouTubeShorts({
+407:           accessToken: ytToken,
+408:           videoUrl: String(resolvedVideoUrl),
+409:           title: firstLineTitle,
+410:           description: captureUrl
+411:             ? `${compliantCaption}\n\nFull Gallery & Private Tour Times: ${captureUrl}`
+412:             : compliantCaption,
+413:         });
+414: 
+415:         if (ytResult.ok) {
+416:           deliveryMode = "published_youtube_short";
+417:           externalPostId = ytResult.videoId || null;
+418:           apiDetail = ytResult.videoId
+419:             ? `Published to YouTube Shorts (https://youtube.com/shorts/${ytResult.videoId})!`
+420:             : "Published directly to YouTube Shorts!";
+421:         } else {
+422:           apiDetail = `YouTube Shorts error: ${
+423:             ytResult.errorDetail || "Verify YouTube connection in Settings."
+424:           }`;
+425:         }
+426:       } else {
+427:         const reasons: string[] = [];
+428:         if (!ytToken) reasons.push("YouTube channel not connected in Settings");
+429:         if (!resolvedVideoUrl || String(resolvedVideoUrl).startsWith("blob:")) {
+430:           reasons.push("attach an MP4 video to publish a YouTube Short");
+431:         }
+432:         apiDetail = `YouTube Shorts skipped: ${reasons.join(", ")}.`;
+433:       }
+434:     }
+435: 
+436:     // 2. DIRECT TIKTOK AUTO-POST (Video Required)
+437:     if (
+438:       normalizedPlatform === "tiktok" &&
+439:       tenant?.tiktok_access_token &&
+440:       resolvedVideoUrl &&
+441:       !String(resolvedVideoUrl).startsWith("blob:") &&
+442:       !scheduledFor
+443:     ) {
+444:       let token = String(tenant.tiktok_access_token).trim().replace(/^["']|["']$/g, "");
+445:       const ttCfg = (tenant?.mainline_config || {}) as Record<string, any>;
+446:       let ttRefreshToken = String(ttCfg.tiktok_refresh_token || "").trim().replace(/^["']|["']$/g, "");
+447:       const ttExpiresAt = Number(ttCfg.tiktok_token_expires_at || 0);
+448: 
+449:       const forceRefreshTikTokToken = async (): Promise<string | null> => {
+450:         if (!ttRefreshToken) return null;
+451:         const clientKey = (process.env.TIKTOK_CLIENT_KEY || "").trim().replace(/^["']|["']$/g, "");
+452:         const clientSecret = (process.env.TIKTOK_CLIENT_SECRET || "").trim().replace(/^["']|["']$/g, "");
+453:         if (!clientKey || !clientSecret) return null;
+454: 
+455:         const refBody = new URLSearchParams();
+456:         refBody.set("client_key", clientKey);
+457:         refBody.set("client_secret", clientSecret);
+458:         refBody.set("grant_type", "refresh_token");
+459:         refBody.set("refresh_token", ttRefreshToken);
+460: 
+461:         const refRes = await fetch("https://open.tiktokapis.com/v2/oauth/token/", {
+462:           method: "POST",
+463:           headers: {
+464:             "Content-Type": "application/x-www-form-urlencoded",
+465:             "Cache-Control": "no-cache",
+466:           },
+467:           body: refBody.toString(),
+468:         }).catch(() => null);
+469: 
+470:         const rawRef = refRes ? await refRes.json().catch(() => ({})) : {};
+471:         const refPayload = rawRef?.data?.access_token ? rawRef.data : rawRef;
+472:         const freshAccess = String(refPayload?.access_token || "").trim();
+473:         if (!freshAccess) return null;
+474: 
+475:         const freshRefresh = String(refPayload?.refresh_token || ttRefreshToken).trim();
+476:         const nextExpires = Date.now() + Number(refPayload?.expires_in || 86400) * 1000;
+477:         ttRefreshToken = freshRefresh;
+478: 
+479:         await supabase
+480:           .from("tenants")
+481:           .update({
+482:             tiktok_access_token: freshAccess,
+483:             mainline_config: {
+484:               ...ttCfg,
+485:               tiktok_refresh_token: freshRefresh,
+486:               tiktok_token_expires_at: nextExpires,
+487:             },
+488:           })
+489:           .eq("id", tenantId);
+490: 
+491:         return freshAccess;
+492:       };
+493: 
+494:       // 1) Pre-emptive refresh if 24h token is expired or within 10 minutes of expiry
+495:       if (ttRefreshToken && (!ttExpiresAt || Date.now() >= ttExpiresAt - 10 * 60 * 1000)) {
+496:         const refreshed = await forceRefreshTikTokToken();
+497:         if (refreshed) token = refreshed;
+498:       }
+499: 
+500:       const queryCreatorInfo = async (activeToken: string) => {
+501:         const r = await fetch(
+502:           "https://open.tiktokapis.com/v2/post/publish/creator_info/query/",
+503:           {
+504:             method: "POST",
+505:             headers: {
+506:               Authorization: `Bearer ${activeToken}`,
+507:               "Content-Type": "application/json; charset=UTF-8",
+508:             },
+509:           }
+510:         ).catch(() => null);
+511:         return r ? await r.json().catch(() => ({})) : {};
+512:       };
+513: 
+514:       let creatorData = await queryCreatorInfo(token);
+515: 
+516:       // 2) Live self-heal: if TikTok invalidated the 24h token early, force-refresh right now and retry!
+517:       if (String(creatorData?.error?.code || "") === "access_token_invalid") {
+518:         const rescuedToken = await forceRefreshTikTokToken();
+519:         if (rescuedToken) {
+520:           token = rescuedToken;
+521:           creatorData = await queryCreatorInfo(token);
+522:         }
+523:       }
+524:       const privacyOptions: string[] =
+525:         creatorData?.data?.privacy_level_options || [];
+526:       const requestedPrivacy = String(tiktokSettings?.privacyLevel || "").trim();
+527:       const privacyLevel =
+528:         requestedPrivacy && (privacyOptions.length === 0 || privacyOptions.includes(requestedPrivacy))
+529:           ? requestedPrivacy
+530:           : privacyOptions.includes("PUBLIC_TO_EVERYONE")
+531:           ? "PUBLIC_TO_EVERYONE"
+532:           : privacyOptions[0] || "SELF_ONLY";
+533: 
+534:       const tiktokSafeCaption = compliantCaption
+535:         .replace(/https?:\/\/\S+/gi, "(Link in bio)")
+536:         .replace(/\(\s*Link in bio\s*\)\s*\(\s*Link in bio\s*\)/gi, "(Link in bio)")
+537:         .replace(/\n{3,}/g, "\n\n")
+538:         .trim()
+539:         .slice(0, 2000);
+540: 
+541:       // Download the MP4 binary once so we push via FILE_UPLOAD (bypasses TikTok PULL_FROM_URL domain-verification drops!)
+542:       const mp4Fetch = await fetch(resolvedVideoUrl, {
+543:         headers: {
+544:           "User-Agent":
+545:             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+546:         },
+547:       }).catch(() => null);
+548: 
+549:       if (!mp4Fetch || !mp4Fetch.ok) {
+550:         apiDetail = `TikTok upload skipped: could not download video file (HTTP ${mp4Fetch?.status || 0}).`;
+551:       } else {
+552:         const videoBuf = Buffer.from(await mp4Fetch.arrayBuffer());
+553:         const videoSize = videoBuf.byteLength;
+554: 
+555:         // TikTok FILE_UPLOAD chunk sizing rules: single chunk if <= 64MB
+556:         const chunkSize = videoSize;
+557:         const totalChunks = 1;
+558: 
+559:         const initDirectUpload = async (targetPrivacy: string) => {
+560:           const r = await fetch(
+561:             "https://open.tiktokapis.com/v2/post/publish/video/init/",
+562:             {
+563:               method: "POST",
+564:               headers: {
+565:                 Authorization: `Bearer ${token}`,
+566:                 "Content-Type": "application/json; charset=UTF-8",
+567:               },
+568:               body: JSON.stringify({
+569:                 post_info: {
+570:                   title: tiktokSafeCaption,
+571:                   privacy_level: targetPrivacy,
+572:                   disable_duet: tiktokSettings ? !Boolean(tiktokSettings.allowDuet) : false,
+573:                   disable_comment: tiktokSettings ? !Boolean(tiktokSettings.allowComment) : false,
+574:                   disable_stitch: tiktokSettings ? !Boolean(tiktokSettings.allowStitch) : false,
+575:                   ...(tiktokSettings?.commercialContent
+576:                     ? {
+577:                         brand_organic_toggle: Boolean(tiktokSettings.brandOrganic),
+578:                         brand_content_toggle: Boolean(tiktokSettings.brandedContent),
+579:                       }
+580:                     : {}),
+581:                 },
+582:                 source_info: {
+583:                   source: "FILE_UPLOAD",
+584:                   video_size: videoSize,
+585:                   chunk_size: chunkSize,
+586:                   total_chunk_count: totalChunks,
+587:                 },
+588:               }),
+589:             }
+590:           );
+591:           const j = await r.json().catch(() => ({}));
+592:           return { res: r, data: j, errCode: String(j?.error?.code || "") };
+593:         };
+594: 
+595:         const initInboxUpload = async () => {
+596:           const r = await fetch(
+597:             "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
+598:             {
+599:               method: "POST",
+600:               headers: {
+601:                 Authorization: `Bearer ${token}`,
+602:                 "Content-Type": "application/json; charset=UTF-8",
+603:               },
+604:               body: JSON.stringify({
+605:                 source_info: {
+606:                   source: "FILE_UPLOAD",
+607:                   video_size: videoSize,
+608:                   chunk_size: chunkSize,
+609:                   total_chunk_count: totalChunks,
+610:                 },
+611:               }),
+612:             }
+613:           );
+614:           const j = await r.json().catch(() => ({}));
+615:           return { res: r, data: j, errCode: String(j?.error?.code || "") };
+616:         };
+617: 
+618:         const directPostApproved = process.env.TIKTOK_DIRECT_POST_APPROVED === "true";
+619:         let usedInbox = !directPostApproved;
+620:         let usedPrivacy = privacyLevel;
+621:         let attempt = usedInbox
+622:           ? await initInboxUpload()
+623:           : await initDirectUpload(privacyLevel);
+624: 
+625:         if (
+626:           !usedInbox &&
+627:           attempt.errCode === "unaudited_client_can_only_post_to_private_accounts"
+628:         ) {
+629:           usedInbox = true;
+630:           attempt = await initInboxUpload();
+631:         }
+632: 
+633:         const uploadUrl = String(attempt.data?.data?.upload_url || "").trim();
+634:         const publishId = String(attempt.data?.data?.publish_id || "").trim();
+635:         const initOk =
+636:           attempt.res.ok &&
+637:           (!attempt.errCode || attempt.errCode === "ok") &&
+638:           Boolean(uploadUrl);
+639: 
+640:         if (initOk) {
+641:           const putRes = await fetch(uploadUrl, {
+642:             method: "PUT",
+643:             headers: {
+644:               "Content-Type": "video/mp4",
+645:               "Content-Length": String(videoSize),
+646:               "Content-Range": `bytes 0-${videoSize - 1}/${videoSize}`,
+647:             },
+648:             body: videoBuf,
+649:           }).catch(() => null);
+650: 
+651:           if (putRes && (putRes.ok || putRes.status === 201 || putRes.status === 206)) {
+652:             deliveryMode = usedInbox ? "published_tiktok_inbox" : "published_tiktok_direct";
+653:             externalPostId = publishId || null;
+654:             apiDetail =
+655:               usedInbox
+656:                 ? "Video sent to your TikTok Inbox (Drafts)! Open TikTok -> Inbox -> System Notifications to tap Post."
+657:                 : "Video uploaded & auto-posted directly to your public TikTok profile!";
+658:           } else {
+659:             apiDetail = `TikTok binary PUT failed (HTTP ${putRes?.status || 0}).`;
+660:           }
+
+=== src\app\api\cron\social-autopost\route.ts (321..886 of 886) ===
+321:       .limit(15);
+322: 
+323:     if (filterTenantId) scheduledQuery.eq("tenant_id", filterTenantId);
+324: 
+325:     const { data: scheduledRows } = await scheduledQuery;
+326: 
+327:     if (previewOnly) {
+328:       for (const post of scheduledRows || []) {
+329:         upcomingQueue.push({
+330:           id: post.id,
+331:           source: "Explicitly Scheduled Post",
+332:           platform: post.platform,
+333:           title:
+334:             (post.caption || "").split("\n")[0]?.slice(0, 75) ||
+335:             "Scheduled Social Post",
+336:           scheduledFor: post.scheduled_for || nowIso,
+337:           hasVideo: Boolean(post.video_url),
+338:         });
+339:       }
+340:     } else {
+341:       for (const post of (scheduledRows || []).filter(
+342:         (p: any) => p.scheduled_for && p.scheduled_for <= nowIso
+343:       )) {
+344:         await supabase
+345:           .from("social_posts")
+346:           .update({ status: "publishing" })
+347:           .eq("id", post.id);
+348:         const pubRes = await dispatchInProcess({
+349:           tenantId: post.tenant_id,
+350:           listingId: post.listing_id,
+351:           platform: post.platform,
+352:           caption: post.caption,
+353:           videoUrl:
+354:             post.video_url ||
+355:             (String(post.media_url || "").endsWith(".mp4") ? post.media_url : null),
+356:           imageUrl: !post.video_url ? post.media_url : null,
+357:           captureUrl: post.capture_url,
+358:           contentAngle: post.content_angle,
+359:         });
+360:         await supabase
+361:           .from("social_posts")
+362:           .update({
+363:             status: pubRes.ok
+364:               ? pubRes.data?.mode || "published_direct"
+365:               : "failed_schedule",
+366:           })
+367:           .eq("id", post.id);
+368:         const schedPublished =
+369:           pubRes.ok && String(pubRes.data?.mode || "").startsWith("published_");
+370:         results.push({
+371:           type: "scheduled_post",
+372:           postId: post.id,
+373:           platform: post.platform,
+374:           ok: schedPublished,
+375:           mode: pubRes.data?.mode,
+376:           detail: pubRes.data?.detail || pubRes.data?.error || pubRes.data?.mode,
+377:         });
+378:       }
+379:     }
+380: 
+381:     const estHour = Number(
+382:       new Intl.DateTimeFormat("en-US", {
+383:         timeZone: "America/New_York",
+384:         hour: "numeric",
+385:         hour12: false,
+386:       }).format(now)
+387:     );
+388:     const inPostingWindow = estHour >= 9 && estHour < 22;
+389: 
+390:     const tenantsQuery = supabase.from("tenants").select("*");
+391:     if (filterTenantId) tenantsQuery.eq("id", filterTenantId);
+392:     const { data: tenants } = await tenantsQuery;
+393: 
+394:     for (const tenant of tenants || []) {
+395:       const cfg = (tenant.mainline_config || {}) as Record<string, any>;
+396:       const autoChannels = (cfg.social_auto_post || {}) as Record<string, boolean>;
+397:       const studioAutoCfg = (cfg.social_autopost || {}) as Record<string, any>;
+398: 
+399:       if (studioAutoCfg.enabled === false && !forceNow) continue;
+400:       const tenantStartHour = Number.isFinite(Number(studioAutoCfg.start_hour)) ? Number(studioAutoCfg.start_hour) : 9;
+401:       const tenantEndHour = Number.isFinite(Number(studioAutoCfg.end_hour)) ? Number(studioAutoCfg.end_hour) : 19;
+402:       const tenantInWindow = estHour >= tenantStartHour && estHour < tenantEndHour;
+403: 
+404:       const enabledPlatforms = (
+405:         ["facebook", "instagram", "youtube_shorts", "tiktok", "linkedin"] as const
+406:       ).filter((p) => {
+407:         if (autoChannels[p] !== undefined) return Boolean(autoChannels[p]);
+408:         if (p === "tiktok") return Boolean(tenant.tiktok_access_token);
+409:         if (p === "linkedin") return Boolean(tenant.linkedin_access_token);
+410:         if (p === "youtube_shorts") return Boolean(cfg.youtube_oauth?.connected);
+411:         if (p === "facebook" || p === "instagram")
+412:           return Boolean(tenant.meta_access_token && tenant.meta_page_id);
+413:         return false;
+414:       });
+415: 
+416:       if (enabledPlatforms.length === 0) continue;
+417: 
+418:       const configuredFreq = Number(studioAutoCfg.repost_frequency || 12);
+419:       const cooldownHours = Number.isFinite(configuredFreq) && configuredFreq >= 4 ? Math.min(configuredFreq, 24) : 12;
+420:       const sinceCooldownIso = new Date(
+421:         now.getTime() - cooldownHours * 60 * 60 * 1000
+422:       ).toISOString();
+423: 
+424:       const [{ data: recentPosts }, { data: completedVideos }, { data: activeListings }] =
+425:         await Promise.all([
+426:           supabase
+427:             .from("social_posts")
+428:             .select(
+429:               "platform, video_url, media_url, listing_id, content_angle, status, created_at"
+430:             )
+431:             .eq("tenant_id", tenant.id)
+432:             .order("created_at", { ascending: false })
+433:             .limit(50),
+434:           supabase
+435:             .from("social_video_jobs")
+436:             .select("*")
+437:             .eq("tenant_id", tenant.id)
+438:             .eq("status", "completed")
+439:             .not("video_url", "is", null)
+440:             .order("created_at", { ascending: false })
+441:             .limit(25),
+442:           supabase
+443:             .from("listings")
+444:             .select("*")
+445:             .eq("tenant_id", tenant.id)
+446:             .order("created_at", { ascending: false })
+447:             .limit(100),
+448:         ]);
+449: 
+450:       // STRICT OPT-IN: Only include HeyGen AI videos that explicitly have the "Auto-Post" checkmark checked!
+451:       const approvedVideoIds = new Set<string>(
+452:         Array.isArray(cfg.auto_post_video_ids)
+453:           ? cfg.auto_post_video_ids.map(String)
+454:           : []
+455:       );
+456:       const excludedVideoIds = new Set<string>(
+457:         Array.isArray(cfg.excluded_auto_post_video_ids)
+458:           ? cfg.excluded_auto_post_video_ids.map(String)
+459:           : []
+460:       );
+461:       const heygenVideos = (completedVideos || [])
+462:         .filter(
+463:           (v: any) =>
+464:             (approvedVideoIds.has(String(v.id)) || Boolean(v.auto_post_enabled)) &&
+465:             !excludedVideoIds.has(String(v.id)) &&
+466:             /^https?:\/\//i.test(String(v.video_url || ""))
+467:         )
+468:         .map((v: any) => ({
+469:           id: String(v.id),
+470:           title: String(v.title || "AI Studio Video"),
+471:           video_url: String(v.video_url),
+472:           listing_id: v.listing_id || null,
+473:           topicKey: "default",
+474:           captionBody: [
+475:             extractSpokenDialogueFromPrompt(String(v.script || "").trim()),
+476:             String(v.cta_text || "").trim(),
+477:           ]
+478:             .filter(Boolean)
+479:             .join("\n\n"),
+480:           savedCtaText: String(v.cta_text || "").trim(),
+481:           isHeyGen: true,
+482:         }));
+483: 
+484:       const stockVideos = BUILTIN_VERTICAL_VIDEOS.map((sv) => ({
+485:         id: sv.id,
+486:         title: sv.title,
+487:         video_url: sv.video_url,
+488:         listing_id: null,
+489:         topicKey: sv.topicKey,
+490:         captionBody: sv.captionBody,
+491:         savedCtaText: "",
+492:         isHeyGen: false,
+493:       }));
+494: 
+495:       const combinedVideoPool = [...heygenVideos, ...stockVideos];
+496: 
+497:       const listings = (activeListings || []).filter(
+498:         (l: any) => !/sold|closed|archived/i.test(String(l.status || ""))
+499:       );
+500: 
+501:       const enabledTipIds: string[] = Array.isArray(studioAutoCfg.enabled_tips)
+502:         ? studioAutoCfg.enabled_tips
+503:         : BUILTIN_TIPS.map((t) => t.id);
+504:       const postedTipIds: string[] = Array.isArray(studioAutoCfg.posted_tip_ids)
+505:         ? studioAutoCfg.posted_tip_ids
+506:         : [];
+507:       const tipPool = BUILTIN_TIPS.filter((t) =>
+508:         enabledTipIds.length > 0 ? enabledTipIds.includes(t.id) : true
+509:       );
+510:       const todayHoliday = getMatchingHolidayForDate(now);
+511:       const nextTip =
+512:         todayHoliday ||
+513:         tipPool.find((t) => !postedTipIds.includes(t.id)) ||
+514:         tipPool[0] ||
+515:         BUILTIN_TIPS[0];
+516: 
+517:       const newRecentStudioEntries: any[] = [];
+518:       let newlyPostedTipId: string | null = null;
+519: 
+520:       for (const platform of enabledPlatforms) {
+521:         if (platform === "tiktok" && !tenant.tiktok_access_token) continue;
+522:         if (platform === "linkedin" && !tenant.linkedin_access_token) continue;
+523:         if (platform === "youtube_shorts" && !cfg.youtube_oauth?.connected) continue;
+524:         if (
+525:           (platform === "facebook" || platform === "instagram") &&
+526:           (!tenant.meta_access_token || !tenant.meta_page_id)
+527:         ) {
+528:           continue;
+529:         }
+530: 
+531:         // Only count prior AUTOMATED rotation posts toward the 20h daily auto-post cooldown (manual posts never block your daily auto-poster!)
+532:         const lastPublishedForPlatform = (recentPosts || []).find(
+533:           (p: any) =>
+534:             p.platform === platform &&
+535:             String(p.status || "").startsWith("published_") &&
+536:             String(p.content_angle || "").startsWith("auto_")
+537:         );
+538: 
+539:         const nextWindowIso = getNextAutoPostWindowIso(
+540:           now,
+541:           lastPublishedForPlatform?.created_at || null,
+542:           cooldownHours
+543:         );
+544: 
+545:         const isVideoFirstChannel =
+546:           platform === "tiktok" || platform === "youtube_shorts";
+547: 
+548:         const usedUrlsOnPlatform = (recentPosts || [])
+549:           .filter((p: any) => p.platform === platform && (p.video_url || p.media_url))
+550:           .map((p: any) => String(p.video_url || p.media_url));
+551: 
+552:         // Pick least-recently-used video on this platform (rotates HeyGen + Stock 9:16 library seamlessly)
+553:         const nextUnusedVideo =
+554:           combinedVideoPool.find(
+555:             (v) => !usedUrlsOnPlatform.includes(String(v.video_url))
+556:           ) ||
+557:           // If all videos were posted once, pick the one posted longest ago
+558:           [...combinedVideoPool].sort(
+559:             (a, b) =>
+560:               usedUrlsOnPlatform.indexOf(b.video_url) -
+561:               usedUrlsOnPlatform.indexOf(a.video_url)
+562:           )[0] ||
+563:           null;
+564: 
+565:         const lastAngle = lastPublishedForPlatform?.content_angle || "";
+566: 
+567:         // True 3-way rotation on Facebook/IG/LinkedIn: Video -> Listing Spotlight -> Buyer/Seller Tip Card -> Video!
+568:         // On TikTok/YT Shorts: always rotate Video (mixing HeyGen + 9:16 Tip Shorts)!
+569:         const nextSlotKind: "video" | "listing" | "tip" = isVideoFirstChannel
+570:           ? "video"
+571:           : lastAngle === "auto_video_rotation"
+572:           ? listings.length > 0
+573:             ? "listing"
+574:             : "tip"
+575:           : lastAngle === "auto_listing_spotlight"
+576:           ? "tip"
+577:           : combinedVideoPool.length > 0
+578:           ? "video"
+579:           : listings.length > 0
+580:           ? "listing"
+581:           : "tip";
+582: 
+583:         const useHolidayToday = !isVideoFirstChannel && Boolean(todayHoliday);
+584:         const useVideoThisTurn = !useHolidayToday && nextSlotKind === "video";
+585:         const chosenVideo = useVideoThisTurn ? nextUnusedVideo : null;
+586: 
+587:         const usedListingIds = (recentPosts || [])
+588:           .filter((p: any) => p.platform === platform && p.listing_id)
+589:           .map((p: any) => String(p.listing_id));
+590: 
+591:         const orderedListings = [
+592:           ...listings.filter((l: any) => !usedListingIds.includes(String(l.id))),
+593:           ...listings
+594:             .filter((l: any) => usedListingIds.includes(String(l.id)))
+595:             .sort(
+596:               (a: any, b: any) =>
+597:                 usedListingIds.indexOf(String(b.id)) -
+598:                 usedListingIds.indexOf(String(a.id))
+599:             ),
+600:         ];
+601: 
+602:         const preferTipCard = useHolidayToday || nextSlotKind === "tip";
+603: 
+604:         const chosenListing =
+605:           !preferTipCard && !isVideoFirstChannel
+606:             ? (chosenVideo?.listing_id &&
+607:                 listings.find((l: any) => l.id === chosenVideo.listing_id)) ||
+608:               orderedListings[0] ||
+609:               null
+610:             : chosenVideo?.listing_id
+611:             ? listings.find((l: any) => l.id === chosenVideo.listing_id) || null
+612:             : null;
+613: 
+614:         if (previewOnly) {
+615:           const orderedVideos = [
+616:             ...(nextUnusedVideo ? [nextUnusedVideo] : []),
+617:             ...combinedVideoPool.filter((v) => v.id !== nextUnusedVideo?.id),
+618:           ];
+619:           let slotIso = nextWindowIso;
+620:           let vidIdx = 0;
+621:           let listIdx = 0;
+622:           let tipIdx = 0;
+623:           for (let cycle = 0; cycle < 9; cycle++) {
+624:             const vidForCycle =
+625:               orderedVideos.length > 0
+626:                 ? orderedVideos[vidIdx % orderedVideos.length]
+627:                 : null;
+628:             const listForCycle =
+629:               orderedListings.length > 0
+630:                 ? orderedListings[listIdx % orderedListings.length]
+631:                 : null;
+632:             const tipForCycle =
+633:               tipPool.length > 0
+634:                 ? tipPool[tipIdx % tipPool.length]
+635:                 : nextTip;
+636: 
+637:             const slotHoliday = !isVideoFirstChannel
+638:               ? getMatchingHolidayForDate(new Date(slotIso))
+639:               : null;
+640: 
+641:             const showVid =
+642:               !slotHoliday &&
+643:               (isVideoFirstChannel || (cycle % 3 === 0 && Boolean(vidForCycle)));
+644:             const showList =
+645:               !slotHoliday &&
+646:               !showVid &&
+647:               !isVideoFirstChannel &&
+648:               cycle % 3 === 1 &&
+649:               Boolean(listForCycle);
+650:             if (showVid && vidForCycle) vidIdx++;
+651:             else if (showList && listForCycle) listIdx++;
+652:             else if (!slotHoliday) tipIdx++;
+653: 
+654:             const cycleTitle = slotHoliday
+655:               ? `Holiday Auto-Post: ${slotHoliday.title}`
+656:               : showVid && vidForCycle
+657:               ? `${vidForCycle.isHeyGen ? "AI Studio Video" : "9:16 Short"}: ${vidForCycle.title}`
+658:               : showList && listForCycle
+659:               ? `Listing Spotlight: ${listForCycle.address}`
+660:               : `Auto-Queue Tip: ${tipForCycle.title}`;
+661: 
+662:             upcomingQueue.push({
+663:               id: `next-${platform}-${cycle}`,
+664:               source: slotHoliday
+665:                 ? "Auto-Holiday Rotation"
+666:                 : showVid && vidForCycle
+667:                 ? vidForCycle.isHeyGen
+668:                   ? "HeyGen AI Video Rotation"
+669:                   : "9:16 Vertical Shorts Rotation"
+670:                 : showList
+671:                 ? "Active Listing Rotation"
+672:                 : "Auto-Queue Tip Rotation",
+673:               platform,
+674:               title: cycleTitle,
+675:               scheduledFor: slotIso,
+676:               hasVideo: Boolean(showVid && vidForCycle),
+677:             });
+678: 
+679:             slotIso = getNextAutoPostWindowIso(
+680:               new Date(new Date(slotIso).getTime() + 60_000),
+681:               slotIso,
+682:               cooldownHours
+683:             );
+684:           }
+685:           continue;
+686:         }
+687: 
+688:         if (!forceNow && !tenantInWindow) continue;
+689: 
+690:         const postedRecently =
+691:           !forceNow &&
+692:           Boolean(
+693:             lastPublishedForPlatform &&
+694:               lastPublishedForPlatform.created_at >= sinceCooldownIso
+695:           );
+696:         if (postedRecently) continue;
+697: 
+698:         const agentName = tenant.agent_name || "";
+699:         const brokerage = tenant.brokerage || tenant.name || "";
+700:         const dayTag = new Intl.DateTimeFormat("en-US", {
+701:           month: "short",
+702:           day: "numeric",
+703:         }).format(now);
+704: 
+705:         let caption = "";
+706:         let imageUrl: string | null = null;
+707:         let captureUrl = `${SITE_URL}/guide/${tenant.id}`;
+708:         let contentAngle = "auto_tip_rotation";
+709:         let themeLabel = "Auto-Queue Tip";
+710: 
+711:         if (chosenVideo) {
+712:           const savedLinkMatch = String(chosenVideo.savedCtaText || "").match(/https?:\/\/\S+/i);
+713:           const isListingVid = Boolean(chosenVideo.listing_id && chosenListing);
+714:           captureUrl = savedLinkMatch
+715:             ? savedLinkMatch[0]
+716:             : isListingVid
+717:             ? `${SITE_URL}/p/${chosenListing.slug || chosenListing.id}`
+718:             : `${SITE_URL}/guide/${tenant.id}?topic=${encodeURIComponent(
+719:                 chosenVideo.topicKey || "default"
+720:               )}`;
+721:           contentAngle = "auto_video_rotation";
+722:           themeLabel = chosenVideo.isHeyGen
+723:             ? `AI Video: ${chosenVideo.title}`
+724:             : `9:16 Short: ${chosenVideo.title}`;
+725: 
+726:           if (chosenVideo.isHeyGen && chosenVideo.captionBody) {
+727:             const hasUrlAlready = /https?:\/\/\S+/i.test(chosenVideo.captionBody);
+728:             caption = `${chosenVideo.captionBody}${hasUrlAlready ? "" : `\n${captureUrl}`}\n\n#RealEstate #HomeBuying #LocalMarket #Shorts`;
+729:           } else {
+730:             caption = isListingVid
+731:               ? `${dayTag} Video Tour: ${chosenListing.address}!\n\nFull photos, specs & private tour times: ${captureUrl}\n\n#RealEstate #HomeTour #PropertyVideo #Shorts`
+732:               : `${chosenVideo.title}\n\n${
+733:                   chosenVideo.captionBody ? `${chosenVideo.captionBody}\n\n` : ""
+734:                 }Get our free local guide & current numbers right here: ${captureUrl}\n\n#RealEstateTips #HomeBuying #TikTokRealEstate #Shorts`;
+735:           }
+736:         } else if (chosenListing) {
+737:           const listingPhotos = Array.isArray(chosenListing?.photos)
+738:             ? chosenListing.photos
+739:             : Array.isArray(chosenListing?.gallery_urls)
+740:             ? chosenListing.gallery_urls
+741:             : Array.isArray(chosenListing?.images)
+742:             ? chosenListing.images
+743:             : chosenListing?.image_url
+744:             ? [chosenListing.image_url]
+745:             : [];
+746:           imageUrl =
+747:             listingPhotos.find((u: any) => /^https?:\/\//i.test(String(u || ""))) ||
+748:             null;
+749:           if (!imageUrl && platform === "instagram") continue;
+750:           captureUrl = `${SITE_URL}/p/${chosenListing.slug || chosenListing.id}`;
+751:           contentAngle = "auto_listing_spotlight";
+752:           themeLabel = "Auto Listing Spotlight";
+753:           const tenantPhone =
+754:             tenant.mainline_phone_number ||
+755:             tenant.business_phone ||
+756:             tenant.twilio_phone_number ||
+757:             "";
+758:           caption = buildEngagingAutoListingCaption({
+759:             listing: chosenListing,
+760:             captureUrl,
+761:             agentName,
+762:             brokerageName: brokerage,
+763:             phone: tenantPhone,
+764:           });
+765:         } else {
+766:           captureUrl = `${SITE_URL}/guide/${tenant.id}?topic=${encodeURIComponent(
+767:             nextTip.topicKey
+768:           )}`;
+769:           const cardUrl = new URL(`${SITE_URL}/api/social/render-card`);
+770:           cardUrl.searchParams.set("id", nextTip.id);
+771:           cardUrl.searchParams.set("title", nextTip.title);
+772:           cardUrl.searchParams.set("body", nextTip.caption);
+773:           cardUrl.searchParams.set("badge", nextTip.badge);
+774:           cardUrl.searchParams.set("bgImage", nextTip.bgImage);
+775:           cardUrl.searchParams.set("agent", agentName);
+776:           cardUrl.searchParams.set("brokerage", brokerage);
+777:           imageUrl = cardUrl.toString();
+778:           contentAngle = "auto_tip_rotation";
+779:           themeLabel = nextTip.badge;
+780:           newlyPostedTipId = nextTip.id;
+781:                     const tipBrand = formatAgentBrandFooter({
+782:             agentName,
+783:             brokerageName: brokerage,
+784:             phone: tenant.mainline_phone_number || tenant.business_phone || tenant.twilio_phone_number || "",
+785:           });
+786:           caption = `💡 ${nextTip.title}\n\n${nextTip.caption}\n\n👉 Grab the free step-by-step guide here:\n${captureUrl}\n\n${tipBrand}\n#RealEstateTips #HomeBuying #HomeSelling`;
+787:         }
+788: 
+789:         const pubRes = await dispatchInProcess({
+790:           tenantId: tenant.id,
+791:           listingId: chosenListing?.id || null,
+792:           platform,
+793:           caption,
+794:           videoUrl: chosenVideo?.video_url || null,
+795:           imageUrl: !chosenVideo ? imageUrl : null,
+796:           captureUrl,
+797:           contentAngle,
+798:         });
+799: 
+800:         const actuallyPublished = pubRes.ok && String(pubRes.data?.mode || "").startsWith("published_");
+801:         if (actuallyPublished) {
+802:           newRecentStudioEntries.push({
+803:             id: `auto-${platform}-${Date.now()}`,
+804:             theme: themeLabel,
+805:             caption,
+806:             mediaUrl: chosenVideo?.video_url || imageUrl || "",
+807:             platforms: [platform],
+808:             createdAt: nowIso,
+809:           });
+810:         }
+811: 
+812:         results.push({
+813:           type: contentAngle,
+814:           tenantId: tenant.id,
+815:           platform,
+816:           usedVideo: Boolean(chosenVideo?.video_url),
+817:           ok: actuallyPublished,
+818:           mode: pubRes.data?.mode,
+819:           detail: pubRes.data?.detail || pubRes.data?.error || pubRes.data?.mode,
+820:         });
+821:       }
+822: 
+823:       const tenantErrors = results
+824:         .filter((r) => r.tenantId === tenant.id && !r.ok)
+825:         .map((r) => `${r.platform}: ${r.detail || "publish_failed"}`);
+826: 
+827:       if (!previewOnly && (newRecentStudioEntries.length > 0 || tenantErrors.length > 0)) {
+828:         // Re-fetch fresh mainline_config so we NEVER overwrite rotated tiktok_refresh_token saved during publish!
+829:         const { data: latestTenantRow } = await supabase
+830:           .from("tenants")
+831:           .select("mainline_config")
+832:           .eq("id", tenant.id)
+833:           .maybeSingle();
+834:         const latestCfg = ((latestTenantRow?.mainline_config || cfg) as Record<string, any>);
+835:         const latestStudioCfg = (latestCfg.social_autopost || studioAutoCfg) as Record<string, any>;
+836: 
+837:         const existingRecent = Array.isArray(latestStudioCfg.recent_posts)
+838:           ? latestStudioCfg.recent_posts
+839:           : [];
+840:         const nextPostedTips = newlyPostedTipId
+841:           ? Array.from(new Set([...postedTipIds, newlyPostedTipId]))
+842:           : postedTipIds;
+843: 
+844:         await supabase
+845:           .from("tenants")
+846:           .update({
+847:             mainline_config: {
+848:               ...latestCfg,
+849:               social_autopost: {
+850:                 ...latestStudioCfg,
+851:                 last_cron_run_at: nowIso,
+852:                 last_errors: tenantErrors,
+853:                 posted_tip_ids: nextPostedTips,
+854:                 recent_posts: [...newRecentStudioEntries, ...existingRecent].slice(
+855:                   0,
+856:                   24
+857:                 ),
+858:               },
+859:             },
+860:           })
+861:           .eq("id", tenant.id);
+862:       }
+863:     }
+864: 
+865:     if (previewOnly) {
+866:       return NextResponse.json({
+867:         ok: true,
+868:         checkedAt: nowIso,
+869:         inPostingWindow,
+870:         upcomingQueue,
+871:       });
+872:     }
+873: 
+874:     return NextResponse.json({
+875:       ok: true,
+876:       checkedAt: nowIso,
+877:       processed: results.length,
+878:       results,
+879:     });
+880:   } catch (err: any) {
+881:     return NextResponse.json(
+882:       { error: err?.message || "Social autopost cron failed" },
+883:       { status: 500 }
+884:     );
+885:   }
+886: }
+
+=== src\app\api\social\render-card\route.tsx (1..180 of 298) ===
+1: import { ImageResponse } from "next/og";
+2: import { NextRequest } from "next/server";
+3: 
+4: export const runtime = "edge";
+5: 
+6: interface CardPalette {
+7:   bgGradient: string;
+8:   defaultBgImage: string;
+9:   accent: string;
+10:   pillBg: string;
+11:   pillText: string;
+12:   badgeLabel: string;
+13: }
+14: 
+15: function getCardPalette(cardId: string, fallbackBrand: string): CardPalette {
+16:   switch (cardId) {
+17:     case "christmas":
+18:       return {
+19:         bgGradient: "linear-gradient(135deg, #06281E 0%, #0E4432 55%, #5C131B 100%)",
+20:         defaultBgImage:
+21:           "https://images.unsplash.com/photo-1512389142860-9c449e58a543?auto=format&fit=crop&w=1080&h=1080&q=85",
+22:         accent: "#FBBF24",
+23:         pillBg: "rgba(15, 23, 42, 0.72)",
+24:         pillText: "#FDE68A",
+25:         badgeLabel: "DECEMBER 25 • WARM HOLIDAY WISHES",
+26:       };
+27:     case "new_years":
+28:       return {
+29:         bgGradient: "linear-gradient(135deg, #090D16 0%, #162038 60%, #3B2A10 100%)",
+30:         defaultBgImage:
+31:           "https://images.unsplash.com/photo-1467810563316-b5476525c0f9?auto=format&fit=crop&w=1080&h=1080&q=85",
+32:         accent: "#F59E0B",
+33:         pillBg: "rgba(15, 23, 42, 0.72)",
+34:         pillText: "#FDE68A",
+35:         badgeLabel: "JANUARY 1 • HAPPY NEW YEAR",
+36:       };
+37:     case "independence_day":
+38:     case "memorial_day":
+39:     case "labor_day":
+40:       return {
+41:         bgGradient: "linear-gradient(135deg, #0B1938 0%, #1E3A8A 58%, #7F1D1D 100%)",
+42:         defaultBgImage:
+43:           "https://images.unsplash.com/photo-1530103862676-de8c9debad1d?auto=format&fit=crop&w=1080&h=1080&q=85",
+44:         accent: "#F8FAFC",
+45:         pillBg: "rgba(15, 23, 42, 0.72)",
+46:         pillText: "#FFFFFF",
+47:         badgeLabel: "COMMUNITY & HOME • HOLIDAY GREETINGS",
+48:       };
+49:     case "thanksgiving":
+50:       return {
+51:         bgGradient: "linear-gradient(135deg, #2B1408 0%, #5C280E 60%, #78350F 100%)",
+52:         defaultBgImage:
+53:           "https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=1080&h=1080&q=85",
+54:         accent: "#FBBF24",
+55:         pillBg: "rgba(15, 23, 42, 0.72)",
+56:         pillText: "#FDE68A",
+57:         badgeLabel: "GRATEFUL FOR OUR COMMUNITY",
+58:       };
+59:     default:
+60:       return {
+61:         bgGradient: `linear-gradient(135deg, #0B0F17 0%, #172033 65%, ${fallbackBrand} 145%)`,
+62:         defaultBgImage:
+63:           "https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=1080&h=1080&q=85",
+64:         accent: "#34D399",
+65:         pillBg: "rgba(15, 23, 42, 0.74)",
+66:         pillText: "#A7F3D0",
+67:         badgeLabel: "HOMEOWNER & MARKET INSIDER",
+68:       };
+69:   }
+70: }
+71: 
+72: export async function GET(req: NextRequest) {
+73:   const sp = req.nextUrl.searchParams;
+74:   const cardId = sp.get("id") || "christmas";
+75:   const title = sp.get("title") || "Merry Christmas & Happy Holidays";
+76:   const body =
+77:     sp.get("body") ||
+78:     "Wishing you and your loved ones peace, joy, and wonderful memories at home this holiday season.";
+79:   const badgeOverride = sp.get("badge") || "";
+80:   const agentName = sp.get("agentName") || "Licensed Real Estate Agent";
+81:   const brokerage = sp.get("brokerage") || "Real Estate";
+82:   const phone = sp.get("phone") || "";
+83:   const brandColor = sp.get("brandColor") || "#22c55e";
+84:   const rawHeadshot = sp.get("headshotUrl") || "";
+85:   const headshotUrl = /^https?:\/\//i.test(rawHeadshot) ? rawHeadshot : "";
+86: 
+87:   const palette = getCardPalette(cardId, brandColor);
+88:   const rawBgImage = sp.get("bgImage") || "";
+89:   const bgImageUrl = /^https?:\/\//i.test(rawBgImage)
+90:     ? rawBgImage
+91:     : palette.defaultBgImage;
+92: 
+93:   const renderCard = (includeBg: boolean, includeHeadshot: boolean) =>
+94:     new ImageResponse(
+95:       (
+96:         <div
+97:           style={{
+98:             width: "1080px",
+99:             height: "1080px",
+100:             position: "relative",
+101:             display: "flex",
+102:             flexDirection: "column",
+103:             justifyContent: "space-between",
+104:             padding: "64px",
+105:             background: palette.bgGradient,
+106:             color: "#FFFFFF",
+107:             fontFamily: "sans-serif",
+108:             overflow: "hidden",
+109:           }}
+110:         >
+111:           {includeBg && bgImageUrl ? (
+112:             <img
+113:               src={bgImageUrl}
+114:               alt=""
+115:               width={1080}
+116:               height={1080}
+117:               style={{
+118:                 position: "absolute",
+119:                 top: 0,
+120:                 left: 0,
+121:                 width: "1080px",
+122:                 height: "1080px",
+123:                 objectFit: "cover",
+124:               }}
+125:             />
+126:           ) : null}
+127: 
+128:           <div
+129:             style={{
+130:               position: "absolute",
+131:               top: 0,
+132:               left: 0,
+133:               width: "1080px",
+134:               height: "1080px",
+135:               display: "flex",
+136:               background:
+137:                 "linear-gradient(180deg, rgba(9, 13, 22, 0.36) 0%, rgba(9, 13, 22, 0.54) 48%, rgba(9, 13, 22, 0.90) 100%)",
+138:             }}
+139:           />
+140: 
+141:           <div
+142:             style={{
+143:               position: "relative",
+144:               display: "flex",
+145:               alignItems: "center",
+146:               justifyContent: "space-between",
+147:               width: "100%",
+148:             }}
+149:           >
+150:             <div
+151:               style={{
+152:                 display: "flex",
+153:                 alignItems: "center",
+154:                 padding: "12px 26px",
+155:                 borderRadius: "999px",
+156:                 backgroundColor: palette.pillBg,
+157:                 border: `2px solid ${palette.accent}`,
+158:                 color: palette.pillText,
+159:                 fontSize: "21px",
+160:                 fontWeight: 700,
+161:                 letterSpacing: "2px",
+162:               }}
+163:             >
+164:               {(badgeOverride || palette.badgeLabel).toUpperCase()}
+165:             </div>
+166:           </div>
+167: 
+168:           <div
+169:             style={{
+170:               position: "relative",
+171:               display: "flex",
+172:               flexDirection: "column",
+173:               gap: "24px",
+174:               marginTop: "auto",
+175:               marginBottom: "44px",
+176:             }}
+177:           >
+178:             <div
+179:               style={{
+180:                 display: "flex",
+
+=== src\app\settings\page.tsx (1..109 of 109) ===
+1: import { redirect } from "next/navigation";
+2: import { createClient } from "../../lib/supabase/server";
+3: import SettingsClient from "./SettingsClient";
+4: 
+5: export const dynamic = "force-dynamic";
+6: 
+7: export default async function SettingsPage() {
+8:   const supabase = await createClient();
+9:   const {
+10:     data: { user },
+11:   } = await supabase.auth.getUser();
+12: 
+13:   if (!user) redirect("/login");
+14: 
+15:   let tenantId = "";
+16:   let currentUserRole = "admin";
+17: 
+18:   const { data: profileById } = await supabase
+19:     .from("users")
+20:     .select("tenant_id, role")
+21:     .eq("id", user.id)
+22:     .maybeSingle();
+23: 
+24:   if (profileById?.tenant_id) {
+25:     tenantId = profileById.tenant_id;
+26:     currentUserRole = profileById.role || "admin";
+27:   } else if (user.email) {
+28:     const { data: profileByEmail } = await supabase
+29:       .from("users")
+30:       .select("tenant_id, role")
+31:       .eq("email", user.email)
+32:       .maybeSingle();
+33:     if (profileByEmail?.tenant_id) {
+34:       tenantId = profileByEmail.tenant_id;
+35:       currentUserRole = profileByEmail.role || "admin";
+36:     }
+37:   }
+38: 
+39:   if (!tenantId) {
+40:     const { data: fallbackTenant } = await supabase
+41:       .from("tenants")
+42:       .select("id")
+43:       .order("created_at", { ascending: true })
+44:       .limit(1)
+45:       .maybeSingle();
+46:     tenantId = fallbackTenant?.id || "";
+47:   }
+48: 
+49:   const [
+50:     { data: tenant },
+51:     { data: members },
+52:     { data: invites },
+53:     { data: lenders },
+54:   ] = await Promise.all([
+55:     supabase.from("tenants").select("*").eq("id", tenantId).maybeSingle(),
+56:     supabase
+57:       .from("users")
+58:       .select("id, email, role")
+59:       .eq("tenant_id", tenantId)
+60:       .order("created_at", { ascending: true }),
+61:     supabase
+62:       .from("tenant_invites")
+63:       .select("*")
+64:       .eq("tenant_id", tenantId)
+65:       .order("created_at", { ascending: false }),
+66:     supabase
+67:       .from("partner_lenders")
+68:       .select("*")
+69:       .eq("tenant_id", tenantId)
+70:       .order("created_at", { ascending: true }),
+71:   ]);
+72: 
+73:   return (
+74:     <SettingsClient
+75:       currentUserId={user.id}
+76:       userEmail={user.email || ""}
+77:       currentUserRole={currentUserRole}
+78:       tenantId={tenantId}
+79:       initialWorkspaceName={tenant?.name || "OperReach Workspace"}
+80:       initialAgentName={tenant?.agent_name || ""}
+81:       initialBrokerageLogoUrl={tenant?.brokerage_logo_url || ""}
+82:       initialOperDealBundle={Boolean(tenant?.has_clearclose_ai)}
+83:       initialPlanTier={tenant?.plan_tier || "agent"}
+84:       initialSubscriptionStatus={tenant?.subscription_status || "trialing"}
+85:       initialTrialEndsAt={tenant?.trial_ends_at || null}
+86:       isUnlimited={Boolean(tenant?.is_unlimited)}
+87:       initialThemeMode={tenant?.theme_mode || "dark"}
+88:       initialBrandColor={tenant?.brand_color || "#22c55e"}
+89:       initialOpeningScript={
+90:         tenant?.ai_opening_script ||
+91:         "Hi {{first_name}}, thanks for reaching out about {{source_label}}! Are you looking to buy, sell, or invest in the next 90 days?"
+92:       }
+93:       initialFacebookUrl={tenant?.social_facebook_url || ""}
+94:       initialXUrl={tenant?.social_x_url || ""}
+95:       initialInstagramUrl={tenant?.social_instagram_url || ""}
+96:       initialYoutubeUrl={tenant?.social_youtube_url || ""}
+97:       initialLinkedinUrl={tenant?.social_linkedin_url || ""}
+98:       initialTiktokUrl={tenant?.social_tiktok_url || ""}
+99:       initialMetaPageId={tenant?.meta_page_id || ""}
+100:       initialMetaAccessToken={tenant?.meta_access_token || ""}
+101:       initialLinkedinAccessToken={tenant?.linkedin_access_token || ""}
+102:       initialTiktokAccessToken={tenant?.tiktok_access_token || ""}
+103:       initialSocialWebhookUrl={tenant?.social_webhook_url || ""}
+104:       initialMembers={members || []}
+105:       initialInvites={invites || []}
+106:       initialLenders={lenders || []}
+107:     />
+108:   );
+109: }
+
+=== src\app\settings\SettingsClient.tsx (675..735 of 2637) ===
+675:           await supabase
+676:             .from("tenants")
+677:             .update({ agent_headshot_url: pub.publicUrl })
+678:             .eq("id", tenantId);
+679:           setWorkspaceSavedMsg("Agent headshot uploaded & saved!");
+680:           router.refresh();
+681:           return;
+682:         }
+683:       }
+684: 
+685:       const formData = new FormData();
+686:       formData.append("file", file);
+687:       formData.append("tenantId", tenantId);
+688:       formData.append("assetType", "headshot");
+689: 
+690:       const res = await fetch("/api/settings/workspace", {
+691:         method: "PUT",
+692:         body: formData,
+693:       });
+694:       const data = await res.json();
+695:       const uploadedUrl = data.headshotUrl || data.logoUrl;
+696:       if (!res.ok || !uploadedUrl) {
+697:         setWorkspaceErrorMsg(
+698:           data.error ||
+699:             "Headshot upload failed. You can also paste an image URL."
+700:         );
+701:       } else {
+702:         setAgentHeadshotUrl(uploadedUrl);
+703:         await fetch("/api/settings/workspace", {
+704:           method: "POST",
+705:           headers: { "Content-Type": "application/json" },
+706:           body: JSON.stringify({
+707:             tenantId,
+708:             updates: {
+709:               agent_headshot_url: uploadedUrl,
+710:               brokerage_logo_url: brokerageLogoUrl.trim() || null,
+711:             },
+712:           }),
+713:         });
+714:         setWorkspaceSavedMsg("Agent headshot uploaded & saved!");
+715:         router.refresh();
+716:       }
+717:     } catch {
+718:       setWorkspaceErrorMsg("Network error while uploading agent headshot.");
+719:     } finally {
+720:       setUploadingHeadshot(false);
+721:     }
+722:   };
+723: 
+724:   const handleLogoFileUpload = async (
+725:     e: React.ChangeEvent<HTMLInputElement>
+726:   ) => {
+727:     const file = e.target.files?.[0];
+728:     if (!file || !tenantId) return;
+729:     setUploadingLogo(true);
+730:     setWorkspaceErrorMsg("");
+731: 
+732:     try {
+733:       const formData = new FormData();
+734:       formData.append("file", file);
+735:       formData.append("tenantId", tenantId);
