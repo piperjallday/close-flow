@@ -1,0 +1,62 @@
+=== PENNY DB STATE === {
+  "zipCodes": [
+    "32177",
+    "32148",
+    "32656",
+    "32007"
+  ],
+  "towns": [
+    "Palatka",
+    "Interlachen",
+    "Keystone Heights",
+    "Bostwick"
+  ],
+  "maxPrice": 200600,
+  "minBeds": null,
+  "cachedCount": 0,
+  "lastPulledAt": "2027-01-01T17:01:33.232Z"
+}
+
+=== REDFIN AUTOCOMPLETE (32177) === {
+  "status": 403,
+  "snippet": "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \"http://www.w3.org/TR/html4/loose.dtd\">\n<HTML><HEAD><META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=iso-8859-1\">\n<TITLE>ERROR: The request could not be satisfied</TITLE>\n</HEAD><BODY>\n<H1>403 ERROR</H1>\n<H2>The request could not be satisfied.</H2>\n<HR noshade size=\"1px\">\nRequest blocked.\nWe can't connect to the server for t"
+}
+
+=== ZIPPOPOTAM (32177) === {
+  "status": 200,
+  "place": {
+    "place name": "Palatka",
+    "longitude": "-81.6595",
+    "latitude": "29.6577",
+    "state": "Florida",
+    "state abbreviation": "FL"
+  }
+}
+
+=== REDFIN GIS user_poly (32177) === {
+  "status": 200,
+  "homesCount": 40,
+  "sampleHome": {
+    "street": {
+      "value": "2071 Fir St",
+      "level": 1
+    },
+    "zip": "32110",
+    "price": {
+      "value": 289000,
+      "level": 1
+    },
+    "beds": 4,
+    "mlsId": {
+      "label": "MLS#",
+      "value": "2178740"
+    },
+    "dataSourceId": 149,
+    "photos": {
+      "value": "0-36:0",
+      "level": 1
+    },
+    "url": "/FL/Bunnell/2071-Fir-St-32110/home/137004591"
+  },
+  "rawSnippet": "OK"
+}
