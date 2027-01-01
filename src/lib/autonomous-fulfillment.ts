@@ -584,7 +584,13 @@ export async function sendTwilioSms(params: {
     // 21610 = Carrier STOP opt-out; 21614 = Landline / non-mobile; 21211 = Invalid 'To' phone
     const isOptOut = errText.includes("21610");
     const isLandlineOrInvalid =
-      errText.includes("21614") || errText.includes("21211");
+      errText.includes("21614") ||
+      errText.includes("21211") ||
+      errText.includes("21408") ||
+      errText.includes("21612") ||
+      errText.includes("30006") ||
+      errText.includes("30005") ||
+      errText.includes("30003");
 
     if (!isOptOut && !isLandlineOrInvalid) return;
 

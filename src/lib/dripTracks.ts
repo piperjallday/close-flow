@@ -315,7 +315,11 @@ export function renderTrackSmsMessage(params: {
     /valuation|home\s*value/i.test(String(lead?.source || ""));
   const isBuyer = roleStr.includes("buy") || roleStr.includes("invest");
   const valLink = tenantId ? `${siteUrl}/valuation/${tenantId}` : "";
-  const bookSuffix = bookingUrl ? ` Grab a quick slot here: ${bookingUrl}` : "";
+  const safeBookingUrl =
+    bookingUrl && !/calendar\.google\.com\/calendar\/u\//i.test(bookingUrl)
+      ? bookingUrl
+      : "";
+  const bookSuffix = safeBookingUrl ? ` Grab a quick slot here: ${safeBookingUrl}` : "";
 
   switch (template) {
     case "ad_day1":
@@ -369,6 +373,6 @@ export function renderTrackSmsMessage(params: {
       return `Hi ${firstName}! It's ${assistantName} checking in on behalf of ${teamPhrase}. Hope everything is going great! Just seeing if any home plans have come up around ${area} or if you'd like an updated value check.${bookSuffix} (Reply STOP to opt out)`;
 
     default:
-      return `Hi ${firstName}! ${assistantName} with ${teamPhrase} checking in on your ${area} real estate plans. Let me know if you'd like fresh listings, recent sold comps, or a quick strategy call!${bookSuffix} (Reply STOP to opt out)`;
+      return `Hi ${firstName}! ${assistantName} with ${teamPhrase} checking in on your ${area.replace(/^your\s+/i, "")} real estate plans. Let me know if you'd like fresh listings, recent sold comps, or a quick strategy call!${bookSuffix} (Reply STOP to opt out)`;
   }
 }

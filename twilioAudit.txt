@@ -1,0 +1,951 @@
+=== TWILIO API ROUTES ===
+src\app\api\twilio\sms-setup\route.ts
+src\app\api\twilio\status\route.ts
+src\app\api\webhooks\twilio\sms\route.ts
+
+=== autonomous-fulfillment.ts : 38 ===
+const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+  process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "") ||
+  "https://operreach.com";
+
+export async function archiveLeadToDnc(params: {
+  supabase: SupabaseClient;
+  leadId?: string | null;
+  phone?: string | null;
+  tenantId?: string | null;
+  channel: string;
+  reason: string;
+  tag?: string;
+}) {
+  const {
+    supabase,
+    leadId,
+    phone,
+    tenantId,
+    channel,
+    reason,
+    tag = "Do Not Call",
+  } = params;
+
+  let targetLeads: any[] = [];
+  if (leadId) {
+    const { data } = await supabase
+      .from("leads")
+      .select("id, tenant_id, full_name, phone, notes, qualification_data")
+      .eq("id", leadId);
+    targetLeads = data || [];
+  } else if (phone) {
+    const e164 = formatE164(phone) || phone;
+    const digits10 = e164.replace(/\D/g, "").slice(-10);
+    let q = supabase
+      .from("leads")
+      .select("id, tenant_id, full_name, phone, notes, qualification_data")
+      .or(`phone.eq.${e164},phone.ilike.%${digits10}`);
+    if (tenantId) q = q.eq("tenant_id", tenantId);
+    const { data } = await q;
+    targetLeads = data || [];
+  }
+
+  if (targetLeads.length === 0) return;
+
+  const nowIso = new Date().toISOString();
+  const stamp = new Date().toLocaleString("en-US", {
+    timeZone: "America/New_York",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const noteLine = `[${stamp} • ARCHIVED / DNC (${channel})] ${reason}`;
+
+  await Promise.all(
+    targetLeads.map(async (lead) => {
+      await supabase
+        .from("workflow_enrollments")
+        .update({ status: "stopped", updated_at: nowIso })
+        .eq("lead_id", lead.id)
+
+=== autonomous-fulfillment.ts : 525 ===
+    criteria,
+    shouldEscalateAgent: false,
+  };
+}
+
+export async function sendTwilioSms(params: {
+  to: string;
+  from: string;
+  body: string;
+}): Promise<boolean> {
+  const sid = process.env.TWILIO_ACCOUNT_SID;
+  const token = process.env.TWILIO_AUTH_TOKEN;
+  const to = formatE164(params.to);
+  const primaryFrom = formatE164(params.from);
+  const envFallbackFrom = formatE164(
+    process.env.TWILIO_FROM_PHONE || process.env.TWILIO_PHONE_NUMBER
+  );
+
+  if (
+    !sid ||
+    !token ||
+    !to ||
+    (!primaryFrom && !envFallbackFrom) ||
+    !params.body.trim()
+  ) {
+    console.warn("sendTwilioSms skipped — missing config or invalid phone:", {
+      hasSid: Boolean(sid),
+      hasToken: Boolean(token),
+      to,
+      primaryFrom,
+      envFallbackFrom,
+    });
+    return false;
+  }
+
+  const usePublicStatusCallback =
+    SITE_URL.startsWith("https://") && !SITE_URL.includes("localhost");
+
+  const attemptSend = async (fromNum: string) => {
+    const formParams = new URLSearchParams({
+      To: to,
+      From: fromNum,
+      Body: params.body.trim(),
+    });
+    if (usePublicStatusCallback) {
+      formParams.set("StatusCallback", `${SITE_URL}/api/twilio/status`);
+    }
+
+    return fetch(
+      `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString(
+            "base64"
+          )}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: formParams,
+      }
+    );
+
+=== autonomous-fulfillment.ts : 545 ===
+    !token ||
+    !to ||
+    (!primaryFrom && !envFallbackFrom) ||
+    !params.body.trim()
+  ) {
+    console.warn("sendTwilioSms skipped — missing config or invalid phone:", {
+      hasSid: Boolean(sid),
+      hasToken: Boolean(token),
+      to,
+      primaryFrom,
+      envFallbackFrom,
+    });
+    return false;
+  }
+
+  const usePublicStatusCallback =
+    SITE_URL.startsWith("https://") && !SITE_URL.includes("localhost");
+
+  const attemptSend = async (fromNum: string) => {
+    const formParams = new URLSearchParams({
+      To: to,
+      From: fromNum,
+      Body: params.body.trim(),
+    });
+    if (usePublicStatusCallback) {
+      formParams.set("StatusCallback", `${SITE_URL}/api/twilio/status`);
+    }
+
+    return fetch(
+      `https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString(
+            "base64"
+          )}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: formParams,
+      }
+    );
+  };
+
+  const handlePermanentNumberError = async (errText: string) => {
+    // 21610 = Carrier STOP opt-out; 21614 = Landline / non-mobile; 21211 = Invalid 'To' phone
+    const isOptOut = errText.includes("21610");
+    const isLandlineOrInvalid =
+      errText.includes("21614") || errText.includes("21211");
+
+    if (!isOptOut && !isLandlineOrInvalid) return;
+
+    const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const sbKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!sbUrl || !sbKey) return;
+
+    try {
+      const sb = createClient(sbUrl, sbKey);
+      await archiveLeadToDnc({
+        supabase: sb,
+
+=== autonomous-fulfillment.ts : 584 ===
+      }
+    );
+  };
+
+  const handlePermanentNumberError = async (errText: string) => {
+    // 21610 = Carrier STOP opt-out; 21614 = Landline / non-mobile; 21211 = Invalid 'To' phone
+    const isOptOut = errText.includes("21610");
+    const isLandlineOrInvalid =
+      errText.includes("21614") || errText.includes("21211");
+
+    if (!isOptOut && !isLandlineOrInvalid) return;
+
+    const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const sbKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!sbUrl || !sbKey) return;
+
+    try {
+      const sb = createClient(sbUrl, sbKey);
+      await archiveLeadToDnc({
+        supabase: sb,
+        phone: to,
+        channel: "Twilio SMS Check",
+        tag: isOptOut ? "Do Not Call" : "Undeliverable / Bad #",
+        reason: isOptOut
+          ? "Recipient previously replied STOP (Carrier 21610) — moved to Archived / DNC"
+          : "Undeliverable SMS (Landline or invalid mobile number) — moved to Archived / DNC",
+      });
+    } catch {}
+  };
+
+  try {
+    const firstFrom = primaryFrom || envFallbackFrom!;
+    const res = await attemptSend(firstFrom);
+    if (res.ok) return true;
+
+    const errText = await res.text().catch(() => "");
+    console.error("Twilio SMS delivery error:", res.status, errText);
+
+    await handlePermanentNumberError(errText);
+
+    // Auto-retry with account's master TWILIO_FROM_PHONE / TWILIO_PHONE_NUMBER on Error 21660
+    if (
+      errText.includes("21660") &&
+      envFallbackFrom &&
+      envFallbackFrom !== firstFrom
+    ) {
+      const retryRes = await attemptSend(envFallbackFrom);
+      if (!retryRes.ok) {
+        const retryErr = await retryRes.text().catch(() => "");
+        console.error(
+          "Twilio SMS fallback retry failed:",
+          retryRes.status,
+          retryErr
+        );
+        await handlePermanentNumberError(retryErr);
+        return false;
+      }
+      return true;
+    }
+
+=== autonomous-fulfillment.ts : 585 ===
+    );
+  };
+
+  const handlePermanentNumberError = async (errText: string) => {
+    // 21610 = Carrier STOP opt-out; 21614 = Landline / non-mobile; 21211 = Invalid 'To' phone
+    const isOptOut = errText.includes("21610");
+    const isLandlineOrInvalid =
+      errText.includes("21614") || errText.includes("21211");
+
+    if (!isOptOut && !isLandlineOrInvalid) return;
+
+    const sbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const sbKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!sbUrl || !sbKey) return;
+
+    try {
+      const sb = createClient(sbUrl, sbKey);
+      await archiveLeadToDnc({
+        supabase: sb,
+        phone: to,
+        channel: "Twilio SMS Check",
+        tag: isOptOut ? "Do Not Call" : "Undeliverable / Bad #",
+        reason: isOptOut
+          ? "Recipient previously replied STOP (Carrier 21610) — moved to Archived / DNC"
+          : "Undeliverable SMS (Landline or invalid mobile number) — moved to Archived / DNC",
+      });
+    } catch {}
+  };
+
+  try {
+    const firstFrom = primaryFrom || envFallbackFrom!;
+    const res = await attemptSend(firstFrom);
+    if (res.ok) return true;
+
+    const errText = await res.text().catch(() => "");
+    console.error("Twilio SMS delivery error:", res.status, errText);
+
+    await handlePermanentNumberError(errText);
+
+    // Auto-retry with account's master TWILIO_FROM_PHONE / TWILIO_PHONE_NUMBER on Error 21660
+    if (
+      errText.includes("21660") &&
+      envFallbackFrom &&
+      envFallbackFrom !== firstFrom
+    ) {
+      const retryRes = await attemptSend(envFallbackFrom);
+      if (!retryRes.ok) {
+        const retryErr = await retryRes.text().catch(() => "");
+        console.error(
+          "Twilio SMS fallback retry failed:",
+          retryRes.status,
+          retryErr
+        );
+        await handlePermanentNumberError(retryErr);
+        return false;
+      }
+      return true;
+    }
+
+
+=== autonomous-fulfillment.ts : 599 ===
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!sbUrl || !sbKey) return;
+
+    try {
+      const sb = createClient(sbUrl, sbKey);
+      await archiveLeadToDnc({
+        supabase: sb,
+        phone: to,
+        channel: "Twilio SMS Check",
+        tag: isOptOut ? "Do Not Call" : "Undeliverable / Bad #",
+        reason: isOptOut
+          ? "Recipient previously replied STOP (Carrier 21610) — moved to Archived / DNC"
+          : "Undeliverable SMS (Landline or invalid mobile number) — moved to Archived / DNC",
+      });
+    } catch {}
+  };
+
+  try {
+    const firstFrom = primaryFrom || envFallbackFrom!;
+    const res = await attemptSend(firstFrom);
+    if (res.ok) return true;
+
+    const errText = await res.text().catch(() => "");
+    console.error("Twilio SMS delivery error:", res.status, errText);
+
+    await handlePermanentNumberError(errText);
+
+    // Auto-retry with account's master TWILIO_FROM_PHONE / TWILIO_PHONE_NUMBER on Error 21660
+    if (
+      errText.includes("21660") &&
+      envFallbackFrom &&
+      envFallbackFrom !== firstFrom
+    ) {
+      const retryRes = await attemptSend(envFallbackFrom);
+      if (!retryRes.ok) {
+        const retryErr = await retryRes.text().catch(() => "");
+        console.error(
+          "Twilio SMS fallback retry failed:",
+          retryRes.status,
+          retryErr
+        );
+        await handlePermanentNumberError(retryErr);
+        return false;
+      }
+      return true;
+    }
+
+    return false;
+  } catch (err) {
+    console.error("Twilio SMS network exception:", err);
+    return false;
+  }
+}
+
+/**
+ * STRICT AGENT ESCALATION GATE
+ * Only fires when an appointment is requested/booked OR the lead explicitly asks for a human.
+ */
+export async function escalateToAgentOnlyWhenNeeded(params: {
+  supabase: SupabaseClient;
+  tenant: any;
+
+=== autonomous-fulfillment.ts : 605 ===
+        supabase: sb,
+        phone: to,
+        channel: "Twilio SMS Check",
+        tag: isOptOut ? "Do Not Call" : "Undeliverable / Bad #",
+        reason: isOptOut
+          ? "Recipient previously replied STOP (Carrier 21610) — moved to Archived / DNC"
+          : "Undeliverable SMS (Landline or invalid mobile number) — moved to Archived / DNC",
+      });
+    } catch {}
+  };
+
+  try {
+    const firstFrom = primaryFrom || envFallbackFrom!;
+    const res = await attemptSend(firstFrom);
+    if (res.ok) return true;
+
+    const errText = await res.text().catch(() => "");
+    console.error("Twilio SMS delivery error:", res.status, errText);
+
+    await handlePermanentNumberError(errText);
+
+    // Auto-retry with account's master TWILIO_FROM_PHONE / TWILIO_PHONE_NUMBER on Error 21660
+    if (
+      errText.includes("21660") &&
+      envFallbackFrom &&
+      envFallbackFrom !== firstFrom
+    ) {
+      const retryRes = await attemptSend(envFallbackFrom);
+      if (!retryRes.ok) {
+        const retryErr = await retryRes.text().catch(() => "");
+        console.error(
+          "Twilio SMS fallback retry failed:",
+          retryRes.status,
+          retryErr
+        );
+        await handlePermanentNumberError(retryErr);
+        return false;
+      }
+      return true;
+    }
+
+    return false;
+  } catch (err) {
+    console.error("Twilio SMS network exception:", err);
+    return false;
+  }
+}
+
+/**
+ * STRICT AGENT ESCALATION GATE
+ * Only fires when an appointment is requested/booked OR the lead explicitly asks for a human.
+ */
+export async function escalateToAgentOnlyWhenNeeded(params: {
+  supabase: SupabaseClient;
+  tenant: any;
+  lead: any;
+  reason: "APPOINTMENT_SET" | "HUMAN_REQUESTED";
+  detail: string;
+  channel: "SMS" | "Voice Call";
+}) {
+  const { supabase, tenant, lead, reason, detail, channel } = params;
+
+=== autonomous-fulfillment.ts : 741 ===
+    0,
+    140
+  )}"`;
+
+  if (agentPhone && twilioFrom) {
+    await sendTwilioSms({ to: agentPhone, from: twilioFrom, body: smsAlert });
+  }
+
+  if (agentEmail && process.env.RESEND_API_KEY) {
+    await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from:
+          process.env.RESEND_FROM_EMAIL ||
+          `${workspaceName} <concierge@operreach.com>`,
+        to: [agentEmail],
+        subject: `${badge}: ${leadName} (${channel})`,
+        html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#111827;">
+          <h2 style="margin:0 0 12px;color:#ea580c;">${badge} - Action Needed</h2>
+          <p><strong>Lead:</strong> ${leadName}</p>
+          <p><strong>Phone:</strong> <a href="tel:${leadPhone}">${leadPhone}</a></p>
+          <p><strong>Channel:</strong> ${channel}</p>
+          <p><strong>Details:</strong> ${detail}</p>
+          <p style="font-size:12px;color:#6b7280;margin-top:16px;">OperReach handled all prior outreach automatically and escalated only because ${
+            reason === "APPOINTMENT_SET"
+              ? "an appointment time was requested"
+              : "the lead asked to speak with a human"
+          }.</p>
+        </div>`,
+      }),
+    }).catch(() => null);
+  }
+}
+
+=== src\app\api\webhooks\twilio\sms\route.ts (161..589 of 589) ===
+161:       const initialRole = detectedRole || "Unclassified";
+162: 
+163:       let { data: createdLead, error: insertErr } = await supabase
+164:         .from("leads")
+165:         .insert([
+166:           {
+167:             tenant_id: tenant.id,
+168:             full_name: initialDisplayName,
+169:             phone: fromPhone,
+170:             email: extractedIdentity.email || null,
+171:             lead_role: initialRole,
+172:             source: "Inbound SMS",
+173:             added_via: "Inbound SMS",
+174:             lead_source: "Inbound SMS",
+175:             status: "New Leads",
+176:             tag: detectedRole || "Inbound SMS",
+177:             qualification_score: 50,
+178:             intent_score: 50,
+179:             tcpa_consent: true,
+180:             tcpa_consent_at: now,
+181:             sms_opted_out: false,
+182:             qualification_data: {
+183:               lead_role_confirmed: Boolean(detectedRole),
+184:               ...(detectedRole ? { asset_type: detectedRole } : {}),
+185:             },
+186:             conversation_history: [],
+187:             last_contacted_at: now,
+188:           },
+189:         ])
+190:         .select()
+191:         .single();
+192: 
+193:       if (insertErr && !createdLead) {
+194:         const retry = await supabase
+195:           .from("leads")
+196:           .insert([
+197:             {
+198:               tenant_id: tenant.id,
+199:               full_name: initialDisplayName,
+200:               phone: fromPhone,
+201:               email: extractedIdentity.email || null,
+202:               source: "Inbound SMS",
+203:               status: "New Leads",
+204:               tag: detectedRole || "Inbound SMS",
+205:               qualification_score: 50,
+206:               intent_score: 50,
+207:             },
+208:           ])
+209:           .select()
+210:           .single();
+211:         createdLead = retry.data;
+212:       }
+213: 
+214:       lead = createdLead;
+215:     } else if (lead?.id) {
+216:       const currentName = String(lead.full_name || "");
+217:       const isGenericSmsName = /^(sms lead|inbound caller)/i.test(currentName);
+218:       const identityPatch: Record<string, any> = { last_contacted_at: now };
+219: 
+220:       if (extractedIdentity.name && isGenericSmsName) {
+221:         identityPatch.full_name = extractedIdentity.name;
+222:         lead.full_name = identityPatch.full_name;
+223:       }
+224:       if (extractedIdentity.email && !lead.email) {
+225:         identityPatch.email = extractedIdentity.email;
+226:         lead.email = identityPatch.email;
+227:       }
+228:       if (
+229:         detectedRole &&
+230:         (!lead.lead_role ||
+231:           lead.lead_role === "Unclassified" ||
+232:           !lead.qualification_data?.lead_role_confirmed)
+233:       ) {
+234:         identityPatch.lead_role = detectedRole;
+235:         if (!lead.tag || lead.tag === "Unclassified" || lead.tag === "Cold Revival") {
+236:           identityPatch.tag = detectedRole;
+237:         }
+238:         identityPatch.qualification_data = {
+239:           ...(lead.qualification_data || {}),
+240:           lead_role_confirmed: true,
+241:           asset_type: detectedRole,
+242:         };
+243:         lead.lead_role = detectedRole;
+244:         lead.qualification_data = identityPatch.qualification_data;
+245:       }
+246: 
+247:       const { error: patchErr } = await supabase
+248:         .from("leads")
+249:         .update(identityPatch)
+250:         .eq("id", lead.id);
+251: 
+252:       if (patchErr && identityPatch.lead_role) {
+253:         const { lead_role: _lr, ...fallbackPatch } = identityPatch;
+254:         await supabase.from("leads").update(fallbackPatch).eq("id", lead.id);
+255:       }
+256:     }
+257: 
+258:     // Always log inbound SMS so cron drips stop and Leads SMS inbox stays in sync
+259:     if (lead?.id) {
+260:       await supabase.from("lead_messages").insert([
+261:         {
+262:           lead_id: lead.id,
+263:           direction: "INBOUND",
+264:           body: incomingBody,
+265:         },
+266:       ]);
+267:     }
+268: 
+269:     // 2b. Immediate Lead-Requested Opt-Out (DNC) — moves to Archived / DNC, stops workflows & labels Do Not Call
+270:     const preIntent = detectFulfillmentIntent(incomingBody);
+271:     if (lead?.id && preIntent.intent === "OPT_OUT") {
+272:       await archiveLeadToDnc({
+273:         supabase,
+274:         leadId: lead.id,
+275:         tenantId: tenant.id,
+276:         channel: "SMS Opt-Out",
+277:         tag: "Do Not Call",
+278:         reason: `Lead opted out via SMS ("${incomingBody.slice(
+279:           0,
+280:           120
+281:         )}") — moved to Archived / DNC.`,
+282:       });
+283: 
+284:       const confirmText =
+285:         "You have been unsubscribed and removed from our contact list. You will not receive further messages.";
+286:       await supabase.from("lead_messages").insert([
+287:         { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
+288:       ]);
+289:       return twimlResponse(confirmText);
+290:     }
+291: 
+292:     // Handle explicit START / UNSTOP re-subscription
+293:     if (lead?.id && /^(start|unstop)$/i.test(incomingBody.trim())) {
+294:       await supabase
+295:         .from("leads")
+296:         .update({
+297:           opted_out: false,
+298:           sms_opted_out: false,
+299:           status: lead.status === "Archived / DNC" ? "Contacted" : lead.status,
+300:           tag: lead.tag === "Do Not Call" ? detectedRole || "Inbound SMS" : lead.tag,
+301:           qualification_data: {
+302:             ...(lead.qualification_data || {}),
+303:             dnc: false,
+304:             ai_paused: false,
+305:           },
+306:         })
+307:         .eq("id", lead.id);
+308:     }
+309: 
+310:     // 3. Respect workspace master automation pause OR per-lead human takeover
+311:     if (
+312:       tenant.automation_enabled === false ||
+313:       (lead?.qualification_data?.ai_paused &&
+314:         !/^(start|unstop)$/i.test(incomingBody.trim()))
+315:     ) {
+316:       await recordActivityLog({
+317:         tenantId: tenant.id,
+318:         leadId: lead?.id || null,
+319:         leadName: lead?.full_name || fromPhone,
+320:         leadPhone: fromPhone,
+321:         category: "sms_inbound",
+322:         title: `Inbound SMS Reply from ${lead?.full_name || fromPhone}`,
+323:         detail: incomingBody,
+324:         status: "received",
+325:         href: "/leads",
+326:       });
+327:       return twimlResponse();
+328:     }
+329: 
+330:     // 4. Run Autonomous Fulfillment (Valuations, Sold Comps, Buyer Criteria, Appointments, Human Handoff, Opt-Out)
+331:     const fulfillment = await runAutonomousFulfillment({
+332:       supabase,
+333:       tenant,
+334:       lead,
+335:       messageText: incomingBody,
+336:     });
+337: 
+338:     if (fulfillment.intent === "OPT_OUT" && lead?.id) {
+339:       await archiveLeadToDnc({
+340:         supabase,
+341:         leadId: lead.id,
+342:         tenantId: tenant.id,
+343:         channel: "SMS Opt-Out",
+344:         tag: "Do Not Call",
+345:         reason: `Lead opted out via SMS ("${incomingBody.slice(
+346:           0,
+347:           120
+348:         )}") — moved to Archived / DNC.`,
+349:       });
+350:       const confirmText =
+351:         fulfillment.reply ||
+352:         "You have been unsubscribed and removed from our contact list.";
+353:       await supabase.from("lead_messages").insert([
+354:         { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
+355:       ]);
+356:       return twimlResponse(confirmText);
+357:     }
+358: 
+359:     const currentScore = Number(
+360:       lead?.qualification_score ?? lead?.intent_score ?? 50
+361:     );
+362:     const autonomousScore =
+363:       fulfillment.intent === "APPOINTMENT_SET" ||
+364:       fulfillment.intent === "HUMAN_REQUESTED"
+365:         ? Math.max(currentScore, 90)
+366:         : fulfillment.intent === "VALUATION"
+367:         ? Math.max(currentScore, fulfillment.criteria.address ? 75 : 62)
+368:         : fulfillment.intent === "SOLD_COMPS" ||
+369:           fulfillment.intent === "ACTIVE_LISTINGS"
+370:         ? Math.max(currentScore, 68)
+371:         : Math.max(currentScore, 52);
+372: 
+373:     const currentStage = lead?.status || "New Leads";
+374:     const nextAutonomousStage =
+375:       fulfillment.intent === "APPOINTMENT_SET" &&
+376:       (currentStage === "New Leads" || currentStage === "Contacted")
+377:         ? "Property Tours"
+378:         : currentStage === "New Leads" || currentStage === "Archived / DNC"
+379:         ? "Contacted"
+380:         : currentStage;
+381: 
+382:     const resolvedFulfillmentRole =
+383:       detectedRole ||
+384:       (fulfillment.intent === "VALUATION" || fulfillment.intent === "SOLD_COMPS"
+385:         ? "Seller"
+386:         : fulfillment.intent === "ACTIVE_LISTINGS"
+387:         ? "Buyer"
+388:         : null);
+389: 
+390:     let replyText = fulfillment.reply || "";
+391: 
+392:     const stamp = new Date().toLocaleString("en-US", {
+393:       timeZone: tz,
+394:       month: "short",
+395:       day: "numeric",
+396:       hour: "numeric",
+397:       minute: "2-digit",
+398:     });
+399: 
+400:     // Save extracted search criteria + timestamped note for autonomous turns
+401:     if (
+402:       lead?.id &&
+403:       (fulfillment.criteria.zipCode ||
+404:         fulfillment.criteria.city ||
+405:         fulfillment.criteria.address ||
+406:         fulfillment.criteria.maxPrice ||
+407:         fulfillment.criteria.minBeds)
+408:     ) {
+409:       const mergedQual = {
+410:         ...(lead.qualification_data || {}),
+411:         ...(resolvedFulfillmentRole
+412:           ? {
+413:               lead_role_confirmed: true,
+414:               asset_type: resolvedFulfillmentRole,
+415:             }
+416:           : {}),
+417:         ...(fulfillment.criteria.address ||
+418:         fulfillment.criteria.city ||
+419:         fulfillment.criteria.zipCode
+420:           ? {
+421:               location:
+422:                 fulfillment.criteria.address ||
+423:                 fulfillment.criteria.city ||
+424:                 fulfillment.criteria.zipCode,
+425:             }
+426:           : {}),
+427:         saved_search: {
+428:           ...(lead.qualification_data?.saved_search || {}),
+429:           ...fulfillment.criteria,
+430:           updated_at: now,
+431:         },
+432:       };
+433: 
+434:       const prevHistory = Array.isArray(lead.conversation_history)
+435:         ? lead.conversation_history
+436:         : [];
+437: 
+438:       const nextNotes = [
+439:         `[${stamp} • Inbound SMS] "${incomingBody.slice(0, 120)}"`,
+440:         lead.notes || "",
+441:       ]
+442:         .filter(Boolean)
+443:         .join("\n");
+444: 
+445:       const updateObj: Record<string, any> = {
+446:         status: nextAutonomousStage,
+447:         ...(resolvedFulfillmentRole
+448:           ? { lead_role: resolvedFulfillmentRole }
+449:           : {}),
+450:         qualification_score: autonomousScore,
+451:         intent_score: autonomousScore,
+452:         ...(fulfillment.criteria.maxPrice && !lead.estimated_value
+453:           ? { estimated_value: fulfillment.criteria.maxPrice }
+454:           : {}),
+455:         location:
+456:           fulfillment.criteria.address ||
+457:           fulfillment.criteria.city ||
+458:           fulfillment.criteria.zipCode ||
+459:           lead.location,
+460:         qualification_data: mergedQual,
+461:         notes: nextNotes,
+462:         last_contacted_at: now,
+463:         last_activity_label: "Inbound SMS Reply",
+464:         last_activity_at: now,
+465:         ...(fulfillment.handledAutonomously && replyText
+466:           ? {
+467:               conversation_history: [
+468:                 ...prevHistory,
+469:                 { role: "user", content: incomingBody, timestamp: now },
+470:                 { role: "assistant", content: replyText, timestamp: now },
+471:               ],
+472:             }
+473:           : {}),
+474:       };
+475: 
+476:       const { error: uErr } = await supabase
+477:         .from("leads")
+478:         .update(updateObj)
+479:         .eq("id", lead.id);
+480: 
+481:       if (uErr && updateObj.lead_role) {
+482:         const { lead_role: _lr, ...restObj } = updateObj;
+483:         await supabase.from("leads").update(restObj).eq("id", lead.id);
+484:       }
+485:     } else if (fulfillment.handledAutonomously && replyText && lead?.id) {
+486:       const prevHistory = Array.isArray(lead.conversation_history)
+487:         ? lead.conversation_history
+488:         : [];
+489:       const nextNotes = [
+490:         `[${stamp} • Inbound SMS] "${incomingBody.slice(0, 120)}"`,
+491:         lead.notes || "",
+492:       ]
+493:         .filter(Boolean)
+494:         .join("\n");
+495: 
+496:       const updateObj: Record<string, any> = {
+497:         status: nextAutonomousStage,
+498:         ...(resolvedFulfillmentRole
+499:           ? { lead_role: resolvedFulfillmentRole }
+500:           : {}),
+501:         qualification_score: autonomousScore,
+502:         intent_score: autonomousScore,
+503:         notes: nextNotes,
+504:         last_contacted_at: now,
+505:         last_activity_label: "Inbound SMS Reply",
+506:         last_activity_at: now,
+507:         conversation_history: [
+508:           ...prevHistory,
+509:           { role: "user", content: incomingBody, timestamp: now },
+510:           { role: "assistant", content: replyText, timestamp: now },
+511:         ],
+512:       };
+513: 
+514:       const { error: uErr } = await supabase
+515:         .from("leads")
+516:         .update(updateObj)
+517:         .eq("id", lead.id);
+518: 
+519:       if (uErr && updateObj.lead_role) {
+520:         const { lead_role: _lr, ...restObj } = updateObj;
+521:         await supabase.from("leads").update(restObj).eq("id", lead.id);
+522:       }
+523:     }
+524: 
+525:     // 5. If not a special fulfillment request, hand off to the Reach AI Concierge
+526:     let conciergeEscalation: "APPOINTMENT_SET" | "HUMAN_REQUESTED" | null = null;
+527:     if (!fulfillment.handledAutonomously && lead?.id) {
+528:       const origin = new URL(request.url).origin;
+529:       const conciergeRes = await fetch(`${origin}/api/concierge/respond`, {
+530:         method: "POST",
+531:         headers: { "Content-Type": "application/json" },
+532:         body: JSON.stringify({
+533:           leadId: lead.id,
+534:           tenantId: tenant.id,
+535:           message: incomingBody,
+536:         }),
+537:       }).catch(() => null);
+538: 
+539:       if (conciergeRes?.ok) {
+540:         const data = await conciergeRes.json();
+541:         replyText = data.reply || "";
+542:         if (
+543:           data.routingLane === "HUMAN_CALL_NOW" ||
+544:           data.routingLane === "OPERDEAL_OFFER"
+545:         ) {
+546:           conciergeEscalation =
+547:             data.nextStep === "human" ? "HUMAN_REQUESTED" : "APPOINTMENT_SET";
+548:         }
+549:       }
+550:     }
+551: 
+552:     if (!replyText) {
+553:       replyText = `Thanks for reaching out to ${
+554:         tenant.brokerage || tenant.name || "our team"
+555:       }! Are you looking to buy, sell, or check what your home is worth?`;
+556:     }
+557: 
+558:     // Log outbound AI reply to lead_messages
+559:     if (lead?.id) {
+560:       await supabase.from("lead_messages").insert([
+561:         {
+562:           lead_id: lead.id,
+563:           direction: "OUTBOUND",
+564:           body: replyText,
+565:         },
+566:       ]);
+567:     }
+568: 
+569:     // 6. Strict Agent Escalation — ONLY on Appointment Set or Explicit Human Request
+570:     const escalationReason = fulfillment.escalationReason || conciergeEscalation;
+571:     if (escalationReason && lead?.id) {
+572:       await escalateToAgentOnlyWhenNeeded({
+573:         supabase,
+574:         tenant,
+575:         lead,
+576:         reason: escalationReason,
+577:         detail: incomingBody,
+578:         channel: "SMS",
+579:       });
+580:     }
+581: 
+582:     return twimlResponse(replyText);
+583:   } catch (error) {
+584:     console.error("Inbound SMS webhook error:", error);
+585:     return twimlResponse(
+586:       "Thanks for messaging! We received your note and will reply right away."
+587:     );
+588:   }
+589: }
+
+=== src\lib\cleanArea.ts (1..34 of 34) ===
+1: const NE_FL_CITIES =
+2:   /\b(jacksonville|st\.?\s*augustine|palatka|daytona|gainesville|starke|orange\s*park|palm\s*coast|middleburg|fleming\s*island|ponte\s*vedra|fernandina|yulee|green\s*cove|macclenny|lake\s*city|ocala)\b/i;
+3: 
+4: export function cleanHumanAreaName(raw: unknown, fallback = ""): string {
+5:   const str = typeof raw === "string" ? raw.trim() : "";
+6:   if (!str || /^(your area|your neighborhood|local area|null|undefined)$/i.test(str)) {
+7:     return fallback;
+8:   }
+9: 
+10:   // Split multi-location targeting strings (•, |, ;, or repeated "United States")
+11:   const parts = str
+12:     .split(/\s*(?:•|\||;|\/|\n)\s*|\s*,\s*United States\s*,?\s*/i)
+13:     .map((segment) =>
+14:       segment
+15:         .replace(/,?\s*United States\b/gi, "")
+16:         .replace(/,?\s*USA\b/gi, "")
+17:         .replace(/,?\s*(?:Florida|FL|Georgia|GA)\b/gi, "")
+18:         .replace(/\bSt\s+Augustine\b/gi, "St. Augustine")
+19:         .replace(/\s+/g, " ")
+20:         .replace(/^[,\s-]+|[,\s-]+$/g, "")
+21:         .trim()
+22:     )
+23:     .filter((s) => s.length > 1 && !/^(fl|florida|usa|united states)$/i.test(s));
+24: 
+25:   const unique = Array.from(new Set(parts));
+26:   if (unique.length === 0) return fallback;
+27:   if (unique.length === 1) return unique[0].slice(0, 48);
+28:   if (unique.length === 2) return `${unique[0]} & ${unique[1]}`;
+29: 
+30:   if (unique.some((c) => NE_FL_CITIES.test(c))) {
+31:     return "Northeast Florida";
+32:   }
+33:   return `the ${unique[0]} & ${unique[1]} area`;
+34: }

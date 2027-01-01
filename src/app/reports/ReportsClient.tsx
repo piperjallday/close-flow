@@ -85,9 +85,18 @@ export default function ReportsClient({
         : 0;
 
     return leads.filter((l) => {
-      if (cutoffMs > 0 && l.created_at) {
-        const createdMs = new Date(l.created_at).getTime();
-        if (Number.isFinite(createdMs) && createdMs < cutoffMs) return false;
+      if (cutoffMs > 0) {
+        const createdMs = l.created_at ? new Date(l.created_at).getTime() : 0;
+        const activeMs = l.last_activity_at
+          ? new Date(l.last_activity_at).getTime()
+          : l.last_contacted_at
+          ? new Date(l.last_contacted_at).getTime()
+          : 0;
+        const latestMs = Math.max(
+          Number.isFinite(createdMs) ? createdMs : 0,
+          Number.isFinite(activeMs) ? activeMs : 0
+        );
+        if (latestMs > 0 && latestMs < cutoffMs) return false;
       }
       if (roleFilter !== "all") {
         const lr = String(l.lead_role || l.qualification_data?.asset_type || "Unclassified").toLowerCase();
@@ -150,9 +159,20 @@ export default function ReportsClient({
       (m) => m.direction === "OUTBOUND" && !String(m.body || "").startsWith("[Connected Gmail")
     ).length;
 
-    const smsInbound = scopedMsgs.filter(
-      (m) => m.direction === "INBOUND" && !String(m.body || "").startsWith("[Link Opened]")
-    ).length;
+    const inboundMsgRows = scopedMsgs.filter(
+      (m) =>
+        String(m.direction || "").toUpperCase() === "INBOUND" &&
+        !String(m.body || "").startsWith("[Link Opened]")
+    );
+    const leadsWithMsgTableInbound = new Set(inboundMsgRows.map((m) => m.lead_id));
+    let historyFallbackInbound = 0;
+    for (const l of filteredLeads) {
+      if (leadsWithMsgTableInbound.has(l.id)) continue;
+      const hist = Array.isArray(l.conversation_history) ? l.conversation_history : [];
+      const userTurns = hist.filter((h: any) => h?.role === "user").length;
+      if (userTurns > 0) historyFallbackInbound += userTurns;
+    }
+    const smsInbound = inboundMsgRows.length + historyFallbackInbound;
 
     const photoLinksOpened = filteredLeads.filter(
       (l) => Boolean(l.qualification_data?.photos_link_opened)

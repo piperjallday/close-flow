@@ -266,27 +266,38 @@ export async function POST(request: Request) {
       ]);
     }
 
-    // 2b. Immediate Lead-Requested Opt-Out (DNC) — moves to Archived / DNC, stops workflows & labels Do Not Call
+    // 2a. Silently ignore iOS / Android tapback reactions (e.g. Disliked "...", 👍 to "...")
+    const isTapbackReaction =
+      /^(?:liked|loved|disliked|laughed\s+at|emphasized|questioned|removed\s+a\s+\w+\s+from)\s+["\u201C]/i.test(
+        incomingBody
+      ) || /^[\s\u200B-\u200D\uFEFF]*[\uD83D\uDC4D\uD83D\uDC4E\u2764\uFE0F\uD83D\uDE02\u203C\u2753]+\s+to\s+["\u201C]/i.test(
+        incomingBody
+      );
+    if (isTapbackReaction) {
+      return twimlResponse();
+    }
+
+    // 2b. Immediate Lead-Requested Opt-Out / Wrong Number (DNC)
+    // Return empty <Response/> so Twilio never throws Error 21610 replying to a carrier-blocked STOP!
     const preIntent = detectFulfillmentIntent(incomingBody);
-    if (lead?.id && preIntent.intent === "OPT_OUT") {
+    const isSoftOptOutOrWrongNumber =
+      /\b(wrong\s+(?:f\*{2,}\s+)?number|leave\s+me\s+alone|leave\s+my\s+.*number\s+alone|take\s+(?:me|my\s+phone\s+number|my\s+number)\s+off|remove\s+(?:me|my\s+number)|do\s+not\s+(?:text|call|contact)|no\s+longer\s+looking|already\s+(?:sold|bought)|not\s+interested)\b/i.test(
+        incomingBody
+      );
+
+    if (lead?.id && (preIntent.intent === "OPT_OUT" || isSoftOptOutOrWrongNumber)) {
       await archiveLeadToDnc({
         supabase,
         leadId: lead.id,
         tenantId: tenant.id,
         channel: "SMS Opt-Out",
         tag: "Do Not Call",
-        reason: `Lead opted out via SMS ("${incomingBody.slice(
+        reason: `Lead opted out / wrong number via SMS ("${incomingBody.slice(
           0,
           120
         )}") — moved to Archived / DNC.`,
       });
-
-      const confirmText =
-        "You have been unsubscribed and removed from our contact list. You will not receive further messages.";
-      await supabase.from("lead_messages").insert([
-        { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
-      ]);
-      return twimlResponse(confirmText);
+      return twimlResponse();
     }
 
     // Handle explicit START / UNSTOP re-subscription
@@ -347,13 +358,7 @@ export async function POST(request: Request) {
           120
         )}") — moved to Archived / DNC.`,
       });
-      const confirmText =
-        fulfillment.reply ||
-        "You have been unsubscribed and removed from our contact list.";
-      await supabase.from("lead_messages").insert([
-        { lead_id: lead.id, direction: "OUTBOUND", body: confirmText },
-      ]);
-      return twimlResponse(confirmText);
+      return twimlResponse();
     }
 
     const currentScore = Number(
