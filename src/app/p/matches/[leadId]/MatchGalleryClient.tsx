@@ -13,6 +13,7 @@ export default function MatchGalleryClient({
   zipCodes,
   towns,
   initialConfirmed,
+  maxPrice,
   matches,
 }: {
   leadId: string;
@@ -24,6 +25,7 @@ export default function MatchGalleryClient({
   zipCodes: string[];
   towns: string[];
   initialConfirmed: boolean;
+  maxPrice?: number | null;
   matches: any[];
 }) {
   const [confirmed, setConfirmed] = useState(initialConfirmed);
@@ -37,6 +39,33 @@ export default function MatchGalleryClient({
   const [zipsInput, setZipsInput] = useState((zipCodes || []).join(", "));
   const [updatingArea, setUpdatingArea] = useState(false);
   const [areaError, setAreaError] = useState("");
+  const [showContactModal, setShowContactModal] = useState(false);
+  const [contactMsg, setContactMsg] = useState("");
+  const [sendingContact, setSendingContact] = useState(false);
+  const [contactSent, setContactSent] = useState(false);
+
+  const missingZips = liveZips.filter(
+    (z) => !liveMatches.some((m) => String(m.zipCode || "").trim() === z)
+  );
+
+  const handleSendToAgent = async (overrideMsg?: string) => {
+    const textToSend = (overrideMsg ?? contactMsg).trim();
+    if (!textToSend) return;
+    setSendingContact(true);
+    try {
+      const res = await fetch("/api/drip/contact-agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadId, message: textToSend }),
+      });
+      if (res.ok) {
+        setContactSent(true);
+        setContactMsg("");
+      }
+    } finally {
+      setSendingContact(false);
+    }
+  };
 
   const US_STATES = [
     "AL","AK","AZ","AR","CA","CO","CT","DE","FL","GA","HI","ID","IL","IN","IA",
@@ -122,16 +151,18 @@ export default function MatchGalleryClient({
               Prepared by <span className="font-semibold text-white">{agentName}</span> • {brokerageName}
             </p>
           </div>
-          {agentPhone && (
-            <a
-              href={`sms:${agentPhone}`}
-              style={{ backgroundColor: brandColor }}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-white shadow-lg"
-            >
-              <Phone size={15} />
-              <span>Text {agentName.split(" ")[0] || "Us"}</span>
-            </a>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setContactSent(false);
+              setShowContactModal(true);
+            }}
+            style={{ backgroundColor: brandColor }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold text-white shadow-lg cursor-pointer hover:opacity-95 transition"
+          >
+            <MessageSquare size={15} />
+            <span>Text {agentName.split(" ")[0] || "Us"}</span>
+          </button>
         </div>
       </header>
 
@@ -228,6 +259,17 @@ export default function MatchGalleryClient({
             </form>
           )}
         </div>
+
+        {/* Empty-ZIP / Price Range Availability Note */}
+        {liveZips.length > 0 && missingZips.length > 0 && (
+          <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl px-4 py-3 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Availability Note:</strong> No active homes
+              {maxPrice ? ` under $${Number(maxPrice).toLocaleString()}` : ""} are currently listed in{" "}
+              <strong>{missingZips.join(", ")}</strong>. Showing available homes in your other requested ZIPs — you can adjust your search area above or message {agentName.split(" ")[0] || "us"} to widen your price range, and we&apos;ll text you as soon as new ones hit the market.
+            </span>
+          </div>
+        )}
 
         {/* Property Grid */}
         {liveMatches.length === 0 ? (
@@ -342,6 +384,92 @@ export default function MatchGalleryClient({
           </div>
         )}
       </main>
+
+      {showContactModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#161B26] border border-gray-700 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-white">
+                Message {agentName.split(" ")[0] || "Your Agent"} Directly
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowContactModal(false)}
+                className="text-gray-400 hover:text-white text-sm cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            {contactSent ? (
+              <div className="bg-emerald-500/15 border border-emerald-500/40 rounded-xl p-4 text-sm text-emerald-200 space-y-2">
+                <p className="font-bold">Message sent to {agentName}!</p>
+                <p className="text-xs text-emerald-100/80">
+                  We got your note and will text or call you right back.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowContactModal(false)}
+                  className="mt-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2 rounded-lg cursor-pointer"
+                >
+                  Back to Homes
+                </button>
+              </div>
+            ) : (
+              <>
+                <p className="text-xs text-gray-300">
+                  Send a quick note right from this page — no texting app needed:
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    "Please text me about these homes",
+                    "Can we widen my price range or areas?",
+                    "I'd like to see more fixer-uppers",
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={sendingContact}
+                      onClick={() => handleSendToAgent(preset)}
+                      className="text-xs bg-[#11151E] hover:bg-gray-800 border border-gray-600 text-gray-200 px-3 py-1.5 rounded-lg cursor-pointer transition"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <textarea
+                  rows={3}
+                  value={contactMsg}
+                  onChange={(e) => setContactMsg(e.target.value)}
+                  placeholder="Or type your own message here..."
+                  className="w-full bg-[#0E121A] border border-gray-600 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-emerald-500"
+                />
+                <div className="flex items-center justify-between gap-3">
+                  {agentPhone ? (
+                    <a
+                      href={`sms:${agentPhone}`}
+                      className="text-[11px] text-gray-400 hover:text-gray-200 underline"
+                    >
+                      Or open SMS app ({agentPhone})
+                    </a>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="button"
+                    disabled={sendingContact || !contactMsg.trim()}
+                    onClick={() => handleSendToAgent()}
+                    style={{ backgroundColor: brandColor }}
+                    className="px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {sendingContact ? "Sending..." : "Send Message"}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

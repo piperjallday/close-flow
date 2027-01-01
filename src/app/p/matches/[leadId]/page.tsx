@@ -102,6 +102,7 @@ export default async function LeadMatchesPage({
       zipCodes={zipCodes}
       towns={towns}
       initialConfirmed={Boolean(zd.confirmed)}
+      maxPrice={Number(zd.maxPrice || 0) || null}
       matches={matches}
     />
   );

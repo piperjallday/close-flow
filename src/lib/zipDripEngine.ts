@@ -378,10 +378,8 @@ async function fetchLiveLocationFromRedfinGis(
       }
     }
 
-    // Prefer exact ZIP matches; if a rural ZIP has < 2 active homes, include closest nearby homes in the box
-    return exactZipResults.length >= 2
-      ? exactZipResults
-      : [...exactZipResults, ...nearbyResults.slice(0, 4)];
+    // Strictly return only homes inside the requested ZIP code (never bleed neighboring ZIPs)
+    return exactZipResults;
   } catch {
     return [];
   }
