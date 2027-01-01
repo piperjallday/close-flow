@@ -1,0 +1,210 @@
+=== resolveRedfinRegionAndPoly (507..621) ===
+507: async function resolveRedfinRegionAndPoly(locQuery: string): Promise<{
+508:   regionId?: string;
+509:   regionType?: string;
+510:   poly?: string;
+511:   cityName: string;
+512:   cityStateSlug: string;
+513:   stateCode: string;
+514:   zipCode: string;
+515: } | null> {
+516:   const clean = locQuery.trim();
+517:   const isZip = /^\d{5}$/.test(clean);
+518: 
+519:   const [autoJson, zippoJson] = await Promise.all([
+520:     fetchStingrayJson(
+521:       `https://www.redfin.com/stingray/do/location-autocomplete?location=${encodeURIComponent(
+522:         clean
+523:       )}&start=0&count=10&v=2`,
+524:       3500
+525:     ),
+526:     isZip
+527:       ? fetch(`https://api.zippopotam.us/us/${clean}`, { cache: "no-store" })
+528:           .then((r) => (r.ok ? r.json() : null))
+529:           .catch(() => null)
+530:       : Promise.resolve(null),
+531:   ]);
+532: 
+533:   let cityName =
+534:     zippoJson?.places?.[0]?.["place name"] ||
+535:     (!isZip ? clean.split(",")[0]?.trim() : "") ||
+536:     "";
+537:   let stateCode = String(
+538:     zippoJson?.places?.[0]?.["state abbreviation"] ||
+539:       (!isZip ? clean.split(",")[1]?.trim() : "") ||
+540:       "FL"
+541:   )
+542:     .slice(0, 2)
+543:     .toUpperCase();
+544: 
+545:   const allRows: any[] = [
+546:     ...(autoJson?.payload?.exactMatch ? [autoJson.payload.exactMatch] : []),
+547:     ...((autoJson?.payload?.sections || []).flatMap((s: any) => s?.rows || [])),
+548:   ];
+549: 
+550:   // For 5-digit ZIP codes, strictly prefer postal-code region `type === "2"` AND exact name match so Redfin never substitutes a tiny sub-neighborhood!
+551:   const matchedRow = isZip
+552:     ? allRows.find(
+553:         (r) => String(r?.type) === "2" && String(r?.name || "").trim() === clean
+554:       ) || allRows.find((r) => String(r?.type) === "2")
+555:     : allRows.find(
+556:         (r) =>
+557:           String(r?.type) === "6" ||
+558:           (cityName &&
+559:             String(r?.name || "")
+560:               .toLowerCase()
+561:               .includes(cityName.toLowerCase()))
+562:       );
+563: 
+564:   let regionId: string | undefined;
+565:   let regionType: string | undefined;
+566: 
+567:   if (matchedRow?.id) {
+568:     const rawId = String(matchedRow.id);
+569:     if (rawId.includes("_")) {
+570:       const [tPart, idPart] = rawId.split("_");
+571:       regionType = String(matchedRow.type || tPart);
+572:       regionId = idPart;
+573:     } else {
+574:       regionId = rawId;
+575:       regionType = String(matchedRow.type || (isZip ? "2" : "6"));
+576:     }
+577:     if (matchedRow.subName) {
+578:       const subParts = String(matchedRow.subName)
+579:         .split(",")
+580:         .map((s) => s.trim());
+581:       if (!cityName && subParts[0]) cityName = subParts[0];
+582:       if (subParts[1]) stateCode = subParts[1].slice(0, 2).toUpperCase();
+583:     }
+584:   }
+585: 
+586:   let poly: string | undefined;
+587:   if (zippoJson?.places?.[0]) {
+588:     const lat = Number(zippoJson.places[0].latitude);
+589:     const lng = Number(zippoJson.places[0].longitude);
+590:     // Generous 0.115 deg (~8 mi) box around ZIP centroid so large suburban/riverfront zips like 32223, 32256, 32065, 32221 capture every corner
+591:     const span = 0.115;
+592:     const south = lat - span;
+593:     const north = lat + span;
+594:     const west = lng - span * 1.2;
+595:     const east = lng + span * 1.2;
+596:     poly = `${west.toFixed(5)} ${north.toFixed(5)},${east.toFixed(
+597:       5
+598:     )} ${north.toFixed(5)},${east.toFixed(5)} ${south.toFixed(
+599:       5
+600:     )},${west.toFixed(5)} ${south.toFixed(5)},${west.toFixed(
+601:       5
+602:     )} ${north.toFixed(5)}`;
+603:   } else if (!isZip && !regionId) {
+604:     try {
+605:       const nomRes = await fetch(
+606:         `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=1&countrycodes=us&q=${encodeURIComponent(
+607:           clean
+608:         )}`,
+609:         { headers: { "User-Agent": "OperReach-CRM/1.0" } }
+610:       );
+611:       if (nomRes.ok) {
+612:         const nom = await nomRes.json();
+613:         if (nom?.[0]?.lat && nom?.[0]?.lon) {
+614:           const lat = Number(nom[0].lat);
+615:           const lng = Number(nom[0].lon);
+616:           const span = 0.13;
+617:           poly = `${(lng - span).toFixed(5)} ${(lat + span).toFixed(5)},${(
+618:             lng + span
+619:           ).toFixed(5)} ${(lat + span).toFixed(5)},${(lng + span).toFixed(
+620:             5
+621:           )} ${(lat - span).toFixed(5)},${(lng - span).toFixed(5)} ${(
+
+=== fetchUncappedMlsForLocation (1170..1261) ===
+1170: async function fetchUncappedMlsForLocation(params: {
+1171:   locQuery: string;
+1172:   officeName: string;
+1173:   propertyTypes: string;
+1174:   statuses: string;
+1175:   minBeds: number;
+1176:   minBaths: number;
+1177:   minPrice: number;
+1178:   maxPrice: number;
+1179: }): Promise<{
+1180:   loc: string;
+1181:   regionId?: string;
+1182:   mlsGisRaw: number;
+1183:   csvRaw: number;
+1184:   keptForZip: number;
+1185:   items: CourtesySuggestion[];
+1186: }> {
+1187:   const resolved = await resolveRedfinRegionAndPoly(params.locQuery);
+1188:   if (!resolved) {
+1189:     return {
+1190:       loc: params.locQuery,
+1191:       mlsGisRaw: 0,
+1192:       csvRaw: 0,
+1193:       keptForZip: 0,
+1194:       items: [],
+1195:     };
+1196:   }
+1197: 
+1198:   const isStrictZip = /^\d{5}$/.test(params.locQuery.trim());
+1199:   const uipt = buildRedfinUiptParam(params.propertyTypes);
+1200:   const onlyJustListed =
+1201:     params.statuses.toLowerCase().includes("just_listed") &&
+1202:     !params.statuses.toLowerCase().includes("active") &&
+1203:     !params.statuses.toLowerCase().includes("all");
+1204: 
+1205:   const filterParams = `${
+1206:     params.minBeds > 0 ? `&min_num_beds=${params.minBeds}` : ""
+1207:   }${params.minBaths > 0 ? `&min_num_baths=${params.minBaths}` : ""}${
+1208:     params.minPrice > 0 ? `&min_price=${params.minPrice}` : ""
+1209:   }${params.maxPrice > 0 ? `&max_price=${params.maxPrice}` : ""}`;
+1210: 
+1211:   // Always fetch BOTH `region_id` AND `user_poly` in parallel (plus CSV for both!) so NO zip code ever gets artificially capped at 21-25 listings!
+1212:   const gisRequests: Array<Promise<any | null>> = [];
+1213:   const csvRequests: Array<Promise<string>> = [];
+1214: 
+1215:   // Polite staggered multi-band fetcher: runs max 3 requests per wave (220ms apart) with MOBILE_SAFARI_UA
+1216:   // so Redfin's burst WAF never 403s, while non-overlapping price tiers union 60-150+ homes per ZIP!
+1217:   const gisUrlsWave1: string[] = [];
+1218:   const gisUrlsWave2: string[] = [];
+1219:   const gisUrlsWave3: string[] = [];
+1220: 
+1221:   const baseClause = resolved.regionId
+1222:     ? `region_id=${encodeURIComponent(resolved.regionId)}&region_type=${encodeURIComponent(
+1223:         resolved.regionType || "2"
+1224:       )}`
+1225:     : `user_poly=${encodeURIComponent(resolved.poly || "")}`;
+1226: 
+1227:   // Wave 1: Primary full-zip newest + recommended + polygon fallback
+1228:   gisUrlsWave1.push(
+1229:     `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`,
+1230:     `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=redfin-recommended-asc&page_number=1&${baseClause}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`
+1231:   );
+1232:   if (resolved.poly && resolved.regionId) {
+1233:     gisUrlsWave1.push(
+1234:       `https://www.redfin.com/stingray/api/gis?al=1&num_homes=350&ord=days-on-redfin-asc&page_number=1&user_poly=${encodeURIComponent(
+1235:         resolved.poly
+1236:       )}&sf=1,2,3,5,6,7&status=9&uipt=${uipt}&v=8${filterParams}`
+1237:     );
+1238:   }
+1239: 
+1240:   // Wave 2 & Wave 3: 4 Geographic Sub-Quadrants (NW, NE, SW, SE) + Price-Asc / Price-Desc
+1241:   // Splitting the ZIP polygon into 4 quadrants forces Redfin to return ~20 homes PER quadrant (60-120+ total!)
+1242:   if (resolved.poly) {
+1243:     const pts = resolved.poly
+1244:       .split(",")
+1245:       .map((pair) => pair.trim().split(/\s+/).map(Number));
+1246:     if (pts.length >= 4) {
+1247:       const lngs = pts.map((p) => p[0]).filter(Number.isFinite);
+1248:       const lats = pts.map((p) => p[1]).filter(Number.isFinite);
+1249:       const minLng = Math.min(...lngs);
+1250:       const maxLng = Math.max(...lngs);
+1251:       const minLat = Math.min(...lats);
+1252:       const maxLat = Math.max(...lats);
+1253:       const midLng = (minLng + maxLng) / 2;
+1254:       const midLat = (minLat + maxLat) / 2;
+1255:       const makeBox = (w: number, e: number, s: number, n: number) =>
+1256:         `${w.toFixed(5)} ${n.toFixed(5)},${e.toFixed(5)} ${n.toFixed(5)},${e.toFixed(5)} ${s.toFixed(5)},${w.toFixed(5)} ${s.toFixed(5)},${w.toFixed(5)} ${n.toFixed(5)}`;
+1257: 
+1258:       const nw = makeBox(minLng, midLng, midLat, maxLat);
+1259:       const ne = makeBox(midLng, maxLng, midLat, maxLat);
+1260:       const sw = makeBox(minLng, midLng, minLat, midLat);
+1261:       const se = makeBox(midLng, maxLng, minLat, midLat);
