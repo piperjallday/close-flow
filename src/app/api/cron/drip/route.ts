@@ -100,17 +100,9 @@ export async function GET(request: Request) {
     const nowMs = nowDate.getTime();
 
     const holidayName = getMajorUsHolidayName(nowDate);
-    if (holidayName) {
-      return NextResponse.json({
-        success: true,
-        paused: true,
-        reason: `Outreach paused for ${holidayName}`,
-        checkedAt: nowIso,
-      });
-    }
-
     const contactWindow = canContactLeadNow(nowDate);
-    const globalCanSendSmsNow = contactWindow.allowed;
+    // SMS & Voice Calls pause on major US holidays and quiet hours, while Emails & Social Posts continue 24/7!
+    const globalCanSendSmsNow = !holidayName && contactWindow.allowed;
 
     await runScheduledOperDealSyncAndQueueDrain(nowDate).catch((err) =>
       console.warn("OperDeal background sync note:", err)
@@ -204,13 +196,29 @@ export async function GET(request: Request) {
         if (tenantWfs.length === 0) continue;
 
         const roleLow = String(l.lead_role || l.qualification_data?.asset_type || "").toLowerCase();
+        const sourceHay = `${l.source || ""} ${l.added_via || ""} ${l.tag || ""}`.toLowerCase();
+        const lastTouchIso = l.last_contacted_at || l.updated_at || l.created_at;
+        const daysSilent = lastTouchIso
+          ? (nowMs - new Date(lastTouchIso).getTime()) / (86400 * 1000)
+          : 0;
+
+        const isSphere =
+          l.status === "Sphere" ||
+          /\b(sphere|soi|referral|friend|family)\b/.test(`${sourceHay} ${roleLow}`);
+        const isStaleOrImportRevival =
+          (l.status === "New Leads" || l.status === "Contacted") &&
+          (/\b(csv|import|revival|cold|bulk)\b/.test(sourceHay) || daysSilent >= 45);
         const isLongTerm =
           l.qualification_data?.drip_track === "long_term" ||
           l.status === "Long-Term Nurture" ||
           /just looking/i.test(String(l.last_call_status || ""));
 
         let targetWf: any = null;
-        if (isLongTerm) {
+        if (isSphere) {
+          targetWf = tenantWfs.find((w: any) => /sphere of influence/i.test(String(w.title || "")));
+        } else if (isStaleOrImportRevival) {
+          targetWf = tenantWfs.find((w: any) => /revival/i.test(String(w.title || "")));
+        } else if (isLongTerm) {
           targetWf = tenantWfs.find((w: any) => /36-touch/i.test(String(w.title || "")));
         } else if (l.status === "New Leads" || l.status === "Contacted") {
           if (roleLow.includes("invest")) {
@@ -228,15 +236,14 @@ export async function GET(request: Request) {
 
         if (targetWf && !enrolledPairs.has(`${l.id}:${targetWf.id}`)) {
           enrolledPairs.add(`${l.id}:${targetWf.id}`);
+          // Step 1 on all core tracks starts with an Email (which can run 24/7 within 2 minutes!)
           newEnrollRows.push({
             tenant_id: l.tenant_id,
             workflow_id: targetWf.id,
             lead_id: l.id,
             status: "active",
             current_step_index: 0,
-            next_run_at: isLongTerm
-              ? getNextAllowedOutreachIso(new Date(nowMs + 30 * 24 * 60 * 60 * 1000))
-              : getNextAllowedOutreachIso(new Date(nowMs + 10 * 60 * 1000)),
+            next_run_at: new Date(nowMs + 2 * 60 * 1000).toISOString(),
           });
         }
       }
@@ -738,7 +745,7 @@ export async function GET(request: Request) {
         }
 
         if (!toPhone || !fromPhone) {
-          if (!toPhone && lead.email && canSendSmsNow && tenant?.mainline_config?.connected_email?.access_token) {
+          if (!toPhone && lead.email) {
             const emailOnlyBody = renderTrackSmsMessage({
               template: nextStep.template,
               track,
@@ -1104,9 +1111,9 @@ export async function GET(request: Request) {
       }
     }
 
-    // D) MULTI-STEP WORKFLOW ENROLLMENTS
+    // D) MULTI-STEP WORKFLOW ENROLLMENTS (Emails run 24/7; SMS & Calls obey daytime/holiday window)
     let workflowStepsSent = 0;
-    if (globalCanSendSmsNow) {
+    {
       try {
         const { data: dueEnrollments } = await supabase
           .from("workflow_enrollments")
@@ -1212,8 +1219,20 @@ export async function GET(request: Request) {
           }
           const rendered = safeRender.body;
 
-          let statusLabel = "queued_for_connected_email";
-          if (String(step.channel || "").toLowerCase() === "call" && lead.phone && Number(lead.qualification_data?.call_attempts || 0) < 4) {
+          const chanLow = String(step.channel || "SMS").toLowerCase();
+
+          // Hold SMS & Voice Calls until allowed non-holiday daytime window, while letting Emails fire 24/7!
+          if (chanLow !== "email" && !globalCanSendSmsNow) {
+            const deferIso = getNextAllowedOutreachIso(nowDate);
+            await supabase
+              .from("workflow_enrollments")
+              .update({ next_run_at: deferIso, updated_at: nowIso })
+              .eq("id", enrollment.id);
+            continue;
+          }
+
+          let statusLabel = "skipped_missing_contact";
+          if (chanLow === "call" && lead.phone && Number(lead.qualification_data?.call_attempts || 0) < 4) {
             const dialRes = await fetch(`${SITE_URL}/api/call-center/dial`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -1224,96 +1243,127 @@ export async function GET(request: Request) {
               }),
             }).catch(() => null);
             statusLabel = dialRes?.ok ? "alex_call_launched" : "call_skipped";
-          }
-          if (
-            String(step.channel || "").toLowerCase() === "email" &&
-            lead.email &&
-            tenant?.mainline_config?.connected_email?.access_token
-          ) {
-            const wfEm = await sendConnectedEmail({
-              supabase,
-              tenant,
-              toEmail: lead.email,
-              toName: lead.full_name || lead.name || "",
-              subject: step.subject || `${wf.title} — ${String(tenant?.agent_name || "").trim() || workspaceName}`,
-              textBody: rendered,
-            });
-            statusLabel = wfEm.ok ? "sent_gmail" : "email_failed";
-            if (wfEm.ok) {
-              connectedEmailsSent++;
-              await Promise.all([
-                supabase.from("lead_messages").insert([
-                  {
-                    lead_id: lead.id,
-                    direction: "OUTBOUND",
-                    body: `[Connected Gmail Sent • Workflow: ${wf.title}] To ${lead.email}: ${rendered}`,
-                  },
-                ]),
-                supabase
-                  .from("leads")
-                  .update({
-                    last_contacted_at: nowIso,
-                    last_activity_label: `Workflow Gmail Sent (${wf.title})`,
-                    last_activity_at: nowIso,
-                  })
-                  .eq("id", lead.id),
-              ]);
+          } else if (chanLow === "email") {
+            if (lead.email) {
+              const wfEm = await sendConnectedEmail({
+                supabase,
+                tenant,
+                toEmail: lead.email,
+                toName: lead.full_name || lead.name || "",
+                subject: safeRender.subject || step.subject || `${wf.title} — ${String(tenant?.agent_name || "").trim() || workspaceName}`,
+                textBody: appendEmailUnsubscribeFooter({
+                  textBody: rendered,
+                  tenant,
+                  leadId: lead.id,
+                  siteUrl: SITE_URL,
+                }),
+              });
+              statusLabel = wfEm.ok
+                ? wfEm.provider === "google"
+                  ? "sent_gmail"
+                  : "sent_email"
+                : "email_failed";
+              if (wfEm.ok) {
+                connectedEmailsSent++;
+                await Promise.all([
+                  supabase.from("lead_messages").insert([
+                    {
+                      lead_id: lead.id,
+                      direction: "OUTBOUND",
+                      body: `[Email Sent • Workflow: ${wf.title}] Subject: ${safeRender.subject}\n${rendered}`,
+                    },
+                  ]),
+                  supabase
+                    .from("leads")
+                    .update({
+                      last_contacted_at: nowIso,
+                      last_activity_label: `Workflow Email Sent (${wf.title})`,
+                      last_activity_at: nowIso,
+                    })
+                    .eq("id", lead.id),
+                ]);
+              }
+            } else {
+              statusLabel = "skipped_no_email";
+            }
+          } else if (chanLow === "sms") {
+            const wfSmsCap = await canSendMarketingSmsUnderCap({ supabase, leadId: lead.id, nowMs });
+            if (!wfSmsCap.allowed) {
+              // Defer by 20h instead of dropping the SMS step!
+              const deferSmsIso = getNextAllowedOutreachIso(new Date(nowMs + 20 * 60 * 60 * 1000));
+              await supabase
+                .from("workflow_enrollments")
+                .update({ next_run_at: deferSmsIso, updated_at: nowIso })
+                .eq("id", enrollment.id);
+              continue;
+            }
+            if (lead.phone && fromPhone) {
+              const sent = await sendTwilioSms({
+                to: formatE164(lead.phone) || String(lead.phone).trim(),
+                from: fromPhone,
+                body: `${rendered} (Reply STOP to opt out)`,
+              });
+              statusLabel = sent ? "sent_sms" : "sms_failed";
+
+              if (sent) {
+                await Promise.all([
+                  supabase.from("lead_messages").insert([
+                    {
+                      lead_id: lead.id,
+                      direction: "OUTBOUND",
+                      body: `[Workflow: ${wf.title} - Step ${stepIdx + 1}] ${rendered}`,
+                    },
+                  ]),
+                  supabase
+                    .from("leads")
+                    .update({
+                      last_contacted_at: nowIso,
+                      last_activity_label: `Workflow SMS (${wf.title})`,
+                      last_activity_at: nowIso,
+                    })
+                    .eq("id", lead.id),
+                ]);
+              }
             }
           }
-          const wfSmsCap = step.channel === "SMS" ? await canSendMarketingSmsUnderCap({ supabase, leadId: lead.id, nowMs }) : { allowed: true };
-          if (step.channel === "SMS" && wfSmsCap.allowed && lead.phone && fromPhone) {
-            const sent = await sendTwilioSms({
-              to: formatE164(lead.phone) || String(lead.phone).trim(),
-              from: fromPhone,
-              body: `${rendered} (Reply STOP to opt out)`,
-            });
-            statusLabel = sent ? "sent_sms" : "sms_failed";
 
-            if (sent) {
-              await Promise.all([
-                supabase.from("lead_messages").insert([
-                  {
-                    lead_id: lead.id,
-                    direction: "OUTBOUND",
-                    body: `[Workflow: ${wf.title} - Step ${stepIdx + 1}] ${rendered}`,
-                  },
-                ]),
-                supabase
-                  .from("leads")
-                  .update({
-                    last_contacted_at: nowIso,
-                    last_activity_label: `Workflow SMS (${wf.title})`,
-                    last_activity_at: nowIso,
-                  })
-                  .eq("id", lead.id),
-              ]);
-            }
-          }
-
-          await supabase.from("workflow_logs").insert([
-            {
-              tenant_id: enrollment.tenant_id,
-              workflow_id: wf.id,
-              lead_id: lead.id,
-              lead_name: lead.full_name || lead.name || "Prospect",
-              step_index: stepIdx + 1,
-              channel: step.channel,
-              message_sent: rendered,
-              status: statusLabel,
-            },
+          await Promise.all([
+            supabase.from("workflow_logs").insert([
+              {
+                tenant_id: enrollment.tenant_id,
+                workflow_id: wf.id,
+                lead_id: lead.id,
+                lead_name: lead.full_name || lead.name || "Prospect",
+                step_index: stepIdx + 1,
+                channel: step.channel,
+                message_sent: rendered,
+                status: statusLabel,
+              },
+            ]),
+            supabase
+              .from("workflows")
+              .update({
+                triggers_count: Number(wf.triggers_count || 0) + 1,
+              })
+              .eq("id", wf.id),
           ]);
 
           workflowStepsSent++;
 
           const nextStep = steps[stepIdx + 1];
           if (nextStep) {
-            const deltaDays = Math.max(
-              1,
-              Number(nextStep.day || stepIdx + 2) - Number(step.day || 0)
+            const rawDeltaDays = Math.max(
+              0,
+              Number(nextStep.day || 0) - Number(step.day || 0)
             );
-            const nextRunAt = getNextAllowedOutreachIso(
-              new Date(nowMs + deltaDays * 24 * 60 * 60 * 1000)
-            );
+            const nextIsEmail = String(nextStep.channel || "").toLowerCase() === "email";
+            const rawNextDate =
+              rawDeltaDays === 0
+                ? new Date(nowMs + 5 * 60 * 1000)
+                : new Date(nowMs + rawDeltaDays * 24 * 60 * 60 * 1000);
+            const nextRunAt = nextIsEmail
+              ? rawNextDate.toISOString()
+              : getNextAllowedOutreachIso(rawNextDate);
             await Promise.all([
               supabase
                 .from("workflow_enrollments")

@@ -2,6 +2,7 @@ export interface PrebuiltWorkflowStep {
   day: number;
   channel: "SMS" | "Email" | "Call";
   subject?: string;
+  delay_label?: string;
   message: string;
   requireBooking?: boolean;
 }
@@ -24,104 +25,96 @@ export const OPERREACH_PREBUILT_WORKFLOWS: PrebuiltWorkflowTemplate[] = [
     target_role: "Buyer",
     requiresBookingUrl: false,
     description:
-      "Pre-built Buyer 14-day conversion sprint with Alex Day 0/3/14 calls, Connected Gmail + SMS value drops, followed by KW 8x8 weekly touches.",
+      "High-converting Buyer 14-day speed sprint (instant email + SMS, lender/payment check, Alex Day 3 call, off-market/price-drop hooks) followed by weekly KW 8x8 touches.",
     steps: [
       {
         day: 0,
-        channel: "SMS",
+        channel: "Email",
+        delay_label: "Instant (24/7)",
+        subject: "Quick list + first steps for buying in {{area}}",
         message:
-          "Hi {{first_name}}, thanks for reaching out about buying in {{area}}. Quick question so I send the right info: are you hoping to buy in the next few months, or still in the planning stage?",
+          "Hi {{first_name}},\n\nThanks for checking out homes in {{area}}! I put together a quick breakdown of current price drops, seller closing-cost credits, and what true monthly payments look like right now:\n\n{{capture_link}}\n\nAre you hoping to make a move in the next 1–3 months, or mapping things out for later this year? Hit reply with your ideal monthly budget or bedroom count and I'll send you the best matches.\n\n— {{agent_name}}",
       },
       {
         day: 0,
-        channel: "Email",
-        subject: "Your first steps to buying in {{area}}",
+        channel: "SMS",
+        delay_label: "Instant (Daytime)",
         message:
-          "Hi {{first_name}},\n\nThanks for your interest in buying a home in {{area}}. Before you tour anything, the smartest first step is knowing what monthly payment fits your life — list price is only part of it once taxes, insurance, and down payment are factored in.\n\nHere are your first steps: {{capture_link}}\n\nWant me to walk through it with you on a quick call? Grab a time anytime here: {{booking_link}}\n\nNo pressure, just answers.\n— {{agent_name}}",
+          "Hi {{first_name}}, it's {{agent_name}}! Thanks for checking out homes in {{area}}. Are you hoping to move in the next few months, or just browsing for now?",
       },
       {
         day: 1,
         channel: "SMS",
+        delay_label: "Day 1",
         message:
-          "{{first_name}}, are you already pre-approved, or would an intro to {{lender_name}} help you see where you stand? Either way is fine.",
+          "Quick question {{first_name}} — are you paying cash, already pre-approved, or would a 5-minute payment & seller-credit check with {{lender_name}} be helpful?",
       },
       {
         day: 2,
         channel: "Email",
-        subject: "You may not need 20% down in {{area}}",
+        delay_label: "Day 2",
+        subject: "How {{area}} buyers are cutting $8k-$15k off closing costs",
         message:
-          "Hi {{first_name}},\n\nA lot of buyers in {{area}} assume they need perfect credit and a 20% down payment. Many are closer than they think — and the ones who aren't just need a clear plan to get there.\n\nReply and tell me: what's your biggest question about buying right now?\n\n— {{agent_name}}",
+          "Hi {{first_name}},\n\nTwo quick things most online portals don't show you in {{area}}:\n1. Which sellers are quietly offering $8,000–$15,000 toward buyer closing costs or rate buydowns.\n2. Low-down-payment options (3%–3.5% down) that keep cash in your pocket.\n\nReply with your target price range or favorite neighborhood and I'll pull the top 3 homes offering buyer incentives right now.\n\n— {{agent_name}}",
       },
       {
         day: 3,
         channel: "Call",
+        delay_label: "Day 3",
         message:
-          "Alex outbound qualification call #2 — confirm timeline, {{area}} criteria, and payment comfort.",
+          "Alex AI follow-up call — confirm {{area}} neighborhoods, timeline, and monthly payment comfort zone.",
       },
       {
         day: 5,
         channel: "SMS",
+        delay_label: "Day 5",
         message:
-          "{{first_name}}, want me to send you homes in {{area}} that fit your payment range as they come up? Just reply YES and I'll set it up.",
+          "Hey {{first_name}}, a couple of price reductions and off-market opportunities just popped up around {{area}}. What's your max price so I only text you ones worth seeing?",
       },
       {
-        day: 7,
+        day: 8,
         channel: "Email",
-        subject: "3 mistakes that cost {{area}} buyers money",
+        delay_label: "Day 8",
+        subject: "3 things to check on any {{area}} home before writing an offer",
         message:
-          "Hi {{first_name}},\n\nQuick heads-up on three things that trip up buyers in {{area}}: touring before knowing your monthly comfort zone, waiting on pre-approval until after falling in love with a home, and waiting for a 'perfect' headline that never announces itself.\n\nWant a simple checklist to avoid all three? Reply CHECKLIST and I'll send it over.\n\n— {{agent_name}}",
+          "Hi {{first_name}},\n\nBefore falling in love with countertops in {{area}}, we always check three numbers that protect your wallet: roof age (for Florida insurance), HVAC age, and CDD/HOA fees — two same-priced homes can differ by $350+/mo!\n\nSee a house online you're curious about? Reply with the street address and I'll pull the full disclosure & permit history for you.\n\n— {{agent_name}}",
       },
       {
-        day: 10,
+        day: 11,
         channel: "SMS",
+        delay_label: "Day 11",
         message:
-          "{{first_name}}, want me to keep sending options in {{area}}, or pause for now? Either answer is fine — I just don't want to send things you don't need.",
+          "{{first_name}}, are there 1 or 2 neighborhoods in {{area}} you like best? Happy to set up clean price-drop alerts with zero spam.",
       },
       {
         day: 14,
         channel: "Email",
-        subject: "Should I keep your {{area}} home search open?",
+        delay_label: "Day 14",
+        subject: "Your custom {{area}} home shortlist",
         message:
-          "Hi {{first_name}},\n\nI haven't heard back, so I'll assume the timing isn't right yet. I'll check in occasionally with useful updates for {{area}} — and whenever you're ready, your first steps are right here: {{capture_link}}\n\nIf your timeline has changed, just reply and let me know.\n\n— {{agent_name}}",
+          "Hi {{first_name}},\n\nWhenever the timing feels right to tour homes or run real monthly numbers in {{area}}, your guide and shortlist link is always updated here:\n{{capture_link}}\n\nWant to hop on a quick 10-minute gameplan call? Grab a time here anytime: {{booking_link}}\n\n— {{agent_name}}",
       },
-      // KW 8x8 Weekly Cementing Phase (Weeks 3 through 8)
       {
         day: 21,
-        channel: "Email",
-        subject: "What's happening in {{area}} this week",
-        message:
-          "Hi {{first_name}}, quick {{area}} snapshot: fresh listings and seller closing-cost credits are creating real openings for prepared buyers. Reply anytime if a home catches your eye and I'll pull the full history. — {{agent_name}}",
-      },
-      {
-        day: 28,
         channel: "SMS",
+        delay_label: "Day 21",
         message:
-          "Hi {{first_name}}, a few new homes & price reductions hit {{area}} this week. Want me to text over the ones that fit your range?",
+          "Hi {{first_name}}, fresh inventory and seller credits hit {{area}} this week. Still eyeing a move this year, or holding tight for now?",
       },
       {
         day: 35,
         channel: "Email",
-        subject: "Has your monthly payment picture shifted?",
+        delay_label: "Day 35",
+        subject: "Updated {{area}} price drops & buying power check",
         message:
-          "Hi {{first_name}}, rates, seller credits, and price adjustments move every month — meaning a home in {{area}} that felt out of reach may fit differently today. Want an updated breakdown? {{capture_link}} — {{agent_name}}",
-      },
-      {
-        day: 42,
-        channel: "SMS",
-        message:
-          "Hi {{first_name}}, quick check-in from {{agent_name}}'s team: still thinking about buying in {{area}} down the road, or has the plan changed?",
+          "Hi {{first_name}},\n\nRates, seller incentives, and inventory in {{area}} shift every few weeks — meaning homes that felt out of reach last month can pencil out very differently today.\n\nCheck updated local options here: {{capture_link}} — or reply with any address you want me to research!\n\n— {{agent_name}}",
       },
       {
         day: 49,
-        channel: "Email",
-        subject: "One thing to check before touring homes in {{area}}",
+        channel: "SMS",
+        delay_label: "Day 49",
         message:
-          "Hi {{first_name}}, quick tip before touring in {{area}}: always check roof age, HVAC age, and CDD/HOA fees alongside the list price — two identically priced homes can differ by $350+/mo in true payment. Reply anytime if you want me to run numbers on an address! — {{agent_name}}",
-      },
-      {
-        day: 56,
-        channel: "Call",
-        message: "Alex KW 8x8 Week-8 relationship check-in call.",
+          "Hey {{first_name}}, checking in from {{agent_name}}'s team — want me to keep sending occasional {{area}} deals your way, or check back in a couple months?",
       },
     ],
   },
@@ -131,91 +124,81 @@ export const OPERREACH_PREBUILT_WORKFLOWS: PrebuiltWorkflowTemplate[] = [
     trigger_stage: "New Leads",
     target_role: "Seller",
     description:
-      "Pre-built Seller 14-day valuation & listing sprint with Alex calls, repair ROI emails, and KW 8x8 weekly neighborhood comp touches.",
+      "High-converting Seller valuation & listing sprint (instant valuation email + SMS, home upgrades check, Alex Day 3 consult call, repair ROI & net-sheet hooks).",
     steps: [
       {
         day: 0,
-        channel: "SMS",
+        channel: "Email",
+        delay_label: "Instant (24/7)",
+        subject: "Realistic sale range & net proceeds for {{property_address}}",
         message:
-          "Hi {{first_name}}, thanks for reaching out about selling {{property_address}}. Quick question: are you thinking of selling in the next few months, or just exploring what it could sell for right now?",
+          "Hi {{first_name}},\n\nThanks for requesting a value check on {{property_address}}! Automated online estimates miss the details buyers actually pay a premium for — roof/HVAC updates, kitchen/bath finishes, lot position, and nearby pending contracts.\n\nYou can review your live neighborhood valuation tool here: {{capture_link}}\n\nReply and let me know any major updates you've made since owning it, and I'll send you a sharp street-level net sheet.\n\n— {{agent_name}}",
       },
       {
         day: 0,
-        channel: "Email",
-        subject: "What {{property_address}} could realistically sell for",
+        channel: "SMS",
+        delay_label: "Instant (Daytime)",
         message:
-          "Hi {{first_name}},\n\nThanks for reaching out about {{property_address}}. One caution before relying on automated online estimates: algorithms haven't walked through your home. Condition, upgrades, and recent nearby pendings can move the realistic range significantly.\n\nYour first steps to an accurate price picture: {{capture_link}}\n\nWant to talk numbers directly? Grab a quick slot here: {{booking_link}}\n\nNo pressure, just a clear plan.\n— {{agent_name}}",
+          "Hi {{first_name}}, it's {{agent_name}}! Saw your valuation request for {{property_address}}. Are you thinking about selling in the next few months, or just checking your current equity?",
       },
       {
         day: 1,
         channel: "SMS",
+        delay_label: "Day 1",
         message:
-          "{{first_name}}, have you done any updates to {{property_address}} recently, or is it mostly original? That one detail shifts the pricing range more than most owners expect.",
-      },
-      {
-        day: 2,
-        channel: "Email",
-        subject: "Before you spend money fixing things up",
-        message:
-          "Hi {{first_name}},\n\nSellers in {{area}} often spend thousands on projects buyers don't pay extra for — and skip the small items buyers notice in the first 30 seconds.\n\nReply and tell me: is there a repair or update you've been debating because you aren't sure it'll pay off?\n\n— {{agent_name}}",
+          "Quick question on {{property_address}}, {{first_name}} — have you updated the roof, kitchen, or flooring, or is it mostly original? That alone can swing your price range by $15k–$30k.",
       },
       {
         day: 3,
         channel: "Call",
-        message: "Alex outbound seller consult check-in call #2.",
+        delay_label: "Day 3",
+        message:
+          "Alex AI seller check-in call — confirm property condition, timeline, and custom net-proceeds report.",
       },
       {
-        day: 5,
-        channel: "SMS",
+        day: 4,
+        channel: "Email",
+        delay_label: "Day 4",
+        subject: "Before spending $1 on repairs before selling...",
         message:
-          "{{first_name}}, when you do sell, do you already know where you're headed next, or is that part still open? It changes how we time everything.",
+          "Hi {{first_name}},\n\nOne of the biggest mistakes homeowners in {{area}} make is spending $10k+ on pre-listing projects buyers won't pay extra for — while skipping two $300 touch-ups that add real appraisal value.\n\nAre there 1 or 2 repairs you're debating right now? Reply and tell me what they are — I'll tell you honestly whether to do them or skip them.\n\n— {{agent_name}}",
       },
       {
         day: 7,
-        channel: "Email",
-        subject: "Sell first or buy first?",
+        channel: "SMS",
+        delay_label: "Day 7",
         message:
-          "Hi {{first_name}},\n\nThe #1 thing holding homeowners back is worrying about having nowhere to go between closings. With the right timeline and occupancy terms, your sale and next move can line up cleanly.\n\nWant me to map out what that could look like for you? Reply PLAN and I'll send the first steps.\n\n— {{agent_name}}",
+          "{{first_name}}, if the numbers made sense on {{property_address}}, do you already know where you'd move next, or would lining up the next house come first?",
       },
       {
         day: 10,
-        channel: "SMS",
+        channel: "Email",
+        delay_label: "Day 10",
+        subject: "How to sell {{property_address}} without getting stuck between homes",
         message:
-          "{{first_name}}, want me to keep you posted on what homes near {{property_address}} are selling for, or pause for now? Either is completely fine.",
+          "Hi {{first_name}},\n\nMost sellers hold back because they don't want to be homeless between closings. Today we regularly negotiate post-closing occupancy or contingent timelines so you move once, smoothly.\n\nWant to see what you'd actually walk away with after all fees and payoff? Grab a 10-minute slot here: {{booking_link}} (or just reply NET SHEET).\n\n— {{agent_name}}",
       },
       {
         day: 14,
-        channel: "Email",
-        subject: "Keeping an eye on sales near {{property_address}}",
+        channel: "SMS",
+        delay_label: "Day 14",
         message:
-          "Hi {{first_name}},\n\nI haven't heard back, so I'll assume the timing isn't right yet. I'll send occasional sold-comp updates near {{property_address}} so you always know where your equity stands.\n\nIf plans shift — even 'sometime next year' — just reply and I'll pace updates around your timeline.\n\n— {{agent_name}}",
-      },
-      // KW 8x8 Weekly Cementing Phase
-      {
-        day: 21,
-        channel: "Email",
-        subject: "What sold near {{property_address}} recently",
-        message:
-          "Hi {{first_name}}, a few homes around {{area}} closed recently, and buyer demand on move-in-ready homes remains steady. Reply anytime you'd like the exact sold prices and how {{property_address}} compares. — {{agent_name}}",
+          "Hi {{first_name}}, a couple of nearby homes around {{area}} updated prices this week. Want me to text you monthly sold comps near {{property_address}} so you can track your equity?",
       },
       {
         day: 28,
-        channel: "SMS",
-        message:
-          "Hi {{first_name}}, a home in {{area}} just closed — want me to text over what it went for and what it means for {{property_address}}?",
-      },
-      {
-        day: 42,
         channel: "Email",
-        subject: "Your home's range may have shifted",
+        delay_label: "Day 28",
+        subject: "Recent sold comps near {{property_address}}",
         message:
-          "Hi {{first_name}}, neighborhood inventory and buyer incentives in {{area}} shift month to month. Whenever you want a fresh net-proceeds estimate, check here or reply directly: {{capture_link}} — {{agent_name}}",
+          "Hi {{first_name}},\n\nBuyer demand for well-priced homes in {{area}} continues to shift neighborhood comps month by month. Whenever you want an updated equity or net-proceeds check on {{property_address}}, reply right here or check: {{capture_link}}\n\n— {{agent_name}}",
       },
       {
-        day: 56,
+        day: 45,
         channel: "SMS",
+        delay_label: "Day 45",
         message:
-          "Hi {{first_name}}, quick check-in from {{agent_name}}: still thinking about selling {{property_address}} down the road, or staying put for a while?",
+          "Hey {{first_name}}, quick check-in from {{agent_name}} — still thinking about making a move from {{property_address}} this year, or staying put for now?",
       },
     ],
   },
@@ -225,50 +208,50 @@ export const OPERREACH_PREBUILT_WORKFLOWS: PrebuiltWorkflowTemplate[] = [
     trigger_stage: "New Leads",
     target_role: "Investor",
     description:
-      "Criteria-first investor sprint collecting strategy, target zips, price cap, and funding without guaranteed return claims.",
+      "Fast buy-box qualification (strategy, target zips, max price, cash vs. financing) for real estate investors.",
     steps: [
       {
         day: 0,
-        channel: "SMS",
+        channel: "Email",
+        delay_label: "Instant (24/7)",
+        subject: "Off-market & price-drop deals in {{area}} — your buy box?",
         message:
-          "Hi {{first_name}}, thanks for reaching out. So I only send deals that fit: are you looking for rentals, flips, or both — and in which areas?",
+          "Hi {{first_name}},\n\nSo I only send deals worth underwriting in {{area}}, reply with your 4 buy-box basics:\n1. Strategy (Long-term rental, flip, or BRRRR)\n2. Target zip codes / areas\n3. Max purchase price\n4. Cash or financing\n\nOr grab a quick 10-minute call here: {{booking_link}}\n\n— {{agent_name}}",
       },
       {
         day: 0,
-        channel: "Email",
-        subject: "Deals in {{area}} that match your buy box",
-        message:
-          "Hi {{first_name}},\n\nTo send opportunities worth opening, send over your 4 buy-box basics: strategy (rental/flip), target areas, price cap, and funding (cash or financing).\n\nReply with those four items or grab a quick call here: {{booking_link}}\n\n— {{agent_name}}",
-      },
-      {
-        day: 1,
         channel: "SMS",
+        delay_label: "Instant (Daytime)",
         message:
-          "{{first_name}}, what's your target purchase price cap around {{area}}? That lets me filter out the noise right away.",
+          "Hi {{first_name}}, it's {{agent_name}}! So I only send deals that pencil out: are you looking for rentals, flips, or both around {{area}}?",
       },
       {
-        day: 3,
+        day: 2,
+        channel: "SMS",
+        delay_label: "Day 2",
+        message:
+          "{{first_name}}, what's your target price cap around {{area}}, and are you buying cash or financing? I'll flag motivated price drops that fit.",
+      },
+      {
+        day: 4,
         channel: "Call",
-        message: "Alex outbound investor buy-box & funding check-in call.",
+        delay_label: "Day 4",
+        message: "Alex AI investor buy-box & funding check-in call.",
       },
       {
-        day: 5,
-        channel: "SMS",
-        message:
-          "{{first_name}}, are you acquiring with cash, financing, or a mix? It changes which motivated-seller and price-drop opportunities make sense to flag.",
-      },
-      {
-        day: 7,
+        day: 8,
         channel: "Email",
-        subject: "Price-drop and motivated-seller alerts in {{area}}",
+        delay_label: "Day 8",
+        subject: "Stale-listing & motivated-seller opportunities in {{area}}",
         message:
-          "Hi {{first_name}},\n\nSome of the strongest numbers in {{area}} come from stale listings and price reductions rather than day-one retail listings. Reply ALERTS with your buy box and I'll turn them on.\n\n— {{agent_name}}",
+          "Hi {{first_name}},\n\nSome of the cleanest investor spreads in {{area}} right now are coming from 45+ DOM listings where sellers are ready to negotiate price and credits. Reply with your target zip codes and max price and I'll send the best 3 on the board today.\n\n— {{agent_name}}",
       },
       {
         day: 14,
         channel: "SMS",
+        delay_label: "Day 14",
         message:
-          "{{first_name}}, want me to keep watching {{area}} for investor matches, or pause alerts for now? Either is fine.",
+          "Hey {{first_name}}, still actively acquiring around {{area}} this quarter, or holding off for now?",
       },
     ],
   },
@@ -278,43 +261,42 @@ export const OPERREACH_PREBUILT_WORKFLOWS: PrebuiltWorkflowTemplate[] = [
     trigger_stage: "Long-Term Nurture",
     target_role: "All",
     description:
-      "30-day low-pressure check-in cadence for 'just looking' and 6-12+ month prospects (alternating monthly Gmail insights, 30-day SMS check-ins, and 90-day Alex re-qualification).",
+      "Low-pressure 30-day cadence for 'just browsing' and 6–12+ month prospects (kickoff confirmation email + 30/60/90-day smart market touches).",
     steps: [
       {
-        day: 30,
+        day: 1,
         channel: "Email",
-        subject: "What's happening in {{area}} this month",
+        delay_label: "Day 1",
+        subject: "No rush at all — keeping an eye on {{area}} for you",
         message:
-          "Hi {{first_name}}, zero pressure — just sharing a quick {{area}} market pulse: fresh inventory, price adjustments, and neighborhood values from this month in case plans ever shift. Reply anytime you want details on a specific street! — {{agent_name}}",
+          "Hi {{first_name}},\n\nZero pressure from our end — planning ahead is the smartest way to buy or sell in {{area}}. I'll send a simple monthly snapshot so you can casually watch prices, rates, and standout listings until the timing is right.\n\nWhenever you want to peek at current numbers, your link is always here: {{capture_link}}\n\n— {{agent_name}}",
       },
       {
         day: 30,
         channel: "SMS",
+        delay_label: "Day 30",
         message:
-          "Hi {{first_name}}, quick 30-day check-in from {{agent_name}}'s team — hope all is well! Still just keeping an eye on {{area}} for down the road, or have any home plans shifted?",
+          "Hi {{first_name}}, friendly monthly check-in from {{agent_name}}! Still casually watching {{area}} for down the road, or have any timeline plans moved up?",
       },
       {
         day: 60,
         channel: "Email",
-        subject: "Monthly {{area}} home value & payment check",
+        delay_label: "Day 60",
+        subject: "Quick 60-day {{area}} market & price pulse",
         message:
-          "Hi {{first_name}}, rates, incentives, and sold comps in {{area}} shifted again this month. Whenever you're curious how the numbers look for you, your link is always ready here: {{capture_link}} — {{agent_name}}",
-      },
-      {
-        day: 60,
-        channel: "SMS",
-        message:
-          "Hi {{first_name}}, a few standout deals and new listings hit {{area}} this month. Want me to text over a quick shortlist, or check back next month?",
+          "Hi {{first_name}},\n\nInventory, seller closing-cost credits, and sold comps in {{area}} shifted again this month. Reply anytime if a specific neighborhood or street has your eye and I'll pull the latest numbers for you!\n\n{{capture_link}}\n\n— {{agent_name}}",
       },
       {
         day: 90,
         channel: "SMS",
+        delay_label: "Day 90",
         message:
-          "Hi {{first_name}}, quarterly check-in from {{agent_name}}: is a move in {{area}} on the radar for the next few months now, or still planning further out? Reply with a rough timeline and I'll time everything to match.",
+          "Hey {{first_name}}, quarterly check-in from {{agent_name}} — are you thinking a move in {{area}} might happen in the next 3–6 months now, or still further out?",
       },
       {
-        day: 90,
+        day: 95,
         channel: "Call",
+        delay_label: "Day 95",
         message: "Alex 90-day friendly re-qualification check-in call.",
       },
     ],
@@ -322,105 +304,47 @@ export const OPERREACH_PREBUILT_WORKFLOWS: PrebuiltWorkflowTemplate[] = [
   {
     slug: "operreach_old_lead_revival",
     title: "Old-Lead Revival (14-Day Re-Engagement)",
-    trigger_stage: "Revival",
-    target_role: "All",
-    description: "4-touch 14-day revival for imported or 90+ day stale contacts.",
+    trigger_stage: "Contacted",
+    target_role: "Revival (45+ Days Inactive)",
+    description:
+      "High-reply 14-day revival sequence for imported CSV leads and older contacts who haven't replied in 45+ days.",
     steps: [
       {
         day: 0,
         channel: "Email",
-        subject: "Still thinking about a move in {{area}}?",
+        delay_label: "Instant (24/7)",
+        subject: "Are you still thinking about a move in {{area}}?",
         message:
-          "Hi {{first_name}}, we connected a while back about {{area}}. No idea if plans changed — just checking in. If a move is back on the table this year, reply with your rough timeline. If not, no worries at all. — {{agent_name}}",
+          "Hi {{first_name}},\n\nWe connected a while back about real estate in {{area}}, and I realized I hadn't checked in recently. Have you already made a move, or is buying or selling still on your radar for this year?\n\nHit reply with a quick update so I know how best to help (and if you already bought or sold, congrats!).\n\n— {{agent_name}}",
       },
       {
-        day: 3,
+        day: 1,
         channel: "SMS",
+        delay_label: "Day 1",
         message:
-          "Hi {{first_name}}, it's {{agent_name}}'s team. Still thinking about buying or selling around {{area}} this year, or should we close out your search notes? Either answer helps!",
+          "Hi {{first_name}}, it's {{agent_name}} — quick question: are you still looking to buy or sell a home in {{area}} this year, or did your plans change?",
       },
       {
-        day: 7,
+        day: 5,
         channel: "Email",
-        subject: "One useful market update for {{area}}",
+        delay_label: "Day 5",
+        subject: "What's changed in {{area}} since we last connected",
         message:
-          "Hi {{first_name}}, inventory and buyer closing-cost credits in {{area}} look very different than they did a few months ago. Whenever you want updated first steps for your situation, they're right here: {{capture_link}} — {{agent_name}}",
+          "Hi {{first_name}},\n\nA lot has changed in {{area}} over the past few months — more inventory choices, seller-paid closing cost credits for buyers, and updated equity benchmarks for homeowners.\n\nSee where things stand right now here: {{capture_link}}\n\n— {{agent_name}}",
+      },
+      {
+        day: 9,
+        channel: "SMS",
+        delay_label: "Day 9",
+        message:
+          "Hey {{first_name}}, want me to send over an updated {{area}} home value report or a shortlist of recent price drops? Just reply VALUE or HOMES and I'll text it over!",
       },
       {
         day: 14,
         channel: "SMS",
+        delay_label: "Day 14",
         message:
-          "{{first_name}}, last quick check-in: keep sending occasional {{area}} market updates, or pause? Reply KEEP or PAUSE.",
-      },
-    ],
-  },
-  {
-    slug: "operreach_past_buyer_sphere",
-    title: "Past-Buyer Post-Close & Referral Nurture",
-    trigger_stage: "Closed Buyer",
-    target_role: "Past Buyer",
-    description:
-      "Dedicated closed-buyer track (home equity updates, contractor help, home anniversary, and quarterly referral touch — never sent to past sellers).",
-    steps: [
-      {
-        day: 30,
-        channel: "Email",
-        subject: "Settling in + local {{area}} home equity note",
-        message:
-          "Hi {{first_name}}, hope the home is treating you great! Whenever you need a trusted local contractor recommendation or a quick check on neighborhood values in {{area}}, just reply here. — {{agent_name}}",
-      },
-      {
-        day: 90,
-        channel: "SMS",
-        message:
-          "Hi {{first_name}}, hope the home is treating you well! If you ever need a contractor recommendation, an updated value check, or have a question, I'm one text away. — {{agent_name}}",
-      },
-      {
-        day: 180,
-        channel: "SMS",
-        message:
-          "Hi {{first_name}}, quick favor: if you know anyone thinking about buying or selling in {{area}}, I'd be honored if you passed my name along. I'll take great care of them! — {{agent_name}}",
-      },
-      {
-        day: 365,
-        channel: "SMS",
-        message:
-          "{{first_name}}, happy home anniversary! Curious what your place might be worth today compared to when you bought? Just reply and I'll put a quick range together. — {{agent_name}}",
-      },
-    ],
-  },
-  {
-    slug: "operreach_past_seller_sphere",
-    title: "Past-Seller Post-Close & Referral Nurture",
-    trigger_stage: "Closed Seller",
-    target_role: "Past Seller",
-    description:
-      "Dedicated closed-seller track (next-chapter check-ins, buying-again planning, and quarterly referral ask — never sends 'hope the home is treating you well' buyer copy).",
-    steps: [
-      {
-        day: 30,
-        channel: "Email",
-        subject: "Hope the new chapter is treating you well",
-        message:
-          "Hi {{first_name}}, hope the move went smoothly! If you ever want numbers on a place you're eyeing next or have real estate questions anywhere in {{area}}, reply anytime. — {{agent_name}}",
-      },
-      {
-        day: 90,
-        channel: "SMS",
-        message:
-          "Hi {{first_name}}, hope the move treated you well! If you ever need a value check on a place you're eyeing, a contractor recommendation, or have a question, I'm one text away. — {{agent_name}}",
-      },
-      {
-        day: 180,
-        channel: "SMS",
-        message:
-          "Hi {{first_name}}, quick favor: if you know anyone thinking about selling or buying in {{area}}, I'd be honored if you passed my name along. I'll take great care of them! — {{agent_name}}",
-      },
-      {
-        day: 365,
-        channel: "SMS",
-        message:
-          "{{first_name}}, can you believe it's been a year since we sold {{property_address}}? Hope the new chapter is treating you right — if buying again is ever on the horizon, I'd love to help plan it. — {{agent_name}}",
+          "Hi {{first_name}}, last quick note from me for a while — whenever real estate in {{area}} comes back on your radar, feel free to text this number anytime! — {{agent_name}}",
       },
     ],
   },
@@ -428,25 +352,137 @@ export const OPERREACH_PREBUILT_WORKFLOWS: PrebuiltWorkflowTemplate[] = [
     slug: "operreach_sphere_nurture",
     title: "Sphere of Influence Monthly Value & Referral Track",
     trigger_stage: "Sphere",
-    target_role: "Sphere",
-    description: "Warm monthly market/community emails + quarterly low-pressure SMS for sphere contacts who haven't transacted yet.",
+    target_role: "Sphere / Past Contacts",
+    description:
+      "Prompt kickoff + true 30-day warm relationship & referral touches for friends, sphere, and referral partners.",
     steps: [
       {
-        day: 14,
+        day: 1,
         channel: "Email",
-        subject: "Quick {{area}} real estate pulse",
+        delay_label: "Day 1",
+        subject: "Quick {{area}} market pulse + always in your corner",
         message:
-          "Hi {{first_name}}, quick local note on what's moving in {{area}} this month. If you or anyone you know is curious about a neighborhood or home value, I'm always happy to pull the real numbers! — {{agent_name}}",
+          "Hi {{first_name}},\n\nHope you and the family are doing great! I'm sharing a quick monthly {{area}} real estate pulse with friends and clients so you always have a trusted resource whenever questions about home values, contractors, or neighborhoods come up.\n\nIf you're ever curious what homes on your street are going for right now, just hit reply!\n\n— {{agent_name}}",
       },
       {
-        day: 75,
+        day: 30,
         channel: "SMS",
+        delay_label: "Day 30",
         message:
-          "Hi {{first_name}}, just checking in! If buying or selling ever crosses your mind — or someone you know mentions a move in {{area}} — I'm always happy to answer questions, zero pressure. — {{agent_name}}",
+          "Hey {{first_name}}, hope all is well! Quick note from {{agent_name}} — if you ever need a trusted local contractor recommendation or a quick home equity check in {{area}}, I'm always one text away.",
+      },
+      {
+        day: 60,
+        channel: "Email",
+        delay_label: "Day 60",
+        subject: "What homes around {{area}} are doing this month",
+        message:
+          "Hi {{first_name}},\n\nQuick 60-second update: well-prepped homes in {{area}} are still holding strong equity, while buyers have more negotiating room on closing costs than last year.\n\nKnow anyone talking about making a move this season? Feel free to connect us anytime — I'll take VIP care of them!\n\n— {{agent_name}}",
+      },
+      {
+        day: 90,
+        channel: "SMS",
+        delay_label: "Day 90",
+        message:
+          "Hi {{first_name}}, hope you're having a great week! If anyone in your circle mentions buying or selling around {{area}}, I'd be grateful for the intro and will take awesome care of them. — {{agent_name}}",
+      },
+    ],
+  },
+  {
+    slug: "operreach_past_buyer_sphere",
+    title: "Past-Buyer Post-Close & Referral Nurture",
+    trigger_stage: "Closed Deals",
+    target_role: "Past Buyer",
+    description:
+      "Dedicated post-close track for buyers (settling-in check, contractor/homestead reminder, equity updates, and home anniversary).",
+    steps: [
+      {
+        day: 3,
+        channel: "Email",
+        delay_label: "Day 3 Post-Close",
+        subject: "Congrats again on the new home + helpful next steps!",
+        message:
+          "Hi {{first_name}},\n\nCongratulations again on closing! Don't forget to save your closing disclosure in a safe spot (and file for your Florida Homestead Exemption if this is your primary residence!).\n\nNeed a trusted handyman, locksmith, painter, or lawn pro in {{area}}? Just reply and I'll send my vetted list.\n\n— {{agent_name}}",
+      },
+      {
+        day: 30,
+        channel: "SMS",
+        delay_label: "Day 30",
+        message:
+          "Hey {{first_name}}, happy 1 month in the new house! How is settling in going? Let me know if you need any local contractor recs! — {{agent_name}}",
+      },
+      {
+        day: 90,
+        channel: "SMS",
+        delay_label: "Day 90",
+        message:
+          "Hi {{first_name}}, hope the home is treating you great! Quick favor — if a friend or coworker mentions buying or selling in {{area}}, I'd be honored if you shared my number. — {{agent_name}}",
+      },
+      {
+        day: 180,
+        channel: "Email",
+        delay_label: "Day 180",
+        subject: "6-month neighborhood equity check in {{area}}",
+        message:
+          "Hi {{first_name}},\n\nHard to believe it's been 6 months! A few homes in {{area}} closed recently — reply anytime you'd like to see what neighbors sold for and how your home's equity is tracking.\n\n— {{agent_name}}",
+      },
+      {
+        day: 365,
+        channel: "SMS",
+        delay_label: "1-Year Anniversary",
+        message:
+          "Happy 1-year home anniversary, {{first_name}}! Curious what your place is worth today compared to when you bought? Reply YES and I'll text over a quick update! — {{agent_name}}",
+      },
+    ],
+  },
+  {
+    slug: "operreach_past_seller_sphere",
+    title: "Past-Seller Post-Close & Referral Nurture",
+    trigger_stage: "Closed Deals",
+    target_role: "Past Seller",
+    description:
+      "Dedicated post-close track for sellers (smooth-move check-in, tax closing statement reminder, next-purchase support, and referral touch).",
+    steps: [
+      {
+        day: 3,
+        channel: "Email",
+        delay_label: "Day 3 Post-Close",
+        subject: "Congrats on the sale of {{property_address}}!",
+        message:
+          "Hi {{first_name}},\n\nCongratulations again on closing {{property_address}} — it was a pleasure getting you across the finish line! Keep your final settlement statement handy for tax season, and reply anytime if you need another copy.\n\nWishing you the very best in this next chapter!\n\n— {{agent_name}}",
+      },
+      {
+        day: 30,
+        channel: "SMS",
+        delay_label: "Day 30",
+        message:
+          "Hi {{first_name}}, hope the move went smoothly! If you ever want numbers on a property you're eyeing next or need anything in {{area}}, I'm one text away. — {{agent_name}}",
+      },
+      {
+        day: 90,
+        channel: "SMS",
+        delay_label: "Day 90",
+        message:
+          "Hey {{first_name}}, hope the new chapter is treating you great! Quick favor: if any former neighbors or friends mention selling or buying in {{area}}, I'd be grateful for the intro. — {{agent_name}}",
+      },
+      {
+        day: 365,
+        channel: "SMS",
+        delay_label: "1-Year Anniversary",
+        message:
+          "Hi {{first_name}}, can you believe it's been a year since we closed {{property_address}}? Hope everything is going great — reach out anytime real estate is back on your radar! — {{agent_name}}",
       },
     ],
   },
 ];
+
+const LEGACY_DUPLICATE_TITLES = new Set([
+  "new buyer 5-day speed-to-lead",
+  "nurture",
+  "nurture campaign",
+  "closed deal review & referral check-in",
+  "showing confirmation & agreement prep",
+]);
 
 export async function ensureOperReachDripPackInstalled(params: {
   supabase: any;
@@ -456,31 +492,90 @@ export async function ensureOperReachDripPackInstalled(params: {
   if (!tenant?.id) return { installed: 0, status: "Draft", missingSetup: ["tenant"] };
 
   const missingSetup: string[] = [];
-  if (!tenant.twilio_phone_number && !tenant.mainline_phone_number && !process.env.TWILIO_PHONE_NUMBER) {
+  if (
+    !tenant.twilio_phone_number &&
+    !tenant.mainline_phone_number &&
+    !process.env.TWILIO_PHONE_NUMBER
+  ) {
     missingSetup.push("Dedicated SMS/Voice Phone Line");
   }
 
-  // Campaigns activate immediately when phone/workspace exists; missing optional booking_url falls back to capture link cleanly
-  const targetStatus: "Active" | "Draft" = missingSetup.length === 0 ? "Active" : "Draft";
+  const targetStatus: "Active" | "Draft" =
+    missingSetup.length === 0 ? "Active" : "Draft";
 
-  const { data: existing } = await supabase
-    .from("workflows")
-    .select("id, title")
-    .eq("tenant_id", tenant.id);
+  const [{ data: existing }, { data: activeEnrolls }] = await Promise.all([
+    supabase
+      .from("workflows")
+      .select("id, title, steps, trigger_stage, status")
+      .eq("tenant_id", tenant.id)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("workflow_enrollments")
+      .select("workflow_id")
+      .eq("tenant_id", tenant.id),
+  ]);
 
-  const existingTitles = new Set(
-    (existing || []).map((w: any) => String(w.title || "").trim().toLowerCase())
+  const enrolledWfIds = new Set(
+    (activeEnrolls || []).map((e: any) => String(e.workflow_id))
   );
 
-  const toInsert = OPERREACH_PREBUILT_WORKFLOWS.filter(
-    (tpl) => !existingTitles.has(tpl.title.toLowerCase())
-  ).map((tpl) => ({
-    tenant_id: tenant.id,
-    title: tpl.title,
-    trigger_stage: tpl.trigger_stage,
-    status: targetStatus,
-    steps: tpl.steps,
-  }));
+  // 1. Clean up duplicate exact-title rows & empty legacy duplicates that have 0 enrollments
+  const seenTitles = new Map<string, any>();
+  const duplicateIdsToDelete: string[] = [];
+
+  for (const row of existing || []) {
+    const key = String(row.title || "").trim().toLowerCase();
+    if (LEGACY_DUPLICATE_TITLES.has(key) && !enrolledWfIds.has(String(row.id))) {
+      duplicateIdsToDelete.push(row.id);
+      continue;
+    }
+    if (seenTitles.has(key)) {
+      const keeper = seenTitles.get(key);
+      if (!enrolledWfIds.has(String(row.id))) {
+        duplicateIdsToDelete.push(row.id);
+      } else if (!enrolledWfIds.has(String(keeper.id))) {
+        duplicateIdsToDelete.push(keeper.id);
+        seenTitles.set(key, row);
+      }
+    } else {
+      seenTitles.set(key, row);
+    }
+  }
+
+  if (duplicateIdsToDelete.length > 0) {
+    await supabase.from("workflows").delete().in("id", duplicateIdsToDelete);
+  }
+
+  // 2. Insert missing official workflows OR upgrade untouched legacy step arrays (like the old 2-step Day 14/75 Sphere track)
+  const toInsert: any[] = [];
+  for (const tpl of OPERREACH_PREBUILT_WORKFLOWS) {
+    const match = seenTitles.get(tpl.title.toLowerCase());
+    if (!match) {
+      toInsert.push({
+        tenant_id: tenant.id,
+        title: tpl.title,
+        trigger_stage: tpl.trigger_stage,
+        subtext: `${tpl.target_role} • ${tpl.description}`,
+        status: targetStatus,
+        steps: tpl.steps,
+      });
+    } else {
+      const curSteps = Array.isArray(match.steps) ? match.steps : [];
+      const needsStepUpgrade =
+        !curSteps[0]?.delay_label ||
+        (tpl.slug === "operreach_sphere_nurture" && curSteps.length <= 2);
+      if (needsStepUpgrade) {
+        await supabase
+          .from("workflows")
+          .update({
+            trigger_stage: tpl.trigger_stage,
+            subtext: `${tpl.target_role} • ${tpl.description}`,
+            steps: tpl.steps,
+          })
+          .eq("id", match.id);
+      }
+    }
+  }
 
   if (toInsert.length > 0) {
     await supabase.from("workflows").insert(toInsert);

@@ -1,0 +1,1719 @@
+=== src\lib\operreachDripPack.ts (1..490 of 490) ===
+1: export interface PrebuiltWorkflowStep {
+2:   day: number;
+3:   channel: "SMS" | "Email" | "Call";
+4:   subject?: string;
+5:   message: string;
+6:   requireBooking?: boolean;
+7: }
+8: 
+9: export interface PrebuiltWorkflowTemplate {
+10:   slug: string;
+11:   title: string;
+12:   trigger_stage: string;
+13:   target_role: string;
+14:   description: string;
+15:   requiresBookingUrl?: boolean;
+16:   steps: PrebuiltWorkflowStep[];
+17: }
+18: 
+19: export const OPERREACH_PREBUILT_WORKFLOWS: PrebuiltWorkflowTemplate[] = [
+20:   {
+21:     slug: "operreach_buyer_sprint_8x8",
+22:     title: "Buyer 14-Day Sprint + KW 8x8 Cementing",
+23:     trigger_stage: "New Leads",
+24:     target_role: "Buyer",
+25:     requiresBookingUrl: false,
+26:     description:
+27:       "Pre-built Buyer 14-day conversion sprint with Alex Day 0/3/14 calls, Connected Gmail + SMS value drops, followed by KW 8x8 weekly touches.",
+28:     steps: [
+29:       {
+30:         day: 0,
+31:         channel: "SMS",
+32:         message:
+33:           "Hi {{first_name}}, thanks for reaching out about buying in {{area}}. Quick question so I send the right info: are you hoping to buy in the next few months, or still in the planning stage?",
+34:       },
+35:       {
+36:         day: 0,
+37:         channel: "Email",
+38:         subject: "Your first steps to buying in {{area}}",
+39:         message:
+40:           "Hi {{first_name}},\n\nThanks for your interest in buying a home in {{area}}. Before you tour anything, the smartest first step is knowing what monthly payment fits your life — list price is only part of it once taxes, insurance, and down payment are factored in.\n\nHere are your first steps: {{capture_link}}\n\nWant me to walk through it with you on a quick call? Grab a time anytime here: {{booking_link}}\n\nNo pressure, just answers.\n— {{agent_name}}",
+41:       },
+42:       {
+43:         day: 1,
+44:         channel: "SMS",
+45:         message:
+46:           "{{first_name}}, are you already pre-approved, or would an intro to {{lender_name}} help you see where you stand? Either way is fine.",
+47:       },
+48:       {
+49:         day: 2,
+50:         channel: "Email",
+51:         subject: "You may not need 20% down in {{area}}",
+52:         message:
+53:           "Hi {{first_name}},\n\nA lot of buyers in {{area}} assume they need perfect credit and a 20% down payment. Many are closer than they think — and the ones who aren't just need a clear plan to get there.\n\nReply and tell me: what's your biggest question about buying right now?\n\n— {{agent_name}}",
+54:       },
+55:       {
+56:         day: 3,
+57:         channel: "Call",
+58:         message:
+59:           "Alex outbound qualification call #2 — confirm timeline, {{area}} criteria, and payment comfort.",
+60:       },
+61:       {
+62:         day: 5,
+63:         channel: "SMS",
+64:         message:
+65:           "{{first_name}}, want me to send you homes in {{area}} that fit your payment range as they come up? Just reply YES and I'll set it up.",
+66:       },
+67:       {
+68:         day: 7,
+69:         channel: "Email",
+70:         subject: "3 mistakes that cost {{area}} buyers money",
+71:         message:
+72:           "Hi {{first_name}},\n\nQuick heads-up on three things that trip up buyers in {{area}}: touring before knowing your monthly comfort zone, waiting on pre-approval until after falling in love with a home, and waiting for a 'perfect' headline that never announces itself.\n\nWant a simple checklist to avoid all three? Reply CHECKLIST and I'll send it over.\n\n— {{agent_name}}",
+73:       },
+74:       {
+75:         day: 10,
+76:         channel: "SMS",
+77:         message:
+78:           "{{first_name}}, want me to keep sending options in {{area}}, or pause for now? Either answer is fine — I just don't want to send things you don't need.",
+79:       },
+80:       {
+81:         day: 14,
+82:         channel: "Email",
+83:         subject: "Should I keep your {{area}} home search open?",
+84:         message:
+85:           "Hi {{first_name}},\n\nI haven't heard back, so I'll assume the timing isn't right yet. I'll check in occasionally with useful updates for {{area}} — and whenever you're ready, your first steps are right here: {{capture_link}}\n\nIf your timeline has changed, just reply and let me know.\n\n— {{agent_name}}",
+86:       },
+87:       // KW 8x8 Weekly Cementing Phase (Weeks 3 through 8)
+88:       {
+89:         day: 21,
+90:         channel: "Email",
+91:         subject: "What's happening in {{area}} this week",
+92:         message:
+93:           "Hi {{first_name}}, quick {{area}} snapshot: fresh listings and seller closing-cost credits are creating real openings for prepared buyers. Reply anytime if a home catches your eye and I'll pull the full history. — {{agent_name}}",
+94:       },
+95:       {
+96:         day: 28,
+97:         channel: "SMS",
+98:         message:
+99:           "Hi {{first_name}}, a few new homes & price reductions hit {{area}} this week. Want me to text over the ones that fit your range?",
+100:       },
+101:       {
+102:         day: 35,
+103:         channel: "Email",
+104:         subject: "Has your monthly payment picture shifted?",
+105:         message:
+106:           "Hi {{first_name}}, rates, seller credits, and price adjustments move every month — meaning a home in {{area}} that felt out of reach may fit differently today. Want an updated breakdown? {{capture_link}} — {{agent_name}}",
+107:       },
+108:       {
+109:         day: 42,
+110:         channel: "SMS",
+111:         message:
+112:           "Hi {{first_name}}, quick check-in from {{agent_name}}'s team: still thinking about buying in {{area}} down the road, or has the plan changed?",
+113:       },
+114:       {
+115:         day: 49,
+116:         channel: "Email",
+117:         subject: "One thing to check before touring homes in {{area}}",
+118:         message:
+119:           "Hi {{first_name}}, quick tip before touring in {{area}}: always check roof age, HVAC age, and CDD/HOA fees alongside the list price — two identically priced homes can differ by $350+/mo in true payment. Reply anytime if you want me to run numbers on an address! — {{agent_name}}",
+120:       },
+121:       {
+122:         day: 56,
+123:         channel: "Call",
+124:         message: "Alex KW 8x8 Week-8 relationship check-in call.",
+125:       },
+126:     ],
+127:   },
+128:   {
+129:     slug: "operreach_seller_sprint_8x8",
+130:     title: "Seller 14-Day Sprint + KW 8x8 Cementing",
+131:     trigger_stage: "New Leads",
+132:     target_role: "Seller",
+133:     description:
+134:       "Pre-built Seller 14-day valuation & listing sprint with Alex calls, repair ROI emails, and KW 8x8 weekly neighborhood comp touches.",
+135:     steps: [
+136:       {
+137:         day: 0,
+138:         channel: "SMS",
+139:         message:
+140:           "Hi {{first_name}}, thanks for reaching out about selling {{property_address}}. Quick question: are you thinking of selling in the next few months, or just exploring what it could sell for right now?",
+141:       },
+142:       {
+143:         day: 0,
+144:         channel: "Email",
+145:         subject: "What {{property_address}} could realistically sell for",
+146:         message:
+147:           "Hi {{first_name}},\n\nThanks for reaching out about {{property_address}}. One caution before relying on automated online estimates: algorithms haven't walked through your home. Condition, upgrades, and recent nearby pendings can move the realistic range significantly.\n\nYour first steps to an accurate price picture: {{capture_link}}\n\nWant to talk numbers directly? Grab a quick slot here: {{booking_link}}\n\nNo pressure, just a clear plan.\n— {{agent_name}}",
+148:       },
+149:       {
+150:         day: 1,
+151:         channel: "SMS",
+152:         message:
+153:           "{{first_name}}, have you done any updates to {{property_address}} recently, or is it mostly original? That one detail shifts the pricing range more than most owners expect.",
+154:       },
+155:       {
+156:         day: 2,
+157:         channel: "Email",
+158:         subject: "Before you spend money fixing things up",
+159:         message:
+160:           "Hi {{first_name}},\n\nSellers in {{area}} often spend thousands on projects buyers don't pay extra for — and skip the small items buyers notice in the first 30 seconds.\n\nReply and tell me: is there a repair or update you've been debating because you aren't sure it'll pay off?\n\n— {{agent_name}}",
+161:       },
+162:       {
+163:         day: 3,
+164:         channel: "Call",
+165:         message: "Alex outbound seller consult check-in call #2.",
+166:       },
+167:       {
+168:         day: 5,
+169:         channel: "SMS",
+170:         message:
+171:           "{{first_name}}, when you do sell, do you already know where you're headed next, or is that part still open? It changes how we time everything.",
+172:       },
+173:       {
+174:         day: 7,
+175:         channel: "Email",
+176:         subject: "Sell first or buy first?",
+177:         message:
+178:           "Hi {{first_name}},\n\nThe #1 thing holding homeowners back is worrying about having nowhere to go between closings. With the right timeline and occupancy terms, your sale and next move can line up cleanly.\n\nWant me to map out what that could look like for you? Reply PLAN and I'll send the first steps.\n\n— {{agent_name}}",
+179:       },
+180:       {
+181:         day: 10,
+182:         channel: "SMS",
+183:         message:
+184:           "{{first_name}}, want me to keep you posted on what homes near {{property_address}} are selling for, or pause for now? Either is completely fine.",
+185:       },
+186:       {
+187:         day: 14,
+188:         channel: "Email",
+189:         subject: "Keeping an eye on sales near {{property_address}}",
+190:         message:
+191:           "Hi {{first_name}},\n\nI haven't heard back, so I'll assume the timing isn't right yet. I'll send occasional sold-comp updates near {{property_address}} so you always know where your equity stands.\n\nIf plans shift — even 'sometime next year' — just reply and I'll pace updates around your timeline.\n\n— {{agent_name}}",
+192:       },
+193:       // KW 8x8 Weekly Cementing Phase
+194:       {
+195:         day: 21,
+196:         channel: "Email",
+197:         subject: "What sold near {{property_address}} recently",
+198:         message:
+199:           "Hi {{first_name}}, a few homes around {{area}} closed recently, and buyer demand on move-in-ready homes remains steady. Reply anytime you'd like the exact sold prices and how {{property_address}} compares. — {{agent_name}}",
+200:       },
+201:       {
+202:         day: 28,
+203:         channel: "SMS",
+204:         message:
+205:           "Hi {{first_name}}, a home in {{area}} just closed — want me to text over what it went for and what it means for {{property_address}}?",
+206:       },
+207:       {
+208:         day: 42,
+209:         channel: "Email",
+210:         subject: "Your home's range may have shifted",
+211:         message:
+212:           "Hi {{first_name}}, neighborhood inventory and buyer incentives in {{area}} shift month to month. Whenever you want a fresh net-proceeds estimate, check here or reply directly: {{capture_link}} — {{agent_name}}",
+213:       },
+214:       {
+215:         day: 56,
+216:         channel: "SMS",
+217:         message:
+218:           "Hi {{first_name}}, quick check-in from {{agent_name}}: still thinking about selling {{property_address}} down the road, or staying put for a while?",
+219:       },
+220:     ],
+221:   },
+222:   {
+223:     slug: "operreach_investor_sprint",
+224:     title: "Investor 14-Day Buy-Box Sprint + Deal Nurture",
+225:     trigger_stage: "New Leads",
+226:     target_role: "Investor",
+227:     description:
+228:       "Criteria-first investor sprint collecting strategy, target zips, price cap, and funding without guaranteed return claims.",
+229:     steps: [
+230:       {
+231:         day: 0,
+232:         channel: "SMS",
+233:         message:
+234:           "Hi {{first_name}}, thanks for reaching out. So I only send deals that fit: are you looking for rentals, flips, or both — and in which areas?",
+235:       },
+236:       {
+237:         day: 0,
+238:         channel: "Email",
+239:         subject: "Deals in {{area}} that match your buy box",
+240:         message:
+241:           "Hi {{first_name}},\n\nTo send opportunities worth opening, send over your 4 buy-box basics: strategy (rental/flip), target areas, price cap, and funding (cash or financing).\n\nReply with those four items or grab a quick call here: {{booking_link}}\n\n— {{agent_name}}",
+242:       },
+243:       {
+244:         day: 1,
+245:         channel: "SMS",
+246:         message:
+247:           "{{first_name}}, what's your target purchase price cap around {{area}}? That lets me filter out the noise right away.",
+248:       },
+249:       {
+250:         day: 3,
+251:         channel: "Call",
+252:         message: "Alex outbound investor buy-box & funding check-in call.",
+253:       },
+254:       {
+255:         day: 5,
+256:         channel: "SMS",
+257:         message:
+258:           "{{first_name}}, are you acquiring with cash, financing, or a mix? It changes which motivated-seller and price-drop opportunities make sense to flag.",
+259:       },
+260:       {
+261:         day: 7,
+262:         channel: "Email",
+263:         subject: "Price-drop and motivated-seller alerts in {{area}}",
+264:         message:
+265:           "Hi {{first_name}},\n\nSome of the strongest numbers in {{area}} come from stale listings and price reductions rather than day-one retail listings. Reply ALERTS with your buy box and I'll turn them on.\n\n— {{agent_name}}",
+266:       },
+267:       {
+268:         day: 14,
+269:         channel: "SMS",
+270:         message:
+271:           "{{first_name}}, want me to keep watching {{area}} for investor matches, or pause alerts for now? Either is fine.",
+272:       },
+273:     ],
+274:   },
+275:   {
+276:     slug: "operreach_kw_36_touch_monthly",
+277:     title: "KW 36-Touch (30-Day Smart Check-In — Just Looking / Long-Term)",
+278:     trigger_stage: "Long-Term Nurture",
+279:     target_role: "All",
+280:     description:
+281:       "30-day low-pressure check-in cadence for 'just looking' and 6-12+ month prospects (alternating monthly Gmail insights, 30-day SMS check-ins, and 90-day Alex re-qualification).",
+282:     steps: [
+283:       {
+284:         day: 30,
+285:         channel: "Email",
+286:         subject: "What's happening in {{area}} this month",
+287:         message:
+288:           "Hi {{first_name}}, zero pressure — just sharing a quick {{area}} market pulse: fresh inventory, price adjustments, and neighborhood values from this month in case plans ever shift. Reply anytime you want details on a specific street! — {{agent_name}}",
+289:       },
+290:       {
+291:         day: 30,
+292:         channel: "SMS",
+293:         message:
+294:           "Hi {{first_name}}, quick 30-day check-in from {{agent_name}}'s team — hope all is well! Still just keeping an eye on {{area}} for down the road, or have any home plans shifted?",
+295:       },
+296:       {
+297:         day: 60,
+298:         channel: "Email",
+299:         subject: "Monthly {{area}} home value & payment check",
+300:         message:
+301:           "Hi {{first_name}}, rates, incentives, and sold comps in {{area}} shifted again this month. Whenever you're curious how the numbers look for you, your link is always ready here: {{capture_link}} — {{agent_name}}",
+302:       },
+303:       {
+304:         day: 60,
+305:         channel: "SMS",
+306:         message:
+307:           "Hi {{first_name}}, a few standout deals and new listings hit {{area}} this month. Want me to text over a quick shortlist, or check back next month?",
+308:       },
+309:       {
+310:         day: 90,
+311:         channel: "SMS",
+312:         message:
+313:           "Hi {{first_name}}, quarterly check-in from {{agent_name}}: is a move in {{area}} on the radar for the next few months now, or still planning further out? Reply with a rough timeline and I'll time everything to match.",
+314:       },
+315:       {
+316:         day: 90,
+317:         channel: "Call",
+318:         message: "Alex 90-day friendly re-qualification check-in call.",
+319:       },
+320:     ],
+321:   },
+322:   {
+323:     slug: "operreach_old_lead_revival",
+324:     title: "Old-Lead Revival (14-Day Re-Engagement)",
+325:     trigger_stage: "Revival",
+326:     target_role: "All",
+327:     description: "4-touch 14-day revival for imported or 90+ day stale contacts.",
+328:     steps: [
+329:       {
+330:         day: 0,
+331:         channel: "Email",
+332:         subject: "Still thinking about a move in {{area}}?",
+333:         message:
+334:           "Hi {{first_name}}, we connected a while back about {{area}}. No idea if plans changed — just checking in. If a move is back on the table this year, reply with your rough timeline. If not, no worries at all. — {{agent_name}}",
+335:       },
+336:       {
+337:         day: 3,
+338:         channel: "SMS",
+339:         message:
+340:           "Hi {{first_name}}, it's {{agent_name}}'s team. Still thinking about buying or selling around {{area}} this year, or should we close out your search notes? Either answer helps!",
+341:       },
+342:       {
+343:         day: 7,
+344:         channel: "Email",
+345:         subject: "One useful market update for {{area}}",
+346:         message:
+347:           "Hi {{first_name}}, inventory and buyer closing-cost credits in {{area}} look very different than they did a few months ago. Whenever you want updated first steps for your situation, they're right here: {{capture_link}} — {{agent_name}}",
+348:       },
+349:       {
+350:         day: 14,
+351:         channel: "SMS",
+352:         message:
+353:           "{{first_name}}, last quick check-in: keep sending occasional {{area}} market updates, or pause? Reply KEEP or PAUSE.",
+354:       },
+355:     ],
+356:   },
+357:   {
+358:     slug: "operreach_past_buyer_sphere",
+359:     title: "Past-Buyer Post-Close & Referral Nurture",
+360:     trigger_stage: "Closed Buyer",
+361:     target_role: "Past Buyer",
+362:     description:
+363:       "Dedicated closed-buyer track (home equity updates, contractor help, home anniversary, and quarterly referral touch — never sent to past sellers).",
+364:     steps: [
+365:       {
+366:         day: 30,
+367:         channel: "Email",
+368:         subject: "Settling in + local {{area}} home equity note",
+369:         message:
+370:           "Hi {{first_name}}, hope the home is treating you great! Whenever you need a trusted local contractor recommendation or a quick check on neighborhood values in {{area}}, just reply here. — {{agent_name}}",
+371:       },
+372:       {
+373:         day: 90,
+374:         channel: "SMS",
+375:         message:
+376:           "Hi {{first_name}}, hope the home is treating you well! If you ever need a contractor recommendation, an updated value check, or have a question, I'm one text away. — {{agent_name}}",
+377:       },
+378:       {
+379:         day: 180,
+380:         channel: "SMS",
+381:         message:
+382:           "Hi {{first_name}}, quick favor: if you know anyone thinking about buying or selling in {{area}}, I'd be honored if you passed my name along. I'll take great care of them! — {{agent_name}}",
+383:       },
+384:       {
+385:         day: 365,
+386:         channel: "SMS",
+387:         message:
+388:           "{{first_name}}, happy home anniversary! Curious what your place might be worth today compared to when you bought? Just reply and I'll put a quick range together. — {{agent_name}}",
+389:       },
+390:     ],
+391:   },
+392:   {
+393:     slug: "operreach_past_seller_sphere",
+394:     title: "Past-Seller Post-Close & Referral Nurture",
+395:     trigger_stage: "Closed Seller",
+396:     target_role: "Past Seller",
+397:     description:
+398:       "Dedicated closed-seller track (next-chapter check-ins, buying-again planning, and quarterly referral ask — never sends 'hope the home is treating you well' buyer copy).",
+399:     steps: [
+400:       {
+401:         day: 30,
+402:         channel: "Email",
+403:         subject: "Hope the new chapter is treating you well",
+404:         message:
+405:           "Hi {{first_name}}, hope the move went smoothly! If you ever want numbers on a place you're eyeing next or have real estate questions anywhere in {{area}}, reply anytime. — {{agent_name}}",
+406:       },
+407:       {
+408:         day: 90,
+409:         channel: "SMS",
+410:         message:
+411:           "Hi {{first_name}}, hope the move treated you well! If you ever need a value check on a place you're eyeing, a contractor recommendation, or have a question, I'm one text away. — {{agent_name}}",
+412:       },
+413:       {
+414:         day: 180,
+415:         channel: "SMS",
+416:         message:
+417:           "Hi {{first_name}}, quick favor: if you know anyone thinking about selling or buying in {{area}}, I'd be honored if you passed my name along. I'll take great care of them! — {{agent_name}}",
+418:       },
+419:       {
+420:         day: 365,
+421:         channel: "SMS",
+422:         message:
+423:           "{{first_name}}, can you believe it's been a year since we sold {{property_address}}? Hope the new chapter is treating you right — if buying again is ever on the horizon, I'd love to help plan it. — {{agent_name}}",
+424:       },
+425:     ],
+426:   },
+427:   {
+428:     slug: "operreach_sphere_nurture",
+429:     title: "Sphere of Influence Monthly Value & Referral Track",
+430:     trigger_stage: "Sphere",
+431:     target_role: "Sphere",
+432:     description: "Warm monthly market/community emails + quarterly low-pressure SMS for sphere contacts who haven't transacted yet.",
+433:     steps: [
+434:       {
+435:         day: 14,
+436:         channel: "Email",
+437:         subject: "Quick {{area}} real estate pulse",
+438:         message:
+439:           "Hi {{first_name}}, quick local note on what's moving in {{area}} this month. If you or anyone you know is curious about a neighborhood or home value, I'm always happy to pull the real numbers! — {{agent_name}}",
+440:       },
+441:       {
+442:         day: 75,
+443:         channel: "SMS",
+444:         message:
+445:           "Hi {{first_name}}, just checking in! If buying or selling ever crosses your mind — or someone you know mentions a move in {{area}} — I'm always happy to answer questions, zero pressure. — {{agent_name}}",
+446:       },
+447:     ],
+448:   },
+449: ];
+450: 
+451: export async function ensureOperReachDripPackInstalled(params: {
+452:   supabase: any;
+453:   tenant: any;
+454: }): Promise<{ installed: number; status: "Active" | "Draft"; missingSetup: string[] }> {
+455:   const { supabase, tenant } = params;
+456:   if (!tenant?.id) return { installed: 0, status: "Draft", missingSetup: ["tenant"] };
+457: 
+458:   const missingSetup: string[] = [];
+459:   if (!tenant.twilio_phone_number && !tenant.mainline_phone_number && !process.env.TWILIO_PHONE_NUMBER) {
+460:     missingSetup.push("Dedicated SMS/Voice Phone Line");
+461:   }
+462: 
+463:   // Campaigns activate immediately when phone/workspace exists; missing optional booking_url falls back to capture link cleanly
+464:   const targetStatus: "Active" | "Draft" = missingSetup.length === 0 ? "Active" : "Draft";
+465: 
+466:   const { data: existing } = await supabase
+467:     .from("workflows")
+468:     .select("id, title")
+469:     .eq("tenant_id", tenant.id);
+470: 
+471:   const existingTitles = new Set(
+472:     (existing || []).map((w: any) => String(w.title || "").trim().toLowerCase())
+473:   );
+474: 
+475:   const toInsert = OPERREACH_PREBUILT_WORKFLOWS.filter(
+476:     (tpl) => !existingTitles.has(tpl.title.toLowerCase())
+477:   ).map((tpl) => ({
+478:     tenant_id: tenant.id,
+479:     title: tpl.title,
+480:     trigger_stage: tpl.trigger_stage,
+481:     status: targetStatus,
+482:     steps: tpl.steps,
+483:   }));
+484: 
+485:   if (toInsert.length > 0) {
+486:     await supabase.from("workflows").insert(toInsert);
+487:   }
+488: 
+489:   return { installed: toInsert.length, status: targetStatus, missingSetup };
+490: }
+
+=== src\lib\dripTracks.ts (262..374 of 374) ===
+262:     typeof overrideDelayMs === "number" ? overrideDelayMs : stepDef.delayMs;
+263:   const scheduledIso = getNextAllowedOutreachIso(
+264:     new Date(nowMs + delay),
+265:     timeZone
+266:   );
+267: 
+268:   return {
+269:     label: effectiveLabel,
+270:     channel: effectiveChannel,
+271:     scheduled_at: scheduledIso,
+272:     status: "scheduled" as const,
+273:     track,
+274:     step_index: safeIndex,
+275:     template: stepDef.template,
+276:   };
+277: }
+278: 
+279: export function renderTrackSmsMessage(params: {
+280:   template?: string;
+281:   track: DripTrackId;
+282:   lead: any;
+283:   firstName: string;
+284:   area: string;
+285:   assistantName: string;
+286:   agentName: string;
+287:   workspaceName: string;
+288:   bookingUrl?: string;
+289:   siteUrl?: string;
+290:   tenantId?: string;
+291: }): string {
+292:   const {
+293:     template = "mid_checkin",
+294:     lead,
+295:     firstName,
+296:     area: rawAreaInput,
+297:     assistantName,
+298:     agentName,
+299:     workspaceName,
+300:     bookingUrl = "",
+301:     siteUrl = "https://operreach.com",
+302:     tenantId = "",
+303:   } = params;
+304: 
+305:   const cleanArea = cleanHumanAreaName(rawAreaInput, "Northeast Florida");
+306:   const area = cleanArea;
+307:   const teamPhrase = agentName
+308:     ? `${agentName}'s team at ${workspaceName}`
+309:     : workspaceName;
+310:   const roleStr = String(
+311:     lead?.lead_role || lead?.qualification_data?.asset_type || ""
+312:   ).toLowerCase();
+313:   const isSeller =
+314:     roleStr.includes("sell") ||
+315:     /valuation|home\s*value/i.test(String(lead?.source || ""));
+316:   const isBuyer = roleStr.includes("buy") || roleStr.includes("invest");
+317:   const valLink = tenantId ? `${siteUrl}/valuation/${tenantId}` : "";
+318:   const bookSuffix = bookingUrl ? ` Grab a quick slot here: ${bookingUrl}` : "";
+319: 
+320:   switch (template) {
+321:     case "ad_day1":
+322:       if (isSeller) {
+323:         return `Hi ${firstName}! It's ${assistantName} with ${teamPhrase} following up on your ${area} home request. Would you like an updated sold-comps & net-proceeds breakdown sent over?${bookSuffix} (Reply STOP to opt out)`;
+324:       }
+325:       if (isBuyer) {
+326:         return `Hi ${firstName}! It's ${assistantName} with ${teamPhrase} following up on your ${area} home inquiry. Want me to text over the best matches and any price drops in your budget?${bookSuffix} (Reply STOP to opt out)`;
+327:       }
+328:       return `Hi ${firstName}! It's ${assistantName} with ${teamPhrase} following up on your ${area} request - were you looking into buying, selling, or checking local values? (Reply STOP to opt out)`;
+329: 
+330:     case "ad_day5":
+331:     case "hot_day4":
+332:       if (isSeller) {
+333:         return `Hey ${firstName} - recent pending and sold homes around ${area} are shifting neighborhood values. Reply with your street address if you want a custom street-level pricing check!${
+334:           valLink ? ` Instant check: ${valLink}` : ""
+335:         } (Reply STOP to opt out)`;
+336:       }
+337:       return `Hey ${firstName} - several homes around ${area} are offering seller-paid closing credits and price improvements right now. Reply with your target price range or zip code and I'll text over the top 3! (Reply STOP to opt out)`;
+338: 
+339:     case "hot_day1":
+340:       if (isSeller) {
+341:         return `Hi ${firstName}! ${assistantName} with ${teamPhrase} checking in after our chat. Let me know if you have any questions on ${area} comps or timing for your move!${bookSuffix} (Reply STOP to opt out)`;
+342:       }
+343:       return `Hi ${firstName}! ${assistantName} with ${teamPhrase} checking in - let me know if there are any homes around ${area} you want to tour this week or if you need anything on financing!${bookSuffix} (Reply STOP to opt out)`;
+344: 
+345:     case "ad_day14":
+346:     case "hot_day14":
+347:       if (isSeller) {
+348:         return `Hi ${firstName}, quick 2-week market update for ${area}: serious buyers are still moving fast on well-priced homes. Want an updated look at what comparable homes near you closed for this month? (Reply STOP to opt out)`;
+349:       }
+350:       return `Hi ${firstName}, quick ${area} inventory check-in from ${teamPhrase}! New listings and off-market opportunities pop up mid-week - want me to narrow alerts to a specific neighborhood or bedroom count? (Reply STOP to opt out)`;
+351: 
+352:     case "ad_day24":
+353:     case "hot_day21":
+354:       return `Hey ${firstName}! ${assistantName} with ${teamPhrase} here. Has your timeline around ${area} shifted at all, or are you still eyeing a move over the next couple of months?${bookSuffix} (Reply STOP to opt out)`;
+355: 
+356:     case "mid_day2":
+357:     case "long_day2":
+358:       return `Hi ${firstName}! ${assistantName} with ${teamPhrase} checking in to make sure my last note didn't get buried. Are you planning to buy, sell, or hold tight around ${area} over the next few months? (Reply STOP to opt out)`;
+359: 
+360:     case "mid_value":
+361:       if (isSeller) {
+362:         return `Hi ${firstName}! ${assistantName} with ${teamPhrase} - keeping an eye on ${area} sold comps for you. Let me know anytime you want an updated equity check or quick high-ROI home prep tips!${
+363:           valLink ? ` ${valLink}` : ""
+364:         } (Reply STOP to opt out)`;
+365:       }
+366:       return `Hi ${firstName}! ${assistantName} with ${teamPhrase} - tracking fresh price reductions and neighborhood trends around ${area}. Reply BUYING or SELLING anytime you want a custom shortlist! (Reply STOP to opt out)`;
+367: 
+368:     case "long_soft":
+369:       return `Hi ${firstName}! It's ${assistantName} checking in on behalf of ${teamPhrase}. Hope everything is going great! Just seeing if any home plans have come up around ${area} or if you'd like an updated value check.${bookSuffix} (Reply STOP to opt out)`;
+370: 
+371:     default:
+372:       return `Hi ${firstName}! ${assistantName} with ${teamPhrase} checking in on your ${area} real estate plans. Let me know if you'd like fresh listings, recent sold comps, or a quick strategy call!${bookSuffix} (Reply STOP to opt out)`;
+373:   }
+374: }
+
+=== src\app\api\cron\drip\route.ts (262..850 of 1370) ===
+262:           outreach_track: "paused",
+263:           next_step: {
+264:             label: "Co-Broke Agent Inquiry — Team Callback Only (AI Drips Off)",
+265:             channel: "Agent",
+266:             scheduled_at: null,
+267:             status: "completed",
+268:           },
+269:         };
+270:         await supabase
+271:           .from("leads")
+272:           .update({
+273:             lead_role: "Co-Broke Agent",
+274:             status: "Co-Broke / Agent",
+275:             tag: "Co-Broke / Agent",
+276:             last_call_status: "Co-Broke / Agent Call",
+277:             qualification_data: l.qualification_data,
+278:           })
+279:           .eq("id", l.id);
+280:         await supabase
+281:           .from("call_logs")
+282:           .update({ outcome: "Co-Broke / Agent Call" })
+283:           .eq("lead_id", l.id);
+284:       } else if (
+285:         l.qualification_data?.drip_track !== "long_term" &&
+286:         /\b(just\s+looking|just\s+browsing|no,?\s*no,?\s*no,?\s*thanks|not\s+interested)\b/i.test(hay)
+287:       ) {
+288:         const thirtyDaysOut = getNextAllowedOutreachIso(new Date(nowMs + 30 * 24 * 60 * 60 * 1000));
+289:         l.qualification_data = {
+290:           ...(l.qualification_data || {}),
+291:           drip_track: "long_term",
+292:           drip_track_label: "KW 36-Touch (30-Day Smart Check-In)",
+293:           drip_step_index: 0,
+294:           next_step: {
+295:             label: "30-Day KW 36-Touch Check-In (SMS + Gmail)",
+296:             channel: "SMS",
+297:             scheduled_at: thirtyDaysOut,
+298:             status: "scheduled",
+299:             track: "long_term",
+300:             step_index: 0,
+301:             template: "long_soft",
+302:           },
+303:         };
+304:         await supabase
+305:           .from("leads")
+306:           .update({
+307:             last_call_status: "30-Day Nurture (Just Looking)",
+308:             qualification_data: l.qualification_data,
+309:           })
+310:           .eq("id", l.id);
+311:       }
+312:     }
+313:     const fallbackTenant = tenants?.[0];
+314: 
+315:     const listingsByTenant = new Map<string, any[]>();
+316:     for (const l of allListings || []) {
+317:       if (!l.tenant_id) continue;
+318:       const arr = listingsByTenant.get(l.tenant_id) || [];
+319:       arr.push(l);
+320:       listingsByTenant.set(l.tenant_id, arr);
+321:     }
+322: 
+323:     let queuedRevivalSmsSent = 0;
+324:     let scheduledNextStepSmsSent = 0;
+325:     let recalibratedTracks = 0;
+326:     let ghostDripsSent = 0;
+327:     let propertyAlertsSent = 0;
+328:     let smsSendFailures = 0;
+329:     let connectedEmailsSent = 0;
+330:     const skippedPastDueSample: Array<Record<string, any>> = [];
+331:     const queuedCountPerTenant = new Map<string, number>();
+332: 
+333:     for (const lead of leads) {
+334:       if (
+335:         isDncOrOptedOut(lead) ||
+336:         lead.qualification_data?.ai_paused ||
+337:         isCobrokeAgent(lead)
+338:       ) {
+339:         continue;
+340:       }
+341: 
+342:       const tenant =
+343:         (lead.tenant_id && tenantMap.get(lead.tenant_id)) || fallbackTenant;
+344:       const tKey = tenant?.id || "default";
+345:       const tenantHoursCfg = tenant?.mainline_config?.outreach_hours || {};
+346:       const tz = tenantHoursCfg.timeZone || tenant?.timezone || "America/New_York";
+347:       const canSendSmsNow = canContactLeadNow(nowDate, tz, tenantHoursCfg).allowed;
+348:       const assistantName = String(tenant?.ai_assistant_name || "Alex").trim();
+349:       const agentName = String(tenant?.agent_name || "").trim();
+350:       const workspaceName =
+351:         tenant?.brokerage || tenant?.name || "our real estate team";
+352:       const bookingUrl = tenant?.booking_url || "";
+353:       const fromPhone =
+354:         formatE164(
+355:           tenant?.twilio_phone_number ||
+356:             tenant?.mainline_phone_number ||
+357:             tenant?.retell_from_number ||
+358:             process.env.TWILIO_PHONE_NUMBER
+359:         ) || "";
+360:       const toPhone = formatE164(lead.phone) || String(lead.phone || "").trim();
+361: 
+362:       const rawFirst = (lead.full_name || lead.name || "")
+363:         .trim()
+364:         .split(/\s+/)[0];
+365:       const firstName =
+366:         !rawFirst || /^(imported|unnamed|lead|prospect|inbound)$/i.test(rawFirst)
+367:           ? "there"
+368:           : rawFirst;
+369:       const area =
+370:         lead.location || lead.qualification_data?.location || "your area";
+371:       const teamPhrase = agentName
+372:         ? `${agentName}'s team at ${workspaceName}`
+373:         : workspaceName;
+374: 
+375:       const track = resolveLeadDripTrack(lead);
+376:       const callAttempts = Number(lead.qualification_data?.call_attempts || 0);
+377: 
+378:       // A) DRAIN QUEUED OVERNIGHT / HOLIDAY / CSV OVERFLOW SMS
+379:       const queuedSmsStatus =
+380:         lead.qualification_data?.revival_queue?.sms_status;
+381:       if (queuedSmsStatus === "queued" && canSendSmsNow && toPhone && fromPhone) {
+382:         const usedToday = queuedCountPerTenant.get(tKey) || 0;
+383:         if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
+384:           const revivalBody =
+385:             track === "ad_speed"
+386:               ? renderTrackSmsMessage({
+387:                   template: "ad_day1",
+388:                   track,
+389:                   lead,
+390:                   firstName,
+391:                   area,
+392:                   assistantName,
+393:                   agentName,
+394:                   workspaceName,
+395:                   bookingUrl,
+396:                   siteUrl: SITE_URL,
+397:                   tenantId: tenant?.id || "",
+398:                 })
+399:               : `Hey ${firstName}! It's ${assistantName} with ${teamPhrase}. Just checking in - are you thinking about buying, selling, or staying put around ${area} this year?${
+400:                   bookingUrl
+401:                     ? ` Grab a quick time anytime here: ${bookingUrl}`
+402:                     : " Feel free to text me back right here!"
+403:                 } (Reply STOP to opt out)`;
+404: 
+405:           const sent = await sendTwilioSms({
+406:             to: toPhone,
+407:             from: fromPhone,
+408:             body: revivalBody,
+409:           });
+410: 
+411:           if (sent) {
+412:             queuedRevivalSmsSent++;
+413:             queuedCountPerTenant.set(tKey, usedToday + 1);
+414: 
+415:             const nextStepAfterRevival = !lead.last_called_at
+416:               ? {
+417:                   label:
+418:                     track === "ad_speed"
+419:                       ? "Ad Speed-to-Lead Outbound Call"
+420:                       : "Queued AI Outbound Call",
+421:                   channel: "Call",
+422:                   scheduled_at: nowIso,
+423:                   status: "scheduled",
+424:                   track,
+425:                   step_index: 0,
+426:                 }
+427:               : buildNextTrackStep({
+428:                   lead,
+429:                   track,
+430:                   stepIndex: 0,
+431:                   nowMs,
+432:                   timeZone: tz,
+433:                   callAttempts,
+434:                 });
+435: 
+436:             await Promise.all([
+437:               supabase.from("lead_messages").insert([
+438:                 {
+439:                   lead_id: lead.id,
+440:                   direction: "OUTBOUND",
+441:                   body: `[Queued ${DRIP_TRACK_LABELS[track]} SMS] ${revivalBody}`,
+442:                 },
+443:               ]),
+444:               supabase
+445:                 .from("leads")
+446:                 .update({
+447:                   status:
+448:                     lead.status === "New Leads" ? "Contacted" : lead.status,
+449:                   last_contacted_at: nowIso,
+450:                   last_activity_label: `Welcome/Revival SMS Sent (${assistantName})`,
+451:                   last_activity_at: nowIso,
+452:                   qualification_data: {
+453:                     ...(lead.qualification_data || {}),
+454:                     drip_track: track,
+455:                     drip_track_label: DRIP_TRACK_LABELS[track],
+456:                     drip_step_index: 0,
+457:                     next_step: nextStepAfterRevival,
+458:                     revival_queue: {
+459:                       ...(lead.qualification_data?.revival_queue || {}),
+460:                       sms_status: "sent",
+461:                       sms_sent_at: nowIso,
+462:                     },
+463:                   },
+464:                 })
+465:                 .eq("id", lead.id),
+466:             ]);
+467:           } else {
+468:             smsSendFailures++;
+469:           }
+470:         }
+471:         continue;
+472:       }
+473: 
+474:       // Rule 2: Ready-now / booked tour / active offer / signed agreement bypasses automated chasing drips
+475:       if (
+476:         lead.status === "Closed Deals" ||
+477:         lead.status === "Active Offers" ||
+478:         lead.status === "Fav Offers" ||
+479:         lead.status === "Property Tours" ||
+480:         lead.status === "Co-Broke / Agent" ||
+481:         Boolean(lead.agreement_signed || lead.qualification_data?.agreement_signed)
+482:       ) {
+483:         continue;
+484:       }
+485: 
+486:       // A3) 1-TIME 20-MIN POST-GALLERY CHECK-IN SMS (ONLY IF NO INBOUND REPLY)
+487:       const qGallery = lead.qualification_data || {};
+488:       if (
+489:         qGallery.photos_link_opened === true &&
+490:         !qGallery.photos_followup_sent_at &&
+491:         qGallery.photos_first_opened_at &&
+492:         canSendSmsNow &&
+493:         toPhone &&
+494:         fromPhone
+495:       ) {
+496:         const minsSinceOpen =
+497:           (nowMs - new Date(qGallery.photos_first_opened_at).getTime()) / (1000 * 60);
+498:         if (minsSinceOpen >= 20) {
+499:           const { count: realInboundCount } = await supabase
+500:             .from("lead_messages")
+501:             .select("id", { count: "exact", head: true })
+502:             .eq("lead_id", lead.id)
+503:             .eq("direction", "INBOUND");
+504: 
+505:           if (!realInboundCount || realInboundCount === 0) {
+506:             const gCap = await canSendMarketingSmsUnderCap({
+507:               supabase,
+508:               leadId: lead.id,
+509:               nowMs,
+510:             });
+511:             if (gCap.allowed) {
+512:               const propName =
+513:                 qGallery.photos_listing_address ||
+514:                 qGallery.property_address ||
+515:                 "the property";
+516:               const galleryCheckInBody = `Hi ${firstName}, just checking that you were able to see the photos of ${propName}. Happy to answer any questions or help you compare it with similar homes. (Reply STOP to opt out)`;
+517: 
+518:               const sentGallerySms = await sendTwilioSms({
+519:                 to: toPhone,
+520:                 from: fromPhone,
+521:                 body: galleryCheckInBody,
+522:               });
+523: 
+524:               if (sentGallerySms) {
+525:                 await Promise.all([
+526:                   supabase.from("lead_messages").insert([
+527:                     {
+528:                       lead_id: lead.id,
+529:                       direction: "OUTBOUND",
+530:                       body: `[Post-Gallery Check-In] ${galleryCheckInBody}`,
+531:                     },
+532:                   ]),
+533:                   supabase
+534:                     .from("leads")
+535:                     .update({
+536:                       last_contacted_at: nowIso,
+537:                       last_activity_label: "Post-Gallery Check-In SMS Sent",
+538:                       last_activity_at: nowIso,
+539:                       qualification_data: {
+540:                         ...qGallery,
+541:                         photos_followup_sent_at: nowIso,
+542:                         photos_followup_listing_id: qGallery.photos_listing_id || null,
+543:                       },
+544:                     })
+545:                     .eq("id", lead.id),
+546:                 ]);
+547:                 scheduledNextStepSmsSent++;
+548:                 continue;
+549:               }
+550:             }
+551:           } else {
+552:             // Lead already replied — mark follow-up suppressed so we never check again
+553:             await supabase
+554:               .from("leads")
+555:               .update({
+556:                 qualification_data: {
+557:                   ...qGallery,
+558:                   photos_followup_sent_at: nowIso,
+559:                   photos_followup_suppressed: "lead_replied",
+560:                 },
+561:               })
+562:               .eq("id", lead.id);
+563:           }
+564:         }
+565:       }
+566: 
+567:       // B) AUTOMATED SAVED-SEARCH PROPERTY ALERTS
+568:       let currentQual = lead.qualification_data || {};
+569:       const savedSearch = currentQual.saved_search;
+570:       if (savedSearch && canSendSmsNow && toPhone && fromPhone && lead.tenant_id) {
+571:         const lastAlertAt = currentQual.last_property_alert_at;
+572:         const hoursSinceAlert = lastAlertAt
+573:           ? (nowMs - new Date(lastAlertAt).getTime()) / (1000 * 60 * 60)
+574:           : 999;
+575: 
+576:         if (hoursSinceAlert >= 24) {
+577:           const alreadySentIds = new Set<string>(
+578:             Array.isArray(currentQual.sent_listing_ids)
+579:               ? currentQual.sent_listing_ids
+580:               : []
+581:           );
+582:           const wantSold = savedSearch.listingType === "sold";
+583:           const tenantListings = listingsByTenant.get(lead.tenant_id) || [];
+584: 
+585:           const freshMatches = tenantListings.filter((l) => {
+586:             if (alreadySentIds.has(l.id)) return false;
+587:             const st = String(l.status || "").toLowerCase();
+588:             const isSold = st.includes("sold") || st.includes("closed");
+589:             if (wantSold && !isSold) return false;
+590:             if (!wantSold && isSold) return false;
+591: 
+592:             const addr = String(l.address || "").toLowerCase();
+593:             if (savedSearch.zipCode && !addr.includes(String(savedSearch.zipCode))) return false;
+594:             if (savedSearch.city && !addr.includes(String(savedSearch.city).toLowerCase())) return false;
+595:             if (savedSearch.minBeds && Number(l.beds || 0) < Number(savedSearch.minBeds)) return false;
+596:             if (savedSearch.maxPrice && Number(l.price || 0) > Number(savedSearch.maxPrice)) return false;
+597:             return true;
+598:           });
+599: 
+600:           if (freshMatches.length > 0) {
+601:             const top = freshMatches.slice(0, 3);
+602:             const areaLabel = savedSearch.zipCode
+603:               ? `zip ${savedSearch.zipCode}`
+604:               : savedSearch.city || area;
+605:             const lines = top.map((l) => {
+606:               const priceStr = l.price
+607:                 ? `$${Number(l.price).toLocaleString()}`
+608:                 : "Call for price";
+609:               const specs = [l.beds ? `${l.beds}bd` : "", l.baths ? `${l.baths}ba` : ""]
+610:                 .filter(Boolean)
+611:                 .join("/");
+612:               const link = wantSold ? "" : ` ${SITE_URL}/p/${l.slug || l.id}`;
+613:               return `- ${l.address} - ${priceStr}${specs ? ` (${specs})` : ""}${link}`;
+614:             });
+615: 
+616:             const alertSms = wantSold
+617:               ? `Hi ${firstName}! New sold comps just posted in ${areaLabel}:\n${lines.join("\n")}\nReply with your address if you'd like an updated value estimate! (Reply STOP to opt out)`
+618:               : `Hi ${firstName}! New homes matching your ${areaLabel} search just hit the market:\n${lines.join("\n")}\nReply with a day/time if you want to tour any of these! (Reply STOP to opt out)`;
+619: 
+620:             const sent = await sendTwilioSms({
+621:               to: toPhone,
+622:               from: fromPhone,
+623:               body: alertSms,
+624:             });
+625: 
+626:             if (sent) {
+627:               propertyAlertsSent++;
+628:               const updatedIds = [...alreadySentIds, ...top.map((l) => l.id)];
+629:               currentQual = {
+630:                 ...currentQual,
+631:                 sent_listing_ids: updatedIds,
+632:                 last_property_alert_at: nowIso,
+633:               };
+634:               await Promise.all([
+635:                 recordActivityLog({
+636:                   tenantId: lead.tenant_id,
+637:                   leadId: lead.id,
+638:                   leadName: lead.full_name || "Lead",
+639:                   leadPhone: toPhone,
+640:                   category: "sms_outbound",
+641:                   title: `Auto Property Alert SMS -> ${lead.full_name || toPhone}`,
+642:                   detail: alertSms,
+643:                   href: "/leads",
+644:                 }),
+645:                 supabase.from("lead_messages").insert([
+646:                   {
+647:                     lead_id: lead.id,
+648:                     direction: "OUTBOUND",
+649:                     body: `[Auto Property Alert] ${alertSms}`,
+650:                   },
+651:                 ]),
+652:                 supabase
+653:                   .from("leads")
+654:                   .update({
+655:                     last_contacted_at: nowIso,
+656:                     last_activity_label: "Auto Property Alert Sent",
+657:                     last_activity_at: nowIso,
+658:                     qualification_data: currentQual,
+659:                   })
+660:                   .eq("id", lead.id),
+661:               ]);
+662:               continue;
+663:             }
+664:           }
+665:         }
+666:       }
+667: 
+668:       // A2) TRACK-BASED SCHEDULED NEXT_STEPS
+669:       const nextStep = currentQual.next_step;
+670:       if (nextStep?.scheduled_at) {
+671:         const stepStatus = String(nextStep.status || "").toLowerCase();
+672:         const schedMs = new Date(nextStep.scheduled_at).getTime();
+673:         const stepChannel = String(nextStep.channel || "").toLowerCase();
+674:         const stepLabel = String(nextStep.label || "");
+675: 
+676:         if (
+677:           !Number.isNaN(schedMs) &&
+678:           schedMs - nowMs > 65 * 24 * 60 * 60 * 1000 &&
+679:           track !== "long_term" &&
+680:           !currentQual.drip_track
+681:         ) {
+682:           const anchorMs = lead.last_contacted_at
+683:             ? new Date(lead.last_contacted_at).getTime()
+684:             : nowMs;
+685:           const rescuedStep = buildNextTrackStep({
+686:             lead,
+687:             track,
+688:             stepIndex: 1,
+689:             nowMs: Number.isNaN(anchorMs) ? nowMs : anchorMs,
+690:             timeZone: tz,
+691:             callAttempts,
+692:           });
+693:           await supabase
+694:             .from("leads")
+695:             .update({
+696:               qualification_data: {
+697:                 ...currentQual,
+698:                 drip_track: track,
+699:                 drip_track_label: DRIP_TRACK_LABELS[track],
+700:                 drip_step_index: rescuedStep.step_index,
+701:                 next_step: rescuedStep,
+702:               },
+703:             })
+704:             .eq("id", lead.id);
+705:           recalibratedTracks++;
+706:           continue;
+707:         }
+708: 
+709:         const isAgentOrManual =
+710:           stepChannel === "agent" ||
+711:           stepChannel === "manual" ||
+712:           stepChannel === "none" ||
+713:           /confirm showing|operdeal|co-broke|archived|blocked|paused|transferred live/i.test(
+714:             stepLabel
+715:           );
+716: 
+717:         const isHandledByVoiceBlitz =
+718:           stepChannel.includes("call") ||
+719:           stepChannel.includes("voice") ||
+720:           /ai follow-up call|queued for next business window|queued overnight|speed-to-lead|scheduled:.*blitz|outbound call|voice check-in/i.test(
+721:             stepLabel
+722:           );
+723: 
+724:         if (Number.isNaN(schedMs) || schedMs > nowMs) {
+725:           continue;
+726:         }
+727: 
+728:         if (isAgentOrManual || isHandledByVoiceBlitz) {
+729:           if (skippedPastDueSample.length < 15) {
+730:             skippedPastDueSample.push({
+731:               name: lead.full_name || lead.name || lead.id,
+732:               reason: isAgentOrManual ? "agent_task" : "delegated_to_voice_blitz",
+733:               label: stepLabel,
+734:               channel: stepChannel,
+735:             });
+736:           }
+737:           continue;
+738:         }
+739: 
+740:         if (!toPhone || !fromPhone) {
+741:           if (!toPhone && lead.email && canSendSmsNow && tenant?.mainline_config?.connected_email?.access_token) {
+742:             const emailOnlyBody = renderTrackSmsMessage({
+743:               template: nextStep.template,
+744:               track,
+745:               lead,
+746:               firstName,
+747:               area,
+748:               assistantName,
+749:               agentName,
+750:               workspaceName,
+751:               bookingUrl,
+752:               siteUrl: SITE_URL,
+753:               tenantId: tenant?.id || "",
+754:             });
+755:             const emOnlyRes = await sendConnectedEmail({
+756:               supabase,
+757:               tenant,
+758:               toEmail: lead.email,
+759:               toName: lead.full_name || lead.name || "",
+760:               subject: `${agentName || workspaceName} — ${area} Home Follow-Up`,
+761:               textBody: emailOnlyBody,
+762:             });
+763:             if (emOnlyRes.ok) {
+764:               connectedEmailsSent++;
+765:               const currentIdx = typeof nextStep.step_index === "number" ? nextStep.step_index : 0;
+766:               const advancedStep = buildNextTrackStep({
+767:                 lead,
+768:                 track,
+769:                 stepIndex: currentIdx + 1,
+770:                 nowMs,
+771:                 timeZone: tz,
+772:                 callAttempts,
+773:               });
+774:               await Promise.all([
+775:                 supabase.from("lead_messages").insert([
+776:                   {
+777:                     lead_id: lead.id,
+778:                     direction: "OUTBOUND",
+779:                     body: `[Connected Gmail Sent • ${stepLabel}] To ${lead.email}: ${emailOnlyBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "")}`,
+780:                   },
+781:                 ]),
+782:                 supabase
+783:                   .from("leads")
+784:                   .update({
+785:                     last_contacted_at: nowIso,
+786:                     last_activity_label: `Gmail Follow-Up Sent (${stepLabel})`,
+787:                     last_activity_at: nowIso,
+788:                     qualification_data: {
+789:                       ...currentQual,
+790:                       next_step: advancedStep,
+791:                     },
+792:                   })
+793:                   .eq("id", lead.id),
+794:               ]);
+795:               continue;
+796:             }
+797:           }
+798:           if (!toPhone) {
+799:             await supabase
+800:               .from("leads")
+801:               .update({
+802:                 qualification_data: {
+803:                   ...currentQual,
+804:                   next_step: {
+805:                     label: "Email Lead (No Phone on File)",
+806:                     channel: "Email",
+807:                     scheduled_at: null,
+808:                     status: "completed",
+809:                   },
+810:                 },
+811:               })
+812:               .eq("id", lead.id);
+813:           }
+814:           if (skippedPastDueSample.length < 15) {
+815:             skippedPastDueSample.push({
+816:               name: lead.full_name || lead.name || lead.id,
+817:               reason: !toPhone ? "cleared_missing_lead_phone" : "missing_tenant_from_phone",
+818:               label: stepLabel,
+819:             });
+820:           }
+821:           continue;
+822:         }
+823: 
+824:         if (
+825:           canSendSmsNow &&
+826:           stepStatus !== "sent" &&
+827:           stepStatus !== "completed" &&
+828:           stepStatus !== "stopped" &&
+829:           stepStatus !== "paused" &&
+830:           stepStatus !== "failed"
+831:         ) {
+832:           const usedToday = queuedCountPerTenant.get(tKey) || 0;
+833:           if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
+834:             const smsCap = await canSendMarketingSmsUnderCap({
+835:               supabase,
+836:               leadId: lead.id,
+837:               nowMs,
+838:             });
+839:             if (!smsCap.allowed) {
+840:               continue;
+841:             }
+842: 
+843:             const sourceEntryOverride =
+844:               Number(nextStep.step_index ?? 0) === 0 && !currentQual.source_entry_sent
+845:                 ? buildSourceBasedEntrySms({ lead, tenant, siteUrl: SITE_URL })
+846:                 : null;
+847: 
+848:             const followUpBody =
+849:               sourceEntryOverride ||
+850:               renderTrackSmsMessage({
+
+=== src\app\api\cron\drip\route.ts (851..1370 of 1370) ===
+851:                 template: nextStep.template,
+852:                 track,
+853:                 lead,
+854:                 firstName,
+855:                 area,
+856:                 assistantName,
+857:                 agentName,
+858:                 workspaceName,
+859:                 bookingUrl,
+860:                 siteUrl: SITE_URL,
+861:                 tenantId: tenant?.id || "",
+862:               });
+863: 
+864:             const sent = await sendTwilioSms({
+865:               to: toPhone,
+866:               from: fromPhone,
+867:               body: followUpBody,
+868:             });
+869: 
+870:             if (sent) {
+871:               scheduledNextStepSmsSent++;
+872:               await recordActivityLog({
+873:                 tenantId: lead.tenant_id,
+874:                 leadId: lead.id,
+875:                 leadName: lead.full_name || lead.name || "Lead",
+876:                 leadPhone: toPhone,
+877:                 category: "sms_outbound",
+878:                 title: `Auto Drip SMS (${stepLabel}) -> ${lead.full_name || toPhone}`,
+879:                 detail: followUpBody,
+880:                 href: "/leads",
+881:               });
+882:               queuedCountPerTenant.set(tKey, usedToday + 1);
+883:               const currentIdx =
+884:                 typeof nextStep.step_index === "number"
+885:                   ? nextStep.step_index
+886:                   : Number(currentQual.drip_step_index ?? 0);
+887: 
+888:               const advancedStep = buildNextTrackStep({
+889:                 lead,
+890:                 track,
+891:                 stepIndex: currentIdx + 1,
+892:                 nowMs,
+893:                 timeZone: tz,
+894:                 callAttempts,
+895:               });
+896: 
+897:               let emailLogRow: any = null;
+898:               if (lead.email && tenant?.mainline_config?.connected_email?.access_token) {
+899:                 const emRes = await sendConnectedEmail({
+900:                   supabase,
+901:                   tenant,
+902:                   toEmail: lead.email,
+903:                   toName: lead.full_name || lead.name || "",
+904:                   subject: `${agentName || workspaceName} — Quick Check-In (${area})`,
+905:                   textBody: appendEmailUnsubscribeFooter({ textBody: followUpBody, tenant, leadId: lead.id, siteUrl: SITE_URL }),
+906:                 });
+907:                 if (emRes.ok) {
+908:                   connectedEmailsSent++;
+909:                   emailLogRow = {
+910:                     lead_id: lead.id,
+911:                     direction: "OUTBOUND",
+912:                     body: `[Connected Gmail Sent • ${stepLabel}] To ${lead.email}: ${followUpBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "")}`,
+913:                   };
+914:                 }
+915:               }
+916: 
+917:               await Promise.all([
+918:                 supabase.from("lead_messages").insert(
+919:                   [
+920:                     {
+921:                       lead_id: lead.id,
+922:                       direction: "OUTBOUND",
+923:                       body: `[${DRIP_TRACK_LABELS[track]} - ${stepLabel}] ${followUpBody}`,
+924:                     },
+925:                     emailLogRow,
+926:                   ].filter(Boolean)
+927:                 ),
+928:                 supabase
+929:                   .from("leads")
+930:                   .update({
+931:                     status:
+932:                       lead.status === "New Leads" ? "Contacted" : lead.status,
+933:                     last_contacted_at: nowIso,
+934:                     last_activity_label: `${stepLabel} Sent`,
+935:                     last_activity_at: nowIso,
+936:                     qualification_data: {
+937:                       ...currentQual,
+938:                       drip_track: track,
+939:                       drip_track_label: DRIP_TRACK_LABELS[track],
+940:                       drip_step_index: advancedStep.step_index,
+941:                       next_step: {
+942:                         ...advancedStep,
+943:                         last_sent_label: stepLabel,
+944:                         last_sent_at: nowIso,
+945:                       },
+946:                     },
+947:                   })
+948:                   .eq("id", lead.id),
+949:               ]);
+950:               continue;
+951:             } else {
+952:               smsSendFailures++;
+953:               const attempts = Number(nextStep.attempts || 0) + 1;
+954:               const canPivotToVoice =
+955:                 !currentQual.sms_undeliverable && callAttempts < 3;
+956: 
+957:               const fallbackStep =
+958:                 attempts < 2 && !currentQual.sms_undeliverable
+959:                   ? { ...nextStep, attempts }
+960:                   : canPivotToVoice
+961:                   ? {
+962:                       label: "Voice Check-In Call (Landline / SMS Undeliverable)",
+963:                       channel: "Call",
+964:                       scheduled_at: getNextAllowedOutreachIso(
+965:                         new Date(nowMs + 4 * 60 * 60 * 1000),
+966:                         tz
+967:                       ),
+968:                       status: "scheduled",
+969:                       track,
+970:                       step_index: Number(nextStep.step_index ?? 0),
+971:                     }
+972:                   : {
+973:                       label: "SMS Undeliverable (Landline or Carrier Block)",
+974:                       channel: "None",
+975:                       scheduled_at: null,
+976:                       status: "failed",
+977:                       attempts,
+978:                     };
+979: 
+980:               await supabase
+981:                 .from("leads")
+982:                 .update({
+983:                   qualification_data: {
+984:                     ...currentQual,
+985:                     ...(attempts >= 2 ? { sms_undeliverable: true } : {}),
+986:                     next_step: fallbackStep,
+987:                   },
+988:                 })
+989:                 .eq("id", lead.id);
+990: 
+991:               if (skippedPastDueSample.length < 15) {
+992:                 skippedPastDueSample.push({
+993:                   name: lead.full_name || lead.name || lead.id,
+994:                   reason: "twilio_send_returned_false",
+995:                   attempts,
+996:                   nextAction: fallbackStep.label,
+997:                 });
+998:               }
+999:               continue;
+1000:             }
+1001:           }
+1002:         }
+1003:         continue;
+1004:       }
+1005: 
+1006:       // C) ENROLL LEGACY LEADS WITHOUT A NEXT_STEP
+1007:       if (
+1008:         !canSendSmsNow ||
+1009:         !toPhone ||
+1010:         !fromPhone ||
+1011:         nextStep?.status === "stopped" ||
+1012:         nextStep?.status === "paused"
+1013:       ) {
+1014:         continue;
+1015:       }
+1016: 
+1017:       const stage = Number(lead.drip_stage || 0);
+1018:       if (stage >= 3) continue;
+1019: 
+1020:       const { count: inboundCount } = await supabase
+1021:         .from("lead_messages")
+1022:         .select("id", { count: "exact", head: true })
+1023:         .eq("lead_id", lead.id)
+1024:         .eq("direction", "INBOUND");
+1025: 
+1026:       if ((inboundCount || 0) > 0) continue;
+1027: 
+1028:       const anchorTime =
+1029:         lead.last_drip_sent_at || lead.last_contacted_at || lead.created_at;
+1030:       const hoursElapsed = anchorTime
+1031:         ? (nowMs - new Date(anchorTime).getTime()) / (1000 * 60 * 60)
+1032:         : 0;
+1033: 
+1034:       if (hoursElapsed < 24) continue;
+1035: 
+1036:       const firstStepPreview = buildNextTrackStep({
+1037:         lead,
+1038:         track,
+1039:         stepIndex: 0,
+1040:         nowMs,
+1041:         timeZone: tz,
+1042:         callAttempts,
+1043:       });
+1044: 
+1045:       const dripBody = renderTrackSmsMessage({
+1046:         template: firstStepPreview.template,
+1047:         track,
+1048:         lead,
+1049:         firstName,
+1050:         area,
+1051:         assistantName,
+1052:         agentName,
+1053:         workspaceName,
+1054:         bookingUrl,
+1055:         siteUrl: SITE_URL,
+1056:         tenantId: tenant?.id || "",
+1057:       });
+1058: 
+1059:       const sent = await sendTwilioSms({
+1060:         to: toPhone,
+1061:         from: fromPhone,
+1062:         body: dripBody,
+1063:       });
+1064: 
+1065:       if (sent) {
+1066:         ghostDripsSent++;
+1067:         const enrolledNextStep = buildNextTrackStep({
+1068:           lead,
+1069:           track,
+1070:           stepIndex: 1,
+1071:           nowMs,
+1072:           timeZone: tz,
+1073:           callAttempts,
+1074:         });
+1075: 
+1076:         await Promise.all([
+1077:           supabase.from("lead_messages").insert([
+1078:             {
+1079:               lead_id: lead.id,
+1080:               direction: "OUTBOUND",
+1081:               body: `[${DRIP_TRACK_LABELS[track]} Kickoff] ${dripBody}`,
+1082:             },
+1083:           ]),
+1084:           supabase
+1085:             .from("leads")
+1086:             .update({
+1087:               drip_stage: stage + 1,
+1088:               last_drip_sent_at: nowIso,
+1089:               last_contacted_at: nowIso,
+1090:               last_activity_label: `${DRIP_TRACK_LABELS[track]} SMS`,
+1091:               last_activity_at: nowIso,
+1092:               qualification_data: {
+1093:                 ...currentQual,
+1094:                 drip_track: track,
+1095:                 drip_track_label: DRIP_TRACK_LABELS[track],
+1096:                 drip_step_index: enrolledNextStep.step_index,
+1097:                 next_step: enrolledNextStep,
+1098:               },
+1099:             })
+1100:             .eq("id", lead.id),
+1101:         ]);
+1102:       } else {
+1103:         smsSendFailures++;
+1104:       }
+1105:     }
+1106: 
+1107:     // D) MULTI-STEP WORKFLOW ENROLLMENTS
+1108:     let workflowStepsSent = 0;
+1109:     if (globalCanSendSmsNow) {
+1110:       try {
+1111:         const { data: dueEnrollments } = await supabase
+1112:           .from("workflow_enrollments")
+1113:           .select("*")
+1114:           .eq("status", "active")
+1115:           .lte("next_run_at", nowIso)
+1116:           .limit(100);
+1117: 
+1118:         for (const enrollment of dueEnrollments || []) {
+1119:           const [{ data: wf }, { data: lead }] = await Promise.all([
+1120:             supabase
+1121:               .from("workflows")
+1122:               .select("*")
+1123:               .eq("id", enrollment.workflow_id)
+1124:               .single(),
+1125:             supabase
+1126:               .from("leads")
+1127:               .select("*")
+1128:               .eq("id", enrollment.lead_id)
+1129:               .single(),
+1130:           ]);
+1131: 
+1132:           if (
+1133:             !wf ||
+1134:             wf.status !== "Active" ||
+1135:             !lead ||
+1136:             isDncOrOptedOut(lead) ||
+1137:             lead.qualification_data?.ai_paused ||
+1138:             isCobrokeAgent(lead)
+1139:           ) {
+1140:             await supabase
+1141:               .from("workflow_enrollments")
+1142:               .update({ status: "stopped", updated_at: nowIso })
+1143:               .eq("id", enrollment.id);
+1144:             continue;
+1145:           }
+1146: 
+1147:           // Rule 3: Any reply pauses automation immediately — and if the conversation goes quiet for 7 days (and not booked/DNC), auto-resumes at the next unsent step!
+1148:           const { data: latestInbound } = await supabase
+1149:             .from("lead_messages")
+1150:             .select("id, created_at")
+1151:             .eq("lead_id", lead.id)
+1152:             .eq("direction", "INBOUND")
+1153:             .gte("created_at", enrollment.enrolled_at || enrollment.created_at)
+1154:             .order("created_at", { ascending: false })
+1155:             .limit(1)
+1156:             .maybeSingle();
+1157: 
+1158:           if (latestInbound?.created_at) {
+1159:             const silenceMs = nowMs - new Date(latestInbound.created_at).getTime();
+1160:             const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+1161:             if (
+1162:               lead.status === "Property Tours" ||
+1163:               lead.status === "Active Offers" ||
+1164:               lead.status === "Closed Deals"
+1165:             ) {
+1166:               await supabase
+1167:                 .from("workflow_enrollments")
+1168:                 .update({ status: "booked_completed", updated_at: nowIso })
+1169:                 .eq("id", enrollment.id);
+1170:               continue;
+1171:             }
+1172:             if (silenceMs < SEVEN_DAYS_MS) {
+1173:               const resumeIso = getNextAllowedOutreachIso(
+1174:                 new Date(new Date(latestInbound.created_at).getTime() + SEVEN_DAYS_MS)
+1175:               );
+1176:               await supabase
+1177:                 .from("workflow_enrollments")
+1178:                 .update({ next_run_at: resumeIso, updated_at: nowIso })
+1179:                 .eq("id", enrollment.id);
+1180:               continue;
+1181:             }
+1182:           }
+1183: 
+1184:           const steps = Array.isArray(wf.steps) ? wf.steps : [];
+1185:           const stepIdx = Number(enrollment.current_step_index ?? 0);
+1186:           const step = steps[stepIdx];
+1187: 
+1188:           if (!step) {
+1189:             await supabase
+1190:               .from("workflow_enrollments")
+1191:               .update({ status: "completed", updated_at: nowIso })
+1192:               .eq("id", enrollment.id);
+1193:             continue;
+1194:           }
+1195: 
+1196:           const tenant = tenantMap.get(enrollment.tenant_id) || fallbackTenant;
+1197:           const workspaceName =
+1198:             tenant?.brokerage || tenant?.name || "our real estate team";
+1199:           const fromPhone =
+1200:             formatE164(
+1201:               tenant?.twilio_phone_number ||
+1202:                 tenant?.mainline_phone_number ||
+1203:                 process.env.TWILIO_PHONE_NUMBER
+1204:             ) || "";
+1205:           const safeRender = renderSafeDripTemplate({
+1206:             rawBody: String(step.message || ""),
+1207:             rawSubject: String(step.subject || wf.title || ""),
+1208:             ctx: { lead, tenant, siteUrl: SITE_URL },
+1209:           });
+1210:           if (!safeRender.ok) {
+1211:             continue;
+1212:           }
+1213:           const rendered = safeRender.body;
+1214: 
+1215:           let statusLabel = "queued_for_connected_email";
+1216:           if (String(step.channel || "").toLowerCase() === "call" && lead.phone && Number(lead.qualification_data?.call_attempts || 0) < 4) {
+1217:             const dialRes = await fetch(`${SITE_URL}/api/call-center/dial`, {
+1218:               method: "POST",
+1219:               headers: { "Content-Type": "application/json" },
+1220:               body: JSON.stringify({
+1221:                 tenantId: enrollment.tenant_id,
+1222:                 leadIds: [lead.id],
+1223:                 sessionName: `Alex Workflow Call: ${wf.title}`,
+1224:               }),
+1225:             }).catch(() => null);
+1226:             statusLabel = dialRes?.ok ? "alex_call_launched" : "call_skipped";
+1227:           }
+1228:           if (
+1229:             String(step.channel || "").toLowerCase() === "email" &&
+1230:             lead.email &&
+1231:             tenant?.mainline_config?.connected_email?.access_token
+1232:           ) {
+1233:             const wfEm = await sendConnectedEmail({
+1234:               supabase,
+1235:               tenant,
+1236:               toEmail: lead.email,
+1237:               toName: lead.full_name || lead.name || "",
+1238:               subject: step.subject || `${wf.title} — ${String(tenant?.agent_name || "").trim() || workspaceName}`,
+1239:               textBody: rendered,
+1240:             });
+1241:             statusLabel = wfEm.ok ? "sent_gmail" : "email_failed";
+1242:             if (wfEm.ok) {
+1243:               connectedEmailsSent++;
+1244:               await Promise.all([
+1245:                 supabase.from("lead_messages").insert([
+1246:                   {
+1247:                     lead_id: lead.id,
+1248:                     direction: "OUTBOUND",
+1249:                     body: `[Connected Gmail Sent • Workflow: ${wf.title}] To ${lead.email}: ${rendered}`,
+1250:                   },
+1251:                 ]),
+1252:                 supabase
+1253:                   .from("leads")
+1254:                   .update({
+1255:                     last_contacted_at: nowIso,
+1256:                     last_activity_label: `Workflow Gmail Sent (${wf.title})`,
+1257:                     last_activity_at: nowIso,
+1258:                   })
+1259:                   .eq("id", lead.id),
+1260:               ]);
+1261:             }
+1262:           }
+1263:           const wfSmsCap = step.channel === "SMS" ? await canSendMarketingSmsUnderCap({ supabase, leadId: lead.id, nowMs }) : { allowed: true };
+1264:           if (step.channel === "SMS" && wfSmsCap.allowed && lead.phone && fromPhone) {
+1265:             const sent = await sendTwilioSms({
+1266:               to: formatE164(lead.phone) || String(lead.phone).trim(),
+1267:               from: fromPhone,
+1268:               body: `${rendered} (Reply STOP to opt out)`,
+1269:             });
+1270:             statusLabel = sent ? "sent_sms" : "sms_failed";
+1271: 
+1272:             if (sent) {
+1273:               await Promise.all([
+1274:                 supabase.from("lead_messages").insert([
+1275:                   {
+1276:                     lead_id: lead.id,
+1277:                     direction: "OUTBOUND",
+1278:                     body: `[Workflow: ${wf.title} - Step ${stepIdx + 1}] ${rendered}`,
+1279:                   },
+1280:                 ]),
+1281:                 supabase
+1282:                   .from("leads")
+1283:                   .update({
+1284:                     last_contacted_at: nowIso,
+1285:                     last_activity_label: `Workflow SMS (${wf.title})`,
+1286:                     last_activity_at: nowIso,
+1287:                   })
+1288:                   .eq("id", lead.id),
+1289:               ]);
+1290:             }
+1291:           }
+1292: 
+1293:           await supabase.from("workflow_logs").insert([
+1294:             {
+1295:               tenant_id: enrollment.tenant_id,
+1296:               workflow_id: wf.id,
+1297:               lead_id: lead.id,
+1298:               lead_name: lead.full_name || lead.name || "Prospect",
+1299:               step_index: stepIdx + 1,
+1300:               channel: step.channel,
+1301:               message_sent: rendered,
+1302:               status: statusLabel,
+1303:             },
+1304:           ]);
+1305: 
+1306:           workflowStepsSent++;
+1307: 
+1308:           const nextStep = steps[stepIdx + 1];
+1309:           if (nextStep) {
+1310:             const deltaDays = Math.max(
+1311:               1,
+1312:               Number(nextStep.day || stepIdx + 2) - Number(step.day || 0)
+1313:             );
+1314:             const nextRunAt = getNextAllowedOutreachIso(
+1315:               new Date(nowMs + deltaDays * 24 * 60 * 60 * 1000)
+1316:             );
+1317:             await Promise.all([
+1318:               supabase
+1319:                 .from("workflow_enrollments")
+1320:                 .update({
+1321:                   current_step_index: stepIdx + 1,
+1322:                   next_run_at: nextRunAt,
+1323:                   updated_at: nowIso,
+1324:                 })
+1325:                 .eq("id", enrollment.id),
+1326:               supabase
+1327:                 .from("leads")
+1328:                 .update({
+1329:                   qualification_data: {
+1330:                     ...(lead.qualification_data || {}),
+1331:                     next_step: {
+1332:                       label: `${wf.title} (Step ${stepIdx + 2} ${nextStep.channel})`,
+1333:                       channel: nextStep.channel,
+1334:                       scheduled_at: nextRunAt,
+1335:                     },
+1336:                   },
+1337:                 })
+1338:                 .eq("id", lead.id),
+1339:             ]);
+1340:           } else {
+1341:             await supabase
+1342:               .from("workflow_enrollments")
+1343:               .update({ status: "completed", updated_at: nowIso })
+1344:               .eq("id", enrollment.id);
+1345:           }
+1346:         }
+1347:       } catch {}
+1348:     }
+1349: 
+1350:     return NextResponse.json({
+1351:       success: true,
+1352:       canSendSmsNow: globalCanSendSmsNow,
+1353:       pauseReason: contactWindow.reason || null,
+1354:       totalLeadsScanned: leads.length,
+1355:       queuedRevivalSmsSent,
+1356:       scheduledNextStepSmsSent,
+1357:       recalibratedTracks,
+1358:       ghostDripsSent,
+1359:       propertyAlertsSent,
+1360:       workflowStepsSent,
+1361:       smsSendFailures,
+1362:       connectedEmailsSent,
+1363:       skippedPastDueSample,
+1364:       checkedAt: nowIso,
+1365:     });
+1366:   } catch (err: unknown) {
+1367:     const msg = err instanceof Error ? err.message : "Cron drip failed";
+1368:     return NextResponse.json({ error: msg }, { status: 500 });
+1369:   }
+1370: }

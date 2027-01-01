@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+import { sendConnectedEmail } from "@/lib/connectedEmail";
+import { renderSafeDripTemplate, appendEmailUnsubscribeFooter } from "@/lib/dripRenderer";
+import { formatE164 } from "@/lib/formatE164";
 import {
   canContactLeadNow,
   getNextAllowedOutreachIso,
@@ -8,10 +11,14 @@ import {
 
 export interface DripStep {
   day: number;
-  channel: "SMS" | "Email";
-  delay_label: string;
+  channel: "SMS" | "Email" | "Call";
+  subject?: string;
+  delay_label?: string;
   message: string;
 }
+
+const SITE_URL =
+  process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || "https://operreach.com";
 
 function isCobrokeAgent(lead: any): boolean {
   if (!lead) return false;
@@ -41,6 +48,62 @@ function isDncOrPaused(lead: any): boolean {
   );
 }
 
+function matchesWorkflowAudience(wf: any, lead: any): boolean {
+  const titleLow = String(wf?.title || "").toLowerCase();
+  const stage = String(wf?.trigger_stage || "New Leads");
+  const leadStatus = String(lead?.status || "");
+  const roleLow = String(
+    lead?.lead_role || lead?.qualification_data?.asset_type || ""
+  ).toLowerCase();
+  const sourceHay = `${lead?.source || ""} ${lead?.added_via || ""} ${lead?.tag || ""}`.toLowerCase();
+
+  const lastTouchIso =
+    lead?.last_contacted_at || lead?.updated_at || lead?.created_at;
+  const daysSilent = lastTouchIso
+    ? (Date.now() - new Date(lastTouchIso).getTime()) / (86400 * 1000)
+    : 0;
+
+  if (titleLow.includes("revival")) {
+    return (
+      /\b(csv|import|revival|cold|old|bulk)\b/.test(sourceHay) ||
+      ((leadStatus === "New Leads" || leadStatus === "Contacted") && daysSilent >= 30)
+    );
+  }
+  if (titleLow.includes("sphere of influence") || stage === "Sphere") {
+    return (
+      leadStatus === "Sphere" ||
+      /\b(sphere|soi|referral|friend|family|past\s*client)\b/.test(`${sourceHay} ${roleLow}`)
+    );
+  }
+  if (titleLow.includes("36-touch") || stage === "Long-Term Nurture") {
+    return (
+      leadStatus === "Long-Term Nurture" ||
+      lead?.qualification_data?.drip_track === "long_term" ||
+      /just looking/i.test(String(lead?.last_call_status || ""))
+    );
+  }
+  if (titleLow.includes("past-seller")) {
+    return leadStatus === "Closed Deals" && roleLow.includes("sell");
+  }
+  if (titleLow.includes("past-buyer")) {
+    return leadStatus === "Closed Deals" && !roleLow.includes("sell");
+  }
+  if (titleLow.includes("investor")) {
+    return (leadStatus === "New Leads" || leadStatus === "Contacted") && roleLow.includes("invest");
+  }
+  if (titleLow.includes("seller 14-day")) {
+    return (leadStatus === "New Leads" || leadStatus === "Contacted") && roleLow.includes("sell");
+  }
+  if (titleLow.includes("buyer 14-day")) {
+    return (
+      (leadStatus === "New Leads" || leadStatus === "Contacted") &&
+      !roleLow.includes("sell") &&
+      !roleLow.includes("invest")
+    );
+  }
+  return leadStatus === stage;
+}
+
 export async function POST(request: Request) {
   try {
     const { tenantId, leadId, stage, workflowId, enrollExisting } =
@@ -53,28 +116,28 @@ export async function POST(request: Request) {
       );
     }
 
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
-    const supabaseKey =
+    const supabase = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
-    const supabase = createClient(supabaseUrl, supabaseKey);
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    );
 
     const { data: tenant } = await supabase
       .from("tenants")
-      .select("id, name, brokerage, twilio_phone_number, booking_url, mainline_config")
+      .select("*")
       .eq("id", tenantId)
       .single();
 
-    const workspaceName =
-      tenant?.brokerage || tenant?.name || "OperReach Real Estate";
     const fromPhone =
-      tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
-    const connectedMailbox =
-      tenant?.mainline_config?.connected_email?.email || "";
+      formatE164(
+        tenant?.twilio_phone_number ||
+          tenant?.mainline_phone_number ||
+          process.env.TWILIO_PHONE_NUMBER
+      ) || "";
 
     const nowDate = new Date();
     const nowIso = nowDate.toISOString();
-    const contactWindow = canContactLeadNow(nowDate);
+    const contactWindow = canContactLeadNow(nowDate, tenant?.timezone || "America/New_York");
     const isManualSingleTest = Boolean(workflowId && !enrollExisting);
 
     let wfQuery = supabase
@@ -92,24 +155,24 @@ export async function POST(request: Request) {
     }
 
     const { data: matchingWorkflows } = await wfQuery;
-
     if (!matchingWorkflows || matchingWorkflows.length === 0) {
       return NextResponse.json({ triggered: 0, enrolled: 0, logs: [] });
     }
 
-    // Build target lead list (either single lead or bulk enrollExisting for matching stage)
     let targetLeads: any[] = [];
     if (enrollExisting && matchingWorkflows[0]) {
-      const triggerStage = matchingWorkflows[0].trigger_stage || "New Leads";
-      const { data: stageLeads } = await supabase
+      const wfTarget = matchingWorkflows[0];
+      const { data: allTenantLeads } = await supabase
         .from("leads")
         .select("*")
         .eq("tenant_id", tenantId)
-        .eq("status", triggerStage)
         .neq("status", "Archived / DNC")
         .order("created_at", { ascending: false })
-        .limit(100);
-      targetLeads = (stageLeads || []).filter((l) => !isDncOrPaused(l));
+        .limit(300);
+
+      targetLeads = (allTenantLeads || []).filter(
+        (l) => !isDncOrPaused(l) && matchesWorkflowAudience(wfTarget, l)
+      );
     } else if (leadId) {
       const { data: leadRow } = await supabase
         .from("leads")
@@ -118,7 +181,6 @@ export async function POST(request: Request) {
         .single();
       if (leadRow) targetLeads = [leadRow];
     } else if (isManualSingleTest) {
-      // Simulated prospect test
       targetLeads = [null];
     }
 
@@ -127,7 +189,7 @@ export async function POST(request: Request) {
         triggered: 0,
         enrolled: 0,
         queuedForBusinessHours: 0,
-        skippedReason: "No eligible active leads found in this stage.",
+        skippedReason: "No eligible leads matched this workflow's audience yet.",
         logs: [],
       });
     }
@@ -145,18 +207,17 @@ export async function POST(request: Request) {
                 day: 0,
                 channel: "SMS",
                 delay_label: "Instant (0m)",
-                message: `Hi {{first_name}}, thanks for connecting with {{workspace_name}}! How can our team help you today?`,
+                message:
+                  "Hi {{first_name}}, thanks for connecting with {{workspace_name}}! How can we help with your move?",
               },
             ];
 
       const stepOne = steps[0];
+      const stepOneIsEmail = String(stepOne.channel || "").toLowerCase() === "email";
 
       for (const lead of targetLeads) {
-        if (lead && !isManualSingleTest && isDncOrPaused(lead)) {
-          continue;
-        }
+        if (lead && !isManualSingleTest && isDncOrPaused(lead)) continue;
 
-        // Prevent duplicate active enrollment for bulk enrollExisting or auto-triggers
         if (lead?.id && !isManualSingleTest) {
           const { data: existingEnroll } = await supabase
             .from("workflow_enrollments")
@@ -166,71 +227,46 @@ export async function POST(request: Request) {
             .eq("status", "active")
             .limit(1);
 
-          if (existingEnroll && existingEnroll.length > 0) {
-            continue;
-          }
-
-          const tenMinsAgo = new Date(
-            Date.now() - 10 * 60 * 1000
-          ).toISOString();
-          const { data: recentDup } = await supabase
-            .from("workflow_logs")
-            .select("id")
-            .eq("workflow_id", wf.id)
-            .eq("lead_id", lead.id)
-            .gte("created_at", tenMinsAgo)
-            .limit(1);
-
-          if (recentDup && recentDup.length > 0) {
-            continue;
-          }
+          if (existingEnroll && existingEnroll.length > 0) continue;
         }
 
-        const firstName = (lead?.full_name || lead?.name || "there")
-          .trim()
-          .split(/\s+/)[0];
-        const cleanPhone = String(lead?.phone || "").trim();
+        const safeLead = lead || {
+          full_name: "Test Prospect",
+          location: "Jacksonville, FL",
+          email: "",
+          phone: "",
+        };
+
+        const rendered = renderSafeDripTemplate({
+          rawBody: String(stepOne.message || ""),
+          rawSubject: String(stepOne.subject || wf.title || "Quick real estate follow-up"),
+          ctx: { lead: safeLead, tenant, siteUrl: SITE_URL },
+        });
+        const renderedMessage = rendered.ok ? rendered.body : String(stepOne.message || "");
+        const renderedSubject = rendered.ok ? rendered.subject : String(stepOne.subject || wf.title);
+
+        const cleanPhone = formatE164(lead?.phone) || String(lead?.phone || "").trim();
         const cleanEmail = String(lead?.email || "").trim();
 
-        const renderedMessage = String(stepOne.message || "")
-          .replace(/\{\{first_name\}\}/gi, firstName)
-          .replace(/\{\{workspace_name\}\}/gi, workspaceName)
-          .replace(/\{\{booking_url\}\}/gi, tenant?.booking_url || "");
-
-        // If automated trigger fires outside 9 AM - 7 PM or on a US Holiday, queue Step 1 cleanly for next business morning!
-        if (!isManualSingleTest && !contactWindow.allowed && lead?.id) {
+        // ONLY gate SMS/Call steps outside 9 AM - 7 PM or on Holidays! Emails ALWAYS send 24/7 immediately!
+        if (!stepOneIsEmail && !isManualSingleTest && !contactWindow.allowed && lead?.id) {
           const nextSafeIso = getNextAllowedOutreachIso(nowDate);
-          try {
-            const { error: qErr } = await supabase
-              .from("workflow_enrollments")
-              .insert([
-                {
-                  tenant_id: tenantId,
-                  workflow_id: wf.id,
-                  lead_id: lead.id,
-                  current_step_index: 0,
-                  status: "active",
-                  next_run_at: nextSafeIso,
-                },
-              ]);
-            if (!qErr) {
-              enrolledCount++;
-              queuedForBusinessHours++;
-            }
-          } catch {}
-
-          await supabase
-            .from("leads")
-            .update({
-              qualification_data: {
-                ...(lead.qualification_data || {}),
-                next_step: {
-                  label: `${wf.title} (Step 1)`,
-                  scheduled_at: nextSafeIso,
-                },
+          const { error: qErr } = await supabase
+            .from("workflow_enrollments")
+            .insert([
+              {
+                tenant_id: tenantId,
+                workflow_id: wf.id,
+                lead_id: lead.id,
+                current_step_index: 0,
+                status: "active",
+                next_run_at: nextSafeIso,
               },
-            })
-            .eq("id", lead.id);
+            ]);
+          if (!qErr) {
+            enrolledCount++;
+            queuedForBusinessHours++;
+          }
           continue;
         }
 
@@ -263,11 +299,57 @@ export async function POST(request: Request) {
                 .eq("id", lead.id),
             ]);
           }
-        } else if (stepOne.channel === "Email" && cleanEmail) {
-          // Resend is reserved for system alerts only — lead emails route through Connected Mailbox
-          deliveryStatus = connectedMailbox
-            ? "queued_for_connected_email"
-            : "needs_connected_email";
+        } else if (stepOneIsEmail && cleanEmail) {
+          // Emails send immediately 24/7 via Connected Gmail (with automatic Resend fallback)
+          const emRes = await sendConnectedEmail({
+            supabase,
+            tenant,
+            toEmail: cleanEmail,
+            toName: lead?.full_name || lead?.name || "",
+            subject: renderedSubject,
+            textBody: appendEmailUnsubscribeFooter({
+              textBody: renderedMessage,
+              tenant,
+              leadId: lead?.id,
+              siteUrl: SITE_URL,
+            }),
+          });
+          deliveryStatus = emRes.ok
+            ? emRes.provider === "google"
+              ? "sent_gmail"
+              : "sent_email"
+            : "email_failed";
+
+          if (emRes.ok && lead?.id) {
+            await Promise.all([
+              supabase.from("lead_messages").insert([
+                {
+                  lead_id: lead.id,
+                  direction: "OUTBOUND",
+                  body: `[Email Sent • Workflow: ${wf.title}] Subject: ${renderedSubject}\n${renderedMessage}`,
+                },
+              ]),
+              supabase
+                .from("leads")
+                .update({
+                  last_contacted_at: nowIso,
+                  last_activity_label: `Workflow Email Sent (${wf.title})`,
+                  last_activity_at: nowIso,
+                })
+                .eq("id", lead.id),
+            ]);
+          }
+        } else if (stepOne.channel === "Call" && cleanPhone && lead?.id) {
+          const dialRes = await fetch(`${SITE_URL}/api/call-center/dial`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tenantId,
+              leadIds: [lead.id],
+              sessionName: `Alex Workflow Call: ${wf.title}`,
+            }),
+          }).catch(() => null);
+          deliveryStatus = dialRes?.ok ? "alex_call_launched" : "call_skipped";
         }
 
         const { data: logEntry } = await supabase
@@ -289,55 +371,57 @@ export async function POST(request: Request) {
 
         if (logEntry) createdLogs.push(logEntry);
 
-        // Enroll lead for Step 2+ on a compliant non-holiday business day
         if (lead?.id && steps.length > 1) {
           const stepTwo = steps[1];
-          const delayDays = Math.max(
-            1,
-            Number(stepTwo.day || 1) - Number(stepOne.day || 0)
+          const rawDeltaDays = Math.max(
+            0,
+            Number(stepTwo.day || 0) - Number(stepOne.day || 0)
           );
-          const rawNext = new Date(
-            Date.now() + delayDays * 24 * 60 * 60 * 1000
-          );
-          const nextRunAt = getNextAllowedOutreachIso(rawNext);
+          const stepTwoIsEmail = String(stepTwo.channel || "").toLowerCase() === "email";
+          const rawNext =
+            rawDeltaDays === 0
+              ? new Date(Date.now() + 5 * 60 * 1000)
+              : new Date(Date.now() + rawDeltaDays * 24 * 60 * 60 * 1000);
+          const nextRunAt = stepTwoIsEmail
+            ? rawNext.toISOString()
+            : getNextAllowedOutreachIso(rawNext);
 
-          try {
+          await supabase
+            .from("workflow_enrollments")
+            .update({ status: "superseded" })
+            .eq("workflow_id", wf.id)
+            .eq("lead_id", lead.id)
+            .eq("status", "active");
+
+          const { error: enrollErr } = await supabase
+            .from("workflow_enrollments")
+            .insert([
+              {
+                tenant_id: tenantId,
+                workflow_id: wf.id,
+                lead_id: lead.id,
+                current_step_index: 1,
+                status: "active",
+                next_run_at: nextRunAt,
+              },
+            ]);
+
+          if (!enrollErr) {
+            enrolledCount++;
             await supabase
-              .from("workflow_enrollments")
-              .update({ status: "superseded" })
-              .eq("workflow_id", wf.id)
-              .eq("lead_id", lead.id)
-              .eq("status", "active");
-
-            const { error: enrollErr } = await supabase
-              .from("workflow_enrollments")
-              .insert([
-                {
-                  tenant_id: tenantId,
-                  workflow_id: wf.id,
-                  lead_id: lead.id,
-                  current_step_index: 1,
-                  status: "active",
-                  next_run_at: nextRunAt,
-                },
-              ]);
-
-            if (!enrollErr) {
-              enrolledCount++;
-              await supabase
-                .from("leads")
-                .update({
-                  qualification_data: {
-                    ...(lead.qualification_data || {}),
-                    next_step: {
-                      label: `${wf.title} (Step 2 ${stepTwo.channel})`,
-                      scheduled_at: nextRunAt,
-                    },
+              .from("leads")
+              .update({
+                qualification_data: {
+                  ...(lead.qualification_data || {}),
+                  next_step: {
+                    label: `${wf.title} (Step 2 ${stepTwo.channel})`,
+                    channel: stepTwo.channel,
+                    scheduled_at: nextRunAt,
                   },
-                })
-                .eq("id", lead.id);
-            }
-          } catch {}
+                },
+              })
+              .eq("id", lead.id);
+          }
         }
       }
 
@@ -345,8 +429,7 @@ export async function POST(request: Request) {
         await supabase
           .from("workflows")
           .update({
-            triggers_count:
-              Number(wf.triggers_count || 0) + createdLogs.length,
+            triggers_count: Number(wf.triggers_count || 0) + createdLogs.length,
           })
           .eq("id", wf.id);
       }

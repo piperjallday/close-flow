@@ -1,0 +1,1213 @@
+=== src\app\workflows\WorkflowsClient.tsx (1..420 of 998) ===
+1: "use client";
+2: 
+3: import { useState, useEffect, useMemo } from "react";
+4: import {
+5:   Workflow,
+6:   Plus,
+7:   Play,
+8:   Pause,
+9:   Trash2,
+10:   MessageSquare,
+11:   Mail,
+12:   Clock,
+13:   Zap,
+14:   CheckCircle2,
+15:   X,
+16:   Save,
+17:   Sparkles,
+18:   User,
+19:   Users,
+20:   ArrowRight,
+21: } from "lucide-react";
+22: import AppShell from "../../components/AppShell";
+23: import { createClient } from "../../lib/supabase/client";
+24: 
+25: const PIPELINE_STAGES = [
+26:   "New Leads",
+27:   "Contacted",
+28:   "Property Tours",
+29:   "Active Offers",
+30:   "Closed Deals",
+31: ];
+32: 
+33: interface DripStep {
+34:   day: number;
+35:   channel: "SMS" | "Email";
+36:   delay_label: string;
+37:   message: string;
+38: }
+39: 
+40: const WORKFLOW_TEMPLATES: Array<{
+41:   label: string;
+42:   title: string;
+43:   trigger_stage: string;
+44:   steps: DripStep[];
+45: }> = [
+46:   {
+47:     label: "Speed-to-Lead (New)",
+48:     title: "New Buyer 5-Day Speed-to-Lead",
+49:     trigger_stage: "New Leads",
+50:     steps: [
+51:       {
+52:         day: 0,
+53:         channel: "SMS",
+54:         delay_label: "Instant (0m)",
+55:         message:
+56:           "Hi {{first_name}}, thanks for connecting with {{workspace_name}}! Are you looking to tour homes in the next 30-60 days, or still browsing?",
+57:       },
+58:       {
+59:         day: 2,
+60:         channel: "Email",
+61:         delay_label: "Day 2",
+62:         message:
+63:           "Hi {{first_name}}, I pulled a few off-market and price-reduced homes that match what buyers are asking for right now. Reply with your must-haves and I'll send them over!",
+64:       },
+65:       {
+66:         day: 5,
+67:         channel: "SMS",
+68:         delay_label: "Day 5",
+69:         message:
+70:           "Hey {{first_name}}, want to grab a quick 10-minute call this week? You can pick a time here: {{booking_url}}",
+71:       },
+72:     ],
+73:   },
+74:   {
+75:     label: "Showing Prep",
+76:     title: "Showing Confirmation & Agreement Prep",
+77:     trigger_stage: "Property Tours",
+78:     steps: [
+79:       {
+80:         day: 0,
+81:         channel: "SMS",
+82:         delay_label: "Instant (0m)",
+83:         message:
+84:           "Excited to tour homes with you, {{first_name}}! Please confirm your preferred showing slot here: {{booking_url}}",
+85:       },
+86:       {
+87:         day: 1,
+88:         channel: "Email",
+89:         delay_label: "Day 1",
+90:         message:
+91:           "Hi {{first_name}}, here is a quick reminder before our showing — let me know if any other properties caught your eye so I can add them to our route!",
+92:       },
+93:     ],
+94:   },
+95:   {
+96:     label: "Post-Close Review",
+97:     title: "Closed Deal Review & Referral Check-In",
+98:     trigger_stage: "Closed Deals",
+99:     steps: [
+100:       {
+101:         day: 0,
+102:         channel: "Email",
+103:         delay_label: "Instant (0m)",
+104:         message:
+105:           "Congratulations again on closing, {{first_name}}! It was an honor helping you. If you have 60 seconds, a quick review means the world to our team at {{workspace_name}}.",
+106:       },
+107:       {
+108:         day: 14,
+109:         channel: "SMS",
+110:         delay_label: "Day 14",
+111:         message:
+112:           "Hey {{first_name}}, hope you're settling in! Need any local contractor, painter, or mover recommendations?",
+113:       },
+114:     ],
+115:   },
+116: ];
+117: 
+118: function getStepTimingLabel(step: DripStep): string {
+119:   if (step.delay_label && step.delay_label.trim()) return step.delay_label;
+120:   return Number(step.day || 0) === 0 ? "Instant (0m)" : `Day ${step.day}`;
+121: }
+122: 
+123: function getNormalizedSteps(wf: any): DripStep[] {
+124:   if (Array.isArray(wf?.steps) && wf.steps.length > 0) {
+125:     return wf.steps;
+126:   }
+127:   return [
+128:     {
+129:       day: 0,
+130:       channel: "SMS",
+131:       delay_label: "Instant (0m)",
+132:       message:
+133:         "Hi {{first_name}}, thanks for connecting with {{workspace_name}}! How can we help with your property search?",
+134:     },
+135:   ];
+136: }
+137: 
+138: export default function WorkflowsClient({
+139:   userEmail,
+140:   tenantId,
+141:   initialWorkflows,
+142:   initialLogs,
+143: }: {
+144:   userEmail: string;
+145:   tenantId: string;
+146:   initialWorkflows: any[];
+147:   initialLogs: any[];
+148: }) {
+149:   const supabase = useMemo(() => createClient(), []);
+150:   const [workflows, setWorkflows] = useState<any[]>(
+151:     (initialWorkflows || []).map((w) =>
+152:       w.trigger_stage === "Fav Offers"
+153:         ? { ...w, trigger_stage: "Active Offers" }
+154:         : w
+155:     )
+156:   );
+157:   const [logs, setLogs] = useState<any[]>(initialLogs || []);
+158:   const [leads, setLeads] = useState<any[]>([]);
+159:   const [testLeadId, setTestLeadId] = useState<string>("");
+160: 
+161:   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(
+162:     initialWorkflows?.[0]?.id || null
+163:   );
+164: 
+165:   // Inline Editor State for the selected workflow
+166:   const [editTitle, setEditTitle] = useState("");
+167:   const [editTriggerStage, setEditTriggerStage] = useState("New Leads");
+168:   const [editSteps, setEditSteps] = useState<DripStep[]>([]);
+169:   const [savingEdits, setSavingEdits] = useState(false);
+170: 
+171:   // Create Modal & Runner State
+172:   const [isModalOpen, setIsModalOpen] = useState(false);
+173:   const [savingNew, setSavingNew] = useState(false);
+174:   const [testingId, setTestingId] = useState<string | null>(null);
+175:   const [enrollingId, setEnrollingId] = useState<string | null>(null);
+176:   const [toast, setToast] = useState("");
+177: 
+178:   const [newCampaign, setNewCampaign] = useState<{
+179:     title: string;
+180:     trigger_stage: string;
+181:     steps: DripStep[];
+182:   }>({
+183:     title: "",
+184:     trigger_stage: "New Leads",
+185:     steps: WORKFLOW_TEMPLATES[0].steps,
+186:   });
+187: 
+188:   const selectedWorkflow =
+189:     workflows.find((w) => w.id === selectedWorkflowId) || workflows[0] || null;
+190: 
+191:   useEffect(() => {
+192:     if (!tenantId) return;
+193:     supabase
+194:       .from("leads")
+195:       .select("id, full_name, name, email, phone, status")
+196:       .eq("tenant_id", tenantId)
+197:       .neq("status", "Archived / DNC")
+198:       .order("created_at", { ascending: false })
+199:       .limit(100)
+200:       .then(({ data }) => {
+201:         if (data && data.length > 0) {
+202:           setLeads(data);
+203:           setTestLeadId(data[0].id);
+204:         }
+205:       });
+206:   }, [tenantId, supabase]);
+207: 
+208:   useEffect(() => {
+209:     if (!selectedWorkflow) return;
+210:     setEditTitle(selectedWorkflow.title || "");
+211:     setEditTriggerStage(
+212:       selectedWorkflow.trigger_stage === "Fav Offers"
+213:         ? "Active Offers"
+214:         : selectedWorkflow.trigger_stage || "New Leads"
+215:     );
+216:     setEditSteps(getNormalizedSteps(selectedWorkflow));
+217:   }, [selectedWorkflow?.id]);
+218: 
+219:   const showToast = (msg: string) => {
+220:     setToast(msg);
+221:   };
+222: 
+223:   const handleToggleStatus = async (wf: any) => {
+224:     const nextStatus = wf.status === "Active" ? "Paused" : "Active";
+225:     setWorkflows((prev) =>
+226:       prev.map((item) =>
+227:         item.id === wf.id ? { ...item, status: nextStatus } : item
+228:       )
+229:     );
+230:     await supabase
+231:       .from("workflows")
+232:       .update({ status: nextStatus })
+233:       .eq("id", wf.id);
+234:   };
+235: 
+236:   const handleDeleteWorkflow = async (wfId: string) => {
+237:     const remaining = workflows.filter((w) => w.id !== wfId);
+238:     setWorkflows(remaining);
+239:     if (selectedWorkflowId === wfId) {
+240:       setSelectedWorkflowId(remaining[0]?.id || null);
+241:     }
+242:     await supabase.from("workflows").delete().eq("id", wfId);
+243:   };
+244: 
+245:   const handleSaveSelectedEdits = async () => {
+246:     if (!selectedWorkflow || !editTitle.trim()) return;
+247:     setSavingEdits(true);
+248: 
+249:     const patch = {
+250:       title: editTitle.trim(),
+251:       trigger_stage: editTriggerStage,
+252:       subtext: `On "${editTriggerStage}"`,
+253:       steps: editSteps,
+254:     };
+255: 
+256:     const { error } = await supabase
+257:       .from("workflows")
+258:       .update(patch)
+259:       .eq("id", selectedWorkflow.id);
+260: 
+261:     setSavingEdits(false);
+262: 
+263:     if (!error) {
+264:       setWorkflows((prev) =>
+265:         prev.map((w) =>
+266:           w.id === selectedWorkflow.id ? { ...w, ...patch } : w
+267:         )
+268:       );
+269:       showToast(`Saved changes to "${patch.title}"!`);
+270:     } else {
+271:       showToast(`Error saving: ${error.message}`);
+272:     }
+273:   };
+274: 
+275:   const handleCreateCampaign = async (e: React.FormEvent) => {
+276:     e.preventDefault();
+277:     if (!newCampaign.title.trim()) return;
+278:     setSavingNew(true);
+279: 
+280:     const { data, error } = await supabase
+281:       .from("workflows")
+282:       .insert([
+283:         {
+284:           tenant_id: tenantId,
+285:           title: newCampaign.title.trim(),
+286:           icon_name: "mail",
+287:           status: "Active",
+288:           trigger_stage: newCampaign.trigger_stage,
+289:           triggers_count: 0,
+290:           subtext: `On "${newCampaign.trigger_stage}"`,
+291:           steps: newCampaign.steps,
+292:         },
+293:       ])
+294:       .select()
+295:       .single();
+296: 
+297:     setSavingNew(false);
+298: 
+299:     if (!error && data) {
+300:       setWorkflows((prev) => [data, ...prev]);
+301:       setSelectedWorkflowId(data.id);
+302:       setIsModalOpen(false);
+303:       setNewCampaign({
+304:         title: "",
+305:         trigger_stage: "New Leads",
+306:         steps: WORKFLOW_TEMPLATES[0].steps,
+307:       });
+308:       showToast(`Created "${data.title}"!`);
+309:     }
+310:   };
+311: 
+312:   const handleQuickTemplate = async (
+313:     tpl: (typeof WORKFLOW_TEMPLATES)[number]
+314:   ) => {
+315:     const { data, error } = await supabase
+316:       .from("workflows")
+317:       .insert([
+318:         {
+319:           tenant_id: tenantId,
+320:           title: tpl.title,
+321:           icon_name: "mail",
+322:           status: "Active",
+323:           trigger_stage: tpl.trigger_stage,
+324:           triggers_count: 0,
+325:           subtext: `On "${tpl.trigger_stage}"`,
+326:           steps: tpl.steps,
+327:         },
+328:       ])
+329:       .select()
+330:       .single();
+331: 
+332:     if (!error && data) {
+333:       setWorkflows((prev) => [data, ...prev]);
+334:       setSelectedWorkflowId(data.id);
+335:       showToast(`Installed "${tpl.title}" template!`);
+336:     }
+337:   };
+338: 
+339:   const handleTestCampaign = async (wf: any) => {
+340:     setTestingId(wf.id);
+341:     try {
+342:       const res = await fetch("/api/workflows/trigger", {
+343:         method: "POST",
+344:         headers: { "Content-Type": "application/json" },
+345:         body: JSON.stringify({
+346:           tenantId,
+347:           workflowId: wf.id,
+348:           ...(testLeadId ? { leadId: testLeadId } : {}),
+349:         }),
+350:       });
+351:       const data = await res.json();
+352:       if (!res.ok) {
+353:         showToast(`Error: ${data.error || "Could not trigger workflow"}`);
+354:         return;
+355:       }
+356:       if (data.logs?.length > 0) {
+357:         setLogs((prev) => [...data.logs, ...prev]);
+358:       }
+359:       if (data.triggered > 0) {
+360:         setWorkflows((prev) =>
+361:           prev.map((item) =>
+362:             item.id === wf.id
+363:               ? {
+364:                   ...item,
+365:                   triggers_count: Number(item.triggers_count || 0) + 1,
+366:                 }
+367:               : item
+368:           )
+369:         );
+370:         const targetLead = leads.find((l) => l.id === testLeadId);
+371:         const leadLabel = targetLead
+372:           ? targetLead.full_name || targetLead.name
+373:           : "Test Prospect";
+374:         showToast(
+375:           `Fired Step 1 of "${wf.title}" for ${leadLabel}${
+376:             data.enrolled > 0 ? " & enrolled for follow-up steps!" : "!"
+377:           }`
+378:         );
+379:       } else {
+380:         showToast(data.skippedReason || `No steps fired for "${wf.title}".`);
+381:       }
+382:     } finally {
+383:       setTestingId(null);
+384:     }
+385:   };
+386: 
+387:   const handleEnrollExistingStageLeads = async (wf: any) => {
+388:     setEnrollingId(wf.id);
+389:     try {
+390:       const res = await fetch("/api/workflows/trigger", {
+391:         method: "POST",
+392:         headers: { "Content-Type": "application/json" },
+393:         body: JSON.stringify({
+394:           tenantId,
+395:           workflowId: wf.id,
+396:           enrollExisting: true,
+397:         }),
+398:       });
+399:       const data = await res.json();
+400:       if (!res.ok) {
+401:         showToast(`Error: ${data.error || "Could not enroll leads."}`);
+402:         return;
+403:       }
+404:       if (data.logs?.length > 0) {
+405:         setLogs((prev) => [...data.logs, ...prev]);
+406:       }
+407:       if (data.queuedForBusinessHours > 0) {
+408:         showToast(
+409:           `Enrolled ${data.queuedForBusinessHours} existing "${wf.trigger_stage}" lead(s) — queued for next business morning (9 AM – 7 PM, non-holiday)!`
+410:         );
+411:       } else if (data.triggered > 0 || data.enrolled > 0) {
+412:         setWorkflows((prev) =>
+413:           prev.map((item) =>
+414:             item.id === wf.id
+415:               ? {
+416:                   ...item,
+417:                   triggers_count:
+418:                     Number(item.triggers_count || 0) + (data.triggered || 0),
+419:                 }
+420:               : item
+
+=== src\app\workflows\WorkflowsClient.tsx (421..850 of 998) ===
+421:           )
+422:         );
+423:         showToast(
+424:           `Enrolled ${Math.max(data.triggered || 0, data.enrolled || 0)} existing "${
+425:             wf.trigger_stage
+426:           }" lead(s) into "${wf.title}"!`
+427:         );
+428:       } else {
+429:         showToast(
+430:           data.skippedReason ||
+431:             `All eligible "${wf.trigger_stage}" leads are already enrolled in "${wf.title}".`
+432:         );
+433:       }
+434:     } finally {
+435:       setEnrollingId(null);
+436:     }
+437:   };
+438: 
+439:   const updateEditStep = (idx: number, field: keyof DripStep, value: any) => {
+440:     setEditSteps((prev) =>
+441:       prev.map((s, i) => (i === idx ? { ...s, [field]: value } : s))
+442:     );
+443:   };
+444: 
+445:   const addEditStep = () => {
+446:     const nextDay = (editSteps[editSteps.length - 1]?.day || 0) + 3;
+447:     setEditSteps((prev) => [
+448:       ...prev,
+449:       {
+450:         day: nextDay,
+451:         channel: "SMS",
+452:         delay_label: `Day ${nextDay}`,
+453:         message:
+454:           "Hi {{first_name}}, checking in to see if you have any questions!",
+455:       },
+456:     ]);
+457:   };
+458: 
+459:   const removeEditStep = (idx: number) => {
+460:     if (editSteps.length <= 1) return;
+461:     setEditSteps((prev) => prev.filter((_, i) => i !== idx));
+462:   };
+463: 
+464:   const matchingStageLeadCount = useMemo(() => {
+465:     if (!selectedWorkflow) return 0;
+466:     return leads.filter(
+467:       (l) => l.status === (editTriggerStage || selectedWorkflow.trigger_stage)
+468:     ).length;
+469:   }, [leads, selectedWorkflow, editTriggerStage]);
+470: 
+471:   return (
+472:     <AppShell userEmail={userEmail} searchPlaceholder="Search workflows...">
+473:       <div className="space-y-6 pb-12">
+474:         <div className="flex flex-wrap items-center justify-between gap-4">
+475:           <div>
+476:             <h1 className="text-2xl font-semibold">
+477:               Automated Drip Campaigns &amp; Workflows
+478:             </h1>
+479:             <p className="text-sm text-gray-400">
+480:               Auto-triggers whenever leads enter a stage (9 AM – 7 PM non-holiday
+481:               window), or enroll existing stage leads in 1 click
+482:             </p>
+483:           </div>
+484:           <button
+485:             type="button"
+486:             onClick={() => setIsModalOpen(true)}
+487:             className="inline-flex items-center gap-2 bg-green-600 hover:bg-green-500 text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
+488:           >
+489:             <Plus size={16} />
+490:             <span>New Drip Campaign</span>
+491:           </button>
+492:         </div>
+493: 
+494:         {/* 1-Click Real Estate Templates Bar */}
+495:         <div className="bg-[#24282B] border border-gray-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+496:           <div className="flex items-center gap-2 text-xs text-gray-300 font-medium">
+497:             <Sparkles size={15} className="text-green-400" />
+498:             <span>1-Click Real Estate Templates:</span>
+499:           </div>
+500:           <div className="flex flex-wrap items-center gap-2">
+501:             {WORKFLOW_TEMPLATES.map((tpl) => (
+502:               <button
+503:                 key={tpl.label}
+504:                 type="button"
+505:                 onClick={() => handleQuickTemplate(tpl)}
+506:                 className="px-3 py-1.5 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-xs text-gray-200 font-medium transition cursor-pointer"
+507:               >
+508:                 + {tpl.label}
+509:               </button>
+510:             ))}
+511:           </div>
+512:         </div>
+513: 
+514:         {toast && (
+515:           <div className="bg-green-500/15 border border-green-500/30 text-green-400 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-2">
+516:             <div className="flex items-center gap-2">
+517:               <CheckCircle2 size={15} className="shrink-0" />
+518:               <span>{toast}</span>
+519:             </div>
+520:             <button
+521:               type="button"
+522:               onClick={() => setToast("")}
+523:               className="text-green-300 hover:text-white cursor-pointer shrink-0"
+524:             >
+525:               <X size={15} />
+526:             </button>
+527:           </div>
+528:         )}
+529: 
+530:         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+531:           {/* Left: Campaign List */}
+532:           <div className="lg:col-span-4 space-y-3">
+533:             {workflows.map((wf) => {
+534:               const isSelected = selectedWorkflow?.id === wf.id;
+535:               const isActive = wf.status === "Active";
+536:               const wfSteps = getNormalizedSteps(wf);
+537:               return (
+538:                 <div
+539:                   key={wf.id}
+540:                   onClick={() => setSelectedWorkflowId(wf.id)}
+541:                   className={`p-4 rounded-xl border transition-colors cursor-pointer space-y-3 ${
+542:                     isSelected
+543:                       ? "bg-[#24282B] border-green-500/60"
+544:                       : "bg-[#1A1D1F] border-gray-800 hover:border-gray-700"
+545:                   }`}
+546:                 >
+547:                   <div className="flex items-start justify-between gap-2">
+548:                     <div className="flex items-center gap-2.5 min-w-0">
+549:                       <div className="w-8 h-8 rounded-lg bg-green-500/15 text-green-400 flex items-center justify-center shrink-0">
+550:                         <Workflow size={16} />
+551:                       </div>
+552:                       <div className="min-w-0">
+553:                         <h3 className="text-sm font-semibold text-white truncate">
+554:                           {wf.title}
+555:                         </h3>
+556:                         <p className="text-[11px] text-gray-400">
+557:                           Trigger:{" "}
+558:                           <span className="text-green-400">
+559:                             {wf.trigger_stage || "New Leads"}
+560:                           </span>
+561:                         </p>
+562:                       </div>
+563:                     </div>
+564: 
+565:                     <div className="flex items-center gap-1.5 shrink-0">
+566:                       <button
+567:                         type="button"
+568:                         onClick={(e) => {
+569:                           e.stopPropagation();
+570:                           handleToggleStatus(wf);
+571:                         }}
+572:                         className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1 rounded-full cursor-pointer ${
+573:                           isActive
+574:                             ? "bg-green-500/20 text-green-400"
+575:                             : "bg-gray-800 text-gray-400"
+576:                         }`}
+577:                       >
+578:                         {isActive ? <Play size={10} /> : <Pause size={10} />}
+579:                         <span>{wf.status}</span>
+580:                       </button>
+581:                       <button
+582:                         type="button"
+583:                         onClick={(e) => {
+584:                           e.stopPropagation();
+585:                           handleDeleteWorkflow(wf.id);
+586:                         }}
+587:                         className="text-gray-500 hover:text-red-400 p-1 cursor-pointer"
+588:                       >
+589:                         <Trash2 size={14} />
+590:                       </button>
+591:                     </div>
+592:                   </div>
+593: 
+594:                   <div className="flex flex-wrap items-center gap-1.5">
+595:                     {wfSteps.map((step, i) => (
+596:                       <div
+597:                         key={i}
+598:                         className="inline-flex items-center gap-1 text-[10px]"
+599:                       >
+600:                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#111315] border border-gray-700 text-gray-300 font-medium">
+601:                           {step.channel === "SMS" ? (
+602:                             <MessageSquare size={9} className="text-green-400" />
+603:                           ) : (
+604:                             <Mail size={9} className="text-sky-400" />
+605:                           )}
+606:                           <span>{getStepTimingLabel(step)}</span>
+607:                         </span>
+608:                         {i < wfSteps.length - 1 && (
+609:                           <ArrowRight size={10} className="text-gray-600" />
+610:                         )}
+611:                       </div>
+612:                     ))}
+613:                   </div>
+614: 
+615:                   <div className="flex items-center justify-between text-xs text-gray-400 pt-2 border-t border-gray-800/80">
+616:                     <span>{wfSteps.length} automated step(s)</span>
+617:                     <span className="text-gray-300 font-medium">
+618:                       {wf.triggers_count || 0} runs
+619:                     </span>
+620:                   </div>
+621:                 </div>
+622:               );
+623:             })}
+624:           </div>
+625: 
+626:           {/* Right: Inline Workflow Editor, Enroll Existing Leads, Test Runner & Logs */}
+627:           <div className="lg:col-span-8 space-y-6">
+628:             {selectedWorkflow && (
+629:               <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6 space-y-5">
+630:                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 pb-4">
+631:                   <div className="flex items-center gap-2">
+632:                     <Zap size={16} className="text-green-400" />
+633:                     <h2 className="text-base font-semibold text-white">
+634:                       Edit Sequence &amp; Runner
+635:                     </h2>
+636:                   </div>
+637: 
+638:                   <div className="flex flex-wrap items-center gap-2">
+639:                     <button
+640:                       type="button"
+641:                       disabled={
+642:                         enrollingId === selectedWorkflow.id ||
+643:                         matchingStageLeadCount === 0
+644:                       }
+645:                       onClick={() =>
+646:                         handleEnrollExistingStageLeads(selectedWorkflow)
+647:                       }
+648:                       className="bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 text-xs font-semibold px-3 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+649:                     >
+650:                       <Users size={13} />
+651:                       <span>
+652:                         {enrollingId === selectedWorkflow.id
+653:                           ? "Enrolling..."
+654:                           : `Enroll Existing "${editTriggerStage}" (${matchingStageLeadCount})`}
+655:                       </span>
+656:                     </button>
+657: 
+658:                     <div className="inline-flex items-center gap-1.5 bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-xs">
+659:                       <User size={12} className="text-gray-400" />
+660:                       <select
+661:                         value={testLeadId}
+662:                         onChange={(e) => setTestLeadId(e.target.value)}
+663:                         className="bg-transparent text-gray-200 outline-none cursor-pointer max-w-[140px]"
+664:                       >
+665:                         <option value="">Simulated Prospect</option>
+666:                         {leads.map((l) => (
+667:                           <option
+668:                             key={l.id}
+669:                             value={l.id}
+670:                             className="bg-[#111315]"
+671:                           >
+672:                             {l.full_name || l.name}
+673:                           </option>
+674:                         ))}
+675:                       </select>
+676:                     </div>
+677: 
+678:                     <button
+679:                       type="button"
+680:                       disabled={testingId === selectedWorkflow.id}
+681:                       onClick={() => handleTestCampaign(selectedWorkflow)}
+682:                       className="bg-[#111315] hover:bg-gray-800 border border-gray-700 text-green-400 text-xs font-semibold px-3 py-2 rounded-lg transition-colors cursor-pointer"
+683:                     >
+684:                       {testingId === selectedWorkflow.id
+685:                         ? "Running..."
+686:                         : "Test Now"}
+687:                     </button>
+688: 
+689:                     <button
+690:                       type="button"
+691:                       disabled={savingEdits}
+692:                       onClick={handleSaveSelectedEdits}
+693:                       className="bg-green-600 hover:bg-green-500 text-white text-xs font-semibold px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+694:                     >
+695:                       <Save size={13} />
+696:                       <span>{savingEdits ? "Saving..." : "Save"}</span>
+697:                     </button>
+698:                   </div>
+699:                 </div>
+700: 
+701:                 {/* Inline Title & Trigger Stage */}
+702:                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+703:                   <div>
+704:                     <label className="block text-[11px] text-gray-400 mb-1">
+705:                       Workflow Name
+706:                     </label>
+707:                     <input
+708:                       type="text"
+709:                       value={editTitle}
+710:                       onChange={(e) => setEditTitle(e.target.value)}
+711:                       className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+712:                     />
+713:                   </div>
+714:                   <div>
+715:                     <label className="block text-[11px] text-gray-400 mb-1">
+716:                       Trigger When Lead Enters Stage
+717:                     </label>
+718:                     <select
+719:                       value={editTriggerStage}
+720:                       onChange={(e) => setEditTriggerStage(e.target.value)}
+721:                       className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-gray-200 outline-none focus:border-green-500 cursor-pointer"
+722:                     >
+723:                       {PIPELINE_STAGES.map((stage) => (
+724:                         <option key={stage} value={stage}>
+725:                           {stage}
+726:                         </option>
+727:                       ))}
+728:                     </select>
+729:                   </div>
+730:                 </div>
+731: 
+732:                 {/* Visual Firing Schedule Preview */}
+733:                 <div className="bg-[#111315] border border-sky-500/25 rounded-xl p-3.5 space-y-2">
+734:                   <div className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-400">
+735:                     <Clock size={12} />
+736:                     <span>
+737:                       Live Firing Schedule Preview (9 AM – 7 PM Non-Holiday)
+738:                     </span>
+739:                   </div>
+740:                   <div className="flex flex-wrap items-center gap-2 text-xs">
+741:                     <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold">
+742:                       Trigger: {editTriggerStage}
+743:                     </span>
+744:                     {editSteps.map((step, idx) => (
+745:                       <div key={idx} className="inline-flex items-center gap-2">
+746:                         <ArrowRight size={13} className="text-gray-500" />
+747:                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1A1D1F] border border-gray-700 text-gray-200">
+748:                           {step.channel === "SMS" ? (
+749:                             <MessageSquare
+750:                               size={11}
+751:                               className="text-green-400"
+752:                             />
+753:                           ) : (
+754:                             <Mail size={11} className="text-sky-400" />
+755:                           )}
+756:                           <span className="font-semibold">
+757:                             {getStepTimingLabel(step)}
+758:                           </span>
+759:                           <span className="text-gray-400">
+760:                             ({step.channel})
+761:                           </span>
+762:                         </span>
+763:                       </div>
+764:                     ))}
+765:                   </div>
+766:                 </div>
+767: 
+768:                 {/* Editable Steps */}
+769:                 <div className="space-y-3">
+770:                   <div className="flex items-center justify-between">
+771:                     <span className="text-xs font-semibold text-gray-300">
+772:                       Sequence Steps (Variables: {"{{first_name}}"},{" "}
+773:                       {"{{workspace_name}}"}, {"{{booking_url}}"})
+774:                     </span>
+775:                     <button
+776:                       type="button"
+777:                       onClick={addEditStep}
+778:                       className="text-xs text-green-400 hover:text-green-300 font-medium cursor-pointer"
+779:                     >
+780:                       + Add Step
+781:                     </button>
+782:                   </div>
+783: 
+784:                   {editSteps.map((step, idx) => (
+785:                     <div
+786:                       key={idx}
+787:                       className="bg-[#111315] border border-gray-800 rounded-xl p-4 space-y-2.5"
+788:                     >
+789:                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+790:                         <div className="flex items-center gap-2">
+791:                           <span className="bg-green-500/20 text-green-400 font-bold px-2 py-0.5 rounded">
+792:                             Step {idx + 1}
+793:                           </span>
+794:                           <select
+795:                             value={step.channel}
+796:                             onChange={(e) =>
+797:                               updateEditStep(
+798:                                 idx,
+799:                                 "channel",
+800:                                 e.target.value as "SMS" | "Email"
+801:                               )
+802:                             }
+803:                             className="bg-[#1A1D1F] border border-gray-700 rounded-lg px-2 py-1 text-xs text-white"
+804:                           >
+805:                             <option value="SMS">SMS</option>
+806:                             <option value="Email">Email</option>
+807:                           </select>
+808:                           <div className="inline-flex items-center gap-1 text-gray-400">
+809:                             <Clock size={12} />
+810:                             <span>Day</span>
+811:                             <input
+812:                               type="number"
+813:                               min={0}
+814:                               value={step.day}
+815:                               onChange={(e) => {
+816:                                 const d = Math.max(
+817:                                   0,
+818:                                   Number(e.target.value) || 0
+819:                                 );
+820:                                 updateEditStep(idx, "day", d);
+821:                                 updateEditStep(
+822:                                   idx,
+823:                                   "delay_label",
+824:                                   d === 0 ? "Instant (0m)" : `Day ${d}`
+825:                                 );
+826:                               }}
+827:                               className="w-14 bg-[#1A1D1F] border border-gray-700 rounded px-2 py-0.5 text-xs text-white"
+828:                             />
+829:                             <span className="text-[11px] text-sky-400 ml-1">
+830:                               ({getStepTimingLabel(step)})
+831:                             </span>
+832:                           </div>
+833:                         </div>
+834: 
+835:                         {editSteps.length > 1 && (
+836:                           <button
+837:                             type="button"
+838:                             onClick={() => removeEditStep(idx)}
+839:                             className="text-gray-500 hover:text-red-400 p-1 cursor-pointer"
+840:                             title="Remove step"
+841:                           >
+842:                             <Trash2 size={13} />
+843:                           </button>
+844:                         )}
+845:                       </div>
+846: 
+847:                       <textarea
+848:                         rows={2}
+849:                         value={step.message}
+850:                         onChange={(e) =>
+
+=== src\app\api\workflows\trigger\route.ts (1..220 of 366) ===
+1: import { NextResponse } from "next/server";
+2: import { createClient } from "@supabase/supabase-js";
+3: import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+4: import {
+5:   canContactLeadNow,
+6:   getNextAllowedOutreachIso,
+7: } from "@/lib/complianceSchedule";
+8: 
+9: export interface DripStep {
+10:   day: number;
+11:   channel: "SMS" | "Email";
+12:   delay_label: string;
+13:   message: string;
+14: }
+15: 
+16: function isCobrokeAgent(lead: any): boolean {
+17:   if (!lead) return false;
+18:   if (lead.qualification_data?.is_cobroke_agent) return true;
+19:   if (lead.outreach_track === "paused") return true;
+20:   const roleStr = String(lead.lead_role || "").toLowerCase();
+21:   const tagStr = String(lead.tag || "").toLowerCase();
+22:   return (
+23:     roleStr.includes("agent") ||
+24:     tagStr.includes("co-broke") ||
+25:     tagStr.includes("agent")
+26:   );
+27: }
+28: 
+29: function isDncOrPaused(lead: any): boolean {
+30:   if (!lead) return true;
+31:   const st = String(lead.status || "").toLowerCase();
+32:   return Boolean(
+33:     lead.opted_out ||
+34:       lead.sms_opted_out ||
+35:       lead.qualification_data?.dnc ||
+36:       lead.qualification_data?.ai_paused ||
+37:       lead.outreach_track === "paused" ||
+38:       st === "archived / dnc" ||
+39:       st.includes("dnc") ||
+40:       isCobrokeAgent(lead)
+41:   );
+42: }
+43: 
+44: export async function POST(request: Request) {
+45:   try {
+46:     const { tenantId, leadId, stage, workflowId, enrollExisting } =
+47:       await request.json();
+48: 
+49:     if (!tenantId) {
+50:       return NextResponse.json(
+51:         { error: "tenantId is required" },
+52:         { status: 400 }
+53:       );
+54:     }
+55: 
+56:     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+57:     const supabaseKey =
+58:       process.env.SUPABASE_SERVICE_ROLE_KEY ||
+59:       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
+60:     const supabase = createClient(supabaseUrl, supabaseKey);
+61: 
+62:     const { data: tenant } = await supabase
+63:       .from("tenants")
+64:       .select("id, name, brokerage, twilio_phone_number, booking_url, mainline_config")
+65:       .eq("id", tenantId)
+66:       .single();
+67: 
+68:     const workspaceName =
+69:       tenant?.brokerage || tenant?.name || "OperReach Real Estate";
+70:     const fromPhone =
+71:       tenant?.twilio_phone_number || process.env.TWILIO_PHONE_NUMBER || "";
+72:     const connectedMailbox =
+73:       tenant?.mainline_config?.connected_email?.email || "";
+74: 
+75:     const nowDate = new Date();
+76:     const nowIso = nowDate.toISOString();
+77:     const contactWindow = canContactLeadNow(nowDate);
+78:     const isManualSingleTest = Boolean(workflowId && !enrollExisting);
+79: 
+80:     let wfQuery = supabase
+81:       .from("workflows")
+82:       .select("*")
+83:       .eq("tenant_id", tenantId);
+84: 
+85:     if (workflowId) {
+86:       wfQuery = wfQuery.eq("id", workflowId);
+87:     } else {
+88:       wfQuery = wfQuery.eq("status", "Active");
+89:       if (stage) {
+90:         wfQuery = wfQuery.eq("trigger_stage", stage);
+91:       }
+92:     }
+93: 
+94:     const { data: matchingWorkflows } = await wfQuery;
+95: 
+96:     if (!matchingWorkflows || matchingWorkflows.length === 0) {
+97:       return NextResponse.json({ triggered: 0, enrolled: 0, logs: [] });
+98:     }
+99: 
+100:     // Build target lead list (either single lead or bulk enrollExisting for matching stage)
+101:     let targetLeads: any[] = [];
+102:     if (enrollExisting && matchingWorkflows[0]) {
+103:       const triggerStage = matchingWorkflows[0].trigger_stage || "New Leads";
+104:       const { data: stageLeads } = await supabase
+105:         .from("leads")
+106:         .select("*")
+107:         .eq("tenant_id", tenantId)
+108:         .eq("status", triggerStage)
+109:         .neq("status", "Archived / DNC")
+110:         .order("created_at", { ascending: false })
+111:         .limit(100);
+112:       targetLeads = (stageLeads || []).filter((l) => !isDncOrPaused(l));
+113:     } else if (leadId) {
+114:       const { data: leadRow } = await supabase
+115:         .from("leads")
+116:         .select("*")
+117:         .eq("id", leadId)
+118:         .single();
+119:       if (leadRow) targetLeads = [leadRow];
+120:     } else if (isManualSingleTest) {
+121:       // Simulated prospect test
+122:       targetLeads = [null];
+123:     }
+124: 
+125:     if (targetLeads.length === 0) {
+126:       return NextResponse.json({
+127:         triggered: 0,
+128:         enrolled: 0,
+129:         queuedForBusinessHours: 0,
+130:         skippedReason: "No eligible active leads found in this stage.",
+131:         logs: [],
+132:       });
+133:     }
+134: 
+135:     const createdLogs: any[] = [];
+136:     let enrolledCount = 0;
+137:     let queuedForBusinessHours = 0;
+138: 
+139:     for (const wf of matchingWorkflows) {
+140:       const steps: DripStep[] =
+141:         Array.isArray(wf.steps) && wf.steps.length > 0
+142:           ? wf.steps
+143:           : [
+144:               {
+145:                 day: 0,
+146:                 channel: "SMS",
+147:                 delay_label: "Instant (0m)",
+148:                 message: `Hi {{first_name}}, thanks for connecting with {{workspace_name}}! How can our team help you today?`,
+149:               },
+150:             ];
+151: 
+152:       const stepOne = steps[0];
+153: 
+154:       for (const lead of targetLeads) {
+155:         if (lead && !isManualSingleTest && isDncOrPaused(lead)) {
+156:           continue;
+157:         }
+158: 
+159:         // Prevent duplicate active enrollment for bulk enrollExisting or auto-triggers
+160:         if (lead?.id && !isManualSingleTest) {
+161:           const { data: existingEnroll } = await supabase
+162:             .from("workflow_enrollments")
+163:             .select("id")
+164:             .eq("workflow_id", wf.id)
+165:             .eq("lead_id", lead.id)
+166:             .eq("status", "active")
+167:             .limit(1);
+168: 
+169:           if (existingEnroll && existingEnroll.length > 0) {
+170:             continue;
+171:           }
+172: 
+173:           const tenMinsAgo = new Date(
+174:             Date.now() - 10 * 60 * 1000
+175:           ).toISOString();
+176:           const { data: recentDup } = await supabase
+177:             .from("workflow_logs")
+178:             .select("id")
+179:             .eq("workflow_id", wf.id)
+180:             .eq("lead_id", lead.id)
+181:             .gte("created_at", tenMinsAgo)
+182:             .limit(1);
+183: 
+184:           if (recentDup && recentDup.length > 0) {
+185:             continue;
+186:           }
+187:         }
+188: 
+189:         const firstName = (lead?.full_name || lead?.name || "there")
+190:           .trim()
+191:           .split(/\s+/)[0];
+192:         const cleanPhone = String(lead?.phone || "").trim();
+193:         const cleanEmail = String(lead?.email || "").trim();
+194: 
+195:         const renderedMessage = String(stepOne.message || "")
+196:           .replace(/\{\{first_name\}\}/gi, firstName)
+197:           .replace(/\{\{workspace_name\}\}/gi, workspaceName)
+198:           .replace(/\{\{booking_url\}\}/gi, tenant?.booking_url || "");
+199: 
+200:         // If automated trigger fires outside 9 AM - 7 PM or on a US Holiday, queue Step 1 cleanly for next business morning!
+201:         if (!isManualSingleTest && !contactWindow.allowed && lead?.id) {
+202:           const nextSafeIso = getNextAllowedOutreachIso(nowDate);
+203:           try {
+204:             const { error: qErr } = await supabase
+205:               .from("workflow_enrollments")
+206:               .insert([
+207:                 {
+208:                   tenant_id: tenantId,
+209:                   workflow_id: wf.id,
+210:                   lead_id: lead.id,
+211:                   current_step_index: 0,
+212:                   status: "active",
+213:                   next_run_at: nextSafeIso,
+214:                 },
+215:               ]);
+216:             if (!qErr) {
+217:               enrolledCount++;
+218:               queuedForBusinessHours++;
+219:             }
+220:           } catch {}
+
+=== src\lib\connectedEmail.ts (1..136 of 136) ===
+1: import { type SupabaseClient } from "@supabase/supabase-js";
+2: 
+3: function encodeMimeSubject(subject: string): string {
+4:   if (/^[\x20-\x7E]*$/.test(subject)) return subject;
+5:   return `=?UTF-8?B?${Buffer.from(subject, "utf8").toString("base64")}?=`;
+6: }
+7: 
+8: function toBase64Url(input: string): string {
+9:   return Buffer.from(input, "utf8")
+10:     .toString("base64")
+11:     .replace(/\+/g, "-")
+12:     .replace(/\//g, "_")
+13:     .replace(/=+$/, "");
+14: }
+15: 
+16: export async function sendConnectedEmail(params: {
+17:   supabase: SupabaseClient;
+18:   tenant: any;
+19:   toEmail: string;
+20:   toName?: string;
+21:   subject: string;
+22:   textBody: string;
+23: }): Promise<{ ok: boolean; provider?: string; error?: string }> {
+24:   const { supabase, tenant, toEmail, subject, textBody } = params;
+25:   const cleanTo = String(toEmail || "").trim();
+26:   if (!tenant?.id || !cleanTo || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTo)) {
+27:     return { ok: false, error: "Invalid recipient email" };
+28:   }
+29: 
+30:   const cfg = (tenant.mainline_config || {}) as Record<string, any>;
+31:   const conn = cfg.connected_email;
+32:   if (!conn?.provider || !conn?.access_token) {
+33:     return { ok: false, error: "No connected email configured" };
+34:   }
+35: 
+36:   if (conn.provider === "google") {
+37:     let accessToken = String(conn.access_token).trim();
+38:     const refreshToken = String(conn.refresh_token || "").trim();
+39:     const expiresAt = Number(conn.expires_at || 0);
+40: 
+41:     // Auto-refresh Google access token if expired or within 3 minutes of expiry
+42:     if (refreshToken && (!expiresAt || Date.now() >= expiresAt - 3 * 60 * 1000)) {
+43:       const clientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
+44:       const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || "").trim();
+45:       if (clientId && clientSecret) {
+46:         const refRes = await fetch("https://oauth2.googleapis.com/token", {
+47:           method: "POST",
+48:           headers: { "Content-Type": "application/x-www-form-urlencoded" },
+49:           body: new URLSearchParams({
+50:             client_id: clientId,
+51:             client_secret: clientSecret,
+52:             refresh_token: refreshToken,
+53:             grant_type: "refresh_token",
+54:           }),
+55:         }).catch(() => null);
+56: 
+57:         const refJson = refRes ? await refRes.json().catch(() => ({})) : {};
+58:         if (refRes?.ok && refJson?.access_token) {
+59:           accessToken = String(refJson.access_token).trim();
+60:           const nextExpires = Date.now() + Number(refJson.expires_in || 3500) * 1000;
+61:           const updatedConn = {
+62:             ...conn,
+63:             access_token: accessToken,
+64:             expires_at: nextExpires,
+65:           };
+66:           tenant.mainline_config = { ...cfg, connected_email: updatedConn };
+67:           await supabase
+68:             .from("tenants")
+69:             .update({ mainline_config: tenant.mainline_config })
+70:             .eq("id", tenant.id);
+71:         }
+72:       }
+73:     }
+74: 
+75:     const fromEmail = String(conn.email || "").trim();
+76:     const displayFromName = String(
+77:       tenant.agent_name || conn.from_name || tenant.brokerage || "Real Estate Team"
+78:     )
+79:       .replace(/["<>]/g, "")
+80:       .trim();
+81: 
+82:     const fromHeader = fromEmail
+83:       ? `"${displayFromName}" <${fromEmail}>`
+84:       : displayFromName;
+85: 
+86:     const cleanBody = textBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "").trim();
+87:     const phone =
+88:       tenant.mainline_phone_number ||
+89:       tenant.business_phone ||
+90:       tenant.twilio_phone_number ||
+91:       "";
+92:     const signature = [
+93:       "",
+94:       "--",
+95:       displayFromName,
+96:       tenant.brokerage || tenant.name || "",
+97:       phone ? `Direct: ${phone}` : "",
+98:     ]
+99:       .filter((line, idx) => idx < 2 || Boolean(line))
+100:       .join("\r\n");
+101: 
+102:     const mimeMessage = [
+103:       `From: ${fromHeader}`,
+104:       `To: ${cleanTo}`,
+105:       `Subject: ${encodeMimeSubject(subject)}`,
+106:       "MIME-Version: 1.0",
+107:       'Content-Type: text/plain; charset="UTF-8"',
+108:       "",
+109:       `${cleanBody}\r\n${signature}`,
+110:     ].join("\r\n");
+111: 
+112:     const sendRes = await fetch(
+113:       "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+114:       {
+115:         method: "POST",
+116:         headers: {
+117:           Authorization: `Bearer ${accessToken}`,
+118:           "Content-Type": "application/json",
+119:         },
+120:         body: JSON.stringify({ raw: toBase64Url(mimeMessage) }),
+121:       }
+122:     ).catch(() => null);
+123: 
+124:     if (sendRes?.ok) {
+125:       return { ok: true, provider: "google" };
+126:     }
+127:     const errJson = sendRes ? await sendRes.json().catch(() => ({})) : {};
+128:     return {
+129:       ok: false,
+130:       provider: "google",
+131:       error: errJson?.error?.message || `Gmail send HTTP ${sendRes?.status || 0}`,
+132:     };
+133:   }
+134: 
+135:   return { ok: false, error: `Unsupported provider: ${conn.provider}` };
+136: }

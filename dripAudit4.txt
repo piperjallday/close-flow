@@ -1,0 +1,543 @@
+=== EMAIL SENDERS IN CODEBASE ===
+src\app\api\alerts\new-signup\route.ts:7: const resendKey = process.env.RESEND_API_KEY;
+src\app\api\alerts\new-signup\route.ts:14: "Add RESEND_API_KEY and FOUNDER_ALERT_EMAIL in .env.local to receive instant signup alerts.",
+src\app\api\call-center\triage\callback\route.ts:426: process.env.RESEND_API_KEY
+src\app\api\call-center\triage\callback\route.ts:428: await fetch("https://api.resend.com/emails", {
+src\app\api\call-center\triage\callback\route.ts:431: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\app\api\call-center\webhook\route.ts:1004: if (alertEmail && process.env.RESEND_API_KEY) {
+src\app\api\call-center\webhook\route.ts:1005: await fetch("https://api.resend.com/emails", {
+src\app\api\call-center\webhook\route.ts:1008: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\app\api\call-center\webhook\route.ts:1697: if (agentEmail && process.env.RESEND_API_KEY) {
+src\app\api\call-center\webhook\route.ts:1698: await fetch("https://api.resend.com/emails", {
+src\app\api\call-center\webhook\route.ts:1701: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\app\api\capture\route.ts:642: if (agentAlertEmail && process.env.RESEND_API_KEY) {
+src\app\api\capture\route.ts:643: await fetch("https://api.resend.com/emails", {
+src\app\api\capture\route.ts:646: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\app\api\concierge\respond\route.ts:1504: if (agentEmail && process.env.RESEND_API_KEY) {
+src\app\api\concierge\respond\route.ts:1505: await fetch("https://api.resend.com/emails", {
+src\app\api\concierge\respond\route.ts:1508: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\app\api\invites\send\route.ts:27: if (!process.env.RESEND_API_KEY) {
+src\app\api\invites\send\route.ts:31: const res = await fetch("https://api.resend.com/emails", {
+src\app\api\invites\send\route.ts:34: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\app\api\leads\tour-prep\route.ts:117: const apiKey = process.env.RESEND_API_KEY;
+src\app\api\leads\tour-prep\route.ts:122: "RESEND_API_KEY is missing in your Vercel Environment Variables.",
+src\app\api\leads\tour-prep\route.ts:138: const res = await fetch("https://api.resend.com/emails", {
+src\app\api\listings\prospect\route.ts:331: if (socialPublished > 0 && process.env.RESEND_API_KEY) {
+src\app\api\listings\prospect\route.ts:339: await fetch("https://api.resend.com/emails", {
+src\app\api\listings\prospect\route.ts:342: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\app\api\p\tour\route.ts:444: if (process.env.RESEND_API_KEY && cleanEmail) {
+src\app\api\p\tour\route.ts:461: fetch("https://api.resend.com/emails", {
+src\app\api\p\tour\route.ts:464: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\app\api\support\route.ts:50: if (process.env.RESEND_API_KEY) {
+src\app\api\support\route.ts:57: await fetch("https://api.resend.com/emails", {
+src\app\api\support\route.ts:60: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\app\api\webhooks\mls-drip\route.ts:115: if (process.env.RESEND_API_KEY) {
+src\app\api\webhooks\mls-drip\route.ts:124: await fetch("https://api.resend.com/emails", {
+src\app\api\webhooks\mls-drip\route.ts:127: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\lib\autonomous-fulfillment.ts:744: if (agentEmail && process.env.RESEND_API_KEY) {
+src\lib\autonomous-fulfillment.ts:745: await fetch("https://api.resend.com/emails", {
+src\lib\autonomous-fulfillment.ts:748: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+src\lib\operdealSync.ts:338: // 2. Resolve Agent's email for Email Receipt Copy (if RESEND_API_KEY is configured)
+src\lib\operdealSync.ts:344: if (agentEmail && process.env.RESEND_API_KEY) {
+src\lib\operdealSync.ts:346: const emailRes = await fetch("https://api.resend.com/emails", {
+src\lib\operdealSync.ts:349: Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+
+=== src\app\api\workflows\trigger\route.ts (221..366 of 366) ===
+221: 
+222:           await supabase
+223:             .from("leads")
+224:             .update({
+225:               qualification_data: {
+226:                 ...(lead.qualification_data || {}),
+227:                 next_step: {
+228:                   label: `${wf.title} (Step 1)`,
+229:                   scheduled_at: nextSafeIso,
+230:                 },
+231:               },
+232:             })
+233:             .eq("id", lead.id);
+234:           continue;
+235:         }
+236: 
+237:         let deliveryStatus = "simulated_sent";
+238: 
+239:         if (stepOne.channel === "SMS" && cleanPhone && fromPhone) {
+240:           const sent = await sendTwilioSms({
+241:             to: cleanPhone,
+242:             from: fromPhone,
+243:             body: `${renderedMessage} (Reply STOP to opt out)`,
+244:           });
+245:           deliveryStatus = sent ? "sent_sms" : "sms_failed";
+246: 
+247:           if (sent && lead?.id) {
+248:             await Promise.all([
+249:               supabase.from("lead_messages").insert([
+250:                 {
+251:                   lead_id: lead.id,
+252:                   direction: "OUTBOUND",
+253:                   body: `[Workflow: ${wf.title}] ${renderedMessage}`,
+254:                 },
+255:               ]),
+256:               supabase
+257:                 .from("leads")
+258:                 .update({
+259:                   last_contacted_at: nowIso,
+260:                   last_activity_label: `Workflow SMS (${wf.title})`,
+261:                   last_activity_at: nowIso,
+262:                 })
+263:                 .eq("id", lead.id),
+264:             ]);
+265:           }
+266:         } else if (stepOne.channel === "Email" && cleanEmail) {
+267:           // Resend is reserved for system alerts only — lead emails route through Connected Mailbox
+268:           deliveryStatus = connectedMailbox
+269:             ? "queued_for_connected_email"
+270:             : "needs_connected_email";
+271:         }
+272: 
+273:         const { data: logEntry } = await supabase
+274:           .from("workflow_logs")
+275:           .insert([
+276:             {
+277:               tenant_id: tenantId,
+278:               workflow_id: wf.id,
+279:               lead_id: lead?.id || null,
+280:               lead_name: lead?.full_name || lead?.name || "Test Prospect",
+281:               step_index: 1,
+282:               channel: stepOne.channel,
+283:               message_sent: renderedMessage,
+284:               status: deliveryStatus,
+285:             },
+286:           ])
+287:           .select()
+288:           .single();
+289: 
+290:         if (logEntry) createdLogs.push(logEntry);
+291: 
+292:         // Enroll lead for Step 2+ on a compliant non-holiday business day
+293:         if (lead?.id && steps.length > 1) {
+294:           const stepTwo = steps[1];
+295:           const delayDays = Math.max(
+296:             1,
+297:             Number(stepTwo.day || 1) - Number(stepOne.day || 0)
+298:           );
+299:           const rawNext = new Date(
+300:             Date.now() + delayDays * 24 * 60 * 60 * 1000
+301:           );
+302:           const nextRunAt = getNextAllowedOutreachIso(rawNext);
+303: 
+304:           try {
+305:             await supabase
+306:               .from("workflow_enrollments")
+307:               .update({ status: "superseded" })
+308:               .eq("workflow_id", wf.id)
+309:               .eq("lead_id", lead.id)
+310:               .eq("status", "active");
+311: 
+312:             const { error: enrollErr } = await supabase
+313:               .from("workflow_enrollments")
+314:               .insert([
+315:                 {
+316:                   tenant_id: tenantId,
+317:                   workflow_id: wf.id,
+318:                   lead_id: lead.id,
+319:                   current_step_index: 1,
+320:                   status: "active",
+321:                   next_run_at: nextRunAt,
+322:                 },
+323:               ]);
+324: 
+325:             if (!enrollErr) {
+326:               enrolledCount++;
+327:               await supabase
+328:                 .from("leads")
+329:                 .update({
+330:                   qualification_data: {
+331:                     ...(lead.qualification_data || {}),
+332:                     next_step: {
+333:                       label: `${wf.title} (Step 2 ${stepTwo.channel})`,
+334:                       scheduled_at: nextRunAt,
+335:                     },
+336:                   },
+337:                 })
+338:                 .eq("id", lead.id);
+339:             }
+340:           } catch {}
+341:         }
+342:       }
+343: 
+344:       if (createdLogs.length > 0) {
+345:         await supabase
+346:           .from("workflows")
+347:           .update({
+348:             triggers_count:
+349:               Number(wf.triggers_count || 0) + createdLogs.length,
+350:           })
+351:           .eq("id", wf.id);
+352:       }
+353:     }
+354: 
+355:     return NextResponse.json({
+356:       triggered: createdLogs.length,
+357:       enrolled: enrolledCount,
+358:       queuedForBusinessHours,
+359:       logs: createdLogs,
+360:     });
+361:   } catch (err: unknown) {
+362:     const msg =
+363:       err instanceof Error ? err.message : "Failed to trigger workflow";
+364:     return NextResponse.json({ error: msg }, { status: 500 });
+365:   }
+366: }
+
+=== src\lib\dripRenderer.ts (1..200 of 242) ===
+1: import { cleanHumanAreaName } from "@/lib/cleanArea";
+2: export interface DripRenderContext {
+3:   lead: any;
+4:   tenant: any;
+5:   partnerLenderName?: string | null;
+6:   siteUrl?: string;
+7: }
+8: 
+9: export interface RenderedDripResult {
+10:   ok: boolean;
+11:   blockedReason?: string;
+12:   subject: string;
+13:   body: string;
+14: }
+15: 
+16: export function buildLeadVariables(ctx: DripRenderContext): Record<string, string> {
+17:   const { lead, tenant, partnerLenderName } = ctx;
+18:   const siteUrl = (ctx.siteUrl || process.env.NEXT_PUBLIC_SITE_URL || "https://operreach.com").replace(/\/$/, "");
+19:   const qd = lead?.qualification_data || {};
+20: 
+21:   const rawName = String(lead?.full_name || lead?.name || "").trim();
+22:   const rawFirst = rawName.split(/\s+/)[0] || "";
+23:   const isPlaceholderName =
+24:     !rawFirst ||
+25:     /^(there|imported|unnamed|lead|prospect|inbound|sms|caller|unknown)$/i.test(rawFirst);
+26:   const firstName = isPlaceholderName ? "" : rawFirst;
+27: 
+28:   const agentName = String(
+29:     tenant?.agent_name || tenant?.brokerage || tenant?.name || "your agent"
+30:   ).trim();
+31:   const rawArea = String(
+32:     qd.location || lead?.location || qd.saved_search?.city || ""
+33:   ).trim();
+34:   const area = cleanHumanAreaName(rawArea, "Northeast Florida");
+35:   const propertyAddress = String(
+36:     qd.property_address || lead?.location || qd.location || "your home"
+37:   ).trim();
+38:   const listingAddress = String(
+39:     qd.listing_address || qd.property_address || lead?.location || "that home"
+40:   ).trim();
+41: 
+42:   const roleLower = String(lead?.lead_role || qd.asset_type || "").toLowerCase();
+43:   const isSeller = roleLower.includes("sell") || /valuation|home\s*value/i.test(String(lead?.source || ""));
+44:   const defaultCaptureLink = tenant?.id
+45:     ? isSeller
+46:       ? `${siteUrl}/valuation/${tenant.id}`
+47:       : `${siteUrl}/guide/${tenant.id}`
+48:     : `${siteUrl}`;
+49: 
+50:   const captureLink = String(
+51:     qd.capture_url || tenant?.capture_url || defaultCaptureLink
+52:   ).trim();
+53:   const bookingLink = String(
+54:     tenant?.booking_url || tenant?.mainline_config?.booking_url || captureLink
+55:   ).trim();
+56:   const lenderName = String(
+57:     partnerLenderName || tenant?.mainline_config?.preferred_lender_name || "a local lender"
+58:   ).trim();
+59:   const leadSource = String(lead?.source || lead?.added_via || "reaching out").trim();
+60:   const sourceDetail = String(
+61:     qd.cta_keyword || qd.source_detail || qd.listing_address || ""
+62:   ).trim();
+63: 
+64:   return {
+65:     first_name: firstName,
+66:     agent_name: agentName || "your agent",
+67:     workspace_name: String(tenant?.brokerage || tenant?.name || agentName || "our team").trim(),
+68:     area: area || "your area",
+69:     property_address: propertyAddress || "your home",
+70:     listing_address: listingAddress || "that home",
+71:     capture_link: captureLink,
+72:     booking_link: bookingLink,
+73:     booking_url: bookingLink,
+74:     lender_name: lenderName || "a local lender",
+75:     lead_source: leadSource,
+76:     source_detail: sourceDetail,
+77:   };
+78: }
+79: 
+80: export function renderSafeDripTemplate(params: {
+81:   rawBody: string;
+82:   rawSubject?: string;
+83:   ctx: DripRenderContext;
+84:   requireBookingLink?: boolean;
+85: }): RenderedDripResult {
+86:   const vars = buildLeadVariables(params.ctx);
+87: 
+88:   if (params.requireBookingLink && !vars.booking_link) {
+89:     return {
+90:       ok: false,
+91:       blockedReason: "Missing calendar booking link in Settings (booking_url).",
+92:       subject: "",
+93:       body: "",
+94:     };
+95:   }
+96:   if (/\{\{\s*capture_link\s*\}\}/i.test(params.rawBody) && !vars.capture_link) {
+97:     return {
+98:       ok: false,
+99:       blockedReason: "Missing lead capture link (capture_link).",
+100:       subject: "",
+101:       body: "",
+102:     };
+103:   }
+104: 
+105:   const replaceTokens = (input: string): string => {
+106:     let out = String(input || "");
+107: 
+108:     // Natural greeting fallback when {{first_name}} is empty
+109:     if (!vars.first_name) {
+110:       out = out
+111:         .replace(/\b(Hi|Hey|Hello)\s+\{\{\s*first_name\s*\}\},?/gi, "$1 there,")
+112:         .replace(/^\s*\{\{\s*first_name\s*\}\},\s*/gim, "Hi there — ");
+113:     }
+114: 
+115:     // Natural fallback if {{source_detail}} is empty
+116:     if (!vars.source_detail) {
+117:       out = out
+118:         .replace(/thanks for commenting\s+\{\{\s*source_detail\s*\}\}\./gi, "thanks for reaching out.")
+119:         .replace(/\{\{\s*source_detail\s*\}\}\s+mentioned/gi, "Someone mentioned");
+120:     }
+121: 
+122:     out = out.replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi, (_, key: string) => {
+123:       const k = key.toLowerCase();
+124:       return vars[k] !== undefined && vars[k] !== "" ? vars[k] : "";
+125:     });
+126: 
+127:     // Clean up double spaces or stray punctuation
+128:     return out
+129:       .replace(/[ \t]{2,}/g, " ")
+130:       .replace(/\s+([,.;!?])/g, "$1")
+131:       .trim();
+132:   };
+133: 
+134:   const renderedBody = replaceTokens(params.rawBody);
+135:   const renderedSubject = replaceTokens(params.rawSubject || "Quick real estate follow-up");
+136: 
+137:   // Hard safety gate: block if any raw {{variable}} survived
+138:   if (/\{\{[^}]*\}\}/.test(renderedBody) || /\{\{[^}]*\}\}/.test(renderedSubject)) {
+139:     return {
+140:       ok: false,
+141:       blockedReason: "Blocked unreplaced {{variable}} token in template.",
+142:       subject: renderedSubject,
+143:       body: renderedBody,
+144:     };
+145:   }
+146: 
+147:   return {
+148:     ok: true,
+149:     subject: renderedSubject,
+150:     body: renderedBody,
+151:   };
+152: }
+153: 
+154: export function appendEmailUnsubscribeFooter(params: {
+155:   textBody: string;
+156:   tenant: any;
+157:   leadId?: string;
+158:   siteUrl?: string;
+159: }): string {
+160:   const site = (params.siteUrl || process.env.NEXT_PUBLIC_SITE_URL || "https://operreach.com").replace(/\/$/, "");
+161:   const office = String(params.tenant?.brokerage || params.tenant?.name || "Real Estate Office").trim();
+162:   const unsubNote = params.leadId
+163:     ? `To stop receiving email updates, reply UNSUBSCRIBE anytime or visit ${site}/unsubscribe?lead=${encodeURIComponent(params.leadId)}`
+164:     : `To stop receiving email updates, reply UNSUBSCRIBE anytime.`;
+165: 
+166:   if (/unsubscribe/i.test(params.textBody)) return params.textBody;
+167:   return `${params.textBody.trim()}\n\n---\n${office}\n${unsubNote}`;
+168: }
+169: 
+170: export async function canSendMarketingSmsUnderCap(params: {
+171:   supabase: any;
+172:   leadId: string;
+173:   nowMs?: number;
+174: }): Promise<{ allowed: boolean; reason?: string }> {
+175:   const { supabase, leadId, nowMs = Date.now() } = params;
+176:   if (!leadId) return { allowed: true };
+177: 
+178:   const sevenDaysAgoIso = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
+179:   const twentyHoursAgoMs = nowMs - 20 * 60 * 60 * 1000;
+180: 
+181:   const { data: recentOutbound } = await supabase
+182:     .from("lead_messages")
+183:     .select("body, created_at")
+184:     .eq("lead_id", leadId)
+185:     .eq("direction", "OUTBOUND")
+186:     .gte("created_at", sevenDaysAgoIso)
+187:     .order("created_at", { ascending: false })
+188:     .limit(20);
+189: 
+190:   // Exclude Connected Gmail log rows so email sends never consume the SMS cap
+191:   const smsOnly = (recentOutbound || []).filter(
+192:     (m: any) => !/\[Connected Gmail Sent/i.test(String(m.body || ""))
+193:   );
+194: 
+195:   const sentToday = smsOnly.some(
+196:     (m: any) => new Date(m.created_at).getTime() >= twentyHoursAgoMs
+197:   );
+198:   if (sentToday) {
+199:     return { allowed: false, reason: "daily_1_sms_cap_reached" };
+200:   }
+
+=== src\app\workflows\WorkflowsClient.tsx (851..998 of 998) ===
+851:                           updateEditStep(idx, "message", e.target.value)
+852:                         }
+853:                         className="w-full bg-[#1A1D1F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-gray-200 outline-none focus:border-green-500"
+854:                       />
+855:                     </div>
+856:                   ))}
+857:                 </div>
+858:               </div>
+859:             )}
+860: 
+861:             {/* Live Execution Log */}
+862:             <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6 space-y-4">
+863:               <h3 className="text-sm font-semibold text-white">
+864:                 Recent Automation Activity
+865:               </h3>
+866:               {logs.length === 0 ? (
+867:                 <p className="text-xs text-gray-500">
+868:                   No automated messages dispatched yet. Click &ldquo;Enroll
+869:                   Existing&rdquo; or &ldquo;Test Now&rdquo; above.
+870:                 </p>
+871:               ) : (
+872:                 <div className="divide-y divide-gray-800 bg-[#111315] border border-gray-800 rounded-xl overflow-hidden">
+873:                   {logs.slice(0, 15).map((log) => (
+874:                     <div key={log.id} className="p-3.5 text-xs space-y-1">
+875:                       <div className="flex items-center justify-between gap-2">
+876:                         <span className="font-semibold text-gray-200 inline-flex items-center gap-1.5">
+877:                           {log.channel === "SMS" ? (
+878:                             <MessageSquare
+879:                               size={12}
+880:                               className="text-green-400"
+881:                             />
+882:                           ) : (
+883:                             <Mail size={12} className="text-blue-400" />
+884:                           )}
+885:                           {log.lead_name || "Prospect"} • Step {log.step_index}{" "}
+886:                           ({log.channel})
+887:                         </span>
+888:                         <div className="flex items-center gap-2 shrink-0">
+889:                           {log.created_at && (
+890:                             <span className="text-[10px] text-gray-500">
+891:                               {new Date(log.created_at).toLocaleString([], {
+892:                                 month: "short",
+893:                                 day: "numeric",
+894:                                 hour: "numeric",
+895:                                 minute: "2-digit",
+896:                               })}
+897:                             </span>
+898:                           )}
+899:                           <span className="text-[10px] bg-green-500/15 text-green-400 px-2 py-0.5 rounded uppercase">
+900:                             {log.status}
+901:                           </span>
+902:                         </div>
+903:                       </div>
+904:                       <p className="text-gray-400 truncate">
+905:                         {log.message_sent}
+906:                       </p>
+907:                     </div>
+908:                   ))}
+909:                 </div>
+910:               )}
+911:             </div>
+912:           </div>
+913:         </div>
+914: 
+915:         {/* Create New Campaign Modal */}
+916:         {isModalOpen && (
+917:           <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+918:             <div className="bg-[#24282B] border border-gray-700 rounded-2xl w-full max-w-xl p-6 shadow-2xl space-y-5">
+919:               <div className="flex items-center justify-between">
+920:                 <h3 className="text-lg font-semibold text-white">
+921:                   Build Multi-Step Drip Campaign
+922:                 </h3>
+923:                 <button
+924:                   type="button"
+925:                   onClick={() => setIsModalOpen(false)}
+926:                   className="text-gray-400 hover:text-white cursor-pointer"
+927:                 >
+928:                   <X size={20} />
+929:                 </button>
+930:               </div>
+931: 
+932:               <form onSubmit={handleCreateCampaign} className="space-y-4">
+933:                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+934:                   <div>
+935:                     <label className="block text-xs text-gray-400 mb-1">
+936:                       Campaign Name *
+937:                     </label>
+938:                     <input
+939:                       type="text"
+940:                       required
+941:                       value={newCampaign.title}
+942:                       onChange={(e) =>
+943:                         setNewCampaign({
+944:                           ...newCampaign,
+945:                           title: e.target.value,
+946:                         })
+947:                       }
+948:                       placeholder="e.g. Open House Follow-Up"
+949:                       className="w-full bg-[#111315] border border-gray-700 rounded-xl px-3.5 py-2 text-sm text-white outline-none focus:border-green-500"
+950:                     />
+951:                   </div>
+952:                   <div>
+953:                     <label className="block text-xs text-gray-400 mb-1">
+954:                       Trigger Stage
+955:                     </label>
+956:                     <select
+957:                       value={newCampaign.trigger_stage}
+958:                       onChange={(e) =>
+959:                         setNewCampaign({
+960:                           ...newCampaign,
+961:                           trigger_stage: e.target.value,
+962:                         })
+963:                       }
+964:                       className="w-full bg-[#111315] border border-gray-700 rounded-xl px-3.5 py-2 text-sm text-gray-200 outline-none focus:border-green-500"
+965:                     >
+966:                       {PIPELINE_STAGES.map((stage) => (
+967:                         <option key={stage} value={stage}>
+968:                           {stage}
+969:                         </option>
+970:                       ))}
+971:                     </select>
+972:                   </div>
+973:                 </div>
+974: 
+975:                 <div className="flex justify-end gap-3 pt-2">
+976:                   <button
+977:                     type="button"
+978:                     onClick={() => setIsModalOpen(false)}
+979:                     className="px-4 py-2 text-sm text-gray-400 hover:text-white cursor-pointer"
+980:                   >
+981:                     Cancel
+982:                   </button>
+983:                   <button
+984:                     type="submit"
+985:                     disabled={savingNew}
+986:                     className="bg-green-600 hover:bg-green-500 text-white text-sm font-semibold px-5 py-2 rounded-xl transition-colors cursor-pointer"
+987:                   >
+988:                     {savingNew ? "Saving..." : "Create & Edit Steps"}
+989:                   </button>
+990:                 </div>
+991:               </form>
+992:             </div>
+993:           </div>
+994:         )}
+995:       </div>
+996:     </AppShell>
+997:   );
+998: }

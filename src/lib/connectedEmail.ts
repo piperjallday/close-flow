@@ -29,16 +29,38 @@ export async function sendConnectedEmail(params: {
 
   const cfg = (tenant.mainline_config || {}) as Record<string, any>;
   const conn = cfg.connected_email;
-  if (!conn?.provider || !conn?.access_token) {
-    return { ok: false, error: "No connected email configured" };
-  }
 
-  if (conn.provider === "google") {
+  const displayFromName = String(
+    tenant.agent_name || conn?.from_name || tenant.brokerage || tenant.name || "Real Estate Team"
+  )
+    .replace(/["<>]/g, "")
+    .trim();
+
+  const cleanBody = textBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "").trim();
+  const phone =
+    tenant.mainline_phone_number ||
+    tenant.business_phone ||
+    tenant.twilio_phone_number ||
+    "";
+  const slogan = String(cfg.agent_slogan || "").trim();
+
+  const signature = [
+    "",
+    "--",
+    displayFromName,
+    tenant.brokerage || tenant.name || "",
+    slogan || "",
+    phone ? `Direct: ${phone}` : "",
+  ]
+    .filter((line, idx) => idx < 2 || Boolean(line))
+    .join("\r\n");
+
+  // 1. PRIMARY: Connected Google Workspace / Gmail OAuth
+  if (conn?.provider === "google" && conn?.access_token) {
     let accessToken = String(conn.access_token).trim();
     const refreshToken = String(conn.refresh_token || "").trim();
     const expiresAt = Number(conn.expires_at || 0);
 
-    // Auto-refresh Google access token if expired or within 3 minutes of expiry
     if (refreshToken && (!expiresAt || Date.now() >= expiresAt - 3 * 60 * 1000)) {
       const clientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
       const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || "").trim();
@@ -73,31 +95,9 @@ export async function sendConnectedEmail(params: {
     }
 
     const fromEmail = String(conn.email || "").trim();
-    const displayFromName = String(
-      tenant.agent_name || conn.from_name || tenant.brokerage || "Real Estate Team"
-    )
-      .replace(/["<>]/g, "")
-      .trim();
-
     const fromHeader = fromEmail
       ? `"${displayFromName}" <${fromEmail}>`
       : displayFromName;
-
-    const cleanBody = textBody.replace(/\s*\(Reply STOP to opt out\)\s*/gi, "").trim();
-    const phone =
-      tenant.mainline_phone_number ||
-      tenant.business_phone ||
-      tenant.twilio_phone_number ||
-      "";
-    const signature = [
-      "",
-      "--",
-      displayFromName,
-      tenant.brokerage || tenant.name || "",
-      phone ? `Direct: ${phone}` : "",
-    ]
-      .filter((line, idx) => idx < 2 || Boolean(line))
-      .join("\r\n");
 
     const mimeMessage = [
       `From: ${fromHeader}`,
@@ -124,13 +124,58 @@ export async function sendConnectedEmail(params: {
     if (sendRes?.ok) {
       return { ok: true, provider: "google" };
     }
-    const errJson = sendRes ? await sendRes.json().catch(() => ({})) : {};
+  }
+
+  // 2. AUTOMATIC FALLBACK: Resend Transactional Delivery (so emails NEVER get stuck in queued!)
+  const resendKey = (process.env.RESEND_API_KEY || "").trim();
+  if (resendKey) {
+    let replyToEmail = String(
+      conn?.email || tenant.notification_email || tenant.agent_email || ""
+    ).trim();
+
+    if (!replyToEmail) {
+      const { data: ownerUser } = await supabase
+        .from("users")
+        .select("email")
+        .eq("tenant_id", tenant.id)
+        .order("created_at", { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      replyToEmail = String(ownerUser?.email || "").trim();
+    }
+
+    const fromDomain =
+      (process.env.RESEND_FROM_EMAIL || "").trim() ||
+      "notifications@operreach.com";
+    const resendPayload: Record<string, any> = {
+      from: `${displayFromName} <${fromDomain}>`,
+      to: [cleanTo],
+      subject,
+      text: `${cleanBody}\n${signature.replace(/\r\n/g, "\n")}`,
+    };
+    if (replyToEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyToEmail)) {
+      resendPayload.reply_to = replyToEmail;
+    }
+
+    const rRes = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(resendPayload),
+    }).catch(() => null);
+
+    if (rRes?.ok) {
+      return { ok: true, provider: "resend" };
+    }
+    const rErr = rRes ? await rRes.json().catch(() => ({})) : {};
     return {
       ok: false,
-      provider: "google",
-      error: errJson?.error?.message || `Gmail send HTTP ${sendRes?.status || 0}`,
+      provider: "resend",
+      error: rErr?.message || `Email send HTTP ${rRes?.status || 0}`,
     };
   }
 
-  return { ok: false, error: `Unsupported provider: ${conn.provider}` };
+  return { ok: false, error: "No Connected Gmail or RESEND_API_KEY configured" };
 }

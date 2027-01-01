@@ -1,0 +1,588 @@
+=== WORKFLOW & DRIP FILES ===
+src\app\api\call-center\webhook\route.ts
+src\app\api\capture\route.ts
+src\app\api\cron\drip\route.ts
+src\app\api\cron\run-scheduled-blitz\route.ts
+src\app\api\listings\prospect\route.ts
+src\app\api\webhooks\meta-leads\route.ts
+src\app\api\webhooks\twilio\sms\route.ts
+src\app\api\workflows\trigger\route.ts
+src\app\dashboard\page.tsx
+src\app\guide\GuideClient.tsx
+src\app\leads\LeadsClient.tsx
+src\app\workflows\page.tsx
+src\app\workflows\WorkflowsClient.tsx
+src\app\DashboardClient.tsx
+src\components\AppShell.tsx
+src\lib\operreachDripPack.ts
+
+=== src\lib\dripTracks.ts (1..261 of 374) ===
+1: import { cleanHumanAreaName } from "@/lib/cleanArea";
+2: import { getNextAllowedOutreachIso } from "@/lib/complianceSchedule";
+3: 
+4: export type DripTrackId =
+5:   | "ad_speed"
+6:   | "hot_active"
+7:   | "warm_midterm"
+8:   | "long_term";
+9: 
+10: export const DRIP_TRACK_LABELS: Record<DripTrackId, string> = {
+11:   ad_speed: "Paid Ad Speed-to-Lead",
+12:   hot_active: "Active Mover (0-90 Days)",
+13:   warm_midterm: "Mid-Term Pipeline (3-6 Months)",
+14:   long_term: "KW 36-Touch (30-Day Smart Check-In)",
+15: };
+16: 
+17: interface TrackStepDef {
+18:   delayMs: number;
+19:   channel: "Call" | "SMS";
+20:   label: string;
+21:   template: string;
+22: }
+23: 
+24: const HOUR = 60 * 60 * 1000;
+25: const DAY = 24 * HOUR;
+26: 
+27: const TRACK_SEQUENCES: Record<
+28:   DripTrackId,
+29:   { steps: TrackStepDef[]; loopDelayMs: number; loopLabel: string; loopTemplate: string }
+30: > = {
+31:   ad_speed: {
+32:     steps: [
+33:       { delayMs: 4 * HOUR, channel: "Call", label: "Ad Speed-to-Lead Retry Call #2", template: "ad_day1" },
+34:       { delayMs: 20 * HOUR, channel: "SMS", label: "Ad 24-Hr Quick Check-In SMS", template: "ad_day1" },
+35:       { delayMs: 2 * DAY, channel: "Call", label: "Ad Day-3 AI Follow-Up Call", template: "ad_day5" },
+36:       { delayMs: 2 * DAY, channel: "SMS", label: "Ad Day-5 Local Matches & Value SMS", template: "ad_day5" },
+37:       { delayMs: 3 * DAY, channel: "Call", label: "Ad Day-8 Voice Check-In", template: "ad_day14" },
+38:       { delayMs: 6 * DAY, channel: "SMS", label: "Ad 2-Week Market Snapshot SMS", template: "ad_day14" },
+39:       { delayMs: 10 * DAY, channel: "SMS", label: "Ad 3-Week Price-Drop & Comps SMS", template: "ad_day24" },
+40:       { delayMs: 14 * DAY, channel: "SMS", label: "Ad 5-Week Check-In SMS", template: "mid_checkin" },
+41:       { delayMs: 22 * DAY, channel: "SMS", label: "Ad 60-Day Pipeline Check-In SMS", template: "mid_value" },
+42:       { delayMs: 30 * DAY, channel: "SMS", label: "Ad 90-Day Market Refresh SMS", template: "long_soft" },
+43:     ],
+44:     loopDelayMs: 45 * DAY,
+45:     loopLabel: "45-Day Ad Pipeline Check-In SMS",
+46:     loopTemplate: "mid_value",
+47:   },
+48:   hot_active: {
+49:     steps: [
+50:       { delayMs: 1 * DAY, channel: "SMS", label: "Active Mover 24-Hr Follow-Up SMS", template: "hot_day1" },
+51:       { delayMs: 3 * DAY, channel: "SMS", label: "Active Mover Day-4 Listings & Comps SMS", template: "hot_day4" },
+52:       { delayMs: 4 * DAY, channel: "Call", label: "Active Mover Week-1 AI Voice Check-In", template: "hot_day14" },
+53:       { delayMs: 6 * DAY, channel: "SMS", label: "Active Mover 2-Week Inventory SMS", template: "hot_day14" },
+54:       { delayMs: 7 * DAY, channel: "SMS", label: "Active Mover 3-Week Strategy SMS", template: "hot_day21" },
+55:       { delayMs: 10 * DAY, channel: "Call", label: "Active Mover 30-Day AI Voice Check-In", template: "mid_checkin" },
+56:       { delayMs: 14 * DAY, channel: "SMS", label: "Active Mover 45-Day Market Check SMS", template: "mid_checkin" },
+57:       { delayMs: 15 * DAY, channel: "SMS", label: "Active Mover 60-Day Check-In SMS", template: "mid_value" },
+58:     ],
+59:     loopDelayMs: 21 * DAY,
+60:     loopLabel: "3-Week Active Mover Check-In SMS",
+61:     loopTemplate: "hot_day14",
+62:   },
+63:   warm_midterm: {
+64:     steps: [
+65:       { delayMs: 2 * DAY, channel: "SMS", label: "48-Hr Check-In SMS Follow-Up", template: "mid_day2" },
+66:       { delayMs: 5 * DAY, channel: "Call", label: "Day-7 AI Follow-Up Call", template: "mid_value" },
+67:       { delayMs: 7 * DAY, channel: "SMS", label: "2-Week Local Comps & Prep SMS", template: "mid_value" },
+68:       { delayMs: 14 * DAY, channel: "SMS", label: "30-Day Market & Rate Update SMS", template: "mid_checkin" },
+69:       { delayMs: 17 * DAY, channel: "Call", label: "45-Day AI Pipeline Check-In Call", template: "mid_value" },
+70:       { delayMs: 15 * DAY, channel: "SMS", label: "60-Day Neighborhood Update SMS", template: "mid_value" },
+71:       { delayMs: 21 * DAY, channel: "SMS", label: "90-Day Pre-Move Gameplan SMS", template: "hot_day14" },
+72:       { delayMs: 21 * DAY, channel: "Call", label: "100-Day Readiness AI Voice Check-In", template: "mid_checkin" },
+73:     ],
+74:     loopDelayMs: 21 * DAY,
+75:     loopLabel: "3-Week Pipeline Nurture SMS",
+76:     loopTemplate: "mid_checkin",
+77:   },
+78:   long_term: {
+79:     steps: [
+80:       { delayMs: 30 * DAY, channel: "SMS", label: "30-Day KW 36-Touch Check-In (SMS + Gmail)", template: "long_soft" },
+81:       { delayMs: 30 * DAY, channel: "SMS", label: "60-Day Local Market & Value Pulse", template: "mid_value" },
+82:       { delayMs: 30 * DAY, channel: "Call", label: "90-Day Alex Quarterly Check-In Call", template: "mid_checkin" },
+83:       { delayMs: 30 * DAY, channel: "SMS", label: "120-Day Neighborhood Equity & Deals Update", template: "long_soft" },
+84:       { delayMs: 30 * DAY, channel: "SMS", label: "150-Day Monthly Market Check-In", template: "mid_value" },
+85:       { delayMs: 30 * DAY, channel: "Call", label: "6-Month Alex Re-Qualification Call", template: "long_soft" },
+86:     ],
+87:     loopDelayMs: 30 * DAY,
+88:     loopLabel: "30-Day KW 36-Touch Check-In",
+89:     loopTemplate: "long_soft",
+90:   },
+91: };
+92: 
+93: export function isPaidAdOrFastFunnelLead(lead: any): boolean {
+94:   if (!lead) return false;
+95:   const qd = lead.qualification_data || {};
+96:   if (qd.leadgen_id || qd.ad_id || qd.form_id || qd.campaign_id) {
+97:     return true;
+98:   }
+99:   const haystack = [
+100:     lead.source,
+101:     lead.added_via,
+102:     lead.tag,
+103:     qd.source,
+104:     qd.utm_source,
+105:     qd.utm_medium,
+106:     qd.campaign_name,
+107:   ]
+108:     .filter(Boolean)
+109:     .join(" ");
+110: 
+111:   return /\b(meta|facebook|fb\s*ad|instagram|ig\s*ad|tiktok|google\s*ad|youtube\s*ad|paid|lead\s*ad|leadgen|instant\s*form|ad\s*campaign|ppc|cpc|speed-to-lead|valuation|property\s*capture|home\s*value)\b/i.test(
+112:     haystack
+113:   );
+114: }
+115: 
+116: export function resolveLeadDripTrack(
+117:   lead: any,
+118:   context?: {
+119:     timeline?: string;
+120:     outcome?: string;
+121:     score?: number;
+122:     hasLiveConversation?: boolean;
+123:     isInbound?: boolean;
+124:     transcriptAndSummary?: string;
+125:   }
+126: ): DripTrackId {
+127:   const qd = lead?.qualification_data || {};
+128:   const rawTimeline = String(
+129:     context?.timeline || qd.timeline || lead?.timeline || ""
+130:   ).trim();
+131:   const outcome = String(
+132:     context?.outcome || lead?.last_call_status || ""
+133:   ).trim();
+134:   const score = Number(
+135:     context?.score ?? lead?.qualification_score ?? lead?.intent_score ?? 0
+136:   );
+137: 
+138:   const isShortTimeline =
+139:     /\b(asap|immediately|right\s*away|urgent|now|this\s*week|this\s*month|next\s*month|30\s*days?|45\s*days?|60\s*days?|90\s*days?|1\s*-\s*3\s*months?|1\s*to\s*3\s*months?|[123]\s*months?|within\s*(?:a|1|2|3)\s*months?|pre-?approved)\b/i.test(
+140:       rawTimeline
+141:     );
+142: 
+143:   const isLongTimeline =
+144:     !isShortTimeline &&
+145:     /\b(6\s*-\s*12\s*months?|6\s*to\s*12\s*months?|9\s*months?|10\s*months?|12\s*months?|1\s*\+?\s*years?|a\s*year|next\s*year|two\s*years|just\s*(?:looking|browsing|curious)|not\s*ready|staying\s*put|on\s*hold|no\s*rush|someday)\b/i.test(
+146:       rawTimeline
+147:     );
+148: 
+149:   const isMidTimeline =
+150:     !isShortTimeline &&
+151:     !isLongTimeline &&
+152:     /\b(3\s*-\s*6\s*months?|3\s*to\s*6\s*months?|[456]\s*months?|few\s*months|couple\s*(?:of\s*)?months|this\s*(?:spring|summer|fall|autumn|winter)|next\s*(?:spring|summer|fall|winter)|lease\s*(?:ends|up|expir)|after\s*(?:school|holidays|summer))\b/i.test(
+153:       rawTimeline
+154:     );
+155: 
+156:   const callText = String(context?.transcriptAndSummary || qd.summary || lead?.last_call_summary || "");
+157:   const saidJustLookingOrNotNow =
+158:     /\b(just\s+(?:looking|browsing|window\s+shopping|curious|checking)|not\s+(?:interested|ready|looking\s+to\s+buy|looking\s+to\s+sell)|no\s*,?\s*no\s*,?\s*(?:no\s*,?\s*)?thanks|staying\s+put|happy\s+where\s+(?:i\s+am|we\s+are)|maybe\s+next\s+year|not\s+in\s+the\s+market)\b/i.test(
+159:       `${rawTimeline}\n${outcome}\n${callText}`
+160:     );
+161: 
+162:   if (isLongTimeline || saidJustLookingOrNotNow || outcome === "30-Day Nurture (Just Looking)") {
+163:     return "long_term";
+164:   }
+165:   if (isMidTimeline) return "warm_midterm";
+166: 
+167:   const isPaidOrFunnel = isPaidAdOrFastFunnelLead(lead);
+168: 
+169:   if (
+170:     outcome === "Lender Transfer" ||
+171:     outcome === "Property Inquiry" ||
+172:     isShortTimeline
+173:   ) {
+174:     if (
+175:       isPaidOrFunnel &&
+176:       context?.hasLiveConversation === false &&
+177:       Number(qd.call_attempts || 0) < 2
+178:     ) {
+179:       return "ad_speed";
+180:     }
+181:     return "hot_active";
+182:   }
+183: 
+184:   if (isPaidOrFunnel) {
+185:     if (context?.hasLiveConversation) {
+186:       return score >= 70 ? "hot_active" : "warm_midterm";
+187:     }
+188:     return "ad_speed";
+189:   }
+190: 
+191:   if (score >= 75) return "hot_active";
+192: 
+193:   const sourceHaystack = [lead?.source, lead?.added_via, lead?.tag]
+194:     .filter(Boolean)
+195:     .join(" ");
+196:   if (/\b(csv|cold|import|revival|bulk)\b/i.test(sourceHaystack)) {
+197:     return "long_term";
+198:   }
+199: 
+200:   const savedTrack = qd.drip_track as DripTrackId | undefined;
+201:   if (
+202:     savedTrack &&
+203:     (savedTrack === "ad_speed" ||
+204:       savedTrack === "hot_active" ||
+205:       savedTrack === "warm_midterm" ||
+206:       savedTrack === "long_term")
+207:   ) {
+208:     return savedTrack;
+209:   }
+210: 
+211:   if (context?.isInbound) {
+212:     return "warm_midterm";
+213:   }
+214: 
+215:   return "warm_midterm";
+216: }
+217: 
+218: export function buildNextTrackStep(params: {
+219:   lead: any;
+220:   track: DripTrackId;
+221:   stepIndex: number;
+222:   nowMs?: number;
+223:   timeZone?: string;
+224:   callAttempts?: number;
+225:   overrideDelayMs?: number;
+226:   overrideLabel?: string;
+227: }) {
+228:   const {
+229:     track,
+230:     stepIndex,
+231:     nowMs = Date.now(),
+232:     timeZone = "America/New_York",
+233:     callAttempts = 0,
+234:     overrideDelayMs,
+235:     overrideLabel,
+236:   } = params;
+237: 
+238:   const config = TRACK_SEQUENCES[track] || TRACK_SEQUENCES.warm_midterm;
+239:   const safeIndex = Math.max(0, stepIndex);
+240:   const stepDef =
+241:     safeIndex < config.steps.length
+242:       ? config.steps[safeIndex]
+243:       : {
+244:           delayMs: config.loopDelayMs,
+245:           channel: "SMS" as const,
+246:           label: config.loopLabel,
+247:           template: config.loopTemplate,
+248:         };
+249: 
+250:   // Cap unanswered voice retries at 4 attempts so unresponsive lines pivot cleanly to SMS
+251:   const maxVoiceReached = callAttempts >= 4 && stepDef.channel === "Call";
+252:   const effectiveChannel: "Call" | "SMS" = maxVoiceReached
+253:     ? "SMS"
+254:     : stepDef.channel;
+255:   const effectiveLabel =
+256:     overrideLabel ||
+257:     (maxVoiceReached
+258:       ? stepDef.label.replace(/Call|Voice/gi, "SMS")
+259:       : stepDef.label);
+260: 
+261:   const delay =
+
+=== src\app\api\cron\drip\route.ts (1..261 of 1370) ===
+1: import { recordActivityLog } from "@/lib/activityLogger";
+2: import { runScheduledOperDealSyncAndQueueDrain } from "@/lib/operdealSync";
+3: import { NextRequest, NextResponse } from "next/server";
+4: import { GET as runSocialAutopostGet } from "@/app/api/cron/social-autopost/route";
+5: import { createClient as createAdminClient } from "@supabase/supabase-js";
+6: import { createClient as createServerSupabase } from "@/lib/supabase/server";
+7: import { formatE164 } from "@/lib/formatE164";
+8: import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+9: import { sendConnectedEmail } from "@/lib/connectedEmail";
+10: import { ensureOperReachDripPackInstalled } from "@/lib/operreachDripPack";
+11: import { renderSafeDripTemplate, appendEmailUnsubscribeFooter, canSendMarketingSmsUnderCap, buildSourceBasedEntrySms } from "@/lib/dripRenderer";
+12: import {
+13:   canContactLeadNow,
+14:   getMajorUsHolidayName,
+15:   getNextAllowedOutreachIso,
+16: } from "@/lib/complianceSchedule";
+17: import {
+18:   resolveLeadDripTrack,
+19:   buildNextTrackStep,
+20:   renderTrackSmsMessage,
+21:   DRIP_TRACK_LABELS,
+22: } from "@/lib/dripTracks";
+23: 
+24: export const dynamic = "force-dynamic";
+25: export const maxDuration = 60;
+26: 
+27: const SITE_URL =
+28:   process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ||
+29:   "https://operreach.com";
+30: 
+31: const DAILY_QUEUED_SMS_BATCH_PER_TENANT = 60;
+32: 
+33: async function isAuthorizedCronOrUser(request: Request): Promise<boolean> {
+34:   const rawSecret = process.env.CRON_SECRET;
+35:   if (!rawSecret) return true;
+36: 
+37:   const trimmed = rawSecret.trim().replace(/^["']|["']$/g, "");
+38:   const authHeader = (request.headers.get("authorization") || "").trim();
+39:   const url = new URL(request.url);
+40:   const querySecret = (url.searchParams.get("secret") || "").trim();
+41: 
+42:   if (
+43:     authHeader === `Bearer ${rawSecret}` ||
+44:     authHeader === `Bearer ${trimmed}` ||
+45:     querySecret === trimmed
+46:   ) {
+47:     return true;
+48:   }
+49: 
+50:   try {
+51:     const serverSupabase = await createServerSupabase();
+52:     const {
+53:       data: { user },
+54:     } = await serverSupabase.auth.getUser();
+55:     if (user) return true;
+56:   } catch {}
+57: 
+58:   return false;
+59: }
+60: 
+61: function isCobrokeAgent(lead: any): boolean {
+62:   if (!lead) return false;
+63:   if (lead.qualification_data?.is_cobroke_agent) return true;
+64:   if (lead.outreach_track === "paused") return true;
+65:   const roleStr = String(lead.lead_role || "").toLowerCase();
+66:   const tagStr = String(lead.tag || "").toLowerCase();
+67:   return (
+68:     roleStr.includes("agent") ||
+69:     tagStr.includes("co-broke") ||
+70:     tagStr.includes("agent")
+71:   );
+72: }
+73: 
+74: function isDncOrOptedOut(lead: any): boolean {
+75:   if (!lead) return true;
+76:   const statusStr = String(lead.status || "").toLowerCase();
+77:   const tagStr = String(lead.tag || "").toLowerCase();
+78:   return Boolean(
+79:     lead.sms_opted_out ||
+80:       lead.opted_out ||
+81:       statusStr.includes("dnc") ||
+82:       statusStr.includes("archived") ||
+83:       statusStr.includes("do not call") ||
+84:       tagStr.includes("dnc") ||
+85:       lead.qualification_data?.dnc
+86:   );
+87: }
+88: 
+89: export async function GET(request: Request) {
+90:   try {
+91:     if (!(await isAuthorizedCronOrUser(request))) {
+92:       return NextResponse.json(
+93:         { error: "Unauthorized cron call" },
+94:         { status: 401 }
+95:       );
+96:     }
+97: 
+98:     const nowDate = new Date();
+99:     const nowIso = nowDate.toISOString();
+100:     const nowMs = nowDate.getTime();
+101: 
+102:     const holidayName = getMajorUsHolidayName(nowDate);
+103:     if (holidayName) {
+104:       return NextResponse.json({
+105:         success: true,
+106:         paused: true,
+107:         reason: `Outreach paused for ${holidayName}`,
+108:         checkedAt: nowIso,
+109:       });
+110:     }
+111: 
+112:     const contactWindow = canContactLeadNow(nowDate);
+113:     const globalCanSendSmsNow = contactWindow.allowed;
+114: 
+115:     await runScheduledOperDealSyncAndQueueDrain(nowDate).catch((err) =>
+116:       console.warn("OperDeal background sync note:", err)
+117:     );
+118: 
+119:     if (nowDate.getUTCMinutes() % 15 < 5) {
+120:       const socialReq = new NextRequest(`${SITE_URL}/api/cron/social-autopost`, {
+121:         headers: process.env.CRON_SECRET
+122:           ? { authorization: `Bearer ${process.env.CRON_SECRET}` }
+123:           : {},
+124:       });
+125:       await runSocialAutopostGet(socialReq).catch((err) =>
+126:         console.warn("Social autopost background sync note:", err)
+127:       );
+128:     }
+129: 
+130:     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+131:     const supabaseKey =
+132:       process.env.SUPABASE_SERVICE_ROLE_KEY ||
+133:       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+134: 
+135:     if (!supabaseUrl || !supabaseKey) {
+136:       return NextResponse.json(
+137:         { error: "Missing Supabase credentials" },
+138:         { status: 500 }
+139:       );
+140:     }
+141: 
+142:     const supabase = createAdminClient(supabaseUrl, supabaseKey);
+143: 
+144:     const [
+145:       { data: tenants },
+146:       { data: leads, error: leadsErr },
+147:       { data: allListings },
+148:     ] = await Promise.all([
+149:       supabase.from("tenants").select("*"),
+150:       supabase
+151:         .from("leads")
+152:         .select("*")
+153:         .neq("status", "Archived / DNC")
+154:         .order("created_at", { ascending: false })
+155:         .limit(1000),
+156:       supabase
+157:         .from("listings")
+158:         .select(
+159:           "id, slug, tenant_id, address, price, beds, baths, sqft, status, created_at"
+160:         )
+161:         .order("created_at", { ascending: false })
+162:         .limit(300),
+163:     ]);
+164: 
+165:     if (leadsErr || !leads) {
+166:       return NextResponse.json(
+167:         { error: leadsErr?.message || "Could not load leads" },
+168:         { status: 500 }
+169:       );
+170:     }
+171: 
+172:     const tenantMap = new Map((tenants || []).map((t) => [t.id, t]));
+173:     for (const t of tenants || []) {
+174:       await ensureOperReachDripPackInstalled({ supabase, tenant: t }).catch(() => null);
+175:     }
+176: 
+177:     // AUTO-ENROLL ELIGIBLE LEADS INTO PRE-BUILT WORKFLOWS (so Active workflows don't sit at 0 Run)
+178:     try {
+179:       const [{ data: activeWfs }, { data: existingEnrolls }] = await Promise.all([
+180:         supabase.from("workflows").select("id, tenant_id, title, trigger_stage, status").eq("status", "Active"),
+181:         supabase.from("workflow_enrollments").select("lead_id, workflow_id"),
+182:       ]);
+183:       const enrolledPairs = new Set(
+184:         (existingEnrolls || []).map((e: any) => `${e.lead_id}:${e.workflow_id}`)
+185:       );
+186:       const newEnrollRows: any[] = [];
+187: 
+188:       for (const l of leads || []) {
+189:         if (
+190:           !l.tenant_id ||
+191:           l.opted_out ||
+192:           l.sms_opted_out ||
+193:           l.qualification_data?.is_cobroke_agent ||
+194:           l.qualification_data?.dnc ||
+195:           l.status === "Co-Broke / Agent" ||
+196:           l.status === "Archived / DNC" ||
+197:           l.status === "Property Tours" ||
+198:           l.status === "Active Offers"
+199:         ) {
+200:           continue;
+201:         }
+202: 
+203:         const tenantWfs = (activeWfs || []).filter((w: any) => w.tenant_id === l.tenant_id);
+204:         if (tenantWfs.length === 0) continue;
+205: 
+206:         const roleLow = String(l.lead_role || l.qualification_data?.asset_type || "").toLowerCase();
+207:         const isLongTerm =
+208:           l.qualification_data?.drip_track === "long_term" ||
+209:           l.status === "Long-Term Nurture" ||
+210:           /just looking/i.test(String(l.last_call_status || ""));
+211: 
+212:         let targetWf: any = null;
+213:         if (isLongTerm) {
+214:           targetWf = tenantWfs.find((w: any) => /36-touch/i.test(String(w.title || "")));
+215:         } else if (l.status === "New Leads" || l.status === "Contacted") {
+216:           if (roleLow.includes("invest")) {
+217:             targetWf = tenantWfs.find((w: any) => /investor/i.test(String(w.title || "")));
+218:           } else if (roleLow.includes("sell")) {
+219:             targetWf = tenantWfs.find((w: any) => /seller 14-day/i.test(String(w.title || "")));
+220:           } else {
+221:             targetWf = tenantWfs.find((w: any) => /buyer 14-day/i.test(String(w.title || "")));
+222:           }
+223:         } else if (l.status === "Closed Deals") {
+224:           targetWf = roleLow.includes("sell")
+225:             ? tenantWfs.find((w: any) => /past-seller/i.test(String(w.title || "")))
+226:             : tenantWfs.find((w: any) => /past-buyer/i.test(String(w.title || "")));
+227:         }
+228: 
+229:         if (targetWf && !enrolledPairs.has(`${l.id}:${targetWf.id}`)) {
+230:           enrolledPairs.add(`${l.id}:${targetWf.id}`);
+231:           newEnrollRows.push({
+232:             tenant_id: l.tenant_id,
+233:             workflow_id: targetWf.id,
+234:             lead_id: l.id,
+235:             status: "active",
+236:             current_step_index: 0,
+237:             next_run_at: isLongTerm
+238:               ? getNextAllowedOutreachIso(new Date(nowMs + 30 * 24 * 60 * 60 * 1000))
+239:               : getNextAllowedOutreachIso(new Date(nowMs + 10 * 60 * 1000)),
+240:           });
+241:         }
+242:       }
+243: 
+244:       if (newEnrollRows.length > 0) {
+245:         await supabase.from("workflow_enrollments").insert(newEnrollRows.slice(0, 50));
+246:       }
+247:     } catch {}
+248: 
+249:     // Auto-heal any misclassified Realtor/Co-Broke calls (e.g., Middleton Realty) or "just looking" brush-offs before sending drips
+250:     for (const l of leads || []) {
+251:       const hay = `${l.full_name || ""} ${l.tag || ""} ${l.last_call_summary || ""} ${l.notes || ""}`;
+252:       if (
+253:         !l.qualification_data?.is_cobroke_agent &&
+254:         /\b(middleton\s+realty|real\s+estate\s+agent|co-?broke\s+agent|discuss\s+a\s+contract)\b/i.test(hay)
+255:       ) {
+256:         l.lead_role = "Co-Broke Agent";
+257:         l.status = "Co-Broke / Agent";
+258:         l.qualification_data = {
+259:           ...(l.qualification_data || {}),
+260:           is_cobroke_agent: true,
+261:           ai_paused: true,
+
+=== src\app\workflows\page.tsx (1..43 of 43) ===
+1: import { redirect } from "next/navigation";
+2: import { createClient } from "../../lib/supabase/server";
+3: import WorkflowsClient from "./WorkflowsClient";
+4: 
+5: export default async function WorkflowsPage() {
+6:   const supabase = await createClient();
+7:   const {
+8:     data: { user },
+9:   } = await supabase.auth.getUser();
+10: 
+11:   if (!user) redirect("/login");
+12: 
+13:   const { data: profile } = await supabase
+14:     .from("users")
+15:     .select("tenant_id")
+16:     .eq("id", user.id)
+17:     .single();
+18: 
+19:   const tenantId = profile?.tenant_id || "";
+20: 
+21:   const [{ data: workflows }, { data: logs }] = await Promise.all([
+22:     supabase
+23:       .from("workflows")
+24:       .select("*")
+25:       .eq("tenant_id", tenantId)
+26:       .order("created_at", { ascending: false }),
+27:     supabase
+28:       .from("workflow_logs")
+29:       .select("*")
+30:       .eq("tenant_id", tenantId)
+31:       .order("created_at", { ascending: false })
+32:       .limit(20),
+33:   ]);
+34: 
+35:   return (
+36:     <WorkflowsClient
+37:       userEmail={user.email || ""}
+38:       tenantId={tenantId}
+39:       initialWorkflows={workflows || []}
+40:       initialLogs={logs || []}
+41:     />
+42:   );
+43: }

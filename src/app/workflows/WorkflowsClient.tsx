@@ -9,15 +9,16 @@ import {
   Trash2,
   MessageSquare,
   Mail,
+  PhoneCall,
   Clock,
   Zap,
   CheckCircle2,
   X,
   Save,
-  Sparkles,
   User,
   Users,
   ArrowRight,
+  RefreshCw,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -25,6 +26,8 @@ import { createClient } from "../../lib/supabase/client";
 const PIPELINE_STAGES = [
   "New Leads",
   "Contacted",
+  "Long-Term Nurture",
+  "Sphere",
   "Property Tours",
   "Active Offers",
   "Closed Deals",
@@ -32,92 +35,68 @@ const PIPELINE_STAGES = [
 
 interface DripStep {
   day: number;
-  channel: "SMS" | "Email";
-  delay_label: string;
+  channel: "SMS" | "Email" | "Call";
+  subject?: string;
+  delay_label?: string;
   message: string;
 }
 
-const WORKFLOW_TEMPLATES: Array<{
-  label: string;
-  title: string;
-  trigger_stage: string;
-  steps: DripStep[];
-}> = [
-  {
-    label: "Speed-to-Lead (New)",
-    title: "New Buyer 5-Day Speed-to-Lead",
-    trigger_stage: "New Leads",
-    steps: [
-      {
-        day: 0,
-        channel: "SMS",
-        delay_label: "Instant (0m)",
-        message:
-          "Hi {{first_name}}, thanks for connecting with {{workspace_name}}! Are you looking to tour homes in the next 30-60 days, or still browsing?",
-      },
-      {
-        day: 2,
-        channel: "Email",
-        delay_label: "Day 2",
-        message:
-          "Hi {{first_name}}, I pulled a few off-market and price-reduced homes that match what buyers are asking for right now. Reply with your must-haves and I'll send them over!",
-      },
-      {
-        day: 5,
-        channel: "SMS",
-        delay_label: "Day 5",
-        message:
-          "Hey {{first_name}}, want to grab a quick 10-minute call this week? You can pick a time here: {{booking_url}}",
-      },
-    ],
-  },
-  {
-    label: "Showing Prep",
-    title: "Showing Confirmation & Agreement Prep",
-    trigger_stage: "Property Tours",
-    steps: [
-      {
-        day: 0,
-        channel: "SMS",
-        delay_label: "Instant (0m)",
-        message:
-          "Excited to tour homes with you, {{first_name}}! Please confirm your preferred showing slot here: {{booking_url}}",
-      },
-      {
-        day: 1,
-        channel: "Email",
-        delay_label: "Day 1",
-        message:
-          "Hi {{first_name}}, here is a quick reminder before our showing — let me know if any other properties caught your eye so I can add them to our route!",
-      },
-    ],
-  },
-  {
-    label: "Post-Close Review",
-    title: "Closed Deal Review & Referral Check-In",
-    trigger_stage: "Closed Deals",
-    steps: [
-      {
-        day: 0,
-        channel: "Email",
-        delay_label: "Instant (0m)",
-        message:
-          "Congratulations again on closing, {{first_name}}! It was an honor helping you. If you have 60 seconds, a quick review means the world to our team at {{workspace_name}}.",
-      },
-      {
-        day: 14,
-        channel: "SMS",
-        delay_label: "Day 14",
-        message:
-          "Hey {{first_name}}, hope you're settling in! Need any local contractor, painter, or mover recommendations?",
-      },
-    ],
-  },
-];
-
 function getStepTimingLabel(step: DripStep): string {
   if (step.delay_label && step.delay_label.trim()) return step.delay_label;
-  return Number(step.day || 0) === 0 ? "Instant (0m)" : `Day ${step.day}`;
+  if (Number(step.day || 0) === 0) {
+    return step.channel === "Email" ? "Instant (24/7)" : "Instant (Daytime)";
+  }
+  return `Day ${step.day}`;
+}
+
+function getAudienceBadge(wf: any): { label: string; colorClass: string } {
+  const t = String(wf?.title || "").toLowerCase();
+  if (t.includes("revival")) {
+    return {
+      label: "OLD LEAD REVIVAL",
+      colorClass: "bg-amber-500/20 text-amber-300 border-amber-500/40",
+    };
+  }
+  if (t.includes("sphere of influence")) {
+    return {
+      label: "SPHERE / REFERRALS",
+      colorClass: "bg-purple-500/20 text-purple-300 border-purple-500/40",
+    };
+  }
+  if (t.includes("36-touch")) {
+    return {
+      label: "LONG-TERM NURTURE",
+      colorClass: "bg-cyan-500/20 text-cyan-300 border-cyan-500/40",
+    };
+  }
+  if (t.includes("past-seller")) {
+    return {
+      label: "PAST SELLER",
+      colorClass: "bg-orange-500/20 text-orange-300 border-orange-500/40",
+    };
+  }
+  if (t.includes("past-buyer")) {
+    return {
+      label: "PAST BUYER",
+      colorClass: "bg-teal-500/20 text-teal-300 border-teal-500/40",
+    };
+  }
+  if (t.includes("seller")) {
+    return {
+      label: "SELLER LEADS",
+      colorClass: "bg-rose-500/20 text-rose-300 border-rose-500/40",
+    };
+  }
+  if (t.includes("investor")) {
+    return {
+      label: "INVESTOR LEADS",
+      colorClass: "bg-indigo-500/20 text-indigo-300 border-indigo-500/40",
+    };
+  }
+  return {
+    label: "BUYER LEADS",
+    colorClass: "bg-emerald-500/20 text-emerald-300 border-emerald-500/40",
+  };
 }
 
 function getNormalizedSteps(wf: any): DripStep[] {
@@ -127,12 +106,30 @@ function getNormalizedSteps(wf: any): DripStep[] {
   return [
     {
       day: 0,
-      channel: "SMS",
-      delay_label: "Instant (0m)",
+      channel: "Email",
+      subject: "Quick follow-up from {{agent_name}}",
+      delay_label: "Instant (24/7)",
       message:
-        "Hi {{first_name}}, thanks for connecting with {{workspace_name}}! How can we help with your property search?",
+        "Hi {{first_name}}, thanks for connecting with {{workspace_name}}! How can we help with your move in {{area}}?",
     },
   ];
+}
+
+function formatLogStatusBadge(status: string): { text: string; cls: string } {
+  const s = String(status || "").toLowerCase();
+  if (s === "sent_gmail" || s === "sent_email") {
+    return { text: "EMAIL SENT", cls: "bg-sky-500/20 text-sky-300 border border-sky-500/40" };
+  }
+  if (s === "sent_sms") {
+    return { text: "SMS SENT", cls: "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40" };
+  }
+  if (s === "alex_call_launched") {
+    return { text: "AI CALL DIALED", cls: "bg-purple-500/20 text-purple-300 border border-purple-500/40" };
+  }
+  if (s.includes("failed")) {
+    return { text: s.toUpperCase(), cls: "bg-red-500/20 text-red-300 border border-red-500/40" };
+  }
+  return { text: s.replace(/_/g, " ").toUpperCase(), cls: "bg-gray-700 text-gray-200" };
 }
 
 export default function WorkflowsClient({
@@ -147,13 +144,7 @@ export default function WorkflowsClient({
   initialLogs: any[];
 }) {
   const supabase = useMemo(() => createClient(), []);
-  const [workflows, setWorkflows] = useState<any[]>(
-    (initialWorkflows || []).map((w) =>
-      w.trigger_stage === "Fav Offers"
-        ? { ...w, trigger_stage: "Active Offers" }
-        : w
-    )
-  );
+  const [workflows, setWorkflows] = useState<any[]>(initialWorkflows || []);
   const [logs, setLogs] = useState<any[]>(initialLogs || []);
   const [leads, setLeads] = useState<any[]>([]);
   const [testLeadId, setTestLeadId] = useState<string>("");
@@ -162,17 +153,16 @@ export default function WorkflowsClient({
     initialWorkflows?.[0]?.id || null
   );
 
-  // Inline Editor State for the selected workflow
   const [editTitle, setEditTitle] = useState("");
   const [editTriggerStage, setEditTriggerStage] = useState("New Leads");
   const [editSteps, setEditSteps] = useState<DripStep[]>([]);
   const [savingEdits, setSavingEdits] = useState(false);
 
-  // Create Modal & Runner State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [savingNew, setSavingNew] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
   const [enrollingId, setEnrollingId] = useState<string | null>(null);
+  const [runningCronNow, setRunningCronNow] = useState(false);
   const [toast, setToast] = useState("");
 
   const [newCampaign, setNewCampaign] = useState<{
@@ -182,7 +172,23 @@ export default function WorkflowsClient({
   }>({
     title: "",
     trigger_stage: "New Leads",
-    steps: WORKFLOW_TEMPLATES[0].steps,
+    steps: [
+      {
+        day: 0,
+        channel: "Email",
+        subject: "Quick real estate follow-up in {{area}}",
+        delay_label: "Instant (24/7)",
+        message:
+          "Hi {{first_name}}, thanks for reaching out! Are you thinking about making a move in {{area}} over the next few months?",
+      },
+      {
+        day: 1,
+        channel: "SMS",
+        delay_label: "Day 1",
+        message:
+          "Hi {{first_name}}, it's {{agent_name}} checking in — any specific homes or questions in {{area}} I can help with?",
+      },
+    ],
   });
 
   const selectedWorkflow =
@@ -192,11 +198,11 @@ export default function WorkflowsClient({
     if (!tenantId) return;
     supabase
       .from("leads")
-      .select("id, full_name, name, email, phone, status")
+      .select("id, full_name, name, email, phone, status, lead_role")
       .eq("tenant_id", tenantId)
       .neq("status", "Archived / DNC")
       .order("created_at", { ascending: false })
-      .limit(100)
+      .limit(200)
       .then(({ data }) => {
         if (data && data.length > 0) {
           setLeads(data);
@@ -208,17 +214,9 @@ export default function WorkflowsClient({
   useEffect(() => {
     if (!selectedWorkflow) return;
     setEditTitle(selectedWorkflow.title || "");
-    setEditTriggerStage(
-      selectedWorkflow.trigger_stage === "Fav Offers"
-        ? "Active Offers"
-        : selectedWorkflow.trigger_stage || "New Leads"
-    );
+    setEditTriggerStage(selectedWorkflow.trigger_stage || "New Leads");
     setEditSteps(getNormalizedSteps(selectedWorkflow));
   }, [selectedWorkflow?.id]);
-
-  const showToast = (msg: string) => {
-    setToast(msg);
-  };
 
   const handleToggleStatus = async (wf: any) => {
     const nextStatus = wf.status === "Active" ? "Paused" : "Active";
@@ -234,6 +232,7 @@ export default function WorkflowsClient({
   };
 
   const handleDeleteWorkflow = async (wfId: string) => {
+    if (!window.confirm("Delete this workflow?")) return;
     const remaining = workflows.filter((w) => w.id !== wfId);
     setWorkflows(remaining);
     if (selectedWorkflowId === wfId) {
@@ -249,7 +248,6 @@ export default function WorkflowsClient({
     const patch = {
       title: editTitle.trim(),
       trigger_stage: editTriggerStage,
-      subtext: `On "${editTriggerStage}"`,
       steps: editSteps,
     };
 
@@ -266,9 +264,33 @@ export default function WorkflowsClient({
           w.id === selectedWorkflow.id ? { ...w, ...patch } : w
         )
       );
-      showToast(`Saved changes to "${patch.title}"!`);
+      setToast(`Saved changes to "${patch.title}"!`);
     } else {
-      showToast(`Error saving: ${error.message}`);
+      setToast(`Error saving: ${error.message}`);
+    }
+  };
+
+  const handleRunDueDripsNow = async () => {
+    setRunningCronNow(true);
+    try {
+      const res = await fetch("/api/cron/drip");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setToast(data.error || "Could not run drip engine.");
+      } else {
+        setToast(
+          `Drip pass complete: ${data.workflowStepsSent || 0} workflow step(s) processed, ${
+            data.connectedEmailsSent || 0
+          } email(s) sent immediately!${
+            !data.canSendSmsNow
+              ? " (SMS/Calls held for daytime non-holiday window; Emails active 24/7)"
+              : ""
+          }`
+        );
+        window.location.reload();
+      }
+    } finally {
+      setRunningCronNow(false);
     }
   };
 
@@ -287,7 +309,6 @@ export default function WorkflowsClient({
           status: "Active",
           trigger_stage: newCampaign.trigger_stage,
           triggers_count: 0,
-          subtext: `On "${newCampaign.trigger_stage}"`,
           steps: newCampaign.steps,
         },
       ])
@@ -297,42 +318,10 @@ export default function WorkflowsClient({
     setSavingNew(false);
 
     if (!error && data) {
-      setWorkflows((prev) => [data, ...prev]);
+      setWorkflows((prev) => [{ ...data, enrolled_count: 0 }, ...prev]);
       setSelectedWorkflowId(data.id);
       setIsModalOpen(false);
-      setNewCampaign({
-        title: "",
-        trigger_stage: "New Leads",
-        steps: WORKFLOW_TEMPLATES[0].steps,
-      });
-      showToast(`Created "${data.title}"!`);
-    }
-  };
-
-  const handleQuickTemplate = async (
-    tpl: (typeof WORKFLOW_TEMPLATES)[number]
-  ) => {
-    const { data, error } = await supabase
-      .from("workflows")
-      .insert([
-        {
-          tenant_id: tenantId,
-          title: tpl.title,
-          icon_name: "mail",
-          status: "Active",
-          trigger_stage: tpl.trigger_stage,
-          triggers_count: 0,
-          subtext: `On "${tpl.trigger_stage}"`,
-          steps: tpl.steps,
-        },
-      ])
-      .select()
-      .single();
-
-    if (!error && data) {
-      setWorkflows((prev) => [data, ...prev]);
-      setSelectedWorkflowId(data.id);
-      showToast(`Installed "${tpl.title}" template!`);
+      setToast(`Created "${data.title}"!`);
     }
   };
 
@@ -350,7 +339,7 @@ export default function WorkflowsClient({
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(`Error: ${data.error || "Could not trigger workflow"}`);
+        setToast(`Error: ${data.error || "Could not trigger workflow"}`);
         return;
       }
       if (data.logs?.length > 0) {
@@ -371,20 +360,18 @@ export default function WorkflowsClient({
         const leadLabel = targetLead
           ? targetLead.full_name || targetLead.name
           : "Test Prospect";
-        showToast(
-          `Fired Step 1 of "${wf.title}" for ${leadLabel}${
-            data.enrolled > 0 ? " & enrolled for follow-up steps!" : "!"
-          }`
+        setToast(
+          `Fired Step 1 of "${wf.title}" for ${leadLabel}!`
         );
       } else {
-        showToast(data.skippedReason || `No steps fired for "${wf.title}".`);
+        setToast(data.skippedReason || `No steps fired for "${wf.title}".`);
       }
     } finally {
       setTestingId(null);
     }
   };
 
-  const handleEnrollExistingStageLeads = async (wf: any) => {
+  const handleEnrollMatchingLeads = async (wf: any) => {
     setEnrollingId(wf.id);
     try {
       const res = await fetch("/api/workflows/trigger", {
@@ -398,37 +385,33 @@ export default function WorkflowsClient({
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(`Error: ${data.error || "Could not enroll leads."}`);
+        setToast(`Error: ${data.error || "Could not enroll leads."}`);
         return;
       }
       if (data.logs?.length > 0) {
         setLogs((prev) => [...data.logs, ...prev]);
       }
-      if (data.queuedForBusinessHours > 0) {
-        showToast(
-          `Enrolled ${data.queuedForBusinessHours} existing "${wf.trigger_stage}" lead(s) — queued for next business morning (9 AM – 7 PM, non-holiday)!`
-        );
-      } else if (data.triggered > 0 || data.enrolled > 0) {
+      const totalAdded = Math.max(data.triggered || 0, data.enrolled || 0);
+      if (totalAdded > 0) {
         setWorkflows((prev) =>
           prev.map((item) =>
             item.id === wf.id
               ? {
                   ...item,
+                  enrolled_count: Number(item.enrolled_count || 0) + totalAdded,
                   triggers_count:
                     Number(item.triggers_count || 0) + (data.triggered || 0),
                 }
               : item
           )
         );
-        showToast(
-          `Enrolled ${Math.max(data.triggered || 0, data.enrolled || 0)} existing "${
-            wf.trigger_stage
-          }" lead(s) into "${wf.title}"!`
+        setToast(
+          `Enrolled ${totalAdded} matching lead(s) into "${wf.title}"! (Emails fire immediately 24/7; SMS/Calls fire during 9 AM – 7 PM window)`
         );
       } else {
-        showToast(
+        setToast(
           data.skippedReason ||
-            `All eligible "${wf.trigger_stage}" leads are already enrolled in "${wf.title}".`
+            `All matching leads are already enrolled in "${wf.title}".`
         );
       }
     } finally {
@@ -451,7 +434,7 @@ export default function WorkflowsClient({
         channel: "SMS",
         delay_label: `Day ${nextDay}`,
         message:
-          "Hi {{first_name}}, checking in to see if you have any questions!",
+          "Hi {{first_name}}, quick check-in on {{area}} — any questions I can help answer?",
       },
     ]);
   };
@@ -461,105 +444,94 @@ export default function WorkflowsClient({
     setEditSteps((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const matchingStageLeadCount = useMemo(() => {
-    if (!selectedWorkflow) return 0;
-    return leads.filter(
-      (l) => l.status === (editTriggerStage || selectedWorkflow.trigger_stage)
-    ).length;
-  }, [leads, selectedWorkflow, editTriggerStage]);
-
   return (
     <AppShell userEmail={userEmail} searchPlaceholder="Search workflows...">
-      <div className="space-y-6 pb-12">
+      <div className="space-y-6 pb-14">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-semibold">
-              Automated Drip Campaigns &amp; Workflows
+            <h1 className="text-2xl font-bold text-white">
+              Automated Drip Campaigns &amp; Conversion Workflows
             </h1>
-            <p className="text-sm text-gray-400">
-              Auto-triggers whenever leads enter a stage (9 AM – 7 PM non-holiday
-              window), or enroll existing stage leads in 1 click
+            <p className="text-sm text-gray-300 mt-1">
+              Emails send <span className="text-sky-300 font-semibold">24/7 immediately</span> • SMS &amp; AI Voice Calls fire inside the{" "}
+              <span className="text-emerald-300 font-semibold">9 AM – 7 PM non-holiday window</span> • Auto-pauses the instant a lead replies
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setIsModalOpen(true)}
-            className="inline-flex items-center gap-2 bg-green-600 hover:bg-green-500 text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
-          >
-            <Plus size={16} />
-            <span>New Drip Campaign</span>
-          </button>
-        </div>
-
-        {/* 1-Click Real Estate Templates Bar */}
-        <div className="bg-[#24282B] border border-gray-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs text-gray-300 font-medium">
-            <Sparkles size={15} className="text-green-400" />
-            <span>1-Click Real Estate Templates:</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {WORKFLOW_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.label}
-                type="button"
-                onClick={() => handleQuickTemplate(tpl)}
-                className="px-3 py-1.5 rounded-lg bg-[#111315] hover:bg-gray-800 border border-gray-700 text-xs text-gray-200 font-medium transition cursor-pointer"
-              >
-                + {tpl.label}
-              </button>
-            ))}
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              disabled={runningCronNow}
+              onClick={handleRunDueDripsNow}
+              className="inline-flex items-center gap-2 bg-[#1A1D1F] hover:bg-gray-800 border border-gray-600 text-gray-100 text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={15} className={runningCronNow ? "animate-spin text-sky-400" : "text-sky-400"} />
+              <span>{runningCronNow ? "Running Engine..." : "Run Due Emails & Drips Now"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold px-4 py-2.5 rounded-xl transition-colors cursor-pointer"
+            >
+              <Plus size={16} />
+              <span>New Custom Drip</span>
+            </button>
           </div>
         </div>
 
         {toast && (
-          <div className="bg-green-500/15 border border-green-500/30 text-green-400 text-xs px-4 py-3 rounded-xl flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 size={15} className="shrink-0" />
+          <div className="bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-sm px-4 py-3.5 rounded-xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 size={17} className="shrink-0 text-emerald-400" />
               <span>{toast}</span>
             </div>
             <button
               type="button"
               onClick={() => setToast("")}
-              className="text-green-300 hover:text-white cursor-pointer shrink-0"
+              className="text-emerald-300 hover:text-white cursor-pointer shrink-0"
             >
-              <X size={15} />
+              <X size={16} />
             </button>
           </div>
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Campaign List */}
-          <div className="lg:col-span-4 space-y-3">
+          {/* Left: Clean High-Contrast Campaign Cards */}
+          <div className="lg:col-span-5 space-y-3.5">
             {workflows.map((wf) => {
               const isSelected = selectedWorkflow?.id === wf.id;
               const isActive = wf.status === "Active";
               const wfSteps = getNormalizedSteps(wf);
+              const badge = getAudienceBadge(wf);
+              const emailCount = wfSteps.filter((s) => s.channel === "Email").length;
+              const smsCount = wfSteps.filter((s) => s.channel === "SMS").length;
+              const callCount = wfSteps.filter((s) => s.channel === "Call").length;
+
               return (
                 <div
                   key={wf.id}
                   onClick={() => setSelectedWorkflowId(wf.id)}
-                  className={`p-4 rounded-xl border transition-colors cursor-pointer space-y-3 ${
+                  className={`p-4 rounded-xl border-2 transition-all cursor-pointer space-y-3 ${
                     isSelected
-                      ? "bg-[#24282B] border-green-500/60"
-                      : "bg-[#1A1D1F] border-gray-800 hover:border-gray-700"
+                      ? "bg-[#22272B] border-emerald-500 shadow-lg"
+                      : "bg-[#181B1E] border-gray-800 hover:border-gray-600"
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-lg bg-green-500/15 text-green-400 flex items-center justify-center shrink-0">
-                        <Workflow size={16} />
-                      </div>
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-white truncate">
-                          {wf.title}
-                        </h3>
-                        <p className="text-[11px] text-gray-400">
-                          Trigger:{" "}
-                          <span className="text-green-400">
-                            {wf.trigger_stage || "New Leads"}
-                          </span>
-                        </p>
-                      </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-1.5 min-w-0">
+                      <span
+                        className={`inline-block text-[11px] font-bold tracking-wide px-2.5 py-0.5 rounded-md border ${badge.colorClass}`}
+                      >
+                        {badge.label}
+                      </span>
+                      <h3 className="text-[15px] font-bold text-white leading-snug">
+                        {wf.title}
+                      </h3>
+                      <p className="text-xs text-gray-300">
+                        Stage Trigger:{" "}
+                        <span className="text-emerald-300 font-semibold">
+                          {wf.trigger_stage || "New Leads"}
+                        </span>
+                      </p>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -569,13 +541,13 @@ export default function WorkflowsClient({
                           e.stopPropagation();
                           handleToggleStatus(wf);
                         }}
-                        className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2.5 py-1 rounded-full cursor-pointer ${
+                        className={`inline-flex items-center gap-1 text-xs font-semibold px-3 py-1 rounded-full cursor-pointer ${
                           isActive
-                            ? "bg-green-500/20 text-green-400"
-                            : "bg-gray-800 text-gray-400"
+                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                            : "bg-gray-800 text-gray-300 border border-gray-700"
                         }`}
                       >
-                        {isActive ? <Play size={10} /> : <Pause size={10} />}
+                        {isActive ? <Play size={11} /> : <Pause size={11} />}
                         <span>{wf.status}</span>
                       </button>
                       <button
@@ -584,83 +556,97 @@ export default function WorkflowsClient({
                           e.stopPropagation();
                           handleDeleteWorkflow(wf.id);
                         }}
-                        className="text-gray-500 hover:text-red-400 p-1 cursor-pointer"
+                        className="text-gray-400 hover:text-red-400 p-1.5 cursor-pointer"
+                        title="Delete workflow"
                       >
-                        <Trash2 size={14} />
+                        <Trash2 size={15} />
                       </button>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {wfSteps.map((step, i) => (
-                      <div
-                        key={i}
-                        className="inline-flex items-center gap-1 text-[10px]"
-                      >
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#111315] border border-gray-700 text-gray-300 font-medium">
-                          {step.channel === "SMS" ? (
-                            <MessageSquare size={9} className="text-green-400" />
-                          ) : (
-                            <Mail size={9} className="text-sky-400" />
-                          )}
-                          <span>{getStepTimingLabel(step)}</span>
-                        </span>
-                        {i < wfSteps.length - 1 && (
-                          <ArrowRight size={10} className="text-gray-600" />
-                        )}
-                      </div>
-                    ))}
+                  {/* Clean readable channel summary pills */}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {emailCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-500/15 border border-sky-500/30 text-sky-200 font-medium">
+                        <Mail size={12} className="text-sky-400" />
+                        {emailCount} Email{emailCount > 1 ? "s" : ""} (24/7)
+                      </span>
+                    )}
+                    {smsCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 font-medium">
+                        <MessageSquare size={12} className="text-emerald-400" />
+                        {smsCount} Text{smsCount > 1 ? "s" : ""}
+                      </span>
+                    )}
+                    {callCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-purple-500/15 border border-purple-500/30 text-purple-200 font-medium">
+                        <PhoneCall size={12} className="text-purple-400" />
+                        {callCount} Alex Call{callCount > 1 ? "s" : ""}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="flex items-center justify-between text-xs text-gray-400 pt-2 border-t border-gray-800/80">
-                    <span>{wfSteps.length} automated step(s)</span>
-                    <span className="text-gray-300 font-medium">
-                      {wf.triggers_count || 0} runs
+                  <div className="flex items-center justify-between text-xs text-gray-300 pt-2.5 border-t border-gray-700/70">
+                    <span className="font-medium">
+                      {wfSteps.length} steps (Day {wfSteps[0]?.day ?? 0} → Day{" "}
+                      {wfSteps[wfSteps.length - 1]?.day ?? 0})
                     </span>
+                    <div className="flex items-center gap-3 font-semibold">
+                      <span className="text-sky-300">
+                        {wf.enrolled_count || 0} enrolled
+                      </span>
+                      <span className="text-emerald-300">
+                        {wf.triggers_count || 0} sent
+                      </span>
+                    </div>
                   </div>
                 </div>
               );
             })}
           </div>
 
-          {/* Right: Inline Workflow Editor, Enroll Existing Leads, Test Runner & Logs */}
-          <div className="lg:col-span-8 space-y-6">
+          {/* Right: Crisp Step-by-Step Message Reviewer & Editor */}
+          <div className="lg:col-span-7 space-y-6">
             {selectedWorkflow && (
-              <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 pb-4">
-                  <div className="flex items-center gap-2">
-                    <Zap size={16} className="text-green-400" />
-                    <h2 className="text-base font-semibold text-white">
-                      Edit Sequence &amp; Runner
-                    </h2>
+              <div className="bg-[#1E2226] border border-gray-700 rounded-2xl p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-700 pb-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Zap size={18} className="text-emerald-400" />
+                      <h2 className="text-lg font-bold text-white">
+                        Review &amp; Edit Messages
+                      </h2>
+                    </div>
+                    {selectedWorkflow.subtext && (
+                      <p className="text-xs text-gray-300 mt-1">
+                        {selectedWorkflow.subtext}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={
-                        enrollingId === selectedWorkflow.id ||
-                        matchingStageLeadCount === 0
-                      }
+                      disabled={enrollingId === selectedWorkflow.id}
                       onClick={() =>
-                        handleEnrollExistingStageLeads(selectedWorkflow)
+                        handleEnrollMatchingLeads(selectedWorkflow)
                       }
-                      className="bg-sky-600/20 hover:bg-sky-600/30 border border-sky-500/40 text-sky-300 text-xs font-semibold px-3 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+                      className="bg-sky-600/25 hover:bg-sky-600/35 border border-sky-400/50 text-sky-200 text-xs font-semibold px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
                     >
-                      <Users size={13} />
+                      <Users size={14} />
                       <span>
                         {enrollingId === selectedWorkflow.id
                           ? "Enrolling..."
-                          : `Enroll Existing "${editTriggerStage}" (${matchingStageLeadCount})`}
+                          : "Enroll Matching Leads Now"}
                       </span>
                     </button>
 
-                    <div className="inline-flex items-center gap-1.5 bg-[#111315] border border-gray-700 rounded-lg px-2.5 py-1.5 text-xs">
-                      <User size={12} className="text-gray-400" />
+                    <div className="inline-flex items-center gap-1.5 bg-[#111315] border border-gray-600 rounded-lg px-2.5 py-1.5 text-xs">
+                      <User size={13} className="text-gray-300" />
                       <select
                         value={testLeadId}
                         onChange={(e) => setTestLeadId(e.target.value)}
-                        className="bg-transparent text-gray-200 outline-none cursor-pointer max-w-[140px]"
+                        className="bg-transparent text-white outline-none cursor-pointer max-w-[150px]"
                       >
                         <option value="">Simulated Prospect</option>
                         {leads.map((l) => (
@@ -679,46 +665,45 @@ export default function WorkflowsClient({
                       type="button"
                       disabled={testingId === selectedWorkflow.id}
                       onClick={() => handleTestCampaign(selectedWorkflow)}
-                      className="bg-[#111315] hover:bg-gray-800 border border-gray-700 text-green-400 text-xs font-semibold px-3 py-2 rounded-lg transition-colors cursor-pointer"
+                      className="bg-[#111315] hover:bg-gray-800 border border-gray-600 text-emerald-300 text-xs font-semibold px-3.5 py-2 rounded-lg transition-colors cursor-pointer"
                     >
                       {testingId === selectedWorkflow.id
-                        ? "Running..."
-                        : "Test Now"}
+                        ? "Sending..."
+                        : "Test Step 1"}
                     </button>
 
                     <button
                       type="button"
                       disabled={savingEdits}
                       onClick={handleSaveSelectedEdits}
-                      className="bg-green-600 hover:bg-green-500 text-white text-xs font-semibold px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      className="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
-                      <Save size={13} />
-                      <span>{savingEdits ? "Saving..." : "Save"}</span>
+                      <Save size={14} />
+                      <span>{savingEdits ? "Saving..." : "Save Changes"}</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Inline Title & Trigger Stage */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">
-                      Workflow Name
+                    <label className="block text-xs font-semibold text-gray-200 mb-1.5">
+                      Workflow Title
                     </label>
                     <input
                       type="text"
                       value={editTitle}
                       onChange={(e) => setEditTitle(e.target.value)}
-                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-green-500"
+                      className="w-full bg-[#111315] border border-gray-600 rounded-lg px-3.5 py-2.5 text-sm text-white outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-gray-400 mb-1">
-                      Trigger When Lead Enters Stage
+                    <label className="block text-xs font-semibold text-gray-200 mb-1.5">
+                      Primary Pipeline Trigger Stage
                     </label>
                     <select
                       value={editTriggerStage}
                       onChange={(e) => setEditTriggerStage(e.target.value)}
-                      className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-xs text-gray-200 outline-none focus:border-green-500 cursor-pointer"
+                      className="w-full bg-[#111315] border border-gray-600 rounded-lg px-3.5 py-2.5 text-sm text-white outline-none focus:border-emerald-500 cursor-pointer"
                     >
                       {PIPELINE_STAGES.map((stage) => (
                         <option key={stage} value={stage}>
@@ -729,53 +714,50 @@ export default function WorkflowsClient({
                   </div>
                 </div>
 
-                {/* Visual Firing Schedule Preview */}
-                <div className="bg-[#111315] border border-sky-500/25 rounded-xl p-3.5 space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-sky-400">
-                    <Clock size={12} />
+                {/* Visual Timeline Bar */}
+                <div className="bg-[#111315] border border-gray-700 rounded-xl p-4 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-sky-300">
+                    <Clock size={14} />
                     <span>
-                      Live Firing Schedule Preview (9 AM – 7 PM Non-Holiday)
+                      Cadence Timeline (Emails send 24/7 • Texts &amp; Calls fire 9 AM – 7 PM)
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold">
-                      Trigger: {editTriggerStage}
-                    </span>
                     {editSteps.map((step, idx) => (
-                      <div key={idx} className="inline-flex items-center gap-2">
-                        <ArrowRight size={13} className="text-gray-500" />
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1A1D1F] border border-gray-700 text-gray-200">
+                      <div key={idx} className="inline-flex items-center gap-1.5">
+                        {idx > 0 && (
+                          <ArrowRight size={13} className="text-gray-500" />
+                        )}
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#1E2226] border border-gray-600 text-white">
                           {step.channel === "SMS" ? (
-                            <MessageSquare
-                              size={11}
-                              className="text-green-400"
-                            />
+                            <MessageSquare size={12} className="text-emerald-400" />
+                          ) : step.channel === "Call" ? (
+                            <PhoneCall size={12} className="text-purple-400" />
                           ) : (
-                            <Mail size={11} className="text-sky-400" />
+                            <Mail size={12} className="text-sky-400" />
                           )}
                           <span className="font-semibold">
                             {getStepTimingLabel(step)}
                           </span>
-                          <span className="text-gray-400">
-                            ({step.channel})
-                          </span>
+                          <span className="text-gray-300">({step.channel})</span>
                         </span>
                       </div>
                     ))}
                   </div>
                 </div>
 
-                {/* Editable Steps */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-gray-300">
-                      Sequence Steps (Variables: {"{{first_name}}"},{" "}
-                      {"{{workspace_name}}"}, {"{{booking_url}}"})
+                {/* Step Cards */}
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-gray-200">
+                      Merge Tags: {"{{first_name}}"}, {"{{area}}"},{" "}
+                      {"{{property_address}}"}, {"{{agent_name}}"},{" "}
+                      {"{{capture_link}}"}, {"{{booking_link}}"}
                     </span>
                     <button
                       type="button"
                       onClick={addEditStep}
-                      className="text-xs text-green-400 hover:text-green-300 font-medium cursor-pointer"
+                      className="text-xs bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 font-semibold px-3 py-1.5 rounded-lg cursor-pointer"
                     >
                       + Add Step
                     </button>
@@ -784,11 +766,11 @@ export default function WorkflowsClient({
                   {editSteps.map((step, idx) => (
                     <div
                       key={idx}
-                      className="bg-[#111315] border border-gray-800 rounded-xl p-4 space-y-2.5"
+                      className="bg-[#121518] border border-gray-700 rounded-xl p-4 space-y-3"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-2">
-                          <span className="bg-green-500/20 text-green-400 font-bold px-2 py-0.5 rounded">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold px-2.5 py-1 rounded-md">
                             Step {idx + 1}
                           </span>
                           <select
@@ -797,17 +779,18 @@ export default function WorkflowsClient({
                               updateEditStep(
                                 idx,
                                 "channel",
-                                e.target.value as "SMS" | "Email"
+                                e.target.value as "SMS" | "Email" | "Call"
                               )
                             }
-                            className="bg-[#1A1D1F] border border-gray-700 rounded-lg px-2 py-1 text-xs text-white"
+                            className="bg-[#1E2226] border border-gray-600 rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
                           >
-                            <option value="SMS">SMS</option>
-                            <option value="Email">Email</option>
+                            <option value="Email">Email (24/7)</option>
+                            <option value="SMS">SMS Text</option>
+                            <option value="Call">Alex AI Call</option>
                           </select>
-                          <div className="inline-flex items-center gap-1 text-gray-400">
-                            <Clock size={12} />
-                            <span>Day</span>
+                          <div className="inline-flex items-center gap-1.5 text-gray-200">
+                            <Clock size={13} className="text-sky-400" />
+                            <span className="font-medium">Day</span>
                             <input
                               type="number"
                               min={0}
@@ -821,12 +804,16 @@ export default function WorkflowsClient({
                                 updateEditStep(
                                   idx,
                                   "delay_label",
-                                  d === 0 ? "Instant (0m)" : `Day ${d}`
+                                  d === 0
+                                    ? step.channel === "Email"
+                                      ? "Instant (24/7)"
+                                      : "Instant (Daytime)"
+                                    : `Day ${d}`
                                 );
                               }}
-                              className="w-14 bg-[#1A1D1F] border border-gray-700 rounded px-2 py-0.5 text-xs text-white"
+                              className="w-16 bg-[#1E2226] border border-gray-600 rounded-lg px-2.5 py-1 text-xs font-semibold text-white"
                             />
-                            <span className="text-[11px] text-sky-400 ml-1">
+                            <span className="text-xs text-sky-300 font-medium">
                               ({getStepTimingLabel(step)})
                             </span>
                           </div>
@@ -836,21 +823,38 @@ export default function WorkflowsClient({
                           <button
                             type="button"
                             onClick={() => removeEditStep(idx)}
-                            className="text-gray-500 hover:text-red-400 p-1 cursor-pointer"
+                            className="text-gray-400 hover:text-red-400 p-1 cursor-pointer"
                             title="Remove step"
                           >
-                            <Trash2 size={13} />
+                            <Trash2 size={15} />
                           </button>
                         )}
                       </div>
 
+                      {step.channel === "Email" && (
+                        <div>
+                          <label className="block text-[11px] font-semibold text-sky-300 mb-1">
+                            Email Subject Line
+                          </label>
+                          <input
+                            type="text"
+                            value={step.subject || ""}
+                            onChange={(e) =>
+                              updateEditStep(idx, "subject", e.target.value)
+                            }
+                            placeholder="e.g. Quick update on homes in {{area}}"
+                            className="w-full bg-[#1A1E22] border border-gray-600 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-sky-400"
+                          />
+                        </div>
+                      )}
+
                       <textarea
-                        rows={2}
+                        rows={step.channel === "Email" ? 5 : 3}
                         value={step.message}
                         onChange={(e) =>
                           updateEditStep(idx, "message", e.target.value)
                         }
-                        className="w-full bg-[#1A1D1F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-gray-200 outline-none focus:border-green-500"
+                        className="w-full bg-[#1A1E22] border border-gray-600 rounded-lg px-3.5 py-2.5 text-sm leading-relaxed text-gray-100 outline-none focus:border-emerald-500"
                       />
                     </div>
                   ))}
@@ -859,71 +863,71 @@ export default function WorkflowsClient({
             )}
 
             {/* Live Execution Log */}
-            <div className="bg-[#24282B] border border-gray-800 rounded-xl p-6 space-y-4">
-              <h3 className="text-sm font-semibold text-white">
+            <div className="bg-[#1E2226] border border-gray-700 rounded-2xl p-6 space-y-4">
+              <h3 className="text-base font-bold text-white">
                 Recent Automation Activity
               </h3>
               {logs.length === 0 ? (
-                <p className="text-xs text-gray-500">
-                  No automated messages dispatched yet. Click &ldquo;Enroll
-                  Existing&rdquo; or &ldquo;Test Now&rdquo; above.
+                <p className="text-sm text-gray-300">
+                  No automated messages logged yet. Click &ldquo;Run Due Emails &amp; Drips Now&rdquo; or &ldquo;Enroll Matching Leads Now&rdquo; above.
                 </p>
               ) : (
-                <div className="divide-y divide-gray-800 bg-[#111315] border border-gray-800 rounded-xl overflow-hidden">
-                  {logs.slice(0, 15).map((log) => (
-                    <div key={log.id} className="p-3.5 text-xs space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-gray-200 inline-flex items-center gap-1.5">
-                          {log.channel === "SMS" ? (
-                            <MessageSquare
-                              size={12}
-                              className="text-green-400"
-                            />
-                          ) : (
-                            <Mail size={12} className="text-blue-400" />
-                          )}
-                          {log.lead_name || "Prospect"} • Step {log.step_index}{" "}
-                          ({log.channel})
-                        </span>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {log.created_at && (
-                            <span className="text-[10px] text-gray-500">
-                              {new Date(log.created_at).toLocaleString([], {
-                                month: "short",
-                                day: "numeric",
-                                hour: "numeric",
-                                minute: "2-digit",
-                              })}
-                            </span>
-                          )}
-                          <span className="text-[10px] bg-green-500/15 text-green-400 px-2 py-0.5 rounded uppercase">
-                            {log.status}
+                <div className="divide-y divide-gray-700/80 bg-[#121518] border border-gray-700 rounded-xl overflow-hidden">
+                  {logs.slice(0, 20).map((log) => {
+                    const badge = formatLogStatusBadge(log.status);
+                    return (
+                      <div key={log.id} className="p-4 text-sm space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-white inline-flex items-center gap-2">
+                            {log.channel === "SMS" ? (
+                              <MessageSquare size={14} className="text-emerald-400" />
+                            ) : log.channel === "Call" ? (
+                              <PhoneCall size={14} className="text-purple-400" />
+                            ) : (
+                              <Mail size={14} className="text-sky-400" />
+                            )}
+                            {log.lead_name || "Prospect"} • Step {log.step_index} ({log.channel})
                           </span>
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            {log.created_at && (
+                              <span className="text-xs text-gray-300">
+                                {new Date(log.created_at).toLocaleString([], {
+                                  month: "short",
+                                  day: "numeric",
+                                  hour: "numeric",
+                                  minute: "2-digit",
+                                })}
+                              </span>
+                            )}
+                            <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md ${badge.cls}`}>
+                              {badge.text}
+                            </span>
+                          </div>
                         </div>
+                        <p className="text-gray-200 text-xs leading-relaxed whitespace-pre-line line-clamp-3">
+                          {log.message_sent}
+                        </p>
                       </div>
-                      <p className="text-gray-400 truncate">
-                        {log.message_sent}
-                      </p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
           </div>
         </div>
 
-        {/* Create New Campaign Modal */}
+        {/* Create Custom Drip Modal */}
         {isModalOpen && (
           <div className="fixed inset-0 bg-black/75 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-            <div className="bg-[#24282B] border border-gray-700 rounded-2xl w-full max-w-xl p-6 shadow-2xl space-y-5">
+            <div className="bg-[#1E2226] border border-gray-600 rounded-2xl w-full max-w-xl p-6 shadow-2xl space-y-5">
               <div className="flex items-center justify-between">
-                <h3 className="text-lg font-semibold text-white">
-                  Build Multi-Step Drip Campaign
+                <h3 className="text-lg font-bold text-white">
+                  Build Custom Drip Campaign
                 </h3>
                 <button
                   type="button"
                   onClick={() => setIsModalOpen(false)}
-                  className="text-gray-400 hover:text-white cursor-pointer"
+                  className="text-gray-300 hover:text-white cursor-pointer"
                 >
                   <X size={20} />
                 </button>
@@ -932,7 +936,7 @@ export default function WorkflowsClient({
               <form onSubmit={handleCreateCampaign} className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs text-gray-400 mb-1">
+                    <label className="block text-xs font-semibold text-gray-200 mb-1">
                       Campaign Name *
                     </label>
                     <input
@@ -946,11 +950,11 @@ export default function WorkflowsClient({
                         })
                       }
                       placeholder="e.g. Open House Follow-Up"
-                      className="w-full bg-[#111315] border border-gray-700 rounded-xl px-3.5 py-2 text-sm text-white outline-none focus:border-green-500"
+                      className="w-full bg-[#111315] border border-gray-600 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs text-gray-400 mb-1">
+                    <label className="block text-xs font-semibold text-gray-200 mb-1">
                       Trigger Stage
                     </label>
                     <select
@@ -961,7 +965,7 @@ export default function WorkflowsClient({
                           trigger_stage: e.target.value,
                         })
                       }
-                      className="w-full bg-[#111315] border border-gray-700 rounded-xl px-3.5 py-2 text-sm text-gray-200 outline-none focus:border-green-500"
+                      className="w-full bg-[#111315] border border-gray-600 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none focus:border-emerald-500"
                     >
                       {PIPELINE_STAGES.map((stage) => (
                         <option key={stage} value={stage}>
@@ -976,14 +980,14 @@ export default function WorkflowsClient({
                   <button
                     type="button"
                     onClick={() => setIsModalOpen(false)}
-                    className="px-4 py-2 text-sm text-gray-400 hover:text-white cursor-pointer"
+                    className="px-4 py-2 text-sm text-gray-300 hover:text-white cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
                     disabled={savingNew}
-                    className="bg-green-600 hover:bg-green-500 text-white text-sm font-semibold px-5 py-2 rounded-xl transition-colors cursor-pointer"
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold px-5 py-2.5 rounded-xl transition-colors cursor-pointer"
                   >
                     {savingNew ? "Saving..." : "Create & Edit Steps"}
                   </button>
