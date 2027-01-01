@@ -1,8 +1,16 @@
 import { NextResponse } from "next/server";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
-import { pullLiveMatchesForZipDrip } from "@/lib/zipDripEngine";
+import { pullLiveMatchesForZipDrip, isLandDrip, zeroMatchDiagnostic } from "@/lib/zipDripEngine";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
 import { formatE164 } from "@/lib/formatE164";
+import {
+  licensedStatesFromTenant,
+  evaluateLicensedStateGuard,
+  applyLicensedGuardToZipDrip,
+  buildLocationConfirmationMessage,
+  licensedGuardDiagnostic,
+  ensureLicensedStateTask,
+} from "@/lib/licensedStateGuard";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -18,6 +26,8 @@ export async function POST(request: Request) {
       tenantId,
       zipCodes = [],
       towns = [],
+      cityStateQueries = [],
+      wantLand: wantLandInput,
       maxPrice,
       minBeds,
       minBaths,
@@ -56,20 +66,95 @@ export async function POST(request: Request) {
       )
     );
 
-    if (cleanZips.length === 0) {
+    const cleanCityStates = Array.from(
+      new Set(
+        (Array.isArray(cityStateQueries) ? cityStateQueries : [])
+          .map((c: any) => String(c || "").trim())
+          .filter((c: string) => c.length >= 3)
+      )
+    ).slice(0, 4);
+
+    if (cleanZips.length === 0 && cleanCityStates.length === 0) {
       return NextResponse.json(
-        { error: "Add at least one 5-digit ZIP code before pulling listings." },
+        { error: "Add at least one 5-digit ZIP code or a City, ST before pulling listings." },
         { status: 400 }
       );
     }
 
     const existingDrip = (lead.qualification_data?.zip_drip || {}) as Record<string, any>;
-    const wantLand = (existingDrip.keywords || []).some((k: string) => /land/i.test(k));
+    const wantLand =
+      typeof wantLandInput === "boolean" ? wantLandInput : isLandDrip(existingDrip);
+    const effectiveCityStates =
+      cleanCityStates.length > 0
+        ? cleanCityStates
+        : Array.isArray(existingDrip.cityStateQueries)
+          ? existingDrip.cityStateQueries
+          : [];
+
+    // Licensed-state guardrail: never send listings outside the workspace's
+    // licensed state(s). Flag the lead, alert the agent, and return the
+    // confirmation wording instead of pulling/sending.
+    const licensedStates = licensedStatesFromTenant(tenant);
+    const guard = evaluateLicensedStateGuard({
+      licensedStates,
+      zipDrip: {
+        ...existingDrip,
+        zipCodes: cleanZips,
+        cityStateQueries: effectiveCityStates,
+      },
+      locationText: lead.location,
+    });
+    if (guard.status === "out-of-area" && !previewOnly) {
+      const flaggedDrip: Record<string, any> = {
+        ...applyLicensedGuardToZipDrip(
+          {
+            ...existingDrip,
+            zipCodes: cleanZips,
+            cityStateQueries: effectiveCityStates,
+          },
+          guard
+        ),
+        confirmationSentAt:
+          existingDrip.confirmationSentAt || new Date().toISOString(),
+      };
+      await supabase
+        .from("leads")
+        .update({
+          qualification_data: {
+            ...(lead.qualification_data || {}),
+            zip_drip: flaggedDrip,
+          },
+        })
+        .eq("id", lead.id);
+      await ensureLicensedStateTask(supabase, {
+        tenantId,
+        lead,
+        detectedState: guard.outStates[0],
+        licensedStates,
+        stage: flaggedDrip.referralNeeded
+          ? "referral-needed"
+          : "confirmation-sent",
+      });
+      return NextResponse.json({
+        ok: false,
+        blocked: true,
+        smsSent: false,
+        matchCount: 0,
+        matches: [],
+        diagnostic: licensedGuardDiagnostic(flaggedDrip),
+        confirmationMessage: buildLocationConfirmationMessage({
+          detectedState: guard.outStates[0],
+          licensedStates,
+        }),
+        zipDrip: flaggedDrip,
+      });
+    }
 
     const matches = await pullLiveMatchesForZipDrip({
       supabase,
       tenantId,
       zipCodes: cleanZips,
+      cityStateQueries: effectiveCityStates,
       maxPrice: Number(maxPrice || 0) || undefined,
       minBeds: Number(minBeds || 0) || undefined,
       minBaths: Number(minBaths || 0) || undefined,
@@ -79,7 +164,21 @@ export async function POST(request: Request) {
     });
 
     if (previewOnly) {
-      return NextResponse.json({ ok: true, count: matches.length, matches });
+      return NextResponse.json({
+        ok: true,
+        count: matches.length,
+        matches,
+        diagnostic:
+          matches.length === 0
+            ? zeroMatchDiagnostic({
+                ...existingDrip,
+                zipCodes: cleanZips,
+                cityStateQueries: effectiveCityStates,
+                maxPrice: Number(maxPrice || 0) || existingDrip.maxPrice,
+                wantLand,
+              })
+            : null,
+      });
     }
 
     const nowIso = new Date().toISOString();
@@ -93,6 +192,11 @@ export async function POST(request: Request) {
       enabled: true,
       towns: Array.isArray(towns) && towns.length > 0 ? towns : existingDrip.towns || [],
       zipCodes: cleanZips,
+      cityStateQueries: effectiveCityStates,
+      wantLand,
+      keywords: wantLand
+        ? Array.from(new Set([...(existingDrip.keywords || []), "Land / Acreage"]))
+        : (existingDrip.keywords || []).filter((k: string) => !/land|acreage/i.test(k)),
       maxPrice: Number(maxPrice || 0) || null,
       minBeds: Number(minBeds || 0) || null,
       minBaths: Number(minBaths || 0) || null,
@@ -109,7 +213,9 @@ export async function POST(request: Request) {
     const areaDisplay =
       updatedZipDrip.towns?.length > 0
         ? `${updatedZipDrip.towns.slice(0, 3).join(", ")} (ZIPs: ${cleanZips.join(", ")})`
-        : `ZIP ${cleanZips.join(", ")}`;
+        : cleanZips.length > 0
+          ? `ZIP ${cleanZips.join(", ")}`
+          : effectiveCityStates.join(", ");
 
     let smsSent = false;
     let smsBody = "";
@@ -196,6 +302,7 @@ export async function POST(request: Request) {
       ok: true,
       smsSent,
       matchCount: matches.length,
+      diagnostic: matches.length === 0 ? zeroMatchDiagnostic(updatedZipDrip) : null,
       matchPageUrl,
       matches,
       zipDrip: updatedZipDrip,

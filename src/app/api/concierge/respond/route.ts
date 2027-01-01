@@ -2,7 +2,24 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
-import { analyzeTextForLeadProfile } from "@/lib/zipDripEngine";
+import {
+  enrichLeadProfile,
+  mergeZipDripEnrollment,
+  resolveLeadRole,
+  stateHintFromPhone,
+} from "@/lib/zipDripEngine";
+import {
+  licensedStatesFromTenant,
+  evaluateLicensedStateGuard,
+  applyLicensedGuardToZipDrip,
+  buildLocationConfirmationMessage,
+  interpretConfirmationReply,
+  correctZipDripToLicensedState,
+  confirmOutOfAreaZipDrip,
+  ensureLicensedStateTask,
+  stateListLabel,
+  US_STATE_NAMES,
+} from "@/lib/licensedStateGuard";
 
 /**
  * OperReach natural qualification concierge.
@@ -1319,7 +1336,7 @@ export async function POST(request: Request) {
       lenderAlreadySent,
       lenderMissingAlerted,
     });
-    const reply = await generateNaturalReply({
+    let reply = await generateNaturalReply({
       plan,
       slots,
       history: baseHistory,
@@ -1427,17 +1444,22 @@ export async function POST(request: Request) {
       .filter((h) => h.role === "user")
       .map((h) => h.content)
       .join("\n");
-    const smsProfile = analyzeTextForLeadProfile(fullThreadText);
+    // Nationwide auto-enrollment from the whole thread: dynamic city/state
+    // resolution with the lead/workspace area code as the state hint.
+    const smsProfile = await enrichLeadProfile(fullThreadText, {
+      phone: lead.phone,
+      stateHint: stateHintFromPhone(tenant?.twilio_phone_number),
+    });
     const resolvedRole =
       slots.intent !== "Unclassified"
         ? slots.intent === "Buyer + Seller"
           ? "Buyer & Seller"
           : slots.intent
-        : smsProfile.role ||
-          (lead.lead_role && lead.lead_role !== "Unclassified" ? lead.lead_role : null);
+        : resolveLeadRole(smsProfile, lead.lead_role);
 
     const resolvedLocation =
       slots.location ||
+      smsProfile.cityStateQueries[0] ||
       (smsProfile.towns.length > 0 ? smsProfile.towns.join(", ") : "") ||
       (smsProfile.zipCodes.length > 0 ? `ZIP ${smsProfile.zipCodes.join(", ")}` : "") ||
       lead.location ||
@@ -1450,27 +1472,84 @@ export async function POST(request: Request) {
     if (resolvedLocation) {
       (qualificationData as any).location = resolvedLocation;
     }
-    if (smsProfile.zipCodes.length > 0 || smsProfile.towns.length > 0) {
+    if (smsProfile.hasSignal) {
       const existingDrip = (lead.qualification_data?.zip_drip || {}) as Record<string, any>;
-      (qualificationData as any).zip_drip = {
-        ...existingDrip,
-        enabled: existingDrip.enabled ?? true,
-        confirmed: Boolean(existingDrip.confirmed),
-        towns: smsProfile.towns.length > 0 ? smsProfile.towns : existingDrip.towns || [],
-        zipCodes:
-          smsProfile.zipCodes.length > 0 ? smsProfile.zipCodes : existingDrip.zipCodes || [],
-        maxPrice: smsProfile.maxPrice || existingDrip.maxPrice || null,
-        minBeds: smsProfile.minBeds || existingDrip.minBeds || null,
-        minBaths: smsProfile.minBaths || existingDrip.minBaths || null,
-        sortCheapest: Boolean(smsProfile.sortCheapest || existingDrip.sortCheapest),
-        keywords:
-          smsProfile.keywords.length > 0 ? smsProfile.keywords : existingDrip.keywords || [],
-        updatedAt: new Date().toISOString(),
-      };
+      let mergedDrip = mergeZipDripEnrollment(existingDrip, smsProfile);
+      // Licensed-state guardrail: pause listing sends and confirm the place
+      // when the lead targets a state the workspace is not licensed in.
+      const licensedStates = licensedStatesFromTenant(tenant);
+      if (licensedStates.length > 0) {
+        if (existingDrip.needsLocationConfirmation && existingDrip.confirmationSentAt) {
+          const verdict = interpretConfirmationReply(String(message || ""), {
+            detectedState: existingDrip.detectedState,
+            licensedStates,
+          });
+          if (verdict === "corrected-in") {
+            mergedDrip = correctZipDripToLicensedState(mergedDrip, licensedStates);
+            reply = `Perfect — I'll send you ${stateListLabel(licensedStates)} listings. Which city or ZIP in ${stateListLabel(licensedStates)} should I focus on?`;
+          } else if (verdict === "confirmed-out") {
+            mergedDrip = confirmOutOfAreaZipDrip({
+              ...mergedDrip,
+              detectedState: existingDrip.detectedState,
+            });
+            const detectedName =
+              US_STATE_NAMES[mergedDrip.detectedState] || mergedDrip.detectedState;
+            reply = `Thanks for confirming. I'm licensed in ${stateListLabel(licensedStates)}, so I can't send ${detectedName} listings directly — but I'll connect you with a trusted agent in ${detectedName} who can. They'll reach out shortly.`;
+            if (activeTenantId) {
+              await ensureLicensedStateTask(supabase, {
+                tenantId: activeTenantId,
+                lead,
+                detectedState: mergedDrip.detectedState,
+                licensedStates,
+                stage: "referral-needed",
+              });
+            }
+          }
+        } else {
+          const guard = evaluateLicensedStateGuard({
+            licensedStates,
+            zipDrip: mergedDrip,
+            locationText: resolvedLocation,
+          });
+          mergedDrip = applyLicensedGuardToZipDrip(mergedDrip, guard);
+          if (guard.status === "out-of-area" && !mergedDrip.referralNeeded) {
+            mergedDrip = {
+              ...mergedDrip,
+              confirmationSentAt: new Date().toISOString(),
+            };
+            reply = buildLocationConfirmationMessage({
+              detectedState: guard.outStates[0],
+              licensedStates,
+            });
+            if (activeTenantId) {
+              await ensureLicensedStateTask(supabase, {
+                tenantId: activeTenantId,
+                lead,
+                detectedState: guard.outStates[0],
+                licensedStates,
+                stage: "confirmation-sent",
+              });
+            }
+          }
+        }
+      }
+      (qualificationData as any).zip_drip = mergedDrip;
+      // Keep stored history truthful when the guardrail replaced the reply.
+      const lastHist = updatedHistory[updatedHistory.length - 1];
+      if (lastHist && lastHist.role === "assistant") lastHist.content = reply;
+      const areaLabel = (
+        mergedDrip.zipCodes.length > 0
+          ? mergedDrip.zipCodes
+          : mergedDrip.cityStateQueries.length > 0
+            ? mergedDrip.cityStateQueries
+            : mergedDrip.towns
+      )
+        .slice(0, 3)
+        .join(", ");
       (qualificationData as any).next_step = {
         label: existingDrip.confirmed
-          ? `Active Zip Property Drip (${smsProfile.zipCodes.slice(0, 3).join(", ")})`
-          : `Ready for Zip Listing Drip (${(smsProfile.zipCodes.length > 0 ? smsProfile.zipCodes : smsProfile.towns).slice(0, 3).join(", ")})`,
+          ? `Active Zip Property Drip (${areaLabel})`
+          : `Ready for Zip Listing Drip (${areaLabel})`,
         channel: "SMS",
         scheduled_at: existingDrip.next_send_at || null,
         status: "scheduled",
@@ -1480,7 +1559,7 @@ export async function POST(request: Request) {
     const leadUpdate: Record<string, any> = {
       ...(resolvedRole ? { lead_role: resolvedRole } : {}),
       ...(resolvedLocation ? { location: resolvedLocation } : {}),
-      ...(smsProfile.maxPrice && !lead.estimated_value
+      ...(smsProfile.maxPrice
         ? { estimated_value: smsProfile.maxPrice }
         : {}),
       tag: resolvedRole || (routingLane === "NURTURE_DRIP" ? "Auto-Nurture" : lead.tag),

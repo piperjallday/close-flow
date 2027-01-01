@@ -1,6 +1,13 @@
 import { NextResponse } from "next/server";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
-import { pullLiveMatchesForZipDrip } from "@/lib/zipDripEngine";
+import { pullLiveMatchesForZipDrip, isLandDrip } from "@/lib/zipDripEngine";
+import {
+  licensedStatesFromTenant,
+  evaluateLicensedStateGuard,
+  applyLicensedGuardToZipDrip,
+  buildLocationConfirmationMessage,
+  ensureLicensedStateTask,
+} from "@/lib/licensedStateGuard";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -45,7 +52,52 @@ export async function POST(request: Request) {
 
     const qd = (lead.qualification_data || {}) as Record<string, any>;
     const zd = (qd.zip_drip || {}) as Record<string, any>;
-    const wantLand = (zd.keywords || []).some((k: string) => /land/i.test(k));
+    const wantLand = isLandDrip(zd);
+
+    // Licensed-state guardrail for area changes made from the match page.
+    const { data: tenant } = await supabase
+      .from("tenants")
+      .select("*")
+      .eq("id", lead.tenant_id)
+      .maybeSingle();
+    const licensedStates = licensedStatesFromTenant(tenant);
+    const guard = evaluateLicensedStateGuard({
+      licensedStates,
+      zipDrip: { zipCodes: cleanZips, cityStateQueries },
+    });
+    if (guard.status === "out-of-area") {
+      const flaggedZd = {
+        ...applyLicensedGuardToZipDrip(
+          { ...zd, zipCodes: cleanZips, cityStateQueries },
+          guard
+        ),
+        confirmationSentAt: zd.confirmationSentAt || new Date().toISOString(),
+      };
+      await supabase
+        .from("leads")
+        .update({
+          qualification_data: { ...qd, zip_drip: flaggedZd },
+        })
+        .eq("id", lead.id);
+      await ensureLicensedStateTask(supabase, {
+        tenantId: lead.tenant_id,
+        lead,
+        detectedState: guard.outStates[0],
+        licensedStates,
+        stage: "confirmation-sent",
+      });
+      return NextResponse.json({
+        ok: false,
+        blocked: true,
+        matches: [],
+        zipCodes: cleanZips,
+        towns: cityStateQueries,
+        error: buildLocationConfirmationMessage({
+          detectedState: guard.outStates[0],
+          licensedStates,
+        }),
+      });
+    }
 
     const matches = await pullLiveMatchesForZipDrip({
       supabase,
@@ -80,6 +132,7 @@ export async function POST(request: Request) {
       towns: nextTowns,
       zipCodes: discoveredZips,
       cityStateQueries,
+      wantLand,
       cachedMatches: matches,
       lastPulledAt: nowIso,
     };

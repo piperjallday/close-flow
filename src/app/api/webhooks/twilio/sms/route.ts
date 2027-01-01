@@ -2,7 +2,25 @@ import { recordActivityLog } from "@/lib/activityLogger";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
-import { analyzeTextForLeadProfile } from "@/lib/zipDripEngine";
+import {
+  analyzeTextForLeadProfile,
+  enrichLeadProfile,
+  mergeZipDripEnrollment,
+  resolveLeadRole,
+  stateHintFromPhone,
+} from "@/lib/zipDripEngine";
+import {
+  licensedStatesFromTenant,
+  evaluateLicensedStateGuard,
+  applyLicensedGuardToZipDrip,
+  buildLocationConfirmationMessage,
+  interpretConfirmationReply,
+  correctZipDripToLicensedState,
+  confirmOutOfAreaZipDrip,
+  ensureLicensedStateTask,
+  stateListLabel,
+  US_STATE_NAMES,
+} from "@/lib/licensedStateGuard";
 import {
   runAutonomousFulfillment,
   escalateToAgentOnlyWhenNeeded,
@@ -175,7 +193,21 @@ export async function POST(request: Request) {
     let lead = matchedLeads?.[0] || null;
     const now = new Date().toISOString();
     const extractedIdentity = extractNameAndEmailFromSms(incomingBody);
-    const detectedRole = inferLeadRoleFromSms(incomingBody);
+    // Nationwide auto-enrollment: resolve any US city/town/ZIP mentioned
+    // (dynamic lookup, area-code state hint) before classifying the lead.
+    const smsProfile = await enrichLeadProfile(incomingBody, {
+      phone: fromPhone,
+      stateHint: stateHintFromPhone(tenant.twilio_phone_number),
+    });
+    const detectedRole =
+      resolveLeadRole(smsProfile, lead?.lead_role) ||
+      inferLeadRoleFromSms(incomingBody);
+    const profileLocation =
+      smsProfile.cityStateQueries[0] ||
+      (smsProfile.towns.length > 0 ? smsProfile.towns.join(", ") : "") ||
+      (smsProfile.zipCodes.length > 0
+        ? `ZIP ${smsProfile.zipCodes.join(", ")}`
+        : "");
 
     if (!lead) {
       const initialDisplayName = extractedIdentity.name
@@ -192,6 +224,10 @@ export async function POST(request: Request) {
             phone: fromPhone,
             email: extractedIdentity.email || null,
             lead_role: initialRole,
+            ...(profileLocation ? { location: profileLocation } : {}),
+            ...(smsProfile.maxPrice
+              ? { estimated_value: smsProfile.maxPrice }
+              : {}),
             source: "Inbound SMS",
             added_via: "Inbound SMS",
             lead_source: "Inbound SMS",
@@ -203,8 +239,12 @@ export async function POST(request: Request) {
             tcpa_consent_at: now,
             sms_opted_out: false,
             qualification_data: {
-              lead_role_confirmed: Boolean(detectedRole),
+              lead_role_confirmed: Boolean(smsProfile.role),
               ...(detectedRole ? { asset_type: detectedRole } : {}),
+              ...(profileLocation ? { location: profileLocation } : {}),
+              ...(smsProfile.hasSignal
+                ? { zip_drip: mergeZipDripEnrollment(null, smsProfile) }
+                : {}),
             },
             conversation_history: [],
             last_contacted_at: now,
@@ -248,22 +288,50 @@ export async function POST(request: Request) {
         identityPatch.email = extractedIdentity.email;
         lead.email = identityPatch.email;
       }
-      if (
+      const roleShouldUpdate =
         detectedRole &&
         (!lead.lead_role ||
           lead.lead_role === "Unclassified" ||
-          !lead.qualification_data?.lead_role_confirmed)
-      ) {
+          !lead.qualification_data?.lead_role_confirmed ||
+          (Boolean(smsProfile.role) && smsProfile.role !== lead.lead_role));
+      if (roleShouldUpdate) {
         identityPatch.lead_role = detectedRole;
         if (!lead.tag || lead.tag === "Unclassified" || lead.tag === "Cold Revival") {
           identityPatch.tag = detectedRole;
         }
+        lead.lead_role = detectedRole;
+      }
+      if (profileLocation) {
+        identityPatch.location = profileLocation;
+        lead.location = profileLocation;
+      }
+      if (smsProfile.maxPrice) {
+        identityPatch.estimated_value = smsProfile.maxPrice;
+        lead.estimated_value = smsProfile.maxPrice;
+      }
+      if (smsProfile.hasSignal || roleShouldUpdate) {
         identityPatch.qualification_data = {
           ...(lead.qualification_data || {}),
-          lead_role_confirmed: true,
-          asset_type: detectedRole,
+          ...(detectedRole
+            ? {
+                lead_role_confirmed:
+                  Boolean(smsProfile.role) ||
+                  Boolean(lead.qualification_data?.lead_role_confirmed),
+                asset_type: detectedRole,
+              }
+            : {}),
+          ...(profileLocation ? { location: profileLocation } : {}),
+          ...(smsProfile.hasSignal
+            ? {
+                zip_drip: mergeZipDripEnrollment(
+                  lead.qualification_data?.zip_drip,
+                  smsProfile
+                ),
+              }
+            : {}),
         };
-        lead.lead_role = detectedRole;
+        // Keep the in-memory lead current so later fulfillment/concierge
+        // updates in this request do not overwrite the enrollment.
         lead.qualification_data = identityPatch.qualification_data;
       }
 
@@ -359,6 +427,99 @@ export async function POST(request: Request) {
         href: "/leads",
       });
       return twimlResponse();
+    }
+
+    // 3a. Licensed-state guardrail: if this lead is looking outside the
+    // workspace's licensed state(s), pause listing sends and confirm the
+    // place with the lead before anything is sent. No licensed states
+    // configured = guardrail off, flow unchanged.
+    const licensedStates = licensedStatesFromTenant(tenant);
+    if (licensedStates.length > 0 && lead?.id) {
+      const guardZd = (lead.qualification_data?.zip_drip || {}) as Record<string, any>;
+      const persistGuardZd = async (nextZd: Record<string, any>) => {
+        lead.qualification_data = {
+          ...(lead.qualification_data || {}),
+          zip_drip: nextZd,
+        };
+        await supabase
+          .from("leads")
+          .update({ qualification_data: lead.qualification_data })
+          .eq("id", lead.id);
+      };
+      const replyAndLog = async (body: string) => {
+        await supabase.from("lead_messages").insert([
+          { lead_id: lead.id, direction: "OUTBOUND", body },
+        ]);
+        return twimlResponse(body);
+      };
+
+      if (guardZd.needsLocationConfirmation && guardZd.confirmationSentAt) {
+        const verdict = interpretConfirmationReply(incomingBody, {
+          detectedState: guardZd.detectedState,
+          licensedStates,
+        });
+        if (verdict === "corrected-in") {
+          await persistGuardZd(correctZipDripToLicensedState(guardZd, licensedStates));
+          return replyAndLog(
+            `Perfect — I'll send you ${stateListLabel(licensedStates)} listings. Which city or ZIP in ${stateListLabel(licensedStates)} should I focus on?`
+          );
+        }
+        if (verdict === "confirmed-out") {
+          const nextZd = confirmOutOfAreaZipDrip(guardZd);
+          await persistGuardZd(nextZd);
+          await ensureLicensedStateTask(supabase, {
+            tenantId: tenant.id,
+            lead,
+            detectedState: nextZd.detectedState,
+            licensedStates,
+            stage: "referral-needed",
+          });
+          const detectedName =
+            US_STATE_NAMES[nextZd.detectedState] || nextZd.detectedState;
+          return replyAndLog(
+            `Thanks for confirming. I'm licensed in ${stateListLabel(licensedStates)}, so I can't send ${detectedName} listings directly — but I'll connect you with a trusted agent in ${detectedName} who can. They'll reach out shortly.`
+          );
+        }
+        // Still unconfirmed: do not send listings; ask the one question again.
+        return replyAndLog(
+          buildLocationConfirmationMessage({
+            detectedState: guardZd.detectedState,
+            licensedStates,
+          })
+        );
+      }
+
+      const guard = evaluateLicensedStateGuard({
+        licensedStates,
+        zipDrip: guardZd,
+        locationText: lead.location,
+      });
+      if (guard.status === "out-of-area" && !guardZd.referralNeeded) {
+        const nextZd = {
+          ...applyLicensedGuardToZipDrip(guardZd, guard),
+          confirmationSentAt: new Date().toISOString(),
+        };
+        await persistGuardZd(nextZd);
+        await ensureLicensedStateTask(supabase, {
+          tenantId: tenant.id,
+          lead,
+          detectedState: guard.outStates[0],
+          licensedStates,
+          stage: "confirmation-sent",
+        });
+        return replyAndLog(
+          buildLocationConfirmationMessage({
+            detectedState: guard.outStates[0],
+            licensedStates,
+          })
+        );
+      }
+      if (guard.status === "out-of-area" && guardZd.referralNeeded) {
+        // Confirmed out-of-state earlier: keep sends paused, no listing reply.
+        return replyAndLog(
+          `You're all set — I've flagged you for a trusted agent in ${US_STATE_NAMES[guard.outStates[0]] || guard.outStates[0]} since I'm licensed in ${stateListLabel(licensedStates)}. They'll reach out shortly.`
+        );
+      }
     }
 
     // 4. Run Autonomous Fulfillment (Valuations, Sold Comps, Buyer Criteria, Appointments, Human Handoff, Opt-Out)

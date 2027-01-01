@@ -1,6 +1,18 @@
 import { createClient as createAdminClient } from "@supabase/supabase-js";
-import { pullLiveMatchesForZipDrip } from "@/lib/zipDripEngine";
+import {
+  pullLiveMatchesForZipDrip,
+  isLandDrip,
+  analyzeTextForLeadProfile,
+  mergeZipDripEnrollment,
+} from "@/lib/zipDripEngine";
 import MatchGalleryClient from "./MatchGalleryClient";
+import {
+  licensedStatesFromTenant,
+  evaluateLicensedStateGuard,
+  applyLicensedGuardToZipDrip,
+  stateListLabel,
+  US_STATE_NAMES,
+} from "@/lib/licensedStateGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -38,19 +50,64 @@ export default async function LeadMatchesPage({
     .maybeSingle();
 
   const qd = (lead.qualification_data || {}) as Record<string, any>;
-  const zd = (qd.zip_drip || {}) as Record<string, any>;
+  let zd = (qd.zip_drip || {}) as Record<string, any>;
+  // Auto-enroll existing leads that were never set up: derive criteria from
+  // the location/tag already on the lead so their match page works too.
+  if (
+    !(Array.isArray(zd.zipCodes) && zd.zipCodes.length > 0) &&
+    !(Array.isArray(zd.cityStateQueries) && zd.cityStateQueries.length > 0)
+  ) {
+    const derived = analyzeTextForLeadProfile(
+      `${lead.location || ""} ${lead.tag || ""} ${lead.lead_role || ""}`
+    );
+    if (derived.zipCodes.length > 0 || derived.cityStateQueries.length > 0) {
+      zd = mergeZipDripEnrollment(zd, {
+        ...derived,
+        maxPrice: derived.maxPrice || Number(lead.estimated_value || 0) || undefined,
+      });
+    }
+  }
   const zipCodes: string[] = Array.isArray(zd.zipCodes) ? zd.zipCodes : [];
   const towns: string[] = Array.isArray(zd.towns) ? zd.towns : [];
   const cityStateQueries: string[] = Array.isArray(zd.cityStateQueries)
     ? zd.cityStateQueries
     : [];
 
-  let matches = Array.isArray(zd.cachedMatches) ? zd.cachedMatches : [];
+  // Licensed-state guardrail: an existing lead whose criteria target a
+  // state outside the workspace's licensed state(s) gets no pull and no
+  // out-of-state listings shown until the place is confirmed.
+  const licensedStates = licensedStatesFromTenant(tenant);
+  const guard = evaluateLicensedStateGuard({
+    licensedStates,
+    zipDrip: zd,
+    locationText: lead.location,
+  });
+  const outOfServiceArea = guard.status === "out-of-area";
+  let serviceAreaNotice: string | null = null;
+  if (outOfServiceArea) {
+    zd = applyLicensedGuardToZipDrip(zd, guard);
+    const detectedName =
+      US_STATE_NAMES[guard.outStates[0]] || guard.outStates[0];
+    serviceAreaNotice = `Just to confirm — you're looking in ${detectedName}, not ${stateListLabel(licensedStates)}? I'm licensed in ${stateListLabel(licensedStates)}, so I can send you ${stateListLabel(licensedStates)} listings directly. If ${detectedName} is right, I can connect you with a trusted agent there instead. Reply to our text to confirm.`;
+    await supabase
+      .from("leads")
+      .update({
+        qualification_data: { ...qd, zip_drip: zd },
+      })
+      .eq("id", lead.id)
+      .then(() => {}, () => {});
+  }
+
+  let matches = outOfServiceArea
+    ? []
+    : Array.isArray(zd.cachedMatches)
+      ? zd.cachedMatches
+      : [];
   const lastPulledMs = zd.lastPulledAt ? new Date(zd.lastPulledAt).getTime() : 0;
   const isStale = !lastPulledMs || Date.now() - lastPulledMs > 6 * 3600 * 1000;
 
-  if ((matches.length === 0 || isStale) && (zipCodes.length > 0 || cityStateQueries.length > 0)) {
-    const wantLand = (zd.keywords || []).some((k: string) => /land/i.test(k));
+  if (!outOfServiceArea && (matches.length === 0 || isStale) && (zipCodes.length > 0 || cityStateQueries.length > 0)) {
+    const wantLand = isLandDrip(zd);
     const fresh = await pullLiveMatchesForZipDrip({
       supabase,
       tenantId: lead.tenant_id,
@@ -64,23 +121,26 @@ export default async function LeadMatchesPage({
       limit: 16,
     });
 
-    if (fresh.length > 0) {
-      matches = fresh;
-      await supabase
-        .from("leads")
-        .update({
-          qualification_data: {
-            ...qd,
-            zip_drip: {
-              ...zd,
-              cachedMatches: fresh,
-              lastPulledAt: new Date().toISOString(),
-            },
+    // Persist the refresh. If a stale cache exists and the fresh pull came
+    // back empty (transient source failure), keep showing the cached homes
+    // but still stamp lastPulledAt so we do not hammer the source.
+    const keepCached = fresh.length === 0 && matches.length > 0;
+    if (!keepCached) matches = fresh;
+    await supabase
+      .from("leads")
+      .update({
+        qualification_data: {
+          ...qd,
+          zip_drip: {
+            ...zd,
+            enabled: true,
+            cachedMatches: matches,
+            lastPulledAt: new Date().toISOString(),
           },
-        })
-        .eq("id", lead.id)
-        .then(() => {}, () => {});
-    }
+        },
+      })
+      .eq("id", lead.id)
+      .then(() => {}, () => {});
   }
 
   const rawFirst = String(lead.full_name || "").trim().split(/\s+/)[0] || "";
@@ -104,6 +164,7 @@ export default async function LeadMatchesPage({
       initialConfirmed={Boolean(zd.confirmed)}
       maxPrice={Number(zd.maxPrice || 0) || null}
       matches={matches}
+      serviceAreaNotice={serviceAreaNotice}
     />
   );
 }

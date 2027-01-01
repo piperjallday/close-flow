@@ -33,17 +33,29 @@ export async function POST(request: Request) {
     if ("agent_name" in updates) {
       payload.agent_name = updates.agent_name?.trim() || null;
     }
-    if ("agent_slogan" in updates) {
+    if ("agent_slogan" in updates || "licensed_states" in updates) {
       const { data: curRow } = await supabase
         .from("tenants")
         .select("mainline_config")
         .eq("id", tenantId)
         .maybeSingle();
       const curCfg = ((curRow?.mainline_config || {}) as Record<string, any>);
-      payload.mainline_config = {
-        ...curCfg,
-        agent_slogan: String(updates.agent_slogan || "").trim(),
-      };
+      payload.mainline_config = { ...curCfg };
+      if ("agent_slogan" in updates) {
+        payload.mainline_config.agent_slogan = String(
+          updates.agent_slogan || ""
+        ).trim();
+      }
+      if ("licensed_states" in updates) {
+        // Licensed-state guardrail config: array of 2-letter state codes.
+        // Empty array = guardrail off (no blocking), the pre-existing behavior.
+        const { normalizeLicensedStates } = await import(
+          "@/lib/licensedStateGuard"
+        );
+        payload.mainline_config.licensed_states = normalizeLicensedStates(
+          updates.licensed_states
+        );
+      }
     }
     if ("agent_headshot_url" in updates) {
       payload.agent_headshot_url = updates.agent_headshot_url?.trim() || null;

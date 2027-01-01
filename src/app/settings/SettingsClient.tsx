@@ -166,6 +166,7 @@ export default function SettingsClient({
   initialAgentName = "",
   initialAgentHeadshotUrl = "",
   initialAgentSlogan = "",
+  initialLicensedStates = "",
   initialBrokerageLogoUrl = "",
   initialOperDealBundle = false,
   initialPlanTier,
@@ -198,6 +199,7 @@ export default function SettingsClient({
   initialAgentName?: string;
   initialAgentHeadshotUrl?: string;
   initialAgentSlogan?: string;
+  initialLicensedStates?: string;
   initialBrokerageLogoUrl?: string;
   initialOperDealBundle?: boolean;
   initialPlanTier: string;
@@ -235,6 +237,7 @@ export default function SettingsClient({
   const [uploadingHeadshot, setUploadingHeadshot] = useState(false);
   const [workspaceName, setWorkspaceName] = useState(initialWorkspaceName);
   const [agentSlogan, setAgentSlogan] = useState(initialAgentSlogan);
+  const [licensedStates, setLicensedStates] = useState(initialLicensedStates);
   const [brokerageLogoUrl, setBrokerageLogoUrl] = useState(
     initialBrokerageLogoUrl
   );
@@ -785,6 +788,7 @@ export default function SettingsClient({
             name: workspaceName.trim(),
             agent_name: agentName.trim() || null,
             agent_slogan: agentSlogan.trim(),
+            licensed_states: licensedStates,
             agent_headshot_url: agentHeadshotUrl.trim() || null,
             brokerage_logo_url: brokerageLogoUrl.trim() || null,
             theme_mode: themeMode,
@@ -1655,6 +1659,25 @@ export default function SettingsClient({
               />
               <p className="text-[11px] text-gray-400">
                 Appears above your contact footer on automated &amp; manual Facebook, Instagram, LinkedIn, YouTube Shorts, and TikTok posts.
+              </p>
+            </div>
+
+            <div className="pt-3 border-t border-gray-500/20 space-y-1.5">
+              <label className="block text-xs font-medium text-gray-400">
+                Licensed State(s) — where you can send listings
+              </label>
+              <input
+                type="text"
+                value={licensedStates}
+                onChange={(e) => setLicensedStates(e.target.value)}
+                placeholder="e.g. FL or FL, GA"
+                className="w-full rounded-lg border border-gray-500/30 bg-transparent px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              <p className="text-[11px] text-gray-400">
+                If a lead is looking in a state you are not licensed in, listing
+                sends pause and we confirm the place with them first, then flag
+                them for a referral if they confirm. Leave blank to turn this
+                guardrail off.
               </p>
             </div>
 

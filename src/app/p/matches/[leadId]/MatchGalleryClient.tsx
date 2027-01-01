@@ -15,6 +15,7 @@ export default function MatchGalleryClient({
   initialConfirmed,
   maxPrice,
   matches,
+  serviceAreaNotice,
 }: {
   leadId: string;
   firstName: string;
@@ -27,6 +28,7 @@ export default function MatchGalleryClient({
   initialConfirmed: boolean;
   maxPrice?: number | null;
   matches: any[];
+  serviceAreaNotice?: string | null;
 }) {
   const [confirmed, setConfirmed] = useState(initialConfirmed);
   const [clickedIds, setClickedIds] = useState<Record<string, boolean>>({});
@@ -167,6 +169,11 @@ export default function MatchGalleryClient({
       </header>
 
       <main className="max-w-6xl mx-auto px-4 pt-6 space-y-6">
+        {serviceAreaNotice && (
+          <div className="bg-amber-500/10 border border-amber-500/40 rounded-2xl p-5 text-sm text-amber-100">
+            {serviceAreaNotice}
+          </div>
+        )}
         {/* Zip Confirmation Banner */}
         <div className="bg-[#161B26] border border-emerald-500/40 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
@@ -297,6 +304,10 @@ export default function MatchGalleryClient({
                       rel="noopener noreferrer"
                       className="block relative h-52 bg-gradient-to-br from-slate-800 to-slate-900 group overflow-hidden"
                     >
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-xs text-gray-400">
+                        <Home size={24} className="text-gray-500" />
+                        <span>Click to View Listing Photos</span>
+                      </div>
                       {m.imageUrl ? (
                         <img
                           src={m.imageUrl}
@@ -304,7 +315,7 @@ export default function MatchGalleryClient({
                           onError={(e) => {
                             (e.currentTarget as HTMLImageElement).style.display = "none";
                           }}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          className="relative w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         />
                       ) : (
                         <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-xs text-gray-400">

@@ -79,6 +79,9 @@ export default async function SettingsPage() {
       initialWorkspaceName={tenant?.name || "OperReach Workspace"}
       initialAgentName={tenant?.agent_name || ""}
       initialAgentSlogan={String((tenant?.mainline_config as any)?.agent_slogan || "")}
+      initialLicensedStates={(
+        ((tenant?.mainline_config as any)?.licensed_states || []) as string[]
+      ).join(", ")}
       initialBrokerageLogoUrl={tenant?.brokerage_logo_url || ""}
       initialOperDealBundle={Boolean(tenant?.has_clearclose_ai)}
       initialPlanTier={tenant?.plan_tier || "agent"}

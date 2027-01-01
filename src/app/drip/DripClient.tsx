@@ -14,7 +14,8 @@ import {
   Home,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
-import { analyzeTextForLeadProfile } from "@/lib/zipDripEngine";
+import { analyzeTextForLeadProfile, isLandDrip, zeroMatchDiagnostic } from "@/lib/zipDripEngine";
+import { licensedGuardDiagnostic } from "@/lib/licensedStateGuard";
 
 export default function DripClient({
   userEmail,
@@ -40,6 +41,8 @@ export default function DripClient({
       const ss = l.qualification_data?.saved_search;
       return (
         (Array.isArray(zd?.zipCodes) && zd.zipCodes.length > 0) ||
+        (Array.isArray(zd?.cityStateQueries) && zd.cityStateQueries.length > 0) ||
+        Boolean(zd?.enabled) ||
         Boolean(ss?.zipCode) ||
         (Array.isArray(zd?.towns) && zd.towns.length > 0)
       );
@@ -70,7 +73,11 @@ export default function DripClient({
     return val ? String(val) : "";
   };
 
-  const handlePullAndSend = async (lead: any, sendSmsNow: boolean) => {
+  const handlePullAndSend = async (
+    lead: any,
+    sendSmsNow: boolean,
+    wantLandOverride?: boolean
+  ) => {
     setSendingId(lead.id);
     setToast("");
     try {
@@ -95,6 +102,12 @@ export default function DripClient({
           tenantId,
           zipCodes: finalZips,
           towns: parsedFromInput.towns.length > 0 ? parsedFromInput.towns : zd.towns || [],
+          cityStateQueries:
+            parsedFromInput.cityStateQueries.length > 0
+              ? parsedFromInput.cityStateQueries
+              : zd.cityStateQueries || [],
+          wantLand:
+            wantLandOverride !== undefined ? wantLandOverride : isLandDrip(zd),
           maxPrice: maxP,
           minBeds: zd.minBeds,
           minBaths: zd.minBaths,
@@ -122,6 +135,14 @@ export default function DripClient({
         )
       );
 
+      if (data.blocked) {
+        setToast(data.diagnostic || "Outside your licensed state — confirmation needed before sending.");
+        return;
+      }
+      if (data.matchCount === 0 && data.diagnostic) {
+        setToast(data.diagnostic);
+        return;
+      }
       setToast(
         sendSmsNow
           ? `Pulled ${data.matchCount} active listings & texted tracked ZIP confirmation link to ${
@@ -150,8 +171,8 @@ export default function DripClient({
             .map((s: string) => s.trim())
             .filter((s: string) => /^\d{5}$/.test(s));
 
-    if (manualZips.length === 0) {
-      setToast("Enter at least one 5-digit ZIP code or Florida town name (e.g. Palatka, 32073).");
+    if (manualZips.length === 0 && prof.cityStateQueries.length === 0) {
+      setToast("Enter at least one 5-digit ZIP code, town, or City, ST (e.g. Palatka, 32073, Austin, TX).");
       return;
     }
 
@@ -164,6 +185,13 @@ export default function DripClient({
           enabled: true,
           towns: prof.towns,
           zipCodes: manualZips,
+          cityStateQueries: prof.cityStateQueries,
+          wantLand: prof.wantLand,
+          keywords: prof.keywords,
+          maxPrice: prof.maxPrice || null,
+          minBeds: prof.minBeds || null,
+          minBaths: prof.minBaths || null,
+          sortCheapest: Boolean(prof.sortCheapest),
         },
       },
     };
@@ -209,7 +237,7 @@ export default function DripClient({
             type="text"
             value={customZipsInput}
             onChange={(e) => setCustomZipsInput(e.target.value)}
-            placeholder="Enter towns or ZIPs (e.g. Palatka, Interlachen, 32073)"
+            placeholder="Enter towns, ZIPs, or City, ST (e.g. Palatka, 32073, Austin, TX)"
             className="flex-1 min-w-[250px] bg-[#111315] border border-gray-600 rounded-xl px-3.5 py-2 text-sm text-white outline-none focus:border-emerald-500"
           />
           <button
@@ -356,6 +384,52 @@ export default function DripClient({
                     <div className="text-emerald-300 text-[11px] pt-1 border-t border-gray-800">
                       Clicked Interest On: <strong>{viewed.join(" • ")}</strong>
                     </div>
+                  )}
+                </div>
+
+                {/* Licensed-state guardrail badge */}
+                {licensedGuardDiagnostic(zd) && (
+                  <div className="bg-red-500/10 border border-red-500/40 rounded-xl px-3 py-2 text-xs font-semibold text-red-200">
+                    {licensedGuardDiagnostic(zd)}
+                  </div>
+                )}
+
+                {/* Zero-match diagnostic + Land/Homes toggle */}
+                {cachedCount === 0 && zd.lastPulledAt && (
+                  <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 text-xs text-amber-200">
+                    {zeroMatchDiagnostic(zd)}
+                  </div>
+                )}
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-gray-300 font-semibold">Search type:</span>
+                  <div className="inline-flex rounded-lg border border-gray-600 overflow-hidden">
+                    <button
+                      type="button"
+                      disabled={sendingId === lead.id}
+                      onClick={() => handlePullAndSend(lead, false, false)}
+                      className={`px-3 py-1.5 font-semibold cursor-pointer ${
+                        !isLandDrip(zd)
+                          ? "bg-emerald-600 text-white"
+                          : "bg-[#111315] text-gray-300 hover:bg-gray-800"
+                      }`}
+                    >
+                      Homes
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sendingId === lead.id}
+                      onClick={() => handlePullAndSend(lead, false, true)}
+                      className={`px-3 py-1.5 font-semibold cursor-pointer ${
+                        isLandDrip(zd)
+                          ? "bg-emerald-600 text-white"
+                          : "bg-[#111315] text-gray-300 hover:bg-gray-800"
+                      }`}
+                    >
+                      Land / Lots
+                    </button>
+                  </div>
+                  {Array.isArray(zd.cityStateQueries) && zd.cityStateQueries.length > 0 && (
+                    <span className="text-gray-400">{zd.cityStateQueries.join(", ")}</span>
                   )}
                 </div>
 
