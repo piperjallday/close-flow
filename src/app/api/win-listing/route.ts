@@ -9,6 +9,7 @@ import {
 } from "@/lib/winListing";
 import { canContactLeadNow } from "@/lib/complianceSchedule";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
+import { sendConnectedEmail } from "@/lib/connectedEmail";
 import { formatE164 } from "@/lib/formatE164";
 import { recordActivityLog } from "@/lib/activityLogger";
 
@@ -62,6 +63,7 @@ export async function POST(request: Request) {
       decisionAssigneeId,
       tcEmail,
       sendFirstSmsNow = true,
+      sendEmailNow = true,
     } = body;
 
     if (!frontPhotoUrl || !String(frontPhotoUrl).trim()) {
@@ -183,6 +185,60 @@ export async function POST(request: Request) {
       }
     }
 
+    // 2b. Send Seller Launch Blueprint Email immediately via Connected Gmail/Outlook
+    let sellerEmailSent = false;
+    const sellerEmail = String(targetLead.email || email || "").trim();
+    if (sendEmailNow && sellerEmail) {
+      const emailTouch = touches.find((t) => t.channel === "Email");
+      const highlightLines = cleanHighlights.length > 0
+        ? cleanHighlights.map((h: string) => `• ${h}`).join("\n")
+        : "• Strategic pricing & launch-week positioning\n• Professional HD media & targeted social exposure";
+      const subject =
+        emailTouch?.subject || `Launch blueprint + pricing gameplan for ${streetShort}`;
+      const textBody =
+        emailTouch?.body ||
+        `Hi ${firstName},\n\nThank you again for having me over to walk through ${streetShort}. A few standout features we'd spotlight to buyers:\n\n${highlightLines}\n\nHere is your private Marketing Launch Preview${priceRange ? ` (${priceRange})` : ""}:\n${previewUrl}\n\nTake a look whenever you have a minute, and feel free to reply with any questions or net-sheet numbers you'd like me to run before we talk.\n\nBest,\n${agentName}${brokerage ? `\n${brokerage}` : ""}`;
+
+      const emRes = await sendConnectedEmail({
+        supabase: admin,
+        tenant,
+        toEmail: sellerEmail,
+        toName: targetLead.full_name || fullName || "",
+        subject,
+        textBody,
+      }).catch(() => ({ ok: false }));
+
+      if (emRes?.ok) {
+        sellerEmailSent = true;
+        if (emailTouch) {
+          emailTouch.status = "sent";
+          emailTouch.sentAt = nowIso;
+        }
+        await admin.from("lead_messages").insert([
+          {
+            lead_id: targetLead.id,
+            direction: "OUTBOUND",
+            body: `[Connected Email Sent • Win the Listing] To ${sellerEmail}: ${subject}`,
+          },
+        ]);
+      }
+    }
+
+    // 2c. Email Transaction Coordinator / attached party immediately if provided
+    let tcEmailSent = false;
+    const cleanTcEmail = String(tcEmail || "").trim();
+    if (cleanTcEmail) {
+      const tcRes = await sendConnectedEmail({
+        supabase: admin,
+        tenant,
+        toEmail: cleanTcEmail,
+        toName: "Transaction Coordinator",
+        subject: `Pre-Listing Heads-Up: ${streetShort}${priceRange ? ` (${priceRange})` : ""}`,
+        textBody: `Hi,\n\nHeads-up on a potential new listing currently in our Win the Listing nurture:\n\n• Seller: ${targetLead.full_name || fullName}\n• Property: ${String(propertyAddress).trim()}\n• Target Positioning: ${priceRange || "TBD"}\n• Expected Decision Date: ${formatDecisionDayLabel(String(decisionDate))}\n• Private Preview Link: ${previewUrl}\n\nA Pre-Listing Heads-Up task has also been added in OperReach.\n\n— ${agentName}`,
+      }).catch(() => ({ ok: false }));
+      tcEmailSent = Boolean(tcRes?.ok);
+    }
+
     const assigneeEmail = String(decisionAssigneeEmail || targetLead.assigned_agent_email || user.email || "").trim();
     const decisionDayLabel = formatDecisionDayLabel(String(decisionDate));
 
@@ -290,6 +346,8 @@ export async function POST(request: Request) {
       lead: updatedLead || targetLead,
       campaign,
       firstSmsSent,
+      sellerEmailSent,
+      tcEmailSent,
       previewUrl,
     });
   } catch (err: any) {

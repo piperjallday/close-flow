@@ -1179,8 +1179,23 @@ export default function LeadsClient({
   };
 
   const handleDelete = async (id: string) => {
+    const prevLeads = leads;
     setLeads((prev) => prev.filter((l) => l.id !== id));
-    await supabase.from("leads").delete().eq("id", id);
+    try {
+      const res = await fetch("/api/leads/delete", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ leadId: id }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setLeads(prevLeads);
+        alert(data.error || "Could not permanently delete lead.");
+      }
+    } catch {
+      setLeads(prevLeads);
+      alert("Network error while deleting lead.");
+    }
   };
 
   const renderRoleBadge = (lead: any) => {

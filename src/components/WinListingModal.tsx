@@ -75,6 +75,7 @@ export default function WinListingModal({
   );
   const [tcEmail, setTcEmail] = useState(existingWl?.tcEmail || "");
   const [sendFirstSmsNow, setSendFirstSmsNow] = useState(true);
+  const [sendEmailNow, setSendEmailNow] = useState(true);
 
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -153,6 +154,7 @@ export default function WinListingModal({
           decisionAssigneeId: matchedMember?.id || null,
           tcEmail: tcEmail.trim() || null,
           sendFirstSmsNow,
+          sendEmailNow,
         }),
       });
       const data = await res.json();
@@ -491,6 +493,15 @@ export default function WinListingModal({
                 className="rounded border-gray-600"
               />
               <span>Send Preview SMS right now (during daytime hours)</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sendEmailNow}
+                onChange={(e) => setSendEmailNow(e.target.checked)}
+                className="rounded border-gray-600"
+              />
+              <span>Send Launch Blueprint Email right now</span>
             </label>
             <div className="flex items-center gap-2">
               <button
