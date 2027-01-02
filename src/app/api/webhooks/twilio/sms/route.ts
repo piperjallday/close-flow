@@ -109,6 +109,20 @@ function inferLeadRoleFromSms(text: string): string | null {
   return null;
 }
 
+function isDisqualificationReply(text: string): string | null {
+  const s = String(text || "").trim();
+  if (!s) return null;
+  if (/\b(take\s+(?:my\s+)?(?:number|phone|me)\s+off|remove\s+(?:my\s+)?(?:number|phone|me)|do\s+not\s+(?:text|call|contact)|stop\s+(?:texting|calling|contacting)|wrong\s+number|never\s+contact)\b/i.test(s)) {
+    return "Requested removal / Do Not Contact";
+  }
+  if (/\b(not\s+interested|no\s+thank\s+you|no\s+thanks|don'?t\s+need\s+a\s+realtor|already\s+(?:have|working\s+with)\s+an?\s+agent)\b/i.test(s)) {
+    return "Not interested";
+  }
+  if (/\b((?:we|i)\s+(?:already\s+)?(?:sold|bought)|sold\s+and\s+bought|bought\s+and\s+sold|already\s+purchased|already\s+closed|just\s+closed|no\s+longer\s+looking)\b/i.test(s)) {
+    return "Already bought / sold";
+  }
+  return null;
+}
 export async function POST(request: Request) {
   try {
     const formData = await request.formData();
@@ -121,6 +135,53 @@ export async function POST(request: Request) {
 
     if (!fromPhone || !incomingBody) {
       return twimlResponse();
+    }
+
+    const disqualifyReason = isDisqualificationReply(incomingBody);
+    if (disqualifyReason) {
+      const dqSupabase = createClient(
+        process.env.NEXT_PUBLIC_SUPABASE_URL!,
+        process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+      );
+      const digits10 = fromPhone.replace(/\D/g, "").slice(-10);
+      const { data: matchedLeads } = await dqSupabase
+        .from("leads")
+        .select("id, tenant_id, full_name, phone, qualification_data")
+        .or(digits10.length === 10 ? `phone.eq.${fromPhone},phone.ilike.%${digits10}` : `phone.eq.${fromPhone}`);
+
+      const nowIso = new Date().toISOString();
+      for (const ml of matchedLeads || []) {
+        await dqSupabase
+          .from("lead_messages")
+          .insert({ lead_id: ml.id, direction: "INBOUND", body: incomingBody });
+
+        await dqSupabase
+          .from("workflow_enrollments")
+          .update({ status: "stopped", updated_at: nowIso })
+          .eq("lead_id", ml.id)
+          .neq("status", "stopped");
+
+        await archiveLeadToDnc({
+          supabase: dqSupabase,
+          tenantId: ml.tenant_id,
+          leadId: ml.id,
+          phone: ml.phone || fromPhone,
+          channel: "SMS",
+          tag: disqualifyReason,
+          reason: `${disqualifyReason}: "${incomingBody}"`,
+        });
+
+        await dqSupabase
+          .from("lead_messages")
+          .insert({
+            lead_id: ml.id,
+            direction: "OUTBOUND",
+            body: "Understood—we've removed you from our follow-up list. Take care!",
+          });
+      }
+      if ((matchedLeads || []).length > 0) {
+        return twimlResponse("Understood—we've removed you from our follow-up list. Take care!");
+      }
     }
 
     const supabase = createClient(

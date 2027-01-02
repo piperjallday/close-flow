@@ -33,6 +33,16 @@ function isStopOnly(body: string): boolean {
   return /^\s*(stop|unsubscribe|cancel|end|quit)\s*[.!]*$/i.test(body || "");
 }
 
+function isDncThread(t: Thread): boolean {
+  const st = String(t.status || "").toLowerCase();
+  return Boolean(
+    t.optedOut ||
+      st.includes("dnc") ||
+      st.includes("archived") ||
+      t.messages.some((m) => m.direction === "INBOUND" && isStopOnly(m.body))
+  );
+}
+
 function fmtTime(iso: string): string {
   try {
     return new Date(iso).toLocaleString("en-US", {
@@ -55,7 +65,7 @@ export default function InboxClient({
 }) {
   const [threads, setThreads] = useState<Thread[]>(initialThreads);
   const [selectedId, setSelectedId] = useState<string>(initialThreads[0]?.leadId || "");
-  const [filter, setFilter] = useState<"needs_reply" | "inbound" | "all">("needs_reply");
+  const [filter, setFilter] = useState<"needs_reply" | "inbound" | "all">("inbound");
   const [hideStops, setHideStops] = useState(true);
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState("");
@@ -65,7 +75,7 @@ export default function InboxClient({
   const visibleThreads = useMemo(() => {
     const q = search.trim().toLowerCase();
     return threads.filter((t) => {
-      if (hideStops && isStopOnly(t.lastMessage)) return false;
+      if (hideStops && (isDncThread(t) || isStopOnly(t.lastMessage))) return false;
       if (filter === "needs_reply" && t.lastDirection !== "INBOUND") return false;
       if (filter === "inbound" && !t.hasInbound) return false;
       if (q) {
@@ -86,7 +96,7 @@ export default function InboxClient({
 
   const needsReplyCount = useMemo(
     () =>
-      threads.filter((t) => t.lastDirection === "INBOUND" && (!hideStops || !isStopOnly(t.lastMessage)))
+      threads.filter((t) => t.lastDirection === "INBOUND" && (!hideStops || (!isDncThread(t) && !isStopOnly(t.lastMessage))))
         .length,
     [threads, hideStops]
   );
@@ -158,7 +168,7 @@ export default function InboxClient({
             SMS Inbox
             {needsReplyCount > 0 && (
               <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                {needsReplyCount} Needs Reply
+                {needsReplyCount} Unanswered
               </span>
             )}
           </h1>
@@ -176,7 +186,7 @@ export default function InboxClient({
                 : "bg-[#24282B] text-gray-400 hover:text-white border border-gray-800"
             }`}
           >
-            Needs Reply ({needsReplyCount})
+            Unanswered ({needsReplyCount})
           </button>
           <button
             onClick={() => setFilter("inbound")}
@@ -205,7 +215,7 @@ export default function InboxClient({
               onChange={(e) => setHideStops(e.target.checked)}
               className="accent-emerald-500"
             />
-            Hide STOP
+            Hide STOP / DNC
           </label>
         </div>
       </div>
