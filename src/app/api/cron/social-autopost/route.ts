@@ -504,15 +504,44 @@ export async function GET(request: NextRequest) {
       const postedTipIds: string[] = Array.isArray(studioAutoCfg.posted_tip_ids)
         ? studioAutoCfg.posted_tip_ids
         : [];
-      const tipPool = BUILTIN_TIPS.filter((t) =>
-        enabledTipIds.length > 0 ? enabledTipIds.includes(t.id) : true
-      );
-      const todayHoliday = getMatchingHolidayForDate(now);
-      const nextTip =
-        todayHoliday ||
+      const tipIdAliases: Record<string, string[]> = {
+        "low-cost-upgrades": ["low-cost-upgrades", "tip_value_upgrades"],
+        "know-neighborhood": ["know-neighborhood", "tip_neighborhood", "tip_know_neighborhood"],
+        "4-point-inspection": ["4-point-inspection", "tip_4_point", "tip_4point_inspection"],
+        "down-payment-myth": ["down-payment-myth", "tip_down_payment", "tip_rates_credits", "tip_equity_check"],
+      };
+      const matchedTipPool = BUILTIN_TIPS.filter((t) => {
+        if (enabledTipIds.length === 0) return true;
+        const aliases = tipIdAliases[t.id] || [t.id];
+        return aliases.some((a) => enabledTipIds.includes(a));
+      });
+      const tipPool = matchedTipPool.length > 0 ? matchedTipPool : BUILTIN_TIPS;
+
+      const enabledHolidayIds: string[] = Array.isArray(studioAutoCfg.enabled_holidays)
+        ? studioAutoCfg.enabled_holidays
+        : [];
+      const holidayIdMap: Record<string, string> = {
+        "holiday-new-year": "new_years",
+        "holiday-memorial-day": "memorial_day",
+        "holiday-july-4": "independence_day",
+        "holiday-labor-day": "labor_day",
+        "holiday-thanksgiving": "thanksgiving",
+        "holiday-christmas": "christmas",
+      };
+      const isHolidayEnabled = (h: { id: string } | null) => {
+        if (!h) return false;
+        if (enabledHolidayIds.length === 0) return true;
+        const uiId = holidayIdMap[h.id] || h.id;
+        return enabledHolidayIds.includes(uiId) || enabledHolidayIds.includes(h.id);
+      };
+
+      const rawTodayHoliday = getMatchingHolidayForDate(now);
+      const todayHoliday = isHolidayEnabled(rawTodayHoliday) ? rawTodayHoliday : null;
+      const nextRegularTip =
         tipPool.find((t) => !postedTipIds.includes(t.id)) ||
         tipPool[0] ||
         BUILTIN_TIPS[0];
+      const nextTip = todayHoliday || nextRegularTip;
 
       const newRecentStudioEntries: any[] = [];
       let newlyPostedTipId: string | null = null;
@@ -536,10 +565,14 @@ export async function GET(request: NextRequest) {
             String(p.content_angle || "").startsWith("auto_")
         );
 
+        const startHr = Number(studioAutoCfg.start_hour ?? 8);
+        const endHr = Number(studioAutoCfg.end_hour ?? 21);
         const nextWindowIso = getNextAutoPostWindowIso(
           now,
           lastPublishedForPlatform?.created_at || null,
-          cooldownHours
+          cooldownHours,
+          startHr,
+          endHr
         );
 
         const isVideoFirstChannel =
@@ -632,11 +665,12 @@ export async function GET(request: NextRequest) {
             const tipForCycle =
               tipPool.length > 0
                 ? tipPool[tipIdx % tipPool.length]
-                : nextTip;
+                : nextRegularTip;
 
-            const slotHoliday = !isVideoFirstChannel
+            const rawSlotHoliday = !isVideoFirstChannel
               ? getMatchingHolidayForDate(new Date(slotIso))
               : null;
+            const slotHoliday = isHolidayEnabled(rawSlotHoliday) ? rawSlotHoliday : null;
 
             const showVid =
               !slotHoliday &&
@@ -679,7 +713,9 @@ export async function GET(request: NextRequest) {
             slotIso = getNextAutoPostWindowIso(
               new Date(new Date(slotIso).getTime() + 60_000),
               slotIso,
-              cooldownHours
+              cooldownHours,
+              startHr,
+              endHr
             );
           }
           continue;
