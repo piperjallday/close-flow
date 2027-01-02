@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { resolveUserWorkspace } from "@/lib/resolveWorkspace";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import {
   buildWinListingSchedule,
@@ -30,18 +31,11 @@ export async function POST(request: Request) {
     } = await supabase.auth.getUser();
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-    const admin = createAdminClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    );
-
-    const { data: profile } = await admin
-      .from("users")
-      .select("tenant_id, email")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    const tenantId = profile?.tenant_id;
+    const { adminDb: admin, tenantId } = await resolveUserWorkspace({
+      userId: user.id,
+      userEmail: (user.email || "").trim().toLowerCase(),
+      fallbackSupabase: supabase,
+    });
     if (!tenantId) {
       return NextResponse.json({ error: "Workspace not found" }, { status: 404 });
     }
@@ -92,7 +86,10 @@ export async function POST(request: Request) {
       .filter(Boolean)
       .slice(0, 5);
 
-    const parsedNumericPrice = Number(String(priceRange || "").replace(/[^0-9]/g, "").slice(0, 9)) || null;
+    const firstPriceToken = String(priceRange || "").split(/\s*(?:-|–|—|to)\s*/i)[0] || "";
+    const isK = /k\b/i.test(firstPriceToken);
+    const rawNum = Number(firstPriceToken.replace(/[^0-9.]/g, "")) || 0;
+    const parsedNumericPrice = rawNum > 0 ? Math.round(isK && rawNum < 10000 ? rawNum * 1000 : rawNum) : null;
 
     // 1. Resolve or create Lead
     let targetLead: any = null;

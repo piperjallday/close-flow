@@ -3,6 +3,8 @@ import { createClient } from "../../lib/supabase/server";
 import { resolveUserWorkspace } from "@/lib/resolveWorkspace";
 import LeadsClient from "./LeadsClient";
 
+export const dynamic = "force-dynamic";
+
 const ADMIN_EMAILS = ["frankieguerridoworks@gmail.com", "frankieguerridworks@gmail.com"];
 
 export default async function LeadsPage() {
