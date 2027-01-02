@@ -224,9 +224,9 @@ export async function POST(request: Request) {
 
     const finalReply =
       isValuation && lowEst > 0 && highEst > 0
-        ? `Hi ${firstName}! Your preliminary home value estimate for ${
-            propertyAddress || "your property"
-          } with ${workspaceName} is $${lowEst.toLocaleString()} – $${highEst.toLocaleString()} (midpoint ~$${midEst.toLocaleString()}). View your full equity breakdown here: ${resolvedReportUrl} — reply anytime if you'd like recent sold comps or a quick 5-minute pricing call!`
+        ? `Hi ${firstName}, thanks for requesting a value for ${
+            propertyAddress || "your home"
+          }. The preliminary online estimate range is $${lowEst.toLocaleString()} – $${highEst.toLocaleString()} — condition and updates can move the real number. Full report: ${resolvedReportUrl} Want recent sold comps near you?`
         : fulfillment.handledAutonomously && fulfillment.reply
         ? fulfillment.reply
         : concierge.reply;
@@ -545,8 +545,8 @@ export async function POST(request: Request) {
     if (Boolean(tcpaConsent) && cleanPhone && twilioFrom && isAllowedRightNow) {
       const smsText =
         isValuation && lowEst > 0 && highEst > 0
-          ? `Hi ${firstName}! Your ${workspaceName} preliminary home value estimate for ${propertyAddress} is $${lowEst.toLocaleString()}-$${highEst.toLocaleString()}. Full report: ${resolvedReportUrl} (Reply STOP to opt out)`
-          : `${finalReply}\n\n(Reply STOP to opt out)`;
+          ? `Hi ${firstName}, preliminary online estimate range for ${propertyAddress || "your home"}: $${lowEst.toLocaleString()}–$${highEst.toLocaleString()} (condition/updates can move it). Report: ${resolvedReportUrl} (Reply STOP to opt out)`
+          : /reply\s+stop/i.test(finalReply) ? finalReply : `${finalReply}\n\n(Reply STOP to opt out)`;
 
       smsSent = await sendTwilioSms({
         to: cleanPhone,

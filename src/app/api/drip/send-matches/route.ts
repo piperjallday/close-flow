@@ -3,6 +3,9 @@ import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { pullLiveMatchesForZipDrip, isLandDrip, zeroMatchDiagnostic } from "@/lib/zipDripEngine";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
 import { formatE164 } from "@/lib/formatE164";
+import { assistantPersona, canSendMarketingSmsUnderCap } from "@/lib/dripRenderer";
+import { canContactLeadNow } from "@/lib/complianceSchedule";
+import { buildMatchSendSms, evaluateBehaviorFollowUp } from "@/lib/behaviorFollowUp";
 import {
   licensedStatesFromTenant,
   evaluateLicensedStateGuard,
@@ -205,14 +208,18 @@ export async function POST(request: Request) {
       cachedMatches: matches,
       matchPageUrl,
       lastPulledAt: nowIso,
-      lastSentAt: sendSmsNow ? nowIso : existingDrip.lastSentAt || null,
-      next_send_at: nextSendIso,
-      sendsCount: Number(existingDrip.sendsCount || 0) + (sendSmsNow ? 1 : 0),
+      lastSentAt: existingDrip.lastSentAt || null,
+      next_send_at: sendSmsNow
+        ? existingDrip.next_send_at || null
+        : nextSendIso,
+      sendsCount: Number(existingDrip.sendsCount || 0),
     };
 
+    // ZIPs are printed exactly once in the text: in the area label when
+    // there are no town names, otherwise in the confirmation question.
     const areaDisplay =
       updatedZipDrip.towns?.length > 0
-        ? `${updatedZipDrip.towns.slice(0, 3).join(", ")} (ZIPs: ${cleanZips.join(", ")})`
+        ? updatedZipDrip.towns.slice(0, 3).join(", ")
         : cleanZips.length > 0
           ? `ZIP ${cleanZips.join(", ")}`
           : effectiveCityStates.join(", ");
@@ -220,20 +227,44 @@ export async function POST(request: Request) {
     let smsSent = false;
     let smsBody = "";
 
-    if (sendSmsNow && lead.phone && !lead.sms_opted_out && lead.status !== "Archived / DNC") {
+    let sendBlockedReason: string | null = null;
+    if (sendSmsNow && lead.phone) {
+      const hoursCfg = tenant?.mainline_config?.outreach_hours || {};
+      const timezone = hoursCfg.timeZone || tenant?.timezone || "America/New_York";
+      const contactWindow = canContactLeadNow(new Date(), timezone, hoursCfg);
+      const cap = await canSendMarketingSmsUnderCap({ supabase, leadId: lead.id });
+      const decision = evaluateBehaviorFollowUp({ lead, capAllowed: cap.allowed });
+      if (!contactWindow.allowed) sendBlockedReason = "outside_allowed_contact_hours";
+      else if (decision.action !== "send") sendBlockedReason = decision.reason;
+      else if (!cap.allowed) sendBlockedReason = cap.reason || "marketing_cap";
+    }
+
+    if (sendSmsNow && lead.phone && !sendBlockedReason) {
       const rawFirst = String(lead.full_name || "").trim().split(/\s+/)[0] || "";
       const firstName =
         !rawFirst || /^(sms|inbound|unnamed|lead|prospect)/i.test(rawFirst)
           ? "there"
           : rawFirst;
-      const agentName = tenant?.agent_name || tenant?.brokerage || "our team";
+      const persona = assistantPersona(tenant);
 
       const isConfirmed = Boolean(existingDrip.confirmed);
-      const countNote = matches.length > 0 ? `${matches.length} active properties` : "current homes";
+      const countNote = matches.length > 0 ? `${matches.length} homes` : "current homes";
+      const zipQuestion =
+        updatedZipDrip.towns?.length > 0 && cleanZips.length > 0
+          ? `Do these ZIP codes (${cleanZips.join(", ")}) cover everywhere you want, or add/remove any?`
+          : "Do those cover everywhere you want, or add/remove any?";
 
-      smsBody = isConfirmed
-        ? `Hi ${firstName}! ${agentName} here — I pulled ${countNote} with photos & prices in ${areaDisplay}: ${matchPageUrl} Tap any home you like and let me know which ones catch your eye! (Reply STOP to opt out)`
-        : `Hi ${firstName}! It's ${agentName}'s team — I put together ${countNote} with photos & prices in ${areaDisplay}: ${matchPageUrl} Do these zip codes (${cleanZips.join(", ")}) cover everywhere you want, or should I add/remove any? (Reply STOP to opt out)`;
+      // Conversation-first: unconfirmed keeps the area confirmation and
+      // adds one easy priority question; confirmed invites an address reply.
+      smsBody = buildMatchSendSms({
+        firstName,
+        persona,
+        countNote,
+        areaDisplay,
+        matchPageUrl,
+        confirmed: isConfirmed,
+        zipQuestion,
+      });
 
       const fromPhone =
         formatE164(
@@ -257,13 +288,25 @@ export async function POST(request: Request) {
       }
     }
 
+    // Only a confirmed provider success consumes the ZIP-drip send count or
+    // advances its schedule. Failed/blocked attempts remain eligible to retry.
+    if (smsSent) {
+      updatedZipDrip.lastSentAt = nowIso;
+      updatedZipDrip.next_send_at = nextSendIso;
+      updatedZipDrip.sendsCount = Number(existingDrip.sendsCount || 0) + 1;
+    }
+
     const nextQual = {
       ...(lead.qualification_data || {}),
-      location: updatedZipDrip.towns?.join(", ") || `ZIP ${cleanZips.join(", ")}`,
+      location:
+        (Array.isArray(updatedZipDrip.towns) && updatedZipDrip.towns.length
+          ? updatedZipDrip.towns.join(", ")
+          : cleanZips.length
+            ? `ZIP ${cleanZips.join(", ")}`
+            : effectiveCityStates.join(", ")) || lead.location || "",
       saved_search: {
         ...(lead.qualification_data?.saved_search || {}),
-        zipCode: cleanZips[0],
-        zipCodes: cleanZips,
+        ...(cleanZips.length ? { zipCode: cleanZips[0], zipCodes: cleanZips } : {}),
         maxPrice: updatedZipDrip.maxPrice,
         minBeds: updatedZipDrip.minBeds,
       },
@@ -301,6 +344,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       ok: true,
       smsSent,
+      ...(sendBlockedReason ? { smsBlockedReason: sendBlockedReason } : {}),
       matchCount: matches.length,
       diagnostic: matches.length === 0 ? zeroMatchDiagnostic(updatedZipDrip) : null,
       matchPageUrl,

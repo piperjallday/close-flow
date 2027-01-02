@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
 import { sendConnectedEmail } from "@/lib/connectedEmail";
-import { renderSafeDripTemplate, appendEmailUnsubscribeFooter } from "@/lib/dripRenderer";
+import { renderSafeDripTemplate, appendEmailUnsubscribeFooter, appendSmsOptOut, shouldSuppressGenericDripSms } from "@/lib/dripRenderer";
 import { formatE164 } from "@/lib/formatE164";
 import {
   canContactLeadNow,
@@ -208,7 +208,7 @@ export async function POST(request: Request) {
                 channel: "SMS",
                 delay_label: "Instant (0m)",
                 message:
-                  "Hi {{first_name}}, thanks for connecting with {{workspace_name}}! How can we help with your move?",
+                  "Hi {{first_name}}, it's {{assistant_name}} with {{team_phrase}}. Buying, selling, or just exploring in {{area}}?",
               },
             ];
 
@@ -242,11 +242,40 @@ export async function POST(request: Request) {
           rawSubject: String(stepOne.subject || wf.title || "Quick real estate follow-up"),
           ctx: { lead: safeLead, tenant, siteUrl: SITE_URL },
         });
+        // Never send a raw template with unreplaced {{tokens}}.
+        if (!rendered.ok && !isManualSingleTest) continue;
         const renderedMessage = rendered.ok ? rendered.body : String(stepOne.message || "");
         const renderedSubject = rendered.ok ? rendered.subject : String(stepOne.subject || wf.title);
 
         const cleanPhone = formatE164(lead?.phone) || String(lead?.phone || "").trim();
         const cleanEmail = String(lead?.email || "").trim();
+
+        // Listing drip wins: defer the instant generic text while curated
+        // ZIP listing sends are active with known criteria.
+        if (
+          String(stepOne.channel || "").toLowerCase() === "sms" &&
+          !isManualSingleTest &&
+          lead?.id &&
+          shouldSuppressGenericDripSms(lead)
+        ) {
+          const deferIso = getNextAllowedOutreachIso(
+            new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
+          );
+          const { error: dErr } = await supabase
+            .from("workflow_enrollments")
+            .insert([
+              {
+                tenant_id: tenantId,
+                workflow_id: wf.id,
+                lead_id: lead.id,
+                current_step_index: 0,
+                status: "active",
+                next_run_at: deferIso,
+              },
+            ]);
+          if (!dErr) enrolledCount++;
+          continue;
+        }
 
         // ONLY gate SMS/Call steps outside 9 AM - 7 PM or on Holidays! Emails ALWAYS send 24/7 immediately!
         if (!stepOneIsEmail && !isManualSingleTest && !contactWindow.allowed && lead?.id) {
@@ -276,7 +305,7 @@ export async function POST(request: Request) {
           const sent = await sendTwilioSms({
             to: cleanPhone,
             from: fromPhone,
-            body: `${renderedMessage} (Reply STOP to opt out)`,
+            body: appendSmsOptOut(renderedMessage),
           });
           deliveryStatus = sent ? "sent_sms" : "sms_failed";
 

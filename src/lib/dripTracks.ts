@@ -302,77 +302,115 @@ export function renderTrackSmsMessage(params: {
     tenantId = "",
   } = params;
 
-  const cleanArea = cleanHumanAreaName(rawAreaInput, "Northeast Florida");
-  const area = cleanArea;
-  const teamPhrase = agentName
-    ? `${agentName}'s team at ${workspaceName}`
-    : workspaceName;
-  const roleStr = String(
-    lead?.lead_role || lead?.qualification_data?.asset_type || ""
-  ).toLowerCase();
+  // Lead's real area, else neutral "your area" — never a hardcoded region.
+  const area = cleanHumanAreaName(rawAreaInput, "your area") || "your area";
+  const teamPhrase =
+    agentName && workspaceName && agentName !== workspaceName
+      ? `${agentName}'s team at ${workspaceName}`
+      : workspaceName || agentName || "our team";
+  const teamShort = agentName ? `${agentName}'s team` : workspaceName;
+  const qd = lead?.qualification_data || {};
+  const roleStr = String(lead?.lead_role || qd.asset_type || "").toLowerCase();
   const isSeller =
     roleStr.includes("sell") ||
     /valuation|home\s*value/i.test(String(lead?.source || ""));
-  const isBuyer = roleStr.includes("buy") || roleStr.includes("invest");
+  const isInvestor = roleStr.includes("invest");
+  const isBuyer = roleStr.includes("buy") || isInvestor;
   const valLink = tenantId ? `${siteUrl}/valuation/${tenantId}` : "";
   const safeBookingUrl =
     bookingUrl && !/calendar\.google\.com\/calendar\/u\//i.test(bookingUrl)
       ? bookingUrl
       : "";
-  const bookSuffix = safeBookingUrl ? ` Grab a quick slot here: ${safeBookingUrl}` : "";
+  const bookSuffix = safeBookingUrl ? ` Book here: ${safeBookingUrl}` : "";
+  const stop = " (Reply STOP to opt out)";
+
+  // Confirm known criteria instead of re-asking for them.
+  const knownMaxPrice = Number(qd.zip_drip?.maxPrice || qd.max_price || qd.budget_max || 0);
+  const knownPropertyAddress = String(qd.property_address || "").trim();
 
   switch (template) {
     case "ad_day1":
       if (isSeller) {
-        return `Hi ${firstName}! It's ${assistantName} with ${teamPhrase} following up on your ${area} home request. Would you like an updated sold-comps & net-proceeds breakdown sent over?${bookSuffix} (Reply STOP to opt out)`;
+        return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}. On your ${area} home — are you considering selling, or mainly curious what it's worth today?${stop}`;
       }
       if (isBuyer) {
-        return `Hi ${firstName}! It's ${assistantName} with ${teamPhrase} following up on your ${area} home inquiry. Want me to text over the best matches and any price drops in your budget?${bookSuffix} (Reply STOP to opt out)`;
+        return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}. If the right home in ${area} came along, would you be ready to move, or need time to line things up first?${stop}`;
       }
-      return `Hi ${firstName}! It's ${assistantName} with ${teamPhrase} following up on your ${area} request - were you looking into buying, selling, or checking local values? (Reply STOP to opt out)`;
+      return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}, following up on your ${area} request — buying, selling, or checking local values?${stop}`;
 
     case "ad_day5":
     case "hot_day4":
       if (isSeller) {
-        return `Hey ${firstName} - recent pending and sold homes around ${area} are shifting neighborhood values. Reply with your street address if you want a custom street-level pricing check!${
-          valLink ? ` Instant check: ${valLink}` : ""
-        } (Reply STOP to opt out)`;
+        return knownPropertyAddress
+          ? `Hey ${firstName}, ${assistantName} with ${teamShort}. Have you updated ${knownPropertyAddress} much over the years, or is it mostly original? It shapes the range.${stop}`
+          : `Hey ${firstName}, ${assistantName} with ${teamShort}. Have you updated your home much over the years, or is it mostly original? It shapes the range.${stop}`;
       }
-      return `Hey ${firstName} - several homes around ${area} are offering seller-paid closing credits and price improvements right now. Reply with your target price range or zip code and I'll text over the top 3! (Reply STOP to opt out)`;
+      if (isInvestor) {
+        return `Hey ${firstName}, ${assistantName} with ${teamShort}. For ${area} deals, what matters most — cash flow, appreciation, or a quick flip? I'll filter to that.${stop}`;
+      }
+      return knownMaxPrice > 0
+        ? `Hey ${firstName}, ${assistantName} with ${teamShort}. Within your $${knownMaxPrice.toLocaleString()} range in ${area}, would you rather keep the payment lower or get more features?${stop}`
+        : `Hey ${firstName}, ${assistantName} with ${teamShort}. In ${area}, would you rather keep the payment lower or get more features, even at a higher price?${stop}`;
 
     case "hot_day1":
       if (isSeller) {
-        return `Hi ${firstName}! ${assistantName} with ${teamPhrase} checking in after our chat. Let me know if you have any questions on ${area} comps or timing for your move!${bookSuffix} (Reply STOP to opt out)`;
+        return `Hi ${firstName}, ${assistantName} with ${teamPhrase}. If you knew what your ${area} home could realistically sell for, would that help you decide — or are you already leaning toward selling?${stop}`;
       }
-      return `Hi ${firstName}! ${assistantName} with ${teamPhrase} checking in - let me know if there are any homes around ${area} you want to tour this week or if you need anything on financing!${bookSuffix} (Reply STOP to opt out)`;
+      return isInvestor
+        ? `Hi ${firstName}, ${assistantName} with ${teamPhrase}. Still actively acquiring in ${area}, or watching for the right numbers?${stop}`
+        : `Hi ${firstName}, ${assistantName} with ${teamPhrase}. What matters most in ${area} — price, location, or space? I'll focus tours on that.${stop}`;
 
     case "ad_day14":
     case "hot_day14":
       if (isSeller) {
-        return `Hi ${firstName}, quick 2-week market update for ${area}: serious buyers are still moving fast on well-priced homes. Want an updated look at what comparable homes near you closed for this month? (Reply STOP to opt out)`;
+        return `Hi ${firstName}, ${assistantName} with ${teamShort}. Want the recent sold comps near you in ${area} so you can see where your home would land?${stop}`;
       }
-      return `Hi ${firstName}, quick ${area} inventory check-in from ${teamPhrase}! New listings and off-market opportunities pop up mid-week - want me to narrow alerts to a specific neighborhood or bedroom count? (Reply STOP to opt out)`;
+      return isInvestor
+        ? `Hi ${firstName}, ${assistantName} with ${teamShort}. Want me to send ${area} listings that fit your buy box as they hit, or pause for now?${stop}`
+        : `Hi ${firstName}, ${assistantName} with ${teamShort}. Which feature is non-negotiable for you in ${area} — beds, yard, garage, something else?${stop}`;
 
     case "ad_day24":
     case "hot_day21":
-      return `Hey ${firstName}! ${assistantName} with ${teamPhrase} here. Has your timeline around ${area} shifted at all, or are you still eyeing a move over the next couple of months?${bookSuffix} (Reply STOP to opt out)`;
+      if (isSeller) {
+        return `Hey ${firstName}, ${assistantName} with ${teamShort}. If you sold, would you buy another place, relocate, or rent for a while? Helps me time things right.${stop}`;
+      }
+      return `Hey ${firstName}, ${assistantName} with ${teamShort}. Has your ${area} timeline shifted, or still eyeing a move in the next couple of months?${stop}`;
 
     case "mid_day2":
     case "long_day2":
-      return `Hi ${firstName}! ${assistantName} with ${teamPhrase} checking in to make sure my last note didn't get buried. Are you planning to buy, sell, or hold tight around ${area} over the next few months? (Reply STOP to opt out)`;
+      if (isSeller) {
+        return `Hi ${firstName}, ${assistantName} with ${teamPhrase} — didn't want my last note buried. Still thinking about selling in ${area} in the next few months?${stop}`;
+      }
+      if (isBuyer) {
+        return `Hi ${firstName}, ${assistantName} with ${teamPhrase} — didn't want my last note buried. Still planning to buy in ${area} in the next few months?${stop}`;
+      }
+      return `Hi ${firstName}, ${assistantName} with ${teamPhrase} — didn't want my last note buried. Buy, sell, or hold tight in ${area} over the next few months?${stop}`;
 
     case "mid_value":
       if (isSeller) {
-        return `Hi ${firstName}! ${assistantName} with ${teamPhrase} - keeping an eye on ${area} sold comps for you. Let me know anytime you want an updated equity check or quick high-ROI home prep tips!${
-          valLink ? ` ${valLink}` : ""
-        } (Reply STOP to opt out)`;
+        return `Hi ${firstName}, ${assistantName} with ${teamShort}. Want an updated equity check or home-prep tips for ${area}?${valLink ? ` ${valLink}` : ""}${stop}`;
       }
-      return `Hi ${firstName}! ${assistantName} with ${teamPhrase} - tracking fresh price reductions and neighborhood trends around ${area}. Reply BUYING or SELLING anytime you want a custom shortlist! (Reply STOP to opt out)`;
+      if (isBuyer) {
+        return `Hi ${firstName}, ${assistantName} with ${teamShort}. Want a short ${area} list matched to your priorities, or hold off for now?${stop}`;
+      }
+      return `Hi ${firstName}, ${assistantName} with ${teamShort}. Reply BUYING or SELLING anytime and I'll send a shortlist that fits.${stop}`;
 
     case "long_soft":
-      return `Hi ${firstName}! It's ${assistantName} checking in on behalf of ${teamPhrase}. Hope everything is going great! Just seeing if any home plans have come up around ${area} or if you'd like an updated value check.${bookSuffix} (Reply STOP to opt out)`;
+      if (isSeller) {
+        return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}. No pressure — if selling ever comes back up, want occasional ${area} sold-price updates?${stop}`;
+      }
+      if (isBuyer) {
+        return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}. No pressure — still casually watching ${area}, or has the timeline moved up?${stop}`;
+      }
+      return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}. Any home plans come up in ${area}, or want an updated value check?${stop}`;
 
     default:
-      return `Hi ${firstName}! ${assistantName} with ${teamPhrase} checking in on your ${area.replace(/^your\s+/i, "")} real estate plans. Let me know if you'd like fresh listings, recent sold comps, or a quick strategy call!${bookSuffix} (Reply STOP to opt out)`;
+      if (isSeller) {
+        return `Hi ${firstName}, ${assistantName} with ${teamShort}. Want recent sold comps near you, or a quick strategy call?${bookSuffix}${stop}`;
+      }
+      if (isBuyer) {
+        return `Hi ${firstName}, ${assistantName} with ${teamShort}. Want fresh ${area} listings that fit, or a quick strategy call?${bookSuffix}${stop}`;
+      }
+      return `Hi ${firstName}, ${assistantName} with ${teamShort}. Want fresh listings, recent sold comps, or a quick strategy call?${bookSuffix}${stop}`;
   }
 }

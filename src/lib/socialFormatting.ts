@@ -334,7 +334,7 @@ export function buildEngagingAutoListingCaption(params: {
   const streetOnly = addressParts[0] || fullAddress;
   const cityName =
     listing?.city ||
-    (addressParts.length >= 2 ? addressParts[1] : "Northeast Florida");
+    (addressParts.length >= 2 ? addressParts[1] : "your area");
 
   const statusRaw = String(listing?.status || "For Sale").trim();
   const statusHeadline = /under contract|pending/i.test(statusRaw)

@@ -1,4 +1,3 @@
-import { runZipDripConfirmationReminders } from "@/lib/zipDripReminder";
 import { recordActivityLog } from "@/lib/activityLogger";
 import { runDailyCourtesyListingCheck } from "@/lib/courtesyVerifier";
 import { runScheduledOperDealSyncAndQueueDrain } from "@/lib/operdealSync";
@@ -10,7 +9,9 @@ import { formatE164 } from "@/lib/formatE164";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
 import { sendConnectedEmail } from "@/lib/connectedEmail";
 import { ensureOperReachDripPackInstalled } from "@/lib/operreachDripPack";
-import { renderSafeDripTemplate, appendEmailUnsubscribeFooter, canSendMarketingSmsUnderCap, buildSourceBasedEntrySms } from "@/lib/dripRenderer";
+import { renderSafeDripTemplate, appendEmailUnsubscribeFooter, canSendMarketingSmsUnderCap, buildSourceBasedEntrySms, shouldSuppressGenericDripSms, appendSmsOptOut } from "@/lib/dripRenderer";
+import { buildGalleryCheckInSms, buildUnopenedMatchReminderSms, evaluateBehaviorFollowUp } from "@/lib/behaviorFollowUp";
+import { cleanHumanAreaName } from "@/lib/cleanArea";
 import {
   canContactLeadNow,
   getMajorUsHolidayName,
@@ -376,8 +377,10 @@ export async function GET(request: Request) {
         !rawFirst || /^(imported|unnamed|lead|prospect|inbound)$/i.test(rawFirst)
           ? "there"
           : rawFirst;
-      const area =
-        lead.location || lead.qualification_data?.location || "your area";
+      const area = cleanHumanAreaName(
+        lead.location || lead.qualification_data?.location || "",
+        "your area"
+      );
       const teamPhrase = agentName
         ? `${agentName}'s team at ${workspaceName}`
         : workspaceName;
@@ -388,6 +391,27 @@ export async function GET(request: Request) {
       // A) DRAIN QUEUED OVERNIGHT / HOLIDAY / CSV OVERFLOW SMS
       const queuedSmsStatus =
         lead.qualification_data?.revival_queue?.sms_status;
+      if (
+        queuedSmsStatus === "queued" &&
+        shouldSuppressGenericDripSms(lead, nowMs)
+      ) {
+        // Listing drip is actively sending curated matches; the generic
+        // revival text would only re-ask what the drip already knows.
+        await supabase
+          .from("leads")
+          .update({
+            qualification_data: {
+              ...(lead.qualification_data || {}),
+              revival_queue: {
+                ...(lead.qualification_data?.revival_queue || {}),
+                sms_status: "suppressed_zip_drip",
+                sms_suppressed_at: nowIso,
+              },
+            },
+          })
+          .eq("id", lead.id);
+        continue;
+      }
       if (queuedSmsStatus === "queued" && canSendSmsNow && toPhone && fromPhone) {
         const usedToday = queuedCountPerTenant.get(tKey) || 0;
         if (usedToday < DAILY_QUEUED_SMS_BATCH_PER_TENANT) {
@@ -406,10 +430,8 @@ export async function GET(request: Request) {
                   siteUrl: SITE_URL,
                   tenantId: tenant?.id || "",
                 })
-              : `Hey ${firstName}! It's ${assistantName} with ${teamPhrase}. Just checking in - are you thinking about buying, selling, or staying put around ${area} this year?${
-                  bookingUrl
-                    ? ` Grab a quick time anytime here: ${bookingUrl}`
-                    : " Feel free to text me back right here!"
+              : `Hey ${firstName}, it's ${assistantName} with ${teamPhrase}. Buying, selling, or staying put in ${area} this year?${
+                  bookingUrl ? ` Book here: ${bookingUrl}` : ""
                 } (Reply STOP to opt out)`;
 
           const sent = await sendTwilioSms({
@@ -523,7 +545,14 @@ export async function GET(request: Request) {
                 qGallery.photos_listing_address ||
                 qGallery.property_address ||
                 "the property";
-              const galleryCheckInBody = `Hi ${firstName}, just checking that you were able to see the photos of ${propName}. Happy to answer any questions or help you compare it with similar homes. (Reply STOP to opt out)`;
+              const galleryCheckInBody = buildGalleryCheckInSms({
+                firstName,
+                persona: {
+                  assistantName,
+                  teamPhraseShort: agentName ? `${agentName}'s team` : workspaceName,
+                },
+                propName,
+              });
 
               const sentGallerySms = await sendTwilioSms({
                 to: toPhone,
@@ -570,6 +599,96 @@ export async function GET(request: Request) {
                 },
               })
               .eq("id", lead.id);
+          }
+        }
+      }
+
+
+      // A4) 1-TIME UNOPENED MATCH-LIST REMINDER (48h-14d after send, never
+      // opened, no reply since): offer to narrow by price/location/beds
+      // instead of just repeating the link. Once only, under the cap.
+      const zdReminder = (lead.qualification_data?.zip_drip || {}) as Record<string, any>;
+      if (
+        zdReminder.enabled === true &&
+        !zdReminder.confirmed &&
+        !zdReminder.confirmationReminderSentAt &&
+        Number(zdReminder.openCount || 0) === 0 &&
+        zdReminder.lastSentAt &&
+        canSendSmsNow &&
+        toPhone &&
+        fromPhone
+      ) {
+        const hoursSinceSent =
+          (nowMs - new Date(zdReminder.lastSentAt).getTime()) / (3600 * 1000);
+        if (hoursSinceSent >= 48 && hoursSinceSent <= 14 * 24) {
+          const { count: inboundSinceSend } = await supabase
+            .from("lead_messages")
+            .select("id", { count: "exact", head: true })
+            .eq("lead_id", lead.id)
+            .eq("direction", "INBOUND")
+            .not("body", "like", "[Link Opened]%")
+            .gte("created_at", zdReminder.lastSentAt);
+          const rCap = await canSendMarketingSmsUnderCap({
+            supabase,
+            leadId: lead.id,
+            nowMs,
+          });
+          const rDecision = evaluateBehaviorFollowUp({
+            lead,
+            nowMs,
+            hasRecentInboundReply: Boolean(inboundSinceSend && inboundSinceSend > 0),
+            capAllowed: rCap.allowed,
+          });
+          if (rDecision.action === "send") {
+            const areaLabel =
+              (Array.isArray(zdReminder.towns) && zdReminder.towns[0]) ||
+              (Array.isArray(zdReminder.cityStateQueries) && zdReminder.cityStateQueries[0]) ||
+              (Array.isArray(zdReminder.zipCodes) && zdReminder.zipCodes.length > 0
+                ? `ZIP ${zdReminder.zipCodes.join(", ")}`
+                : area);
+            const reminderBody = buildUnopenedMatchReminderSms({
+              firstName,
+              persona: {
+                assistantName,
+                teamPhraseShort: agentName ? `${agentName}'s team` : workspaceName,
+              },
+              areaLabel,
+              matchPageUrl:
+                zdReminder.matchPageUrl || `${SITE_URL}/p/matches/${lead.id}`,
+            });
+            const sentReminder = await sendTwilioSms({
+              to: toPhone,
+              from: fromPhone,
+              body: reminderBody,
+            });
+            if (sentReminder) {
+              await Promise.all([
+                supabase.from("lead_messages").insert([
+                  {
+                    lead_id: lead.id,
+                    direction: "OUTBOUND",
+                    body: `[Unopened Match Reminder] ${reminderBody}`,
+                  },
+                ]),
+                supabase
+                  .from("leads")
+                  .update({
+                    last_contacted_at: nowIso,
+                    last_activity_label: "Unopened Match Reminder SMS Sent",
+                    last_activity_at: nowIso,
+                    qualification_data: {
+                      ...(lead.qualification_data || {}),
+                      zip_drip: {
+                        ...zdReminder,
+                        confirmationReminderSentAt: nowIso,
+                      },
+                    },
+                  })
+                  .eq("id", lead.id),
+              ]);
+              scheduledNextStepSmsSent++;
+              continue;
+            }
           }
         }
       }
@@ -623,11 +742,18 @@ export async function GET(request: Request) {
               return `- ${l.address} - ${priceStr}${specs ? ` (${specs})` : ""}${link}`;
             });
 
-            const alertSms = wantSold
-              ? `Hi ${firstName}! New sold comps just posted in ${areaLabel}:\n${lines.join("\n")}\nReply with your address if you'd like an updated value estimate! (Reply STOP to opt out)`
-              : `Hi ${firstName}! New homes matching your ${areaLabel} search just hit the market:\n${lines.join("\n")}\nReply with a day/time if you want to tour any of these! (Reply STOP to opt out)`;
+            const alertCap = await canSendMarketingSmsUnderCap({
+              supabase,
+              leadId: lead.id,
+              nowMs,
+            });
+            const alertSms = appendSmsOptOut(
+              wantSold
+                ? `Hi ${firstName}, ${assistantName} with ${teamPhrase} — new sold comps in ${areaLabel}:\n${lines.join("\n")}\nWant an updated value estimate for your home?`
+                : `Hi ${firstName}, ${assistantName} with ${teamPhrase} — new ${areaLabel} matches:\n${lines.join("\n")}\nReply with a day/time to tour any of these.`
+            );
 
-            const sent = await sendTwilioSms({
+            const sent = alertCap.allowed && await sendTwilioSms({
               to: toPhone,
               from: fromPhone,
               body: alertSms,
@@ -732,6 +858,46 @@ export async function GET(request: Request) {
           );
 
         if (Number.isNaN(schedMs) || schedMs > nowMs) {
+          continue;
+        }
+
+        // Listing drip wins: a zip-owned next_step is not a generic track
+        // step (it has no template) and must never render a generic
+        // check-in. Generic track SMS/email steps defer while the ZIP
+        // listing drip is actively sending with known criteria.
+        const isZipDripOwnedStep = /zip property drip/i.test(stepLabel);
+        if (isZipDripOwnedStep) {
+          continue;
+        }
+        if (
+          (stepChannel.includes("sms") || stepChannel.includes("email")) &&
+          shouldSuppressGenericDripSms(lead, nowMs)
+        ) {
+          const deferIso = getNextAllowedOutreachIso(
+            new Date(nowMs + 7 * 24 * 60 * 60 * 1000),
+            tz
+          );
+          await supabase
+            .from("leads")
+            .update({
+              qualification_data: {
+                ...currentQual,
+                next_step: {
+                  ...nextStep,
+                  scheduled_at: deferIso,
+                  suppressed_reason: "zip_drip_active",
+                },
+              },
+            })
+            .eq("id", lead.id);
+          if (skippedPastDueSample.length < 15) {
+            skippedPastDueSample.push({
+              name: lead.full_name || lead.name || lead.id,
+              reason: "suppressed_zip_drip_active",
+              label: stepLabel,
+              channel: stepChannel,
+            });
+          }
           continue;
         }
 
@@ -1024,6 +1190,8 @@ export async function GET(request: Request) {
         continue;
       }
 
+      if (shouldSuppressGenericDripSms(lead, nowMs)) continue;
+
       const stage = Number(lead.drip_stage || 0);
       if (stage >= 3) continue;
 
@@ -1290,6 +1458,18 @@ export async function GET(request: Request) {
               statusLabel = "skipped_no_email";
             }
           } else if (chanLow === "sms") {
+            if (shouldSuppressGenericDripSms(lead, nowMs)) {
+              // Listing drip wins: defer the generic workflow text a week
+              // instead of stacking it on curated listing sends.
+              const deferIso = getNextAllowedOutreachIso(
+                new Date(nowMs + 7 * 24 * 60 * 60 * 1000)
+              );
+              await supabase
+                .from("workflow_enrollments")
+                .update({ next_run_at: deferIso, updated_at: nowIso })
+                .eq("id", enrollment.id);
+              continue;
+            }
             const wfSmsCap = await canSendMarketingSmsUnderCap({ supabase, leadId: lead.id, nowMs });
             if (!wfSmsCap.allowed) {
               // Defer by 20h instead of dropping the SMS step!
@@ -1304,7 +1484,7 @@ export async function GET(request: Request) {
               const sent = await sendTwilioSms({
                 to: formatE164(lead.phone) || String(lead.phone).trim(),
                 from: fromPhone,
-                body: `${rendered} (Reply STOP to opt out)`,
+                body: appendSmsOptOut(rendered),
               });
               statusLabel = sent ? "sent_sms" : "sms_failed";
 
@@ -1400,8 +1580,6 @@ export async function GET(request: Request) {
       } catch {}
     }
 
-        const zipConfirmationReminders = await runZipDripConfirmationReminders().catch(() => ({ checked: 0, sent: 0, skipped: 0 }));
-
     return NextResponse.json({
       success: true,
       canSendSmsNow: globalCanSendSmsNow,
@@ -1415,12 +1593,11 @@ export async function GET(request: Request) {
       workflowStepsSent,
       smsSendFailures,
       connectedEmailsSent,
-      zipConfirmationReminders,
       skippedPastDueSample,
       checkedAt: nowIso,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Cron drip failed";
-return NextResponse.json({ error: msg }, { status: 500 });
+    return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

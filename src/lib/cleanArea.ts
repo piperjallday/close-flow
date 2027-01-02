@@ -1,6 +1,3 @@
-const NE_FL_CITIES =
-  /\b(jacksonville|st\.?\s*augustine|palatka|daytona|gainesville|starke|orange\s*park|palm\s*coast|middleburg|fleming\s*island|ponte\s*vedra|fernandina|yulee|green\s*cove|macclenny|lake\s*city|ocala)\b/i;
-
 export function cleanHumanAreaName(raw: unknown, fallback = ""): string {
   const str = typeof raw === "string" ? raw.trim() : "";
   if (!str || /^(your area|your neighborhood|local area|null|undefined)$/i.test(str)) {
@@ -27,8 +24,5 @@ export function cleanHumanAreaName(raw: unknown, fallback = ""): string {
   if (unique.length === 1) return unique[0].slice(0, 48);
   if (unique.length === 2) return `${unique[0]} & ${unique[1]}`;
 
-  if (unique.some((c) => NE_FL_CITIES.test(c))) {
-    return "Northeast Florida";
-  }
-  return `the ${unique[0]} & ${unique[1]} area`;
+  return `${unique[0]}, ${unique[1]} & nearby`;
 }

@@ -240,7 +240,7 @@ export async function POST(req: NextRequest) {
         const leadRole =
           matchedCampaign?.lead_target_type === "Seller" ? "Seller" : "Buyer";
         const rawLocLabel = formAddress || matchedCampaign?.location_label || null;
-        const locationLabel = rawLocLabel ? cleanHumanAreaName(rawLocLabel, "Northeast Florida") : null;
+        const locationLabel = rawLocLabel ? cleanHumanAreaName(rawLocLabel, "your area") : null;
         const parsedBudget =
           Number(String(formBudget || "").replace(/[^0-9]/g, "")) || 0;
         const tz = tenant.timezone || "America/New_York";
@@ -535,20 +535,17 @@ export async function POST(req: NextRequest) {
             : "";
 
           const platformLabel = /instagram|\big\b/i.test(String(formName || "")) ? "Instagram" : "Facebook";
+          const teamLabel = brokerage
+            ? `${agentName}'s team at ${brokerage}`
+            : `${agentName}'s team`;
           const welcomeSms =
             leadRole === "Seller"
-              ? `Hi ${firstName}! Thanks for reaching out about your property! This is ${assistantName} with ${agentName}'s team${
-                  brokerage ? ` at ${brokerage}` : ""
-                }. I'd be happy to help you get a better idea of what your home could be worth. Are you mainly curious about its current value, or have you been thinking about selling? Reply STOP to opt out.`
-              : `Hi ${firstName}! Thanks for checking out ${
-                  matchedListingAddress ? matchedListingAddress : "our property"
-                } on ${platformLabel}! This is ${assistantName} with ${agentName}'s team${
-                  brokerage ? ` at ${brokerage}` : ""
-                }.${
-                  trackedPhotoUrl
-                    ? ` Here's the full photo gallery and property details: ${trackedPhotoUrl}.`
-                    : ""
-                } Quick question: Would you like to know more about this home, or are you looking at a few different options? Reply STOP to opt out.`;
+              ? `Hi ${firstName}, it's ${assistantName} with ${teamLabel}. Thanks for reaching out — are you mainly curious about your home's value, or thinking about selling? Reply STOP to opt out.`
+              : `Hi ${firstName}, it's ${assistantName} with ${teamLabel}. Thanks for checking out ${
+                  matchedListingAddress ? matchedListingAddress : "our listing"
+                } on ${platformLabel}!${
+                  trackedPhotoUrl ? ` Photos & details: ${trackedPhotoUrl}` : ""
+                } Want more on this home, or looking at a few options? Reply STOP to opt out.`;
 
           welcomeSmsSent = await sendTwilioSms({
             to: toLeadPhone,
@@ -589,14 +586,14 @@ export async function POST(req: NextRequest) {
 
           // Also fire immediate Connected Gmail if lead has email & Gmail is attached
           if (email && tenant.mainline_config?.connected_email?.access_token) {
-            const cleanAreaForEmail = cleanHumanAreaName(locationLabel, "Northeast Florida");
+            const cleanAreaForEmail = cleanHumanAreaName(locationLabel, "your area");
             const bookingUrlForEmail = String(
               tenant.booking_url || tenant.mainline_config?.booking_url || ""
             ).trim();
             const emailSubj =
               leadRole === "Seller"
-                ? `Your ${cleanAreaForEmail} Home Value & Sold Comps — ${agentName}`
-                : `${cleanAreaForEmail} Homes & Off-Market Matches — ${agentName}`;
+                ? cleanAreaForEmail === "your area" ? `Your Home Value & Sold Comps — ${agentName}` : `Your ${cleanAreaForEmail} Home Value & Sold Comps — ${agentName}`
+                : `${cleanAreaForEmail} Homes & Matches — ${agentName}`;
             const emailBody = [
               `Hi ${firstName},`,
               "",

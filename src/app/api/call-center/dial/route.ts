@@ -318,7 +318,7 @@ export async function POST(request: Request) {
                 brokerage_name: brokerageName.replace(/RE\/MAX/gi, "Remax"),
                 known_location: cleanHumanAreaName(
                   lead.qualification_data?.location || lead.location || "",
-                  "Northeast Florida"
+                  "your area"
                 ),
                 property_address: String(
                   lead.qualification_data?.property_address ||

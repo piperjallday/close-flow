@@ -357,6 +357,73 @@ export default function ReportsClient({
     };
   }, [filteredLeads, leadMessages]);
 
+
+  // SMS reply / positive-reply / appointment rates by campaign, from the
+  // bracketed send labels already stored in lead_messages (e.g.
+  // "[Zip Drip Link-Click Follow-Up] ..."). A reply counts when a real
+  // inbound text lands within 7 days after that campaign's send to the lead.
+  // Positive = interest/timeline/tour language, excluding opt-outs and
+  // plain negatives. No per-template IDs exist yet, so campaign label is
+  // the finest honest grain.
+  const smsCampaignStats = useMemo(() => {
+    const leadById = new Map(filteredLeads.map((l: any) => [l.id, l]));
+    const inboundByLead = new Map<string, { t: number; body: string }[]>();
+    for (const m of leadMessages) {
+      if (String(m.direction || "").toUpperCase() !== "INBOUND") continue;
+      const body = String(m.body || "");
+      if (body.startsWith("[Link Opened]")) continue;
+      const t = new Date(m.created_at).getTime();
+      if (!Number.isFinite(t)) continue;
+      const arr = inboundByLead.get(m.lead_id) || [];
+      arr.push({ t, body });
+      inboundByLead.set(m.lead_id, arr);
+    }
+    const isPositive = (body: string) =>
+      !/\b(stop|unsubscribe|not interested|no thanks|leave me alone)\b/i.test(body) &&
+      /\b(yes|yeah|sure|interested|tour|visit|call me|price|location|space|bed|bath|buy|sell|value|timeline|month|week|favorite|like|love|send|details)\b/i.test(body);
+    const isBooked = (l: any) =>
+      ["Property Tours", "Active Offers", "Fav Offers", "Closed Deals"].includes(String(l?.status || "")) ||
+      Boolean(l?.qualification_data?.appointment_booked_at);
+
+    const byCampaign = new Map<string, { sent: number; leads: Set<string>; replied: Set<string>; positive: Set<string> }>();
+    for (const m of leadMessages) {
+      if (String(m.direction || "").toUpperCase() !== "OUTBOUND") continue;
+      const body = String(m.body || "");
+      if (body.startsWith("[Connected Gmail")) continue;
+      if (!leadById.has(m.lead_id)) continue;
+      const labelMatch = body.match(/^\[([^\]]+)\]/);
+      const campaign = labelMatch ? labelMatch[1].trim() : "Direct / other SMS";
+      const row = byCampaign.get(campaign) || { sent: 0, leads: new Set(), replied: new Set(), positive: new Set() };
+      row.sent++;
+      row.leads.add(m.lead_id);
+      const sentMs = new Date(m.created_at).getTime();
+      if (Number.isFinite(sentMs)) {
+        for (const inb of inboundByLead.get(m.lead_id) || []) {
+          if (inb.t > sentMs && inb.t - sentMs <= 7 * 24 * 3600 * 1000) {
+            row.replied.add(m.lead_id);
+            if (isPositive(inb.body)) row.positive.add(m.lead_id);
+          }
+        }
+      }
+      byCampaign.set(campaign, row);
+    }
+    const pct = (n: number, d: number) => (d > 0 ? ((n / d) * 100).toFixed(1) : "0.0");
+    return Array.from(byCampaign.entries())
+      .map(([campaign, r]) => {
+        const booked = Array.from(r.leads).filter((id) => isBooked(leadById.get(id))).length;
+        return {
+          campaign,
+          sent: r.sent,
+          leads: r.leads.size,
+          replyPct: pct(r.replied.size, r.leads.size),
+          positivePct: pct(r.positive.size, r.leads.size),
+          appointmentPct: pct(booked, r.leads.size),
+        };
+      })
+      .sort((a, b) => b.sent - a.sent)
+      .slice(0, 10);
+  }, [filteredLeads, leadMessages]);
+
   return (    <AppShell userEmail={userEmail} searchPlaceholder="Executive reports...">
       <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
@@ -566,6 +633,48 @@ export default function ReportsClient({
             </div>
           </div>
         </div>
+      </div>
+
+
+      {/* SMS Reply & Appointment Rates by Campaign */}
+      <div className="bg-[#24282B] border border-gray-800 rounded-xl p-5 mb-6">
+        <div className="flex items-center gap-2 mb-1">
+          <MessageSquare size={16} className="text-sky-400" />
+          <h2 className="text-base font-medium text-white">SMS Replies &amp; Appointments by Campaign</h2>
+        </div>
+        <p className="text-xs text-gray-400 mb-4">
+          Reply = real inbound text within 7 days of that campaign&apos;s send. Judge texts by replies and booked appointments, not sends.
+        </p>
+        {smsCampaignStats.length === 0 ? (
+          <p className="text-sm text-gray-500">No outbound SMS in the current filter yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-[11px] uppercase tracking-wide text-gray-500 border-b border-gray-800">
+                  <th className="py-2 pr-4 font-medium">Campaign</th>
+                  <th className="py-2 pr-4 font-medium">Sent</th>
+                  <th className="py-2 pr-4 font-medium">Leads</th>
+                  <th className="py-2 pr-4 font-medium">Reply rate</th>
+                  <th className="py-2 pr-4 font-medium">Positive replies</th>
+                  <th className="py-2 font-medium">Appointment rate</th>
+                </tr>
+              </thead>
+              <tbody>
+                {smsCampaignStats.map((r) => (
+                  <tr key={r.campaign} className="border-b border-gray-800/60 text-gray-200">
+                    <td className="py-2 pr-4">{r.campaign}</td>
+                    <td className="py-2 pr-4">{r.sent}</td>
+                    <td className="py-2 pr-4">{r.leads}</td>
+                    <td className="py-2 pr-4 text-emerald-400">{r.replyPct}%</td>
+                    <td className="py-2 pr-4 text-emerald-300">{r.positivePct}%</td>
+                    <td className="py-2 text-sky-400">{r.appointmentPct}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Executive Revenue & Inventory KPI Summary Cards */}
