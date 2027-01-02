@@ -5,6 +5,11 @@ import {
   buildWinListingSchedule,
   extractShortStreet,
   formatDecisionDayLabel,
+  formatDecisionWeekday,
+  formatMetWhenPhrase,
+  formatPriceRangeClean,
+  buildWinListingSellerEmailHtml,
+  buildWinListingTcEmailHtml,
   type WinListingCampaign,
 } from "@/lib/winListing";
 import { canContactLeadNow } from "@/lib/complianceSchedule";
@@ -190,6 +195,7 @@ export async function POST(request: Request) {
     const sellerEmail = String(targetLead.email || email || "").trim();
     if (sendEmailNow && sellerEmail) {
       const emailTouch = touches.find((t) => t.channel === "Email");
+      const cleanPrice = formatPriceRangeClean(String(priceRange || ""));
       const highlightLines = cleanHighlights.length > 0
         ? cleanHighlights.map((h: string) => `• ${h}`).join("\n")
         : "• Strategic pricing & launch-week positioning\n• Professional HD media & targeted social exposure";
@@ -197,7 +203,24 @@ export async function POST(request: Request) {
         emailTouch?.subject || `Launch blueprint + pricing gameplan for ${streetShort}`;
       const textBody =
         emailTouch?.body ||
-        `Hi ${firstName},\n\nThank you again for having me over to walk through ${streetShort}. A few standout features we'd spotlight to buyers:\n\n${highlightLines}\n\nHere is your private Marketing Launch Preview${priceRange ? ` (${priceRange})` : ""}:\n${previewUrl}\n\nTake a look whenever you have a minute, and feel free to reply with any questions or net-sheet numbers you'd like me to run before we talk.\n\nBest,\n${agentName}${brokerage ? `\n${brokerage}` : ""}`;
+        `Hi ${firstName},\n\nThank you again for having me over to walk through ${streetShort}. A few standout features we'd spotlight to buyers:\n\n${highlightLines}\n\nHere is your private Marketing Launch Preview${cleanPrice ? ` (${cleanPrice})` : ""}:\n${previewUrl}\n\nTake a look whenever you have a minute, and feel free to reply with any questions or net-sheet numbers you'd like me to run before we talk.`;
+
+      const sellerHtml = buildWinListingSellerEmailHtml({
+        firstName,
+        metPhrase: formatMetWhenPhrase(String(appointmentDate || nowIso.slice(0, 10)), now),
+        streetShort,
+        propertyAddress: String(propertyAddress).trim(),
+        priceRange: String(priceRange || "").trim(),
+        frontPhotoUrl: String(frontPhotoUrl).trim(),
+        highlights: cleanHighlights,
+        decisionWeekday: formatDecisionWeekday(String(decisionDate)),
+        previewUrl,
+        agentName,
+        brokerage,
+        brandColor: String(tenant?.brand_color || "#1E3A8A"),
+        agentHeadshotUrl: String(tenant?.agent_headshot_url || tenant?.agent_photo_url || ""),
+        brokerageLogoUrl: String(tenant?.brokerage_logo_url || tenant?.logo_url || ""),
+      });
 
       const emRes = await sendConnectedEmail({
         supabase: admin,
@@ -206,6 +229,7 @@ export async function POST(request: Request) {
         toName: targetLead.full_name || fullName || "",
         subject,
         textBody,
+        htmlBody: sellerHtml,
       }).catch(() => ({ ok: false }));
 
       if (emRes?.ok) {
@@ -228,13 +252,27 @@ export async function POST(request: Request) {
     let tcEmailSent = false;
     const cleanTcEmail = String(tcEmail || "").trim();
     if (cleanTcEmail) {
+      const cleanPrice = formatPriceRangeClean(String(priceRange || ""));
+      const tcHtml = buildWinListingTcEmailHtml({
+        sellerName: targetLead.full_name || fullName || "Seller",
+        propertyAddress: String(propertyAddress).trim(),
+        streetShort,
+        priceRange: cleanPrice,
+        decisionDayLabel: formatDecisionDayLabel(String(decisionDate)),
+        previewUrl,
+        frontPhotoUrl: String(frontPhotoUrl).trim(),
+        agentName,
+        brandColor: String(tenant?.brand_color || "#1E3A8A"),
+      });
+
       const tcRes = await sendConnectedEmail({
         supabase: admin,
         tenant,
         toEmail: cleanTcEmail,
         toName: "Transaction Coordinator",
-        subject: `Pre-Listing Heads-Up: ${streetShort}${priceRange ? ` (${priceRange})` : ""}`,
-        textBody: `Hi,\n\nHeads-up on a potential new listing currently in our Win the Listing nurture:\n\n• Seller: ${targetLead.full_name || fullName}\n• Property: ${String(propertyAddress).trim()}\n• Target Positioning: ${priceRange || "TBD"}\n• Expected Decision Date: ${formatDecisionDayLabel(String(decisionDate))}\n• Private Preview Link: ${previewUrl}\n\nA Pre-Listing Heads-Up task has also been added in OperReach.\n\n— ${agentName}`,
+        subject: `Pre-Listing Heads-Up: ${streetShort}${cleanPrice ? ` (${cleanPrice})` : ""}`,
+        textBody: `Hi,\n\nHeads-up on a potential new listing currently in our Win the Listing nurture:\n\n• Seller: ${targetLead.full_name || fullName}\n• Property: ${String(propertyAddress).trim()}\n• Target Positioning: ${cleanPrice || "TBD"}\n• Expected Decision Date: ${formatDecisionDayLabel(String(decisionDate))}\n• Private Preview Link: ${previewUrl}\n\nA Pre-Listing Heads-Up task has also been added in OperReach.`,
+        htmlBody: tcHtml,
       }).catch(() => ({ ok: false }));
       tcEmailSent = Boolean(tcRes?.ok);
     }
