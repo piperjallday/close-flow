@@ -1643,7 +1643,7 @@ export async function POST(request: Request) {
         });
       }
 
-      if (agentEmail && process.env.RESEND_API_KEY) {
+      if (false && agentEmail) /* Handled via in-app task & SMS alert */ {
         await fetch("https://api.resend.com/emails", {
           method: "POST",
           headers: {

@@ -1,3 +1,4 @@
+import { sendConnectedEmail } from "@/lib/connectedEmail";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { formatE164 } from "@/lib/formatE164";
@@ -440,8 +441,8 @@ export async function POST(request: Request) {
           );
         }
 
-        // 3. Branded HTML Email to Lead (Delivers Reports, Guides, or Tour Confirmation!)
-        if (process.env.RESEND_API_KEY && cleanEmail) {
+        // 3. Branded HTML Email to Lead via Connected Gmail / Outlook first!
+        if (cleanEmail && tenant) {
           const emailContent = buildResourceEmailHtml({
             firstName,
             propertyLabel,
@@ -458,20 +459,13 @@ export async function POST(request: Request) {
           });
 
           tasks.push(
-            fetch("https://api.resend.com/emails", {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                from:
-                  process.env.RESEND_FROM_EMAIL ||
-                  `${brokerageName} <concierge@operreach.com>`,
-                to: [cleanEmail],
-                subject: emailContent.subject,
-                html: emailContent.html,
-              }),
+            sendConnectedEmail({
+              supabase,
+              tenant,
+              toEmail: cleanEmail,
+              toName: firstName,
+              subject: emailContent.subject,
+              htmlBody: emailContent.html,
             })
           );
         }

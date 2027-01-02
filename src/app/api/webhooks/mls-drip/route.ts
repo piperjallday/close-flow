@@ -1,3 +1,4 @@
+import { sendConnectedEmail } from "@/lib/connectedEmail";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
@@ -112,29 +113,21 @@ export async function POST(req: Request) {
       ? `${htmlBody}<img src="${trackingPixelUrl}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0;" />`
       : `<div style="font-family:Arial,sans-serif;line-height:1.6;"><p>${textBody}</p><img src="${trackingPixelUrl}" width="1" height="1" alt="" /></div>`;
 
-    if (process.env.RESEND_API_KEY) {
-      const { data: tenant } = await supabaseAdmin
-        .from("tenants")
-        .select("name")
-        .eq("id", lead.tenant_id)
-        .single();
+    const { data: tenant } = await supabaseAdmin
+      .from("tenants")
+      .select("*")
+      .eq("id", lead.tenant_id)
+      .maybeSingle();
 
-      const senderName = tenant?.name || "Property Alerts";
-
-      await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from:
-            process.env.RESEND_FROM_EMAIL ||
-            `${senderName} <onboarding@resend.dev>`,
-          to: [lead.email],
-          subject,
-          html: wrappedHtml,
-        }),
+    if (tenant && lead.email) {
+      await sendConnectedEmail({
+        supabase: supabaseAdmin,
+        tenant,
+        toEmail: lead.email,
+        toName: lead.full_name || lead.name || "",
+        subject,
+        textBody,
+        htmlBody: wrappedHtml,
       });
     }
 

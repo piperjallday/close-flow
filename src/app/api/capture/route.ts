@@ -639,7 +639,7 @@ export async function POST(request: Request) {
 
     // 2. System Alert Email to the Agent via Resend (Pipe 1: Platform Alerts Only!)
     const agentAlertEmail = String(tenant?.agent_alert_email || "").trim();
-    if (agentAlertEmail && process.env.RESEND_API_KEY) {
+    if (false && agentAlertEmail) /* In-app activity log handles agent capture alerts */ {
       await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: {

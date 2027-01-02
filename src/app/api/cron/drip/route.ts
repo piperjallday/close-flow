@@ -1400,6 +1400,8 @@ export async function GET(request: Request) {
       } catch {}
     }
 
+        const zipConfirmationReminders = await runZipDripConfirmationReminders().catch(() => ({ checked: 0, sent: 0, skipped: 0 }));
+
     return NextResponse.json({
       success: true,
       canSendSmsNow: globalCanSendSmsNow,
@@ -1413,14 +1415,12 @@ export async function GET(request: Request) {
       workflowStepsSent,
       smsSendFailures,
       connectedEmailsSent,
+      zipConfirmationReminders,
       skippedPastDueSample,
       checkedAt: nowIso,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Cron drip failed";
-      const zipConfirmationReminders = await runZipDripConfirmationReminders().catch(() => ({ checked: 0, sent: 0, skipped: 0 }));
-  console.log('[cron/drip] zipConfirmationReminders:', zipConfirmationReminders);
-
-  return NextResponse.json({ error: msg }, { status: 500 });
+return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

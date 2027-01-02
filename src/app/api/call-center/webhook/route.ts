@@ -1001,7 +1001,7 @@ export async function POST(request: Request) {
             ]);
 
             // Backup Resend System Email Alert (ensures team sees urgent repair/offer calls even if cell transfer failed!)
-            if (alertEmail && process.env.RESEND_API_KEY) {
+            if (false && alertEmail) /* Handled via in-app Call Center log & SMS alert */ {
               await fetch("https://api.resend.com/emails", {
                 method: "POST",
                 headers: {
@@ -1694,7 +1694,7 @@ export async function POST(request: Request) {
               .eq("id", sessionId);
 
             const agentEmail = meta.userEmail || tenant?.agent_alert_email || "";
-            if (agentEmail && process.env.RESEND_API_KEY) {
+            if (false && agentEmail) /* Handled via in-app Call Center session summary */ {
               await fetch("https://api.resend.com/emails", {
                 method: "POST",
                 headers: {
@@ -1711,7 +1711,7 @@ export async function POST(request: Request) {
                     <h2 style="margin-bottom:8px;">AI Call Center Session Complete</h2>
                     <p style="color:#4b5563;font-size:14px;">Session: <strong>${updatedSession.name}</strong></p>
                     <ul style="line-height:1.8;font-size:14px;">
-                      <li><strong>Total Leads Dialed:</strong> ${allLogs.length}</li>
+                      <li><strong>Total Leads Dialed:</strong> ${(allLogs || []).length}</li>
                       <li><strong>Live Conversations:</strong> ${connectedCount}</li>
                       <li><strong>Voicemails Left:</strong> ${voicemailCount}</li>
                       <li><strong>Hot Handoffs / Transfers:</strong> ${hotHandoffsCount}</li>

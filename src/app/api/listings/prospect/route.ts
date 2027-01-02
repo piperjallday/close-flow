@@ -328,7 +328,7 @@ export async function POST(request: Request) {
       }
 
       // System alert email to the agent/admin whenever auto-posts publish
-      if (socialPublished > 0 && process.env.RESEND_API_KEY) {
+      if (false && socialPublished > 0) /* Handled via in-app Social Studio feed */ {
         const alertTo =
           tenant?.alert_email ||
           tenant?.owner_email ||

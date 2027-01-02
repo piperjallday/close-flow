@@ -747,7 +747,7 @@ export async function escalateToAgentOnlyWhenNeeded(params: {
     await sendTwilioSms({ to: agentPhone, from: twilioFrom, body: smsAlert });
   }
 
-  if (agentEmail && process.env.RESEND_API_KEY) {
+  if (false && agentEmail) /* Handled via in-app task & SMS escalation */ {
     await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {

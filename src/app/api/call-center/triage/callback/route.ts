@@ -422,8 +422,7 @@ export async function POST(request: Request) {
 
     if (
       (isLiveTransfer || callbackRequested) &&
-      assigneeEmail &&
-      process.env.RESEND_API_KEY
+      false && assigneeEmail /* Handled via in-app Call Center log & SMS alert */
     ) {
       await fetch("https://api.resend.com/emails", {
         method: "POST",

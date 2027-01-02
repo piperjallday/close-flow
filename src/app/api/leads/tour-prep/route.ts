@@ -1,3 +1,5 @@
+import { sendConnectedEmail } from "@/lib/connectedEmail";
+import { recordActivityLog } from "@/lib/activityLogger";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { sendTwilioSms } from "@/lib/autonomous-fulfillment";
@@ -390,12 +392,13 @@ export async function POST(request: Request) {
       updatedLead = retry.data;
     }
 
-    const emailResult = await sendResendEmailWithFallback({
-      brokerageName,
-      to: [buyerEmail],
-      replyTo: replyToEmail,
+    const emailResult = await sendConnectedEmail({
+      supabase,
+      tenant,
+      toEmail: buyerEmail,
+      toName: agreementRecord.buyerName,
       subject: `Action Required: Buyer's Touring Agreement — ${brokerageName}`,
-      html: `<div style="font-family:Arial,sans-serif;max-width:580px;margin:0 auto;padding:24px;color:#111827;line-height:1.6;border:1px solid #e5e7eb;border-radius:12px;">
+      htmlBody: `<div style="font-family:Arial,sans-serif;max-width:580px;margin:0 auto;padding:24px;color:#111827;line-height:1.6;border:1px solid #e5e7eb;border-radius:12px;">
         <h2 style="margin:0 0 12px;color:#111827;">${agreementType}</h2>
         <p>Hi ${agreementRecord.buyerName.split(" ")[0]},</p>
         <p>Prior to touring properties together, industry rules require a brief written showing/representation agreement confirming our timeframe and terms.</p>
@@ -646,12 +649,14 @@ export async function PATCH(request: Request) {
 
       // 2. Email Executed Copy + Attachment to Buyer
       if (buyerEmail) {
-        await sendResendEmailWithFallback({
-          brokerageName,
-          to: [buyerEmail],
+        await sendConnectedEmail({
+          supabase,
+          tenant,
+          toEmail: buyerEmail,
+          toName: signedName,
           attachments: attachmentPayload,
           subject: `Executed Copy: Your Signed ${agreementType} — ${brokerageName}`,
-          html: `<div style="font-family:Arial,sans-serif;max-width:580px;margin:0 auto;padding:24px;color:#111827;border:1px solid #10b981;border-radius:12px;">
+          htmlBody: `<div style="font-family:Arial,sans-serif;max-width:580px;margin:0 auto;padding:24px;color:#111827;border:1px solid #10b981;border-radius:12px;">
             <div style="color:#059669;font-size:12px;font-weight:bold;text-transform:uppercase;">Executed Agreement Copy</div>
             <h2 style="margin:6px 0 12px;color:#111827;">Thank You, ${signedName}!</h2>
             <p>Your signed <strong>${agreementType}</strong> with <strong>${brokerageName}</strong> is attached to this email for your records, and you can view or print/save it as a PDF anytime below:</p>
@@ -667,45 +672,7 @@ export async function PATCH(request: Request) {
         });
       }
 
-      // 3. Email Executed Copy + Attachment to Assigned Agent & Entire Team
-      const teamEmails = [
-        lead.assigned_agent_email,
-        tenant?.agent_alert_email,
-        ...(workspaceUsers || []).map((u: any) => u.email),
-        ...(teamMembers || []).map((m: any) => m.email),
-      ].filter(Boolean) as string[];
 
-      if (teamEmails.length > 0) {
-        await sendResendEmailWithFallback({
-          brokerageName,
-          to: teamEmails,
-          attachments: attachmentPayload,
-          subject: `✓ SIGNED: Buyer's Agreement — ${signedName} (${propertyScope})`,
-          html: `<div style="font-family:Arial,sans-serif;max-width:580px;margin:0 auto;padding:24px;color:#111827;border:1px solid #10b981;border-radius:12px;">
-            <div style="color:#059669;font-size:12px;font-weight:bold;text-transform:uppercase;">Buyer Cleared to Tour • Executed Copy Attached</div>
-            <h2 style="margin:6px 0 14px;color:#111827;">Buyer's Agreement Signed &amp; Timestamped</h2>
-            <p><strong>${signedName}</strong> just electronically signed their <strong>${agreementType}</strong>. A copy has also been emailed to the buyer and attached to their lead profile.</p>
-            <div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:14px;margin:16px 0;font-size:13px;line-height:1.7;">
-              <div><strong>Signed By:</strong> ${signedName}</div>
-              <div><strong>Email:</strong> ${buyerEmail || "N/A"}</div>
-              <div><strong>Phone:</strong> ${buyerPhone}</div>
-              <div><strong>Property / Scope:</strong> ${propertyScope}</div>
-              <div><strong>Timestamp:</strong> ${new Date(
-                nowIso
-              ).toLocaleString()} (${nowIso})</div>
-              <div><strong>Signer IP:</strong> ${ip}</div>
-            </div>
-            <p style="margin-top:18px;">
-              <a href="${downloadUrl}" style="background:#4f46e5;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:bold;display:inline-block;margin-right:10px;">
-                Download Executed Agreement &rarr;
-              </a>
-              <a href="${SITE_URL}/leads" style="background:#16a34a;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:bold;display:inline-block;">
-                Open Lead in OperReach &rarr;
-              </a>
-            </p>
-          </div>`,
-        });
-      }
 
       // 4. Instant SMS Alert to Agent
       const agentPhone =

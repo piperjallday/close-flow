@@ -341,7 +341,7 @@ export async function deliverAgentOutboundMessageReceipt(params: {
     cleanEmailAddr(params.tenant?.agent_alert_email);
   let emailReceiptDeliveredTo: string | null = null;
 
-  if (agentEmail && process.env.RESEND_API_KEY) {
+  if (false && agentEmail) /* Handled via in-app /deals activity log & SMS receipt */ {
     try {
       const emailRes = await fetch("https://api.resend.com/emails", {
         method: "POST",
