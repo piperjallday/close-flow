@@ -7,6 +7,7 @@ import OperReachLogo from "./OperReachLogo";
 import {
   LayoutDashboard,
   Users,
+  MessageSquare,
   PhoneCall,
   Building2,
   Megaphone,
@@ -34,6 +35,7 @@ const TEAM_LEAD_ONLY_HREFS = new Set(["/ads", "/social-media", "/landing-pages"]
 const NAV_ITEMS = [
 { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { label: "Leads", href: "/leads", icon: Users },
+  { label: "SMS Inbox", href: "/inbox", icon: MessageSquare },
   { label: "AI Call Center", href: "/call-center", icon: PhoneCall },
   { label: "Listings", href: "/listings", icon: Building2 },
   { label: "Ad Studio", href: "/ads", icon: Megaphone },
