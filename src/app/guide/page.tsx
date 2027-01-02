@@ -145,6 +145,24 @@ const GUIDE_ENTRIES: GuideEntry[] = [
     actionHref: "/settings",
   },
   {
+    id: "ai-digital-twin-setup",
+    category: "Social Video & Connected Email",
+    title: "How to Set Up Your AI Digital Twin (One-Time Setup)",
+    summary:
+      "Train your personal AI video avatar directly inside OperReach—no separate video account or login required.",
+    steps: [
+      "Open Social Media (/social-media) and click AI Video Studio, then open the Digital Twin setup panel.",
+      "Record and upload a 2-minute waist-up video of yourself speaking naturally in a bright, well-lit room with normal hand gestures.",
+      "Record and upload a 10-second verbal consent clip reading the exact on-screen authorization sentence.",
+      "Click Submit Digital Twin. Training runs automatically in the background and typically finishes in 5-15 minutes.",
+      "Once complete, your avatar looks and poses load automatically into AI Video Studio—just pick a topic, approve your spoken script, choose a pose (or Auto-Rotate / 100% Dynamic B-Roll + Cloned Voice), and click Render AI Video.",
+    ],
+    bestPractice:
+      "Record your 2-minute training clip facing a window or ring light with a clean background and clear audio—good lighting and audio make every future AI video look natural.",
+    actionLabel: "Open Social Media Studio",
+    actionHref: "/social-media",
+  },
+  {
     id: "heygen-video-studio",
     category: "Social Video & Connected Email",
     title: "HeyGen AI Video Studio: Separate Spoken Script vs. Property Caption",
