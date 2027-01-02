@@ -36,7 +36,7 @@ export default async function InboxPage() {
       .in("lead_id", leadIds)
       .order("created_at", { ascending: false })
       .limit(1000);
-    messages = msgRows || [];
+    messages = (msgRows || []).filter((m: any) => !String(m.body || "").startsWith("[Email Sent"));
   }
 
   // Group into conversations sorted by newest message first
