@@ -23,7 +23,9 @@ import { createClient } from "../../lib/supabase/client";
 type GuideCategory =
   | "All"
   | "Getting Started"
+  | "Win the Listing & Smart Drips"
   | "Listings & Courtesy Listings"
+  | "Social Video & Connected Email"
   | "Ad Studio & Meta Ads"
   | "AI Call Center & Routing"
   | "Leads & Pause AI"
@@ -43,7 +45,9 @@ interface GuideEntry {
 const CATEGORIES: GuideCategory[] = [
   "All",
   "Getting Started",
+  "Win the Listing & Smart Drips",
   "Listings & Courtesy Listings",
+  "Social Video & Connected Email",
   "Ad Studio & Meta Ads",
   "AI Call Center & Routing",
   "Leads & Pause AI",
@@ -62,12 +66,100 @@ const GUIDE_ENTRIES: GuideEntry[] = [
       "Upload a high-resolution Agent Headshot (at least 400x400px) and your transparent Brokerage Logo so ad banners and property websites render crisp.",
       "In Settings -> Connect Social Media Accounts, connect Facebook/Instagram and toggle ON the channels where you want new listings to auto-post.",
       "Scroll to Partner Lender Network in Settings and add at least one loan officer so unapproved buyers can be warm-transferred during AI calls.",
+      "Connect your Gmail or Outlook account in Settings -> Outreach Email so all lead emails, tour confirmations, and signed agreements send from your own inbox.",
+      "Set your Licensed State(s) (e.g., FL or FL, GA) in Settings -> Workspace Settings so out-of-state listing sends pause automatically.",
       "Click Save Workspace Settings at the bottom of the form.",
     ],
     bestPractice:
       "Use a bright, chest-up headshot at 500x500px or larger. Small thumbnail images (under 220px) can look blurry when stamped onto 1200x628 Facebook ad banners.",
     actionLabel: "Open Settings",
     actionHref: "/settings",
+  },
+  {
+    id: "win-the-listing",
+    category: "Win the Listing & Smart Drips",
+    title: "Win the Listing: Post-Appointment Seller Nurture & Marketing Preview",
+    summary:
+      "Turn hesitant listing appointments into signed agreements with a private Marketing Launch Preview page, dynamic timeframe touches, and solo or team/TC routing.",
+    steps: [
+      "After a listing appointment where the seller needs time to think, open Leads Directory and click the gold 'Win the Listing' button at the top (or 'Win Listing' on an existing lead row).",
+      "Upload a front-facing photo of the house (required) straight from your phone camera roll or computer.",
+      "Enter the property address, target price range, 2-3 walkthrough highlights, When You Met (Today, Yesterday, or custom), and the Seller's Decision / Callback Date (Tomorrow, 2 Days, 1 Week, 2 Weeks, or exact date).",
+      "If you have a team, pick the Decision-Day Call Assignee and optionally enter a Transaction Coordinator (TC) email for an instant Pre-Listing Heads-Up task. Solo agents default automatically to themselves.",
+      "Click Launch Win the Listing. OperReach pauses generic AI cold calls, texts the seller their private /pitch/[leadId] preview, schedules a midpoint Connected Gmail Launch Blueprint, and texts you in real time when they open it.",
+      "Once they say yes on your decision call, open their Win the Listing modal and click 'Won the Listing!' to move the deal forward and trigger a TC Listing Onboarding task.",
+    ],
+    bestPractice:
+      "Snap a clean exterior photo from the driveway before you leave the appointment so you can launch their personalized preview within 30 minutes while you are still top-of-mind.",
+    actionLabel: "Open Leads Directory",
+    actionHref: "/leads",
+  },
+  {
+    id: "smart-zip-drip-guardrail",
+    category: "Win the Listing & Smart Drips",
+    title: "Smart ZIP-Code Listing Drip & Licensed-State Guardrail",
+    summary:
+      "Send live nationwide property matches by ZIP code or City, ST, toggle between Homes and Land/Lots, and automatically pause out-of-state requests.",
+    steps: [
+      "Go to Smart Listing Drip (/drip) to see buyers auto-enrolled from inbound texts, or manually enroll any lead using 5-digit ZIP codes or 'City, ST' anywhere in the US.",
+      "Use the Homes | Land / Lots toggle on any lead card to switch property types and re-pull matches immediately.",
+      "Whenever a lead is actively receiving the ZIP Listing Drip, OperReach automatically defers generic SMS track and workflow texts by 7 days so you never re-ask for their budget or ZIP code.",
+      "If you configured Licensed State(s) in Settings and a lead asks for homes outside your licensed state, OperReach pauses listing sends, asks the lead to confirm their state, and creates a High-priority task for you to refer them out if confirmed.",
+    ],
+    bestPractice:
+      "Set your Licensed State(s) in Settings even if you only work in one state — it prevents sending out-of-state listings and turns out-of-area inquiries into clean referral opportunities.",
+    actionLabel: "Open Smart Listing Drip",
+    actionHref: "/drip",
+  },
+  {
+    id: "conversation-sms-reports",
+    category: "Win the Listing & Smart Drips",
+    title: "Conversation-First SMS, Behavior Alerts & Campaign Reply Metrics",
+    summary:
+      "Understand how automated texts stay short, respect daily/weekly caps, alert you on hot repeat viewers, and track real replies in Reports.",
+    steps: [
+      "All automated drips speak consistently as your assistant on behalf of your team, include a single opt-out footer, and respect a shared 1-per-20-hour and 3-per-7-day marketing SMS cap.",
+      "When a buyer clicks a home on their match page, OperReach sends a short behavior-aware check-in; if they view 3+ distinct homes or open their list 3+ times, OperReach creates a High-priority 'Hot Lead Follow-Up' task for a personal call.",
+      "Prospecting drips automatically pause when a lead replies, books an appointment, or moves to Under Contract / Closed Deals.",
+      "Open Reports (/reports) and scroll to 'SMS Replies & Appointments by Campaign' to see sent counts, 7-day reply rates, positive-reply rates, and appointments by campaign.",
+    ],
+    bestPractice:
+      "Check Reports weekly to see which campaigns generate the highest positive-reply rate, and jump in personally whenever a 'Hot Lead Follow-Up' task appears.",
+    actionLabel: "View Reports",
+    actionHref: "/reports",
+  },
+  {
+    id: "connected-gmail-outlook",
+    category: "Social Video & Connected Email",
+    title: "Connected Gmail & Outlook Outreach (HTML + Signed PDFs)",
+    summary:
+      "Route all lead emails, tour confirmations, MLS drips, and signed Buyer's Agreements through your own Gmail or Outlook inbox.",
+    steps: [
+      "Go to Settings -> Connect Your Outreach Email and authorize your Google (Gmail) or Microsoft (Outlook) account.",
+      "Once connected, OperReach sends outbound lead emails—including HTML tour confirmations, Win the Listing blueprints, and executed Buyer's Agreement PDFs—directly from your email address so replies land in your real inbox.",
+      "Internal team notifications (new leads, signed agreements, and alerts) stay inside OperReach Activity Logs and Tasks so your email quota is never wasted on internal pings.",
+    ],
+    bestPractice:
+      "Verify your Connected Gmail/Outlook badge shows Active in Settings before launching a Win the Listing campaign or sending Buyer's Agreements.",
+    actionLabel: "Connect Email in Settings",
+    actionHref: "/settings",
+  },
+  {
+    id: "heygen-video-studio",
+    category: "Social Video & Connected Email",
+    title: "HeyGen AI Video Studio: Separate Spoken Script vs. Property Caption",
+    summary:
+      "Render multi-scene AI avatar videos while keeping your social post caption and hashtags focused on the linked property.",
+    steps: [
+      "Open Social Media (/social-media), select a linked listing and Post Template (such as Just Listed or Price Reduced), and confirm your property caption and hashtags.",
+      "Open AI Video Studio, pick a Video Topic, fill in any [bracketed] details in Step 1, and click 'Generate Spoken Script' to preview what your avatar will say in Step 2.",
+      "Approve the script and click Render AI Video. Rendering or clicking 'Use in Post' will never overwrite your linked property's caption or hashtags with spoken avatar dialogue.",
+      "If you ever want to paste the spoken script into the caption box manually, use the optional 'Copy Script to Post Caption' link under Step 2.",
+    ],
+    bestPractice:
+      "Keep the avatar script conversational (20-30 seconds) while letting the written caption carry the property specs, tour link, and local hashtags.",
+    actionLabel: "Open Social Media Studio",
+    actionHref: "/social-media",
   },
   {
     id: "add-own-listing",
