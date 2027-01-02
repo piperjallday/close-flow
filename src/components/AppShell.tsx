@@ -780,7 +780,7 @@ export default function AppShell({
                     )}
                   </div>
                   <Link
-                    href="/vendors"
+                    href="/logs"
                     onClick={() => setBellOpen(false)}
                     style={{ color: brandColor }}
                     className={`block px-4 py-2.5 text-center text-xs font-semibold border-t transition-colors ${
