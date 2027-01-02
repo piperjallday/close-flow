@@ -35,6 +35,7 @@ import {
   PauseCircle,
   PlayCircle,
   AlertTriangle,
+  Trophy,
 } from "lucide-react";
 import AppShell from "../../components/AppShell";
 import { createClient } from "../../lib/supabase/client";
@@ -44,6 +45,7 @@ import LeadSourceRoiCard from "@/components/LeadSourceRoiCard";
 import CsvImportModal from "@/components/CsvImportModal";
 import OperDealHandoffModal from "@/components/OperDealHandoffModal";
 import BuyerAgreementModal from "@/components/BuyerAgreementModal";
+import WinListingModal from "@/components/WinListingModal";
 import { formatE164 } from "@/lib/formatE164";
 import {
   canContactLeadNow,
@@ -232,6 +234,7 @@ export default function LeadsClient({
   const [showCsvModal, setShowCsvModal] = useState(false);
   const [operDealLead, setOperDealLead] = useState<any | null>(null);
   const [agreementLead, setAgreementLead] = useState<any | null>(null);
+  const [winListingTarget, setWinListingTarget] = useState<{ open: boolean; lead: any | null }>({ open: false, lead: null });
   const [signedAlertBanner, setSignedAlertBanner] = useState<string>("");
   const [pausedAlertBanner, setPausedAlertBanner] = useState<string>("");
   const [isSaving, setIsSaving] = useState(false);
@@ -1344,6 +1347,13 @@ export default function LeadsClient({
             <span>Test Capture Widget</span>
           </button>
           <button
+            onClick={() => setWinListingTarget({ open: true, lead: null })}
+            className="flex items-center gap-2 bg-amber-500 hover:bg-amber-400 text-black text-sm font-bold px-4 py-2 rounded-lg transition-colors cursor-pointer"
+          >
+            <Trophy size={16} />
+            <span>Win the Listing</span>
+          </button>
+          <button
             onClick={() => {
               setAddError("");
               setIsModalOpen(true);
@@ -1840,6 +1850,14 @@ export default function LeadsClient({
                             <FileSignature size={11} />
                             <span>{wasSent ? "Resend Agr." : "Agreement"}</span>
                           </button>
+                          <button
+                            onClick={() => setWinListingTarget({ open: true, lead })}
+                            title="Launch Win the Listing Marketing Preview & Seller Nurture"
+                            className="px-2 py-1 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300"
+                          >
+                            <Trophy size={11} />
+                            <span>{lead.qualification_data?.win_listing?.active ? "Pitch Live" : "Win Listing"}</span>
+                          </button>
 
                           {isSigned ? (
                             <a
@@ -1886,6 +1904,21 @@ export default function LeadsClient({
                 l.id === updatedLead.id ? { ...l, ...updatedLead } : l
               )
             );
+          }}
+        />
+      )}
+
+      {/* Win the Listing Modal */}
+      {winListingTarget.open && (
+        <WinListingModal
+          lead={winListingTarget.lead}
+          onClose={() => setWinListingTarget({ open: false, lead: null })}
+          onSaved={(updatedLead, isNew) => {
+            if (isNew) {
+              setLeads((prev) => [updatedLead, ...prev]);
+            } else {
+              setLeads((prev) => prev.map((l) => (l.id === updatedLead.id ? { ...l, ...updatedLead } : l)));
+            }
           }}
         />
       )}

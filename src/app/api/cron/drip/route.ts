@@ -1,3 +1,4 @@
+import { runWinListingCronTouches } from "@/lib/winListing";
 import { recordActivityLog } from "@/lib/activityLogger";
 import { runDailyCourtesyListingCheck } from "@/lib/courtesyVerifier";
 import { runScheduledOperDealSyncAndQueueDrain } from "@/lib/operdealSync";
@@ -1580,6 +1581,8 @@ export async function GET(request: Request) {
       } catch {}
     }
 
+    const winListingStats = await runWinListingCronTouches(supabase, nowIso);
+
     return NextResponse.json({
       success: true,
       canSendSmsNow: globalCanSendSmsNow,
@@ -1593,6 +1596,8 @@ export async function GET(request: Request) {
       workflowStepsSent,
       smsSendFailures,
       connectedEmailsSent,
+      winListingSmsSent: winListingStats.sentSms,
+      winListingEmailsSent: winListingStats.sentEmail,
       skippedPastDueSample,
       checkedAt: nowIso,
     });
