@@ -1498,7 +1498,15 @@ export default function SocialMediaClient({
     const syncedScriptBody = preBuilt.script;
     const courtesyExtra = String(videoTemplateId || "").startsWith("listing_") ? extractListingCourtesyLine(selectedListing, brokerage) : null; const agentFooter = [formatAgentBrandFooter({ agentName, brokerageName: brokerage, phone }), courtesyExtra].filter(Boolean).join("\n");
     const syncedFullCaption = `${syncedScriptBody}\n\n${preBuilt.ctaText}\n${matchedCaptureUrl}\n\n${agentFooter}`;
-    setCaption(syncedFullCaption);
+    // Keep the post caption & hashtags tied to the property — never overwrite with the spoken avatar script
+    if (selectedListing) {
+      const looksLikeScript =
+        !caption.trim() ||
+        (syncedScriptBody.length > 25 && caption.trim().startsWith(syncedScriptBody.slice(0, 35)));
+      if (looksLikeScript) {
+        setCaption(buildExtendedThemeCaption(postTheme, selectedListing));
+      }
+    }
 
     const listingPhotos: string[] = [];
     if (isListingTpl && selectedListing?.id) {
@@ -2650,12 +2658,24 @@ export default function SocialMediaClient({
                                   ]
                                     .filter(Boolean)
                                     .join("\n\n");
-                                  if (withFooter) {
+                                  const jobListing = job.listing_id
+                                    ? initialListings.find((l: any) => l.id === job.listing_id) || selectedListing
+                                    : selectedListing;
+                                  if (jobListing) {
+                                    setCaption(buildExtendedThemeCaption(postTheme, jobListing));
+                                    setStatusBanner(
+                                      `Loaded "${job.title}" into your post preview with matching property caption & hashtags!`
+                                    );
+                                  } else if (!caption.trim() && withFooter) {
                                     setCaption(withFooter);
+                                    setStatusBanner(
+                                      `Loaded "${job.title}" into your post preview!`
+                                    );
+                                  } else {
+                                    setStatusBanner(
+                                      `Loaded "${job.title}" into your post preview (kept your current caption).`
+                                    );
                                   }
-                                  setStatusBanner(
-                                    `Loaded "${job.title}" + its matching script & link into your post preview!`
-                                  );
                                 }}
                                 className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
                               >
