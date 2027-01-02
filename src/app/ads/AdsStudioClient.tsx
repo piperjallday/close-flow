@@ -2544,15 +2544,23 @@ export default function AdsStudioClient({
                   <input
                     type="number"
                     min={25}
-                    value={editingCampaign.budgetDollars}
-                    onChange={(e) =>
+                    value={editingCampaign.budgetDollars === 0 ? "" : editingCampaign.budgetDollars}
+                    onChange={(e) => {
+                      const raw = e.target.value;
                       setEditingCampaign({
                         ...editingCampaign,
-                        budgetDollars: Math.max(
-                          25,
-                          Number(e.target.value) || 25
-                        ),
-                      })
+                        budgetDollars: raw === "" ? 0 : Number(raw),
+                      });
+                    }}
+                    onBlur={() =>
+                      setEditingCampaign((prev: any) =>
+                        prev
+                          ? {
+                              ...prev,
+                              budgetDollars: Math.max(25, Number(prev.budgetDollars) || 25),
+                            }
+                          : prev
+                      )
                     }
                     className="w-full bg-[#111315] border border-gray-700 rounded-lg px-3 py-2 text-white outline-none"
                   />
