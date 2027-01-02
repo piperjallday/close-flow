@@ -1,3 +1,20 @@
+function cityOrFlorida(raw: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return "Florida";
+  if (s.includes(",")) {
+    const parts = s.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2 && !/\d/.test(parts[1])) {
+      return parts[1];
+    }
+  }
+  if (/^\d+\s+/.test(s) || /\b(st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|ct|court|way|pkwy|pl|place|cir|circle)\.?$/i.test(s)) {
+    return "Florida";
+  }
+  if (/^(northeast|north\s+east|your\s+area|unknown|n\/a|northeast\s+florida)$/i.test(s)) {
+    return "Florida";
+  }
+  return s;
+}
 import { cleanHumanAreaName } from "@/lib/cleanArea";
 import { getNextAllowedOutreachIso } from "@/lib/complianceSchedule";
 
@@ -334,9 +351,9 @@ export function renderTrackSmsMessage(params: {
         return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}. On your ${area} home — are you considering selling, or mainly curious what it's worth today?${stop}`;
       }
       if (isBuyer) {
-        return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}. If the right home in ${area} came along, would you be ready to move, or need time to line things up first?${stop}`;
+        return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}. If the right home in ${cityOrFlorida(area)} came along, would you be ready to move, or need time to line things up first?${stop}`;
       }
-      return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}, following up on your ${area} request — buying, selling, or checking local values?${stop}`;
+      return `Hi ${firstName}, it's ${assistantName} with ${teamPhrase}, following up on your ${cityOrFlorida(area)} request — buying, selling, or checking local values?${stop}`;
 
     case "ad_day5":
     case "hot_day4":

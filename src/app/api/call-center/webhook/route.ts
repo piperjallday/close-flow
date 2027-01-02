@@ -133,6 +133,26 @@ function inferConfirmedRoleFromCall(
   return null;
 }
 
+function cityOrFlorida(raw: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return "Florida";
+  // Full address like "2408 Den St, St Augustine, FL 32092" -> extract city
+  if (s.includes(",")) {
+    const parts = s.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length >= 2 && !/\d/.test(parts[1])) {
+      return parts[1];
+    }
+  }
+  // Reject street addresses (start with digits or end with street suffix)
+  if (/^\d+\s+/.test(s) || /\b(st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|ct|court|way|pkwy|pl|place|cir|circle)\.?$/i.test(s)) {
+    return "Florida";
+  }
+  // Reject truncated or regional placeholders
+  if (/^(northeast|north\s+east|your\s+area|unknown|n\/a|northeast\s+florida)$/i.test(s)) {
+    return "Florida";
+  }
+  return s;
+}
 export async function POST(request: Request) {
   try {
     const payload = await request.json();
@@ -1502,8 +1522,8 @@ export async function POST(request: Request) {
           toLeadPhone &&
           fromPhone
         ) {
-          const cleanArea = cleanHumanAreaName(resolvedLocation);
-          const areaHint = cleanArea ? ` in ${cleanArea}` : "";
+          const cleanArea = cityOrFlorida(resolvedLocation || cleanHumanAreaName(resolvedLocation));
+          const areaHint = ` in ${cleanArea || "Florida"}`;
           const vmBookingUrl = String(
             tenant?.booking_url || tenant?.mainline_config?.booking_url || ""
           ).trim();
