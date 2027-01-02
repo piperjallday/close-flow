@@ -787,7 +787,7 @@ export default function AppShell({
                         : "border-gray-800 bg-[#1A1D1F] hover:bg-white/5"
                     }`}
                   >
-                    View All Vendor List →
+                    View All Activity Logs →
                   </Link>
                 </div>
               )}
