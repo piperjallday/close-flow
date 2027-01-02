@@ -1,0 +1,419 @@
+RANDALL GUYNN ROW: {
+  "id": "8fc70650-9090-41e6-8671-487f1806db90",
+  "tenant_id": "c108de5a-d47b-4b01-9353-0a07b94522a8",
+  "full_name": "Randall Guynn",
+  "email": "randy2006@windstream.net",
+  "phone": "+19048387226",
+  "status": "Archived / DNC",
+  "tag": "Undeliverable / Bad #",
+  "estimated_value": 875000915,
+  "created_at": "2027-01-02T15:24:22.771384+00:00",
+  "intent_score": 25,
+  "lead_source": "Manual Entry",
+  "lpmama_data": {
+    "price": "",
+    "location": "",
+    "mortgage": "",
+    "qualified": false,
+    "motivation": "",
+    "appointment": "",
+    "agent_status": ""
+  },
+  "assigned_lender_id": null,
+  "lender_routing_status": "Not Needed",
+  "qualification_score": 0,
+  "conversation_history": [],
+  "last_contacted_at": "2027-01-02T15:24:22.474+00:00",
+  "notes": "[Jan 2, 10:24 AM ΓÇó ARCHIVED / DNC] Undeliverable SMS / Bad Number (Twilio Error 30005) ΓÇö removed from active nurture & drips.",
+  "tcpa_consent": false,
+  "tcpa_consent_at": null,
+  "tcpa_consent_url": null,
+  "tour_prep_sent_at": null,
+  "agreement_signed": false,
+  "drip_stage": 0,
+  "last_drip_sent_at": null,
+  "sms_opted_out": true,
+  "closed_at": null,
+  "anniversary_stage": 0,
+  "assigned_to": "e8f3caeb-2509-4d55-a0d4-3be14ff62952",
+  "assigned_agent_email": "frankieguerridoworks@gmail.com",
+  "assigned_at": null,
+  "claimed_at": null,
+  "client_memory": null,
+  "source": "Listing Appointment",
+  "score": 0,
+  "intent": null,
+  "budget_min": null,
+  "budget_max": null,
+  "timeline": null,
+  "financing_status": "unknown",
+  "ai_summary": null,
+  "tags": [],
+  "last_call_status": "Idle",
+  "last_call_summary": null,
+  "last_called_at": null,
+  "lead_role": "Seller",
+  "last_activity_label": "Win the Listing Active (Monday, Jan 4)",
+  "last_activity_at": "2027-01-02T15:24:22.474+00:00",
+  "added_via": null,
+  "ad_form_responses": {},
+  "location": "31555 County Rd 121 Hilliard, FL 32046",
+  "opted_out": false,
+  "opted_out_at": null,
+  "opt_out_channel": null,
+  "opt_out_reason": null,
+  "meta_leadgen_id": null,
+  "meta_form_id": null,
+  "meta_ad_id": null,
+  "tier": "Warm"
+}
+
+=== LeadsClient.tsx (filteredLeads / isArchived logic) ===
+--- Lines 60..87 ---
+60:   "Active Offers",
+61:   "Closed Deals",
+62:   "Archived / DNC",
+63: ];
+64: const EDIT_STAGES = [
+65:   "New Leads",
+66:   "Contacted",
+67:   "Property Tours",
+68:   "Active Offers",
+69:   "Closed Deals",
+70:   "Archived / DNC",
+71: ];
+72: const ROLE_FILTERS = [
+73:   "All",
+74:   "Unclassified",
+75:   "Buyer",
+76:   "Seller",
+77:   "Buyer & Seller",
+78:   "Investor",
+79: ] as const;
+80: const LEAD_ROLES = [
+81:   "Unclassified",
+82:   "Buyer",
+83:   "Seller",
+84:   "Buyer & Seller",
+85:   "Investor",
+86: ] as const;
+87: 
+--- Lines 118..145 ---
+118: }
+119: 
+120: function isLeadArchivedDnc(lead: any): boolean {
+121:   if (!lead) return false;
+122:   const st = String(lead.status || "").toLowerCase();
+123:   return Boolean(
+124:     lead.opted_out ||
+125:       lead.sms_opted_out ||
+126:       lead.qualification_data?.dnc ||
+127:       st === "archived / dnc" ||
+128:       st.includes("dnc") ||
+129:       st.includes("do not call")
+130:   );
+131: }
+132: 
+133: function resolveLeadRole(lead: any): LeadRole {
+134:   const rawRole = String(lead?.lead_role || "").trim().toLowerCase();
+135:   if (rawRole === "unclassified" || rawRole === "unknown") {
+136:     return "Unclassified";
+137:   }
+138: 
+139:   const raw = String(
+140:     lead?.lead_role ||
+141:       lead?.qualification_data?.asset_type ||
+142:       lead?.tag ||
+143:       ""
+144:   ).toLowerCase();
+145: 
+--- Lines 306..333 ---
+306: 
+307:   const dncCount = useMemo(
+308:     () => pipelineLeads.filter((l) => isLeadArchivedDnc(l)).length,
+309:     [pipelineLeads]
+310:   );
+311: 
+312:   const blockIfPaused = (lead: any, serviceName: string): boolean => {
+313:     if (isAiPaused(lead)) {
+314:       const name = lead.full_name || lead.name || "This lead";
+315:       setPausedAlertBanner(
+316:         `${name} is currently paused. Click "Resume" (unpause) first to use ${serviceName}.`
+317:       );
+318:       setTimeout(() => setPausedAlertBanner(""), 6500);
+319:       return true;
+320:     }
+321:     return false;
+322:   };
+323: 
+324:   useEffect(() => {
+325:     async function loadWorkspaceContext() {
+326:       const {
+327:         data: { user },
+328:       } = await supabase.auth.getUser();
+329: 
+330:       if (user) {
+331:         const { data: profile } = await supabase
+332:           .from("users")
+333:           .select("tenant_id")
+--- Lines 460..487 ---
+460:             ...(existingStep || {}),
+461:             label:
+462:               existingStep?.label && !/paused|archived/i.test(existingStep.label)
+463:                 ? existingStep.label
+464:                 : "AI Follow-Up SMS Check-In",
+465:             channel: existingStep?.channel && existingStep.channel !== "None" ? existingStep.channel : "SMS",
+466:             scheduled_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+467:             status: "scheduled",
+468:           }
+469:         : existingStep;
+470:     const nextQual = {
+471:       ...(lead.qualification_data || {}),
+472:       ai_paused: nextPaused,
+473:       ...(resumedNextStep ? { next_step: resumedNextStep } : {}),
+474:     };
+475:     const nextTrack = nextPaused ? "paused" : "active";
+476: 
+477:     setPausingLeadId(lead.id);
+478:     setLeads((prev) =>
+479:       prev.map((l) =>
+480:         l.id === lead.id
+481:           ? { ...l, qualification_data: nextQual, outreach_track: nextTrack }
+482:           : l
+483:       )
+484:     );
+485: 
+486:     try {
+487:       const res = await fetch("/api/leads/update", {
+--- Lines 1104..1131 ---
+1104: 
+1105:       // Automatically trigger matching stage workflows for the newly added lead
+1106:       if (activeTenantId && data.status !== "Archived / DNC") {
+1107:         fetch("/api/workflows/trigger", {
+1108:           method: "POST",
+1109:           headers: { "Content-Type": "application/json" },
+1110:           body: JSON.stringify({
+1111:             tenantId: activeTenantId,
+1112:             leadId: data.id,
+1113:             stage: data.status,
+1114:           }),
+1115:         }).catch(() => {});
+1116:       }
+1117: 
+1118:       setNewLead({
+1119:         full_name: "",
+1120:         email: "",
+1121:         phone: "",
+1122:         location: "",
+1123:         estimated_value: "",
+1124:         commission_pct: "",
+1125:         lead_role: "Unclassified",
+1126:         status: "New Leads",
+1127:         tag: "New",
+1128:         assigned_agent_email: userEmail || "",
+1129:       });
+1130:       setIsModalOpen(false);
+1131:     } catch (err: any) {
+--- Lines 1141..1168 ---
+1141:     const closedPatch = status === "Closed Deals" ? { closed_at: nowIso } : {};
+1142:     const dncPatch =
+1143:       status === "Archived / DNC"
+1144:         ? { opted_out: true, sms_opted_out: true, outreach_track: "paused" }
+1145:         : {};
+1146:     const activityPatch = {
+1147:       last_activity_label: `Moved to ${status}`,
+1148:       last_activity_at: nowIso,
+1149:     };
+1150:     setLeads((prev) =>
+1151:       prev.map((l) =>
+1152:         l.id === id
+1153:           ? { ...l, status, ...closedPatch, ...dncPatch, ...activityPatch }
+1154:           : l
+1155:       )
+1156:     );
+1157:     await supabase
+1158:       .from("leads")
+1159:       .update({ status, ...closedPatch, ...dncPatch, ...activityPatch })
+1160:       .eq("id", id);
+1161: 
+1162:     // Fire matching active workflow when a lead moves into a new pipeline stage
+1163:     const activeTenant = targetLead?.tenant_id || tenantId;
+1164:     if (
+1165:       activeTenant &&
+1166:       status !== "Archived / DNC" &&
+1167:       !isAiPaused(targetLead)
+1168:     ) {
+--- Lines 1244..1271 ---
+1244:       );
+1245:     }
+1246:     if (isLeadArchivedDnc(lead)) {
+1247:       return (
+1248:         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/40 whitespace-nowrap">
+1249:           DNC
+1250:         </span>
+1251:       );
+1252:     }
+1253:     const rawScore =
+1254:       lead.qualification_score ?? lead.intent_score ?? lead.score;
+1255:     const score = rawScore != null ? Number(rawScore) : undefined;
+1256:     const tier =
+1257:       lead.tier ||
+1258:       (score != null
+1259:         ? score >= 80
+1260:           ? "HOT"
+1261:           : score >= 50
+1262:           ? "WARM"
+1263:           : "COLD"
+1264:         : undefined);
+1265: 
+1266:     if (!tier && score == null) {
+1267:       return <span className="text-xs text-gray-500">—</span>;
+1268:     }
+1269:     const label = score != null ? `${tier} (${score})` : tier;
+1270:     if (tier === "HOT") {
+1271:       return (
+--- Lines 1299..1326 ---
+1299:     };
+1300:     for (const l of pipelineLeads) {
+1301:       if (isLeadArchivedDnc(l)) continue;
+1302:       counts.All += 1;
+1303:       const r = resolveLeadRole(l);
+1304:       counts[r] += 1;
+1305:     }
+1306:     return counts;
+1307:   }, [pipelineLeads]);
+1308: 
+1309:   const filtered = pipelineLeads.filter((l) => {
+1310:     const displayName = (l.full_name || l.name || "").toLowerCase();
+1311:     const q = searchQuery.toLowerCase();
+1312:     const matchesSearch =
+1313:       displayName.includes(q) ||
+1314:       l.email?.toLowerCase().includes(q) ||
+1315:       l.phone?.toLowerCase().includes(q) ||
+1316:       l.tag?.toLowerCase().includes(q) ||
+1317:       l.location?.toLowerCase().includes(q) ||
+1318:       l.added_via?.toLowerCase().includes(q) ||
+1319:       l.source?.toLowerCase().includes(q) ||
+1320:       l.last_activity_label?.toLowerCase().includes(q) ||
+1321:       l.notes?.toLowerCase().includes(q);
+1322:     const isArchivedDnc = isLeadArchivedDnc(l);
+1323:     const matchesStage =
+1324:       stageFilter === "Archived / DNC"
+1325:         ? isArchivedDnc
+1326:         : stageFilter === "All"
+--- Lines 1325..1352 ---
+1325:         ? isArchivedDnc
+1326:         : stageFilter === "All"
+1327:         ? !isArchivedDnc
+1328:         : l.status === stageFilter && !isArchivedDnc;
+1329:     const matchesRole =
+1330:       roleFilter === "All" || resolveLeadRole(l) === roleFilter;
+1331:     return matchesSearch && matchesStage && matchesRole;
+1332:   });
+1333: 
+1334:   return (
+1335:     <AppShell
+1336:       userEmail={userEmail}
+1337:       searchQuery={searchQuery}
+1338:       onSearchChange={setSearchQuery}
+1339:       searchPlaceholder="Search leads by name, phone, email, area, source, activity, or notes..."
+1340:     >
+1341:       <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
+1342:         <div>
+1343:           <h1 className="text-2xl font-semibold">Leads Directory</h1>
+1344:           <p className="text-sm text-gray-400">
+1345:             Unclassified / Buyer / Seller / Investor pipeline, editable GCI %,
+1346:             1-click AI Pause, SMS, and Buyer&apos;s Agreements
+1347:           </p>
+1348:         </div>
+1349:         <div className="flex flex-wrap items-center gap-2">
+1350:           <button
+1351:             onClick={() => setShowCsvModal(true)}
+1352:             className="flex items-center gap-2 bg-[#24282B] hover:bg-gray-800 border border-gray-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors cursor-pointer"
+--- Lines 1467..1494 ---
+1467:               className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+1468:                 stageFilter === stage
+1469:                   ? stage === "Archived / DNC"
+1470:                     ? "bg-rose-600 text-white"
+1471:                     : "bg-green-600 text-white"
+1472:                   : "bg-[#24282B] text-gray-400 hover:text-white border border-gray-800"
+1473:               }`}
+1474:             >
+1475:               {stage}
+1476:               {stage === "Archived / DNC" && dncCount > 0
+1477:                 ? ` (${dncCount})`
+1478:                 : ""}
+1479:             </button>
+1480:           ))}
+1481:         </div>
+1482:       </div>
+1483: 
+1484:       {/* Full-Fit Leads Table */}
+1485:       <div className="bg-[#24282B] rounded-xl border border-gray-800 overflow-hidden text-white">
+1486:         <table className="w-full lg:table-fixed text-left border-collapse">
+1487:           <thead>
+1488:             <tr className="border-b border-gray-800 text-[11px] text-gray-400 uppercase bg-[#1A1D1F]">
+1489:               <th className="py-3 px-3.5 lg:w-[22%]">Lead &amp; Assignment</th>
+1490:               <th className="py-3 px-2.5 lg:w-[15%]">Contact</th>
+1491:               <th className="py-3 px-2.5 lg:w-[17%]">Activity &amp; Source</th>
+1492:               <th className="py-3 px-2 lg:w-[9%]">Intent</th>
+1493:               <th className="py-3 px-2 lg:w-[8%]">Est. Value</th>
+1494:               <th className="py-3 px-2 lg:w-[11%]">Stage</th>
+--- Lines 1524..1551 ---
+1524:                 );
+1525:                 const isSpam = isSpamOrRobocall(lead);
+1526:                 const isDnc = isLeadArchivedDnc(lead);
+1527:                 const dncReason =
+1528:                   lead.opt_out_reason ||
+1529:                   lead.qualification_data?.dnc_reason ||
+1530:                   "";
+1531:                 const paused = isAiPaused(lead);
+1532:                 const activityTs =
+1533:                   lead.last_activity_at ||
+1534:                   lead.last_contacted_at ||
+1535:                   lead.created_at;
+1536:                 const activityLabel =
+1537:                   lead.last_activity_label ||
+1538:                   (lead.last_call_status
+1539:                     ? `Call: ${lead.last_call_status}`
+1540:                     : "Lead Created");
+1541:                 const addedViaLabel =
+1542:                   lead.added_via || lead.source || "Direct Entry";
+1543: 
+1544:                 return (
+1545:                   <tr
+1546:                     key={lead.id}
+1547:                     className="hover:bg-[#2A2E32]/60 transition-colors align-top"
+1548:                   >
+1549:                     <td className="py-3.5 px-3.5 min-w-0">
+1550:                       <div className="flex items-center gap-1.5 flex-wrap">
+1551:                         <span
+--- Lines 1568..1595 ---
+1568:                         {isDnc && !isSpam && (
+1569:                           <span
+1570:                             title={dncReason || "Do Not Call / Archived"}
+1571:                             className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-red-500/20 text-red-400 border border-red-500/40"
+1572:                           >
+1573:                             DNC ({lead.opt_out_channel || lead.tag || "Stop"})
+1574:                           </span>
+1575:                         )}
+1576:                       </div>
+1577:                       {isDnc && dncReason && (
+1578:                         <div
+1579:                           className="text-[11px] text-rose-300/90 mt-0.5 line-clamp-2"
+1580:                           title={dncReason}
+1581:                         >
+1582:                           Reason: {dncReason}
+1583:                         </div>
+1584:                       )}
+1585:                       {lead.location && (
+1586:                         <div
+1587:                           className="text-[11px] text-gray-400 mt-0.5 truncate"
+1588:                           title={lead.location}
+1589:                         >
+1590:                           {lead.location}
+1591:                         </div>
+1592:                       )}
+1593:                       {lead.notes && (
+1594:                         <div
+1595:                           className="text-[11px] text-gray-500 mt-0.5 line-clamp-1"

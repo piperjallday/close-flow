@@ -60,6 +60,7 @@ function isDncOrPaused(lead: any): boolean {
       lead.sms_opted_out ||
       lead.qualification_data?.dnc ||
       lead.qualification_data?.ai_paused ||
+      Boolean(lead.qualification_data?.win_listing) ||
       lead.qualification_data?.is_cobroke_agent ||
       lead.outreach_track === "paused" ||
       statusStr.includes("dnc") ||

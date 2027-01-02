@@ -346,6 +346,7 @@ export async function GET(request: Request) {
       if (
         isDncOrOptedOut(lead) ||
         lead.qualification_data?.ai_paused ||
+        Boolean(lead.qualification_data?.win_listing) ||
         isCobrokeAgent(lead)
       ) {
         continue;
@@ -1314,6 +1315,7 @@ export async function GET(request: Request) {
             !lead ||
             isDncOrOptedOut(lead) ||
             lead.qualification_data?.ai_paused ||
+            Boolean(lead.qualification_data?.win_listing) ||
             isCobrokeAgent(lead)
           ) {
             await supabase
