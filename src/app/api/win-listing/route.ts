@@ -187,6 +187,13 @@ export async function POST(request: Request) {
       }
     }
 
+    // Stop any generic workflow enrollments (e.g., KW 8x8) so Win the Listing owns the cadence
+    await admin
+      .from("workflow_enrollments")
+      .update({ status: "stopped", updated_at: nowIso })
+      .eq("lead_id", targetLead.id)
+      .neq("status", "stopped");
+
     // 2b. Send Seller Launch Blueprint Email immediately via Connected Gmail/Outlook
     let sellerEmailSent = false;
     const sellerEmail = String(targetLead.email || email || "").trim();
